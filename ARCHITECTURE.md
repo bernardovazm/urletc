@@ -327,6 +327,11 @@ minimalist constraint `[~]`.
 Files and video are solid; live mic is best effort. The pipeline runs in a dedicated
 `src/workers/stt.worker.ts`.
 
+- An audio file pasted or dropped on the feed (a voice note: `.ogg`, `.opus`, `.m4a`, `.mp3`,
+  `.wav`, or audio by MIME type) lands as a card with a player and is transcribed there with
+  whisper-base, language detected, after the same once-per-page download consent as the STT
+  card. The worker stays loaded for two minutes after a feed transcription, since the next
+  voice note usually follows, and an update waits for a transcription in progress.
 - Default whisper-base for multilingual, with whisper-tiny as a fallback gated by
   `navigator.deviceMemory` (iOS WKWebView OOM risk). Download sizes are tens of MB for base
   and smaller for tiny. Surface the build-measured byte count in the download dialog instead

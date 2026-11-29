@@ -492,7 +492,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  (`.ocr-out`, muted for looks). Progress and error lines are neither. */
   const outputs = (node: HTMLElement): HTMLElement[] =>
     [...node.querySelectorAll<HTMLElement>('pre')].filter(
-      (p) => (p.classList.contains('ocr-out') || !p.classList.contains('muted')) && !p.classList.contains('hidden') && p.textContent?.trim(),
+      (p) => (p.classList.contains('ocr-out') || p.classList.contains('stt-out') || !p.classList.contains('muted')) && !p.classList.contains('hidden') && p.textContent?.trim(),
     )
   /** The text a feed card stands for: a message's words, each line of a replayed history,
    *  or a tool's output, falling back to everything the card shows. */
@@ -2760,12 +2760,54 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const sf = sendFileBtn(() => file)
       if (sf) actions.append(sf)
       body.append(actions, out)
+    } else if (isAudioFile(file)) {
+      // A voice note or other audio file transcribes on arrival, on this device. The first
+      // one asks for the model download; once allowed, later ones start at once.
+      const u = URL.createObjectURL(file)
+      body.append(el('audio', { controls: '', preload: 'metadata', src: u, class: 'feed-audio' }))
+      const out = el('pre', { class: 'muted' })
+      const retry = button('Transcribe', () => void runSttInto(file, out, retry), 'ghost hidden', 'Transcribe this audio on your device')
+      actions.append(
+        retry,
+        copyBtn(() => out.textContent ?? ''),
+      )
+      const sf = sendFileBtn(() => file)
+      if (sf) actions.append(sf)
+      body.append(actions, out)
+      addCard(card, () => URL.revokeObjectURL(u))
+      void runSttInto(file, out, retry)
+      return
     } else {
       const sf = sendFileBtn(() => file)
       if (sf) actions.append(sf)
       body.append(actions)
     }
     addCard(card)
+  }
+  /** Audio by type, or by name when the source gave no type (a file copied in a file manager
+   *  often arrives as ''), so a WhatsApp .ogg or .opus voice note is recognised. */
+  const AUDIO_NAME = /\.(ogg|oga|opus|mp3|m4a|aac|wav|flac|weba|amr)$/i
+  const isAudioFile = (f: File) => f.type.startsWith('audio/') || (f.type === '' && AUDIO_NAME.test(f.name))
+  async function runSttInto(file: File, out: HTMLElement, retry: HTMLElement): Promise<void> {
+    retry.classList.add('hidden')
+    out.classList.add('muted')
+    out.classList.remove('stt-out')
+    out.textContent = 'Transcribing on this device...'
+    try {
+      const { transcribeFile } = await import('../tools/stt')
+      const text = await transcribeFile(file, (s) => (out.textContent = s))
+      if (text === null) {
+        out.textContent = 'Not transcribed: the speech model download was declined.'
+        retry.classList.remove('hidden')
+        return
+      }
+      out.classList.remove('muted')
+      out.textContent = text || '(no speech detected)'
+      if (text) out.classList.add('stt-out') // what Copy on the card takes as the audio's text
+    } catch (e) {
+      out.textContent = `Transcription failed: ${(e as Error).message}`
+      retry.classList.remove('hidden')
+    }
   }
   fileInput.addEventListener('change', () => void handleAttach(fileInput.files?.[0]))
   // The empty feed says files can be dropped. With nothing taking the drop, the browser
@@ -4044,7 +4086,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     // An image first, since a copied image often arrives alongside a file of another type;
     // otherwise any file, so a copied PDF lands as an attachment like a dropped one.
-    const file = files.find((f) => f.type.startsWith('image/')) ?? files[0]
+    const file = files.find((f) => f.type.startsWith('image/')) ?? files.find(isAudioFile) ?? files[0]
     if (file) {
       e.preventDefault()
       void handleAttach(file)

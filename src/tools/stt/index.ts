@@ -33,8 +33,63 @@ const cleanups = new WeakMap<HTMLElement, () => void>()
 let reqSeq = 0
 
 function getWorker(): Worker {
+  window.clearTimeout(idleTimer)
   worker ??= new Worker(new URL('../../workers/stt.worker.ts', import.meta.url), { type: 'module' })
   return worker
+}
+
+/** The model download is asked for once per page, from whichever place first needs it. */
+async function askConsent(): Promise<boolean> {
+  if (consented) return true
+  consented = await consent({
+    title: 'Download speech model',
+    permissions: ['Download a Whisper model of tens of MB from huggingface.co, cached after the first use', 'Run speech-to-text fully on your device'],
+    runLabel: 'Download & transcribe',
+  })
+  return consented
+}
+
+// Audio pasted or dropped on the feed (a voice note) is transcribed here too, with no STT
+// card open. The worker then outlives the run for a while, since the next voice note
+// usually follows and loading the model again costs seconds, and is freed once idle.
+const FEED_MODEL = 'Xenova/whisper-base' // multilingual, the language is detected
+const IDLE_DISPOSE_MS = 120_000
+let feedRuns = 0
+let idleTimer = 0
+let releaseFeedHold: (() => void) | null = null
+
+function disposeWhenIdle(): void {
+  window.clearTimeout(idleTimer)
+  idleTimer = window.setTimeout(() => {
+    if (feedRuns > 0 || liveInstances > 0) return
+    worker?.terminate()
+    worker = null
+  }, IDLE_DISPOSE_MS)
+}
+
+/** Transcribe an audio file from the feed. Resolves null when the model download is
+ *  declined; rejects when the file holds no audio the browser can decode. */
+export async function transcribeFile(blob: Blob, onStatus: (s: string) => void): Promise<string | null> {
+  if (!(await askConsent())) return null
+  feedRuns++
+  // A reload would drop the transcript being made, so an update waits for it.
+  releaseFeedHold ??= holdUpdateWhile(() => feedRuns > 0)
+  try {
+    onStatus('Decoding audio...')
+    let audio: Float32Array
+    try {
+      audio = await decodeToMono16k(blob)
+    } catch {
+      throw new Error('this browser cannot read the audio in this file')
+    }
+    return (await transcribe(audio, FEED_MODEL, '', onStatus)).trim()
+  } finally {
+    if (--feedRuns === 0) {
+      releaseFeedHold?.()
+      releaseFeedHold = null
+      if (liveInstances === 0) disposeWhenIdle()
+    }
+  }
 }
 
 async function decodeToMono16k(file: Blob): Promise<Float32Array> {
@@ -94,15 +149,7 @@ const tool: ToolModule = {
     const status = el('div', { class: 'muted' })
     const out = el('pre', { text: '' })
 
-    const ensureConsent = async (): Promise<boolean> => {
-      if (consented) return true
-      consented = await consent({
-        title: 'Download speech model',
-        permissions: ['Download a Whisper model of tens of MB from huggingface.co, cached after the first use', 'Run speech-to-text fully on your device'],
-        runLabel: 'Download & transcribe',
-      })
-      return consented
-    }
+    const ensureConsent = askConsent
 
     let transcribing = 0
     const runAudio = async (blob: Blob, append: boolean) => {
@@ -269,9 +316,11 @@ const tool: ToolModule = {
   deactivate(container: HTMLElement) {
     cleanups.get(container)?.()
     cleanups.delete(container)
-    // Only terminate the shared worker when the last card closes.
+    // Only terminate the shared worker when the last card closes, and not under a feed
+    // transcription still running; that one frees it once idle.
     if (--liveInstances <= 0) {
       liveInstances = 0
+      if (feedRuns > 0) return
       worker?.terminate()
       worker = null
     }

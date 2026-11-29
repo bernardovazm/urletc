@@ -1767,6 +1767,29 @@ with sync_playwright() as p:
         finally:
             rc.set_offline(False)
         check('stt: a stored model transcribes offline', 'ask not what your country' in _oout.lower(), f'{_ost[:160]!r}')
+        # A voice note pasted on the feed transcribes there, with no STT card open. Copied in
+        # a file manager it can arrive with no type, so the name is what marks it as audio.
+        fp = rc.new_page()
+        fp.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
+        fp.wait_for_selector('.composer', timeout=20000)
+        fp.evaluate('''(b64) => {
+          const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+          const dt = new DataTransfer()
+          dt.items.add(new File([bin], 'voice-note.ogg', { type: '' }))
+          document.querySelector('.composer textarea').focus()
+          document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+        }''', base64.b64encode(_jfk).decode())
+        _fgo = fp.locator('.modal button', has_text='Download')
+        if rpoll(fp, lambda: _fgo.count() > 0, 8):
+            _fgo.click()
+        _fcard = fp.locator('.feed .feed-item', has=fp.locator('audio.feed-audio'))
+        check('stt: a pasted voice note lands as an audio card with a player', bool(rpoll(fp, lambda: _fcard.count() == 1, 10)))
+        _fdone = rpoll(fp, lambda: 'ask not what your country' in _fcard.locator('pre').inner_text().lower()
+                       or 'failed' in _fcard.locator('pre').inner_text().lower(), 300, 1)
+        check('stt: and transcribes on the feed, on this device', bool(_fdone) and 'ask not what your country' in _fcard.locator('pre').inner_text().lower(),
+              _fcard.locator('pre').inner_text()[:160] if _fcard.count() else 'no card')
+        check('stt: the transcript is what the card copies', 'stt-out' in (_fcard.locator('pre').get_attribute('class') or ''))
+        fp.close()
     rc.close()
 
     # Both Pong players see the match end. Only the host scores, and the state carrying

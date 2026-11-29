@@ -4266,9 +4266,12 @@ with sync_playwright() as p:
     two = poll(lambda: spg.locator('.tiles .stage-tile.kind-screen').count() == 2, 10)
     check('Add screen starts a second share beside the first', bool(two),
           '%d screen tiles' % spg.locator('.tiles .stage-tile.kind-screen').count())
-    check('the stop button counts the screens', TOP_SCREEN.inner_text() == 'Stop sharing (2)', TOP_SCREEN.inner_text())
+    check('the top bar says how many screens are shared and that it opens a choice',
+          TOP_SCREEN.inner_text() == 'Sharing 2 screens ▾', TOP_SCREEN.inner_text())
     stops = spg.eval_on_selector_all('.stage-tile.own-screen button.share-stop', 'els => els.map(e => e.title)')
-    check('two screens from one person carry two names', len(set(stops)) == 2 and any(t.endswith(' 2') for t in stops), str(stops))
+    # Numbered from 1 once there are two: a lone "screen" beside "screen 2" read as the only one.
+    check('two screens from one person carry two numbered names',
+          len(set(stops)) == 2 and any(t.endswith(' 1') for t in stops) and any(t.endswith(' 2') for t in stops), str(stops))
     if two:
         vh = spg.evaluate('innerHeight')
         boxes = spg.eval_on_selector_all('.tiles .stage-tile.kind-screen', 'els => els.map(e => { const r = e.getBoundingClientRect(); return [r.top, r.bottom] })')
@@ -4276,11 +4279,11 @@ with sync_playwright() as p:
               theater(spg) and all(b[0] < vh and b[1] > 0 for b in boxes), '%s vh=%d max=%s' % (boxes, vh, theater(spg)))
         snd = spg.locator('.stage-tile.own-screen button.share-sound')
         check('a screen without sound says so, one with sound gets a switch',
-              spg.locator('.stage-tile.own-screen .share-nosound').count() == 1 and snd.count() == 1 and snd.inner_text() == 'Sound on')
+              spg.locator('.stage-tile.own-screen .share-nosound').count() == 1 and snd.count() == 1 and snd.inner_text() == 'Viewers hear it')
         snd.click()
         check('the sound switch sends silence on the same track',
               spg.evaluate("() => [...document.querySelectorAll('.stage-tile.own-screen video')].flatMap(v => v.srcObject.getAudioTracks()).every(t => !t.enabled && t.readyState === 'live')")
-              and snd.inner_text() == 'Sound off' and snd.get_attribute('aria-pressed') == 'true')
+              and snd.inner_text() == 'Muted for viewers' and snd.get_attribute('aria-pressed') == 'true')
         mode = spg.locator('.stage-tile.own-screen.spot select.share-mode')
         mode.select_option('motion')
         check('optimizing a screen for motion marks its track',
@@ -4289,12 +4292,18 @@ with sync_playwright() as p:
         menu = spg.locator('.menu.stop-menu')
         check('with two screens the stop button asks which', bool(poll(lambda: menu.is_visible(), 3)) and menu.locator('button').count() == 3,
               '%d items' % menu.locator('button').count())
+        check('each stop entry names the screen by number and says which one carries sound',
+              menu.locator('button').nth(0).inner_text().startswith('Stop Screen 1')
+              and menu.locator('button').nth(1).inner_text().startswith('Stop Screen 2')
+              and menu.locator('button').nth(1).inner_text().endswith('· sound')
+              and not menu.locator('button').nth(0).inner_text().endswith('· sound'),
+              ' | '.join(menu.locator('button').all_inner_texts()))
         menu.locator('button').first.click()
         one = poll(lambda: spg.locator('.tiles .stage-tile.kind-screen').count() == 1, 10)
         check('stopping one screen leaves the other running', bool(one) and TOP_SCREEN.inner_text() == 'Stop sharing',
               '%d tiles %r' % (spg.locator('.tiles .stage-tile.kind-screen').count(), TOP_SCREEN.inner_text()))
         check('the remaining screen takes the plain name again',
-              not spg.locator('.stage-tile.own-screen button.share-stop').first.get_attribute('title').endswith(' 2'))
+              not re.search(r' \d$', spg.locator('.stage-tile.own-screen button.share-stop').first.get_attribute('title') or ''))
     TOP_SCREEN.click()
     poll(lambda: spg.locator('.tiles .stage-tile').count() == 0, 10)
     check('Add screen leaves the bar once nothing is shared', not TOP_ADD.is_visible())

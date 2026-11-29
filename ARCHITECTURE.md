@@ -610,12 +610,14 @@ ships today.
   column; that expansion is released when the share ends, unless the expand control has been
   pressed in between, which hands the state to the user. Several screens can be shared at
   once (a game table and a music tab). While one is live the top bar and the stage head offer
-  Add screen, and the top bar's stop asks which screen when there are several. Each of your
-  own screens carries a bar under the picture: the surface (tab, window, entire screen),
-  whether sound was captured and a switch that sends silence on that track, an Optimize for
-  choice that sets `contentHint` and a frame-rate constraint (a motion screen is then tuned
-  like a camera, `session.ts` `profileFor`), main on this stage, add, and stop. Same-kind
-  sources from one sender are numbered on every stage ("screen 2"). Expanded Focus keeps the
+  Add screen, and with several live the top bar reads "Sharing 2 screens" and asks which to
+  stop, each entry named by number, surface and sound. Each of your own screens carries a bar
+  under the picture: the surface (tab, window, entire screen), whether sound was captured and
+  a switch that sends silence on that track ("Viewers hear it" / "Muted for viewers"), an
+  Optimize for choice that sets `contentHint` and a frame-rate constraint (a motion screen is
+  then tuned like a camera, `session.ts` `profileFor`), "Large here" for this stage only, add,
+  and stop. Same-kind sources from one sender are numbered from 1 on every stage once there
+  are two, and a remote screen that carries sound says so on its nameplate. Expanded Focus keeps the
   other sources in a rail beside the main one (under it on a portrait screen) instead of below
   the fold. Capture asks for `selfBrowserSurface: 'exclude'` and `surfaceSwitching:
   'include'`, and keeps focus in the app after picking a tab where `CaptureController`

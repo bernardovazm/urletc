@@ -350,8 +350,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** Distance from the bottom still counted as "at the bottom". Sub-pixel layout and the
    *  feed's own bottom padding both leave a remainder that is not a user scrolling away. */
   const AT_BOTTOM_PX = 24
+  // Shown once the feed is most of a screen away from the newest item. A few rows up, the
+  // control sat on top of the tool card being read (a forecast, a price list) while the
+  // newest item was one flick away.
   const syncJumpLatest = () => {
-    jumpDock.classList.toggle('on', feed.scrollHeight - feed.scrollTop - feed.clientHeight > AT_BOTTOM_PX)
+    jumpDock.classList.toggle('on', feed.scrollHeight - feed.scrollTop - feed.clientHeight > Math.max(AT_BOTTOM_PX, feed.clientHeight * 0.75))
   }
   feed.addEventListener('scroll', syncJumpLatest, { passive: true })
   // Content that grows after it is appended (an image decoding, an OCR result landing, a
@@ -1536,7 +1539,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // the next share expanded a stage whose tiles were still hidden and the viewer got an
     // empty window while everyone else watched the screen.
     if (on) setTilesCollapsed(false)
-    expandBtn.textContent = on ? '🔲' : '🔳'
+    // Words, not a square glyph: an expanded stage hides the feed and the message box, and
+    // this is the way back to them.
+    expandBtn.textContent = on ? 'Show chat' : 'Expand'
     const t = on ? 'Shrink the stage back into the feed' : 'Expand the stage to fill the window'
     expandBtn.title = t
     expandBtn.setAttribute('aria-label', t)
@@ -1547,14 +1552,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // never undoes a choice made by hand.
   let autoMaxBy: string | null = null
   const expandBtn = button(
-    '🔳',
+    'Expand',
     () => {
       setStageMax(!stageMaxOn())
       autoMaxBy = null // pressing it by hand takes the state over, in both directions
     },
-    'icon sm',
+    'ghost small stage-expand',
     'Expand the stage to fill the window',
   )
+  expandBtn.setAttribute('aria-label', 'Expand the stage to fill the window')
   tilesHead.insertBefore(el('span', { class: 'row tight' }, [...layoutEls.map((x) => x.el), expandBtn]), tilesCollapseBtn)
 
   /** A screen share arriving is the one event that re-aims the stage: it pins the source
@@ -1638,16 +1644,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** A source's name: the sender's name as this device's roster has it, or this device's
    *  own name for a local source. A remote label is never the one the sender put on the
    *  stream: that is self-asserted, and it read "Your screen" on every viewer's stage. */
-  function sourceLabel(peerId: string | null, kind: SourceKind, nth = 1): string {
+  function sourceLabel(peerId: string | null, kind: SourceKind, nth = 0): string {
     const name = peerId === null ? displayName : (mergedPeers().find((x) => x.peer.peerId === peerId)?.peer.name ?? '')
-    return `${name || 'peer'}'s ${kindWord(kind)}${nth > 1 ? ` ${nth}` : ''}`
+    return `${name || 'peer'}'s ${kindWord(kind)}${nth ? ` ${nth}` : ''}`
   }
 
-  /** 1 for the first of a sender's sources of one kind, 2 for the next. Two screens from
-   *  one person (a game table and a music tab) otherwise carried one name, on every stage
-   *  and in Studio's source list. */
+  /** 1, 2, ... while a sender has more than one source of a kind, else 0 (no number). Two
+   *  screens from one person (a game table and a music tab) otherwise carried one name, on
+   *  every stage and in Studio's source list, and numbering only the second left the first
+   *  looking like the only one. */
   function sourceOrdinal(t: StageTile): number {
-    return stageTiles.filter((x) => x.hasVideo && x.peerId === t.peerId && x.kind === t.kind).indexOf(t) + 1
+    const same = stageTiles.filter((x) => x.hasVideo && x.peerId === t.peerId && x.kind === t.kind)
+    return same.length > 1 ? same.indexOf(t) + 1 : 0
   }
 
   /** Re-read every source's name. Names change after a tile is built (a rename, or the
@@ -1657,7 +1665,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     let changed = false
     for (const t of stageTiles) {
       if (t.peerId !== null && !mergedPeers().some((x) => x.peer.peerId === t.peerId)) continue
-      const next = sourceLabel(t.peerId, t.kind, t.hasVideo ? sourceOrdinal(t) : 1)
+      const next = sourceLabel(t.peerId, t.kind, t.hasVideo ? sourceOrdinal(t) : 0)
       if (next === t.label) continue
       t.label = next
       t.relabel()
@@ -1805,7 +1813,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // Your own sources carry your name too, marked, so a screenshot or a second screen
       // showing this stage still says whose feed is whose.
       const plate = el('div', { class: 'tile-name' })
-      relabelers.push(() => (plate.textContent = `${labelIcon(opts.kind)} ${tile.label}${opts.peerId === null ? ' (you)' : ''}`))
+      // A remote screen that carries sound says so: of two screens from one person, the one
+      // with the music is the one a viewer turns down.
+      const withSound = opts.peerId !== null && opts.kind === 'screen' && opts.stream.getAudioTracks().length > 0
+      relabelers.push(() => (plate.textContent = `${labelIcon(opts.kind)} ${tile.label}${opts.peerId === null ? ' (you)' : withSound ? ' · sound' : ''}`))
       if (opts.peerId === null && opts.kind === 'screen') {
         // Your own screen gets its controls in a bar under the picture, always visible: the
         // hover overlay above is unreachable by touch, and an expanded stage hides the
@@ -1815,18 +1826,25 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       } else {
         wrap.append(media, plate, ctl)
       }
-      tile.relabel()
       tile.wrap = wrap
       tiles.append(wrap)
     } else {
       sink.append(media)
     }
     stageTiles.push(tile)
+    tile.relabel() // after the push: the share bar's Main state reads the tile list
     relabelTiles()
     return tile
   }
 
   const SURFACE_WORD: Record<string, string> = { browser: 'Tab', window: 'Window', monitor: 'Entire screen' }
+  /** "Screen 2 · Tab · sound": the number, the surface the browser reports, and sound when
+   *  the share carries an audio track. */
+  function shareName(label: string, stream: MediaStream): string {
+    const v = stream.getVideoTracks()[0]
+    const surface = SURFACE_WORD[(v?.getSettings() as MediaTrackSettings & { displaySurface?: string })?.displaySurface ?? ''] ?? ''
+    return [label.replace(/^.*'s screen/, 'Screen'), surface, stream.getAudioTracks().length ? 'sound' : ''].filter(Boolean).join(' · ')
+  }
   type ShareMode = 'auto' | 'detail' | 'motion'
   /** What each "Optimize for" choice asks of the capture. contentHint also picks the
    *  sender's degradation profile (session.ts profileFor): detail keeps resolution and
@@ -1845,14 +1863,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const stream = tile.stream
     const video = stream.getVideoTracks()[0]
     const audio = stream.getAudioTracks()[0]
-    const surface = SURFACE_WORD[(video?.getSettings() as MediaTrackSettings & { displaySurface?: string })?.displaySurface ?? ''] ?? ''
     const name = el('span', { class: 'share-name' })
-    relabelers.push(() => (name.textContent = `${tile.label.replace(/^.*'s screen/, 'Screen')}${surface ? ` · ${surface}` : ''}`))
+    relabelers.push(() => (name.textContent = shareName(tile.label, stream).replace(/ · sound$/, '')))
 
     let sound: HTMLElement
     if (audio) {
       const syncSound = () => {
-        sound.textContent = audio.enabled ? 'Sound on' : 'Sound off'
+        sound.textContent = audio.enabled ? 'Viewers hear it' : 'Muted for viewers'
         sound.setAttribute('aria-pressed', String(!audio.enabled))
         sound.title = audio.enabled ? `Mute the sound of ${tile.label} for everyone watching` : `Send the sound of ${tile.label} again`
         sound.classList.toggle('off', !audio.enabled)
@@ -1886,13 +1903,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       void video.applyConstraints(m.frameRate ? { frameRate: m.frameRate } : {}).catch(() => {})
     })
 
-    const main = button('Main', () => toggleSpot(tile.id), 'ghost small share-main')
+    // "Large here": it changes this screen's own stage only, which "Main" did not say.
+    const main = button('Large here', () => toggleSpot(tile.id), 'ghost small share-main')
     const syncMain = () => {
       if (!stageTiles.includes(tile)) return void stageSubs.delete(syncMain)
       const on = spotId === tile.id
+      main.textContent = on ? 'Large here ✓' : 'Large here'
       main.classList.toggle('on', on)
       main.setAttribute('aria-pressed', String(on))
-      main.title = on ? `${tile.label} is the large one on your stage. Press to show all sources alike.` : `Show ${tile.label} large on your stage. Viewers keep their own layout.`
+      main.title = on
+        ? `${tile.label} is shown large on your screen only. Press to show all sources alike.`
+        : `Show ${tile.label} large on your screen only. Viewers arrange their own.`
     }
     stageSubs.add(syncMain)
     relabelers.push(syncMain)
@@ -2028,7 +2049,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     tile.wrap.append(cover)
     const relabel = tile.relabel
     const sync = () => {
-      text.textContent = `${tile.label} is covered`
+      text.replaceChildren(el('strong', { text: tile.label }), el('span', { text: ' is hidden: not one of your devices, and not verified. Show reveals all of their video.' }))
       show.title = `Show ${tile.label}. Press twice: the first press arms it`
       show.setAttribute('aria-label', show.title)
     }
@@ -2329,11 +2350,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       close()
       anchor.focus()
     }
+    // Each entry names the surface and whether it carries sound, the two things that tell a
+    // game table from a music tab, so the wrong one is not ended mid-session.
     for (const st of live) {
       const label = stageTiles.find((t) => t.peerId === null && t.stream === st)?.label ?? 'screen'
-      menu.append(button(`Stop ${label.replace(/^.*'s screen/, 'screen')}`, () => (close(), unpublish(st)), 'ghost menu-item', `Stop sharing ${label}`))
+      menu.append(button(`Stop ${shareName(label, st)}`, () => (close(), unpublish(st)), 'ghost menu-item', `Stop sharing ${label}`))
     }
-    menu.append(button('Stop all screens', () => (close(), live.forEach(unpublish)), 'ghost menu-item'))
+    menu.append(
+      el('hr', { class: 'menu-sep' }),
+      button('Stop all screens', () => (close(), live.forEach(unpublish)), 'ghost menu-item'),
+    )
     document.body.append(menu)
     placeMenu(menu, anchor.getBoundingClientRect())
     document.addEventListener('pointerdown', outside, true)
@@ -2342,7 +2368,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   const screenLabel = () => {
     const n = localScreens().length
-    return n > 1 ? `Stop sharing (${n})` : n ? 'Stop sharing' : 'Share screen'
+    return n > 1 ? `Sharing ${n} screens ▾` : n ? 'Stop sharing' : 'Share screen'
   }
   const screenTitle = () => {
     const n = localScreens().length
@@ -3539,7 +3565,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const codeInput = el('input', {
         type: 'text',
         class: 'full mono-input',
-        placeholder: 'Code from the other device, e.g. k4mn2x',
+        placeholder: 'Code from the other device, e.g. X3172B7B',
         maxlength: '20',
         'aria-label': 'Join code',
       }) as HTMLInputElement

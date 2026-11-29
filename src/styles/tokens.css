@@ -1693,6 +1693,46 @@ video.preview.mirror {
 .badge.hidden {
   display: none;
 } /* .badge's display wins the source-order tie against .hidden otherwise */
+/* The status chip is a button (it opens the roster) dressed as the badge it was. */
+button.badge {
+  font-size: 0.7rem;
+  padding: 0.08rem 0.45rem;
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  gap: 0;
+}
+button.badge:hover {
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+button.badge.off {
+  color: var(--fg);
+  border-style: dashed;
+  border-color: var(--border-strong);
+}
+.feed-audio {
+  width: 100%;
+  max-width: 28rem;
+}
+button.offline-toggle.on {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+/* The room code chip and the price chips are both mono; a label on the code keeps it from
+   reading as one more symbol. CSS content, so innerText and the copied code stay bare. */
+.topbar button.code-chip::before {
+  content: 'code';
+  margin-right: 0.45em;
+  letter-spacing: 0.04em;
+  color: var(--fg-mute);
+}
+/* Below 720px the price chips move to the rail under the bar, so nothing beside the code
+   looks like it, and the bar has no width for the label. */
+@media (max-width: 720px) {
+  .topbar button.code-chip::before {
+    content: none;
+  }
+}
 .badge.ok {
   color: var(--ok);
   border-color: var(--ok);

@@ -653,7 +653,9 @@ ships today.
   carry host and server-reflexive candidates. With it on and no relay configured, no room is
   joined, the feed says why, and the requested code room is joined once a relay is saved.
   Off, which is the default, every peer receives this device's server-reflexive candidates.
-- **Rooms off (Connect):** for using the tools alone, in every tab of the device
+- **Go offline (Rooms off):** for using the tools alone, in every tab of the device. It is a
+  Tools entry that can be pinned to the top bar, a switch at the top of the roster that the
+  status chip opens (the chip reads "Offline" meanwhile), and the checkbox in Connect
   (BroadcastChannel `wt-rooms`). No room is joined and no relay, STUN or presence server is
   contacted, at boot or after. Switched on a running page, it leaves every room, closes the
   rendezvous sockets with reconnection held and closes every peer connection, since Trystero

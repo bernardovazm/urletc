@@ -852,7 +852,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(200)
 
     # --- 13. connect modal: code (random + user-defined), pair link, reset ---
-    page.locator('.topbar button', has_text='Connect').click()
+    page.locator('.topbar button[data-tool="connect"]').click()
     page.wait_for_selector('.modal', timeout=3000)
     modal = page.locator('.modal')
     # modal content builds async (pairing section awaits crypto.subtle before the
@@ -919,7 +919,7 @@ with sync_playwright() as p:
     check('flyout closes after leaving', page.locator('.gen-flyout').count() == 0)
 
     # --- 13d. modal paste guard + device name field ---
-    page.locator('.topbar button', has_text='Connect').click()
+    page.locator('.topbar button[data-tool="connect"]').click()
     page.wait_for_selector('.modal', timeout=3000)
     items_before = page.locator('.feed-item').count()
     page.locator('.modal input.mono-input').click()
@@ -958,7 +958,7 @@ with sync_playwright() as p:
     # written straight into IndexedDB would be a blob the store cannot decrypt. The seed
     # uses words outside both lists, so a re-mint on boot cannot reproduce it by chance.
     SEEDED_NAME = 'stored-alias-99'
-    page.locator('.topbar button', has_text='Connect').click()
+    page.locator('.topbar button[data-tool="connect"]').click()
     page.wait_for_selector('.modal', timeout=3000)
     seed_field = page.locator('.modal input[placeholder*="Device name"]')
     seed_field.fill(SEEDED_NAME)
@@ -969,7 +969,7 @@ with sync_playwright() as p:
     page.evaluate("() => navigator.clipboard.writeText(' ')")
     page.reload()
     page.wait_for_selector('.composer', timeout=20000)
-    page.locator('.topbar button', has_text='Connect').click()
+    page.locator('.topbar button[data-tool="connect"]').click()
     page.wait_for_selector('.modal', timeout=3000)
     kept = page.locator('.modal input[placeholder*="Device name"]').input_value() or ''
     check('a stored device name survives a reload instead of being re-minted', kept == SEEDED_NAME, kept)
@@ -1082,7 +1082,7 @@ with sync_playwright() as p:
     ctx2.close()
 
     # --- 13i. invite link: copying it lets another page land in the same room ---
-    page.locator('.topbar button', has_text='Connect').click()
+    page.locator('.topbar button[data-tool="connect"]').click()
     page.wait_for_selector('.modal', timeout=3000)
     page.locator('.modal button', has_text='Copy invite link').click()
     invite = clip_after(page, lambda t: t.startswith(BASE) and f'#/join/{OWN_CODE}' in t)
@@ -1976,7 +1976,7 @@ with sync_playwright() as p:
     rst.locator('button', has_text='Publish camera').wait_for(timeout=10000)
     rsl = rst.locator('button', has_text='Copy stage link')
     check('studio: a card opened inside a code room offers the stage link', bool(rpoll(rp, lambda: rsl.count() == 1, 5)))
-    rp.locator('.topbar button', has_text='Connect').click()
+    rp.locator('.topbar button[data-tool="connect"]').click()
     rp.locator('.modal button', has_text='Stop code room').click()
     rp.locator('.modal button', has_text='Create a code').wait_for(timeout=5000)
     check('studio: stopping the code room swaps the link for the join hint',
@@ -2035,7 +2035,7 @@ with sync_playwright() as p:
     # makes a device an own device, so one click on a mailed link must not hand that over.
     # Declined, the device keeps its own link; accepted, it adopts the new one.
     def pair_field(pg):
-        pg.locator('.topbar button', has_text='Connect').click()
+        pg.locator('.topbar button[data-tool="connect"]').click()
         f = pg.locator('.modal input[aria-label="Pairing link"]')
         f.wait_for(timeout=5000)
         v = f.input_value()
@@ -4595,7 +4595,7 @@ with sync_playwright() as p:
     lv_a.locator('.composer .bar button[title^="Share your screen"]').click()
     lv_got = poll(lambda: lv_b.locator('.tiles .stage-tile.kind-screen').count() == 1, 90)
     check("the viewer's stage expands to the share", bool(lv_got) and theater(lv_b))
-    lv_b.locator('.topbar button', has_text='Connect').click()
+    lv_b.locator('.topbar button[data-tool="connect"]').click()
     lv_b.locator('.modal button', has_text='Stop code room').click()
     lv_b.keyboard.press('Escape')
     check('leaving the room takes its tile off the stage',
@@ -4616,7 +4616,7 @@ with sync_playwright() as p:
     dp_a, dp_b = dctx_a.new_page(), dctx_b.new_page()
     dp_a.goto(f'{BASE}/#/join/{DUP_CODE}')
     dp_a.wait_for_selector('.composer', timeout=30000)
-    dp_a.locator('.topbar button', has_text='Connect').click()
+    dp_a.locator('.topbar button[data-tool="connect"]').click()
     dp_a.wait_for_selector('.modal input[readonly]', timeout=10000)
     dp_link = dp_a.locator('.modal input[readonly]').input_value()
     dp_a.keyboard.press('Escape')
@@ -4763,7 +4763,7 @@ with sync_playwright() as p:
     fl_a.locator('.card button', has_text='Send to devices').last.click()
     fl_card = fl_b.locator('.feed-item', has=fl_b.locator('img.preview'))
     check('the file arrives', bool(poll(lambda: fl_card.count() == 1, 90)), fl_b.locator('.feed').inner_text()[-160:])
-    fl_b.locator('.topbar button', has_text='Connect').click()
+    fl_b.locator('.topbar button[data-tool="connect"]').click()
     fl_b.locator('.modal button', has_text='Stop code room').click()
     fl_b.keyboard.press('Escape')
     poll(lambda: fl_b.locator('button.code-chip').is_hidden(), 10)
@@ -4801,7 +4801,7 @@ with sync_playwright() as p:
     check('the switching context drops the shared nearby tier', nearby_off(rc_a))
     rc_chip = lambda: rc_a.locator('button.code-chip').inner_text().strip().lower()
     poll(lambda: rc_chip() == RC_START, 20)
-    rc_a.locator('.topbar button', has_text='Connect').click()
+    rc_a.locator('.topbar button[data-tool="connect"]').click()
     rc_a.locator('.modal button', has_text='New random code').dblclick()
     rc_settled = poll(lambda: rc_chip() not in ('', RC_START) and rc_a.locator('.modal .code-big').inner_text().strip().lower() == rc_chip(), 20)
     rc_a.keyboard.press('Escape')
@@ -4845,7 +4845,7 @@ with sync_playwright() as p:
     hp_text = 'hist' + os.urandom(3).hex()
     hp_a.locator('.composer textarea').fill(hp_text)
     hp_a.locator('.composer textarea').press('Enter')
-    hp_a.locator('.topbar button', has_text='Connect').click()
+    hp_a.locator('.topbar button[data-tool="connect"]').click()
     hp_a.wait_for_selector('.modal input[readonly]', timeout=10000)
     hp_a.locator('.modal label', has_text='Send them to my own paired devices').locator('input').uncheck()
     hp_link = hp_a.locator('.modal input[readonly]').input_value()
@@ -4869,7 +4869,7 @@ with sync_playwright() as p:
               bool(poll(lambda: hp_b.locator('.sys', has_text='Replayed 1 earlier message').count() == 1
                         and hp_text in (hp_b.locator('.feed-item', has_text='replayed from').first.text_content() or ''), 60)),
               f"A={hp_a.locator('.feed').inner_text()[-200:]!r} B={hp_b.locator('.feed').inner_text()[-300:]!r}")
-        hp_a.locator('.topbar button', has_text='Connect').click()
+        hp_a.locator('.topbar button[data-tool="connect"]').click()
         hp_a.wait_for_selector('.modal input[readonly]', timeout=10000)
         check('sending to paired devices is now on',
               hp_a.locator('.modal label', has_text='Send them to my own paired devices').locator('input').is_checked())
@@ -6979,7 +6979,7 @@ with sync_playwright() as p:
         return c.inner_text().strip() if c.is_visible() else ''
 
     def of_toggle(off):
-        ofpg.locator('.topbar button', has_text='Connect').click()
+        ofpg.locator('.topbar button[data-tool="connect"]').click()
         _c = ofpg.locator('.modal input.offline-chk')
         _c.wait_for(timeout=5000)
         _c.check() if off else _c.uncheck()
@@ -6997,7 +6997,8 @@ with sync_playwright() as p:
     check('rooms off: Connect shrinks to the switch', bool(poll(lambda: ofpg.locator('.modal .group-label').count() == 0, 5)))
     ofpg.keyboard.press('Escape')
     check('rooms off: the code room is left and the chip goes', bool(poll(lambda: not of_chip(), 10)))
-    check('rooms off: the topbar says tools-only', ofpg.locator('.topbar .badge').first.inner_text().strip() == 'tools-only')
+    check('rooms off: the topbar says Offline', ofpg.locator('.topbar .badge').first.inner_text().strip() == 'Offline',
+          ofpg.locator('.topbar .badge').first.inner_text())
     # Trystero keeps its relay sockets and peer connections after the last room is left.
     check('rooms off: switched on a running page, every relay socket closes',
           bool(poll(lambda: not ofpg.evaluate(_OF_LIVE_WS), 10)), str(ofpg.evaluate(_OF_LIVE_WS))[:160])
@@ -7015,7 +7016,7 @@ with sync_playwright() as p:
     ofpg.wait_for_timeout(6000)
     check('rooms off: no relay socket reopens', not ofpg.evaluate(_OF_LIVE_WS), str(ofpg.evaluate(_OF_LIVE_WS))[:160])
     check('rooms off: the other tab of the device follows',
-          bool(poll(lambda: ofpg2.locator('.topbar .badge').first.inner_text().strip() == 'tools-only'
+          bool(poll(lambda: ofpg2.locator('.topbar .badge').first.inner_text().strip() == 'Offline'
                     and not ofpg2.evaluate(_OF_LIVE_WS), 10)), str(ofpg2.evaluate(_OF_LIVE_WS))[:160])
     ofpg2.close()
     of_toggle(False)
@@ -7023,6 +7024,29 @@ with sync_playwright() as p:
     _of_back = poll(of_chip, 30)
     check('rooms on: the same code room comes back on the running page', bool(_of_code) and _of_back == _of_code,
           f'{_of_back!r} vs {_of_code!r}')
+    # Going offline is one tick away, not only a checkbox inside Connect: the roster holds a
+    # Go offline switch under Go online, the status chip opens it, and Tools lists an entry.
+    _of_status = ofpg.locator('.topbar button.status-chip')
+    if not ofpg.locator('.sidebar input.offline-toggle').is_visible():
+        ofpg.locator('.topbar button.roster-toggle').click()
+    _of_side = ofpg.locator('.sidebar input.offline-toggle')
+    check('go offline: the roster has a Go offline switch under Go online',
+          bool(poll(lambda: _of_side.is_visible(), 3)) and not _of_side.is_checked()
+          and 'Go offline' in ofpg.locator('.sidebar label', has=ofpg.locator('input.offline-toggle')).inner_text())
+    _of_side.check()
+    check('go offline: one tick goes offline and the chip says so',
+          bool(poll(lambda: _of_status.inner_text().strip() == 'Offline' and not ofpg.evaluate(_OF_LIVE_WS), 10)), _of_status.inner_text())
+    _of_status.click()
+    check('go offline: the Offline chip opens the roster on the switch',
+          bool(poll(lambda: ofpg.evaluate("document.activeElement?.classList.contains('offline-toggle')"), 3)))
+    _of_side.uncheck()
+    check('go online: unticking it brings the code room back', poll(of_chip, 30) == _of_code, str(of_chip()))
+    ofpg.locator('.topbar button', has_text='Tools').first.click()
+    _of_entry = ofpg.locator('.menu.tool-grid button.tool-open[data-tool="offline"]')
+    check('go offline: Tools lists it as an entry that can be pinned to the bar',
+          bool(poll(lambda: _of_entry.count() == 1, 3)) and 'Go offline' in _of_entry.inner_text(),
+          _of_entry.inner_text() if _of_entry.count() else 'absent')
+    ofpg.keyboard.press('Escape')
     check('rooms on: the relay sockets reopen', bool(poll(lambda: ofpg.evaluate(_OF_LIVE_WS), 15)))
     of_toggle(True)
     ofpg.keyboard.press('Escape')

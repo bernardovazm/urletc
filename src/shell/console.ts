@@ -974,7 +974,33 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   // ---------- roster ----------
   const peersBox = el('div', { class: 'peers' })
-  const statusChip = el('span', { class: 'badge' })
+  // A button: "1 connected" invites a click, and the roster it opens holds the Go offline
+  // switch. Wired to the sidebar once that exists (statusChip.onclick below).
+  const statusChip = el('button', { class: 'badge status-chip', type: 'button' })
+
+  // Going offline as a launcher entry, pinnable like Share screen: Rooms off used to be a
+  // checkbox inside Connect only. One press leaves every room and closes every connection
+  // (setOffline); the same button brings them back.
+  const OFFLINE_ENTRY = 'offline'
+  // "Reconnect" rather than "Go online" when offline: the roster's presence switch already
+  // reads "Go online: appear in the online list", which is a different thing.
+  const offlineLabel = () => (offline ? 'Reconnect' : 'Go offline')
+  const offlineTitle = () =>
+    offline
+      ? 'Rejoin your rooms: paired devices, nearby, the online list if it is on, and your code room'
+      : 'Connect to no one: leave every room and close every connection. Tools keep working.'
+  const offlineBtn = button('Go offline', () => void setOffline(!offline), 'ghost tool-pin offline-toggle', '')
+  offlineBtn.dataset.tool = OFFLINE_ENTRY
+  // In the roster, a checkbox under the presence one and worded like it.
+  const sideOffline = el('input', { type: 'checkbox', class: 'offline-toggle' }) as HTMLInputElement
+  sideOffline.addEventListener('change', () => void setOffline(sideOffline.checked))
+  function syncOfflineControls(): void {
+    offlineBtn.textContent = offlineLabel()
+    offlineBtn.title = offlineTitle()
+    offlineBtn.setAttribute('aria-pressed', String(offline))
+    offlineBtn.classList.toggle('on', offline)
+    sideOffline.checked = offline
+  }
 
   /** Longer form for the states a row cannot explain in one word. The healthy states
    *  explain themselves and carry no tooltip. */
@@ -1022,12 +1048,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (seen) parts.push(n || shaky ? `${seen} visible` : `${seen} visible only`)
     if (shaky) parts.push(`${shaky} reconnecting`)
     if (failed) parts.push(`${failed} failed`)
-    const label = parts.length ? parts.join(', ') : !p2pReady || offline ? 'tools-only' : ''
+    const label = parts.length ? parts.join(', ') : !p2pReady ? 'tools-only' : offline ? 'Offline' : ''
     statusChip.textContent = label
     statusChip.classList.toggle('hidden', !label)
     statusChip.classList.toggle('danger', failed > 0)
     statusChip.classList.toggle('warn', shaky > 0 && !failed)
-    statusChip.title = offline ? 'Rooms are off: this device is connected to no one. Turn them on in Connect.' : ''
+    statusChip.classList.toggle('off', offline)
+    statusChip.title = offline ? 'Offline: this device is connected to no one. Press to show the switch that goes back online.' : `${label}. Press to see who, or to go offline.`
+    syncOfflineControls()
   }
   updateStatus()
 
@@ -2543,6 +2571,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           menu.append(el('div', { class: 'tool-item' }, [add]))
         }
       }
+      if (p2pReady && ['go offline', 'reconnect', 'offline', 'rooms off'].some((w) => w.includes(filter.toLowerCase()))) {
+        const b = button(
+          `⏻ ${offlineLabel()}`,
+          () => {
+            closeLauncher()
+            void setOffline(!offline)
+          },
+          'ghost tool-open',
+          offlineTitle(),
+        )
+        b.addEventListener('mouseenter', scheduleGenClose)
+        b.dataset.tool = OFFLINE_ENTRY
+        menu.append(el('div', { class: 'tool-item' }, [b, pinToggle(OFFLINE_ENTRY, 'Go offline')]))
+      }
       if ('connect'.includes(filter.toLowerCase())) {
         const b = button(
           '📡 Connect',
@@ -2658,6 +2700,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       if (id === CONNECT_ENTRY) {
         toolsBtn.after(connectBtn)
+        continue
+      }
+      if (id === OFFLINE_ENTRY) {
+        if (p2pReady) topbar.insertBefore(offlineBtn, toolsBtn)
         continue
       }
       const m = registry.get(id)
@@ -3840,6 +3886,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const sideTools = el('div', { class: 'stack pad-x' }, [
     nameField(),
     el('label', { class: 'row small' }, [presenceChk, el('span', { text: 'Go online: appear in the online list' })]),
+    ...(p2pReady ? [el('label', { class: 'row small' }, [sideOffline, el('span', { text: 'Go offline: connect to no one, use the tools alone' })])] : []),
   ])
 
   // Sidebar is collapsible (and an overlay drawer on small screens). Auto-share stays in
@@ -3851,6 +3898,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     void setItem('sidebar-open', v)
     applySidebar()
   }
+  statusChip.addEventListener('click', () => {
+    setSidebarOpen(true)
+    sideOffline.focus()
+  })
   const sidebar = el('div', { class: 'sidebar' }, [
     el('div', { class: 'side-head' }, [
       el('h4', { text: 'Devices & people' }),

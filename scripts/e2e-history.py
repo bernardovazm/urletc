@@ -65,7 +65,7 @@ def handshaked(pg):
 
 
 def open_connect(pg):
-    pg.locator('.topbar button', has_text='Connect').click()
+    pg.locator('.topbar button[data-tool="connect"]').click()
     pg.wait_for_selector('.modal .group-label:has-text("Earlier messages")', timeout=10000)
     return pg.locator('.modal')
 

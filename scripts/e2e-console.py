@@ -5245,6 +5245,23 @@ with sync_playwright() as p:
           str(mk.locator('.mk-sec[data-sec="fiat"] .mk-row').count()))
     check('markets: nothing renders as NaN, undefined or markup from the payload',
           'NaN' not in mk_text and 'undefined' not in mk_text and 'onerror' not in mk_text and mk.locator('img').count() == 0)
+    mk_q = mk.locator('.mk-sec[data-sec="fiat"] .mk-qrow[data-quote="USD"]')
+    check('markets: the quote currency has a muted row of its own saying prices are in it',
+          mk_q.count() == 1 and 'prices are in USD' in mk_q.inner_text() and 'US Dollar' in mk_q.inner_text() and mk_q.locator('button').count() == 0,
+          mk_q.inner_text() if mk_q.count() else 'no row')
+    # A pair row is named from its own side, so the name agrees with the number: 1 US dollar
+    # is 5.92 reais, the real "per US Dollar"; 1 euro is 1.08 dollars, "Euro in US Dollar".
+    mk_brl, mk_eur, mk_mxn = mk_row('f:BRL', 'fiat'), mk_row('f:EUR', 'fiat'), mk_row('f:MXN', 'fiat')
+    check('markets: a currency row names the pair from its own side',
+          mk_brl.locator('.mk-label').inner_text() == 'Brazilian Real per US Dollar' and mk_eur.locator('.mk-label').inner_text() == 'Euro in US Dollar'
+          and mk_brl.locator('.mk-pin').get_attribute('aria-label') == 'Pin USD/BRL',
+          f"{mk_brl.locator('.mk-label').inner_text()!r} {mk_eur.locator('.mk-label').inner_text()!r} {mk_brl.locator('.mk-pin').get_attribute('aria-label')!r}")
+    mk_mxn_price = mk_mxn.locator('.mk-price').inner_text().strip()
+    check('markets: a pair is priced plain, with no currency sign to misread',
+          mk_mxn.locator('.mk-sym').inner_text() == 'USD/MXN' and bool(re.fullmatch(r'\d+\.\d{4}', mk_mxn_price)), mk_mxn_price)
+    mk_mxn.locator('.mk-price').click()
+    mk_mxn_clip = clip_after(mkp, lambda t: t.startswith('1 USD'))
+    check('markets: a pair copies as a sentence with both codes', bool(re.fullmatch(r'1 USD = \d+\.\d{4} MXN', mk_mxn_clip)), mk_mxn_clip)
     btc = mk_row('c:bitcoin', 'crypto')
     check('markets: a crypto row shows the symbol, price and 24h change',
           btc.locator('.mk-sym').inner_text() == 'BTC' and btc.locator('.mk-price').inner_text() == '$60,815.12'
@@ -5259,8 +5276,13 @@ with sync_playwright() as p:
     check('markets: stablecoins are tagged', mk_row('c:tether', 'crypto').locator('.mk-tag').inner_text().lower() == 'stable')
     check('markets: rows carry a 7-day or 30-day sparkline',
           btc.locator('svg.mk-spark polyline').count() == 1 and mk_row('f:EUR', 'fiat').locator('svg.mk-spark polyline').count() == 1)
-    check('markets: currencies are labelled as daily reference rates with their date',
-          'daily reference rate, as of' in mk.locator('.mk-sec[data-sec="fiat"] .group-label').inner_text().lower())
+    # The chart and the change cover different periods per section, so each says which.
+    mk_fiat_label = mk.locator('.mk-sec[data-sec="fiat"] .group-label').inner_text().lower()
+    mk_crypto_label = mk.locator('.mk-sec[data-sec="crypto"] .group-label').inner_text().lower()
+    check('markets: each section names its chart period and its change period',
+          mk_crypto_label == 'crypto · 7-day chart · 24h change'
+          and mk_fiat_label.startswith('currencies · 30-day chart · change vs previous ecb day · as of '), f'{mk_crypto_label!r} {mk_fiat_label!r}')
+    check('markets: the reference date is a short date in the reader\'s locale', mk_fiat_label.endswith('as of 11/22/26'), mk_fiat_label)
     btc.locator('.mk-price').click()
     check('markets: the price copies on click', clip_after(mkp, '$60,815.12') == '$60,815.12')
     mk_link = mk.locator('.mk-foot a[href="https://www.coingecko.com"]')
@@ -5293,8 +5315,10 @@ with sync_playwright() as p:
     check('markets: the ticker reads its name, price and change aloud, and is not a live region',
           'Bitcoin' in tk_label and '60,815' in tk_label and 'up 1.2% in 24 hours' in tk_label
           and mkp.locator('.topbar [aria-live]').count() == 0, tk_label)
-    check('markets: the ticker shows symbol, price and a ▲ change', tk.inner_text().replace('\n', ' ').split() == ['BTC', '60,815', '▲1.2%'],
-          tk.inner_text())
+    check('markets: the ticker names its quote currency and shows price and a ▲ change',
+          tk.inner_text().replace('\n', ' ').split() == ['BTC/USD', '60,815', '▲1.2%'], tk.inner_text())
+    check('markets: the ticker title says what period the change covers', 'up 1.2% in 24 hours' in (tk.get_attribute('title') or ''),
+          tk.get_attribute('title') or '')
     check('markets: tickers avoid the classes existing selectors key on',
           mkp.locator('.topbar .tickers .tool-pin, .topbar .tickers .badge, .topbar .tickers .icon').count() == 0)
     # The notice follows an encrypted-store read and write, so it lands a moment after the pin.
@@ -5308,6 +5332,43 @@ with sync_playwright() as p:
     check('markets: pins line up in the order they were made',
           bool(poll_page(mkp, lambda: mk_bar() == ['c:bitcoin', 'c:ethereum', 'f:EUR'], 5)), str(mk_bar()))
     check('markets: a Pinned section lists them above the full list', mk.locator('.mk-sec[data-sec="pinned"] .mk-row').count() == 3)
+    # A currency reads as a pair with the market's base first: 1 euro in dollars, and with
+    # dollars as the quote, the real as USD/BRL 5.92 rather than 1 real priced in dollars
+    # (BRL 0.1689), which nobody quotes.
+    def tk_parts(mid):
+        t = mkp.locator(f'.topbar .ticker[data-market="{mid}"]')
+        return (t.locator('.tk-sym').inner_text().strip(), t.locator('.tk-price').inner_text().strip(), t.get_attribute('aria-label') or '')
+    eur_sym, eur_val, _ = tk_parts('f:EUR')
+    check('markets: a currency ticker reads as a pair, EUR/USD', eur_sym == 'EUR/USD' and eur_val == '1.08', f'{eur_sym} {eur_val}')
+    mk_row('f:BRL', 'fiat').locator('.mk-pin').click()
+    poll_page(mkp, lambda: mkp.locator('.topbar .ticker[data-market="f:BRL"] .tk-price').count() == 1
+              and mkp.locator('.topbar .ticker[data-market="f:BRL"] .tk-price').inner_text().strip() not in ('', '–'), 5)
+    brl_sym, brl_val, brl_label = tk_parts('f:BRL')
+    check('markets: with dollars as the quote the real reads USD/BRL, dollars first',
+          brl_sym == 'USD/BRL' and bool(re.fullmatch(r'5\.9\d', brl_val)) and brl_label.startswith(f'1 USD = {brl_val} BRL'), f'{brl_sym} {brl_val} {brl_label!r}')
+    brl_row = mk_row('f:BRL', 'fiat')
+    check('markets: the currency row shows the same pair, priced in the second currency',
+          brl_row.locator('.mk-sym').inner_text().strip() == 'USD/BRL' and bool(re.fullmatch(r'5\.9\d{3}', brl_row.locator('.mk-price').inner_text().strip()))
+          and f"{float(brl_row.locator('.mk-price').inner_text().strip()):.2f}" == brl_val,
+          brl_row.inner_text().replace('\n', ' '))
+    mk_row('f:BRL', 'pinned').locator('.mk-pin').click()
+    poll_page(mkp, lambda: mk_bar() == ['c:bitcoin', 'c:ethereum', 'f:EUR'], 5)
+    check('markets: the Pinned section says it is the top bar order',
+          mk.locator('.mk-sec[data-sec="pinned"] .group-label').inner_text().lower() == 'on the top bar, left to right')
+    # A pin equal to the new quote currency has no price in itself: it leaves the bar with a
+    # notice and stays in the list, muted, with a ★ that still unpins it.
+    mk.locator('select.mk-quote').select_option('EUR')
+    check('markets: a quote change that hides a pin says so',
+          bool(poll_page(mkp, lambda: 'Euro is off the top bar while prices are in EUR.' in mkp.locator('#toasts').inner_text(), 4)),
+          mkp.locator('#toasts').inner_text())
+    mk_hid = mk_row('f:EUR', 'pinned')
+    check('markets: the hidden pin stays listed, muted, with its ★',
+          bool(poll_page(mkp, lambda: mk_bar() == ['c:bitcoin', 'c:ethereum'] and mk_hid.count() == 1
+                         and 'mk-off' in (mk_hid.get_attribute('class') or '') and 'hidden while prices are in EUR' in mk_hid.inner_text(), 6))
+          and mk_hid.locator('.mk-pin').get_attribute('aria-pressed') == 'true', f'{mk_bar()} {mk_hid.inner_text() if mk_hid.count() else ""}')
+    mk.locator('select.mk-quote').select_option('USD')
+    poll_page(mkp, lambda: mk_bar() == ['c:bitcoin', 'c:ethereum', 'f:EUR']
+              and mk_row('c:bitcoin', 'crypto').locator('.mk-price').inner_text() == '$60,815.12', 8)
     mk_row('c:bitcoin', 'pinned').locator('[data-part="right"]').click()
     check('markets: → moves a pin right in the bar',
           bool(poll_page(mkp, lambda: mk_bar() == ['c:ethereum', 'c:bitcoin', 'f:EUR'], 5)), str(mk_bar()))
@@ -5320,6 +5381,10 @@ with sync_playwright() as p:
     check('markets: the ends of the order disable the move that would leave the bar',
           mk_row('c:ethereum', 'pinned').locator('[data-part="left"]').is_disabled()
           and mk_row('c:bitcoin', 'pinned').locator('[data-part="right"]').is_disabled())
+    check('markets: a disabled end arrow is hidden but keeps its place',
+          mk_row('c:ethereum', 'pinned').locator('[data-part="left"]').evaluate("e => getComputedStyle(e).visibility") == 'hidden'
+          and mk_row('c:ethereum', 'pinned').locator('[data-part="right"]').bounding_box()['x']
+          == mk_row('f:EUR', 'pinned').locator('[data-part="right"]').bounding_box()['x'])
 
     check('markets: the new order is stored', persisted(mkc, lambda q: q.eval_on_selector_all(
         '.topbar .ticker[data-market]', 'els => els.map(e => e.dataset.market)') == ['c:ethereum', 'f:EUR', 'c:bitcoin']))
@@ -5355,6 +5420,9 @@ with sync_playwright() as p:
           and 'offline' in (mkp.locator('.topbar .ticker[data-market="c:ethereum"]').get_attribute('title') or ''),
           mkp.locator('.topbar .ticker[data-market="c:ethereum"]').get_attribute('title') or '')
     check('markets: the card says it is offline', 'Offline' in mk.locator('.mk-status').inner_text())
+    mk_note = mkp.locator('.topbar .tk-note')
+    check('markets: the bar says it is offline in words, with the time of its prices',
+          mk_note.is_visible() and bool(re.fullmatch(r'offline · \d{1,2}:\d{2}( [AP]M)?', mk_note.inner_text().strip())), mk_note.inner_text() if mk_note.count() else 'no note')
     mkc.set_offline(False)
     # Reconnecting refreshes what fell due. With the tickers alone on the page, the quotes
     # are aged past two crypto intervals while offline, and the first request after the
@@ -5407,7 +5475,43 @@ with sync_playwright() as p:
           rl_geo['rail'] == 2 and rl_geo['inBar'] == 0 and rl_geo['railTop'] == rl_geo['barBottom'] and rl.locator('.ticker-rail').is_visible(), str(rl_geo))
     check('markets: the top bar still fits at 390px with pins', not rl_geo['over'], str(rl_geo))
     check('markets: the drawer offset follows the rail', rl_geo['railH'] == '38px', str(rl_geo))
+    # On a phone a row keeps its name as a second line, 'stable' stays, and the list grows
+    # with the feed instead of scrolling inside it.
+    rl.goto(f'{BASE}/#/t/markets')
+    poll_page(rl, lambda: rl.locator('details.card[data-tool="markets"] .mk-sec[data-sec="crypto"] .mk-row').count() == 15, 15)
+    rl_btc = rl.locator('.mk-sec[data-sec="crypto"] .mk-row[data-market="c:bitcoin"]')
+    rl_lb, rl_sy = rl_btc.locator('.mk-label').bounding_box() or {}, rl_btc.locator('.mk-sym').bounding_box() or {}
+    check('markets: on a phone the name is a second line under the symbol',
+          rl_btc.locator('.mk-label').inner_text() == 'Bitcoin' and rl_lb.get('width', 0) > 30 and rl_lb.get('y', 0) >= rl_sy.get('y', 0) + rl_sy.get('height', 0) - 1,
+          f'{rl_lb} {rl_sy}')
+    check('markets: on a phone stablecoins keep their tag',
+          rl.locator('.mk-sec[data-sec="crypto"] .mk-row[data-market="c:tether"] .mk-tag').is_visible())
+    check('markets: on a phone the list does not scroll inside the feed',
+          rl.locator('.mk-lists').evaluate("e => getComputedStyle(e).overflowY + ' ' + getComputedStyle(e).maxHeight") == 'visible none')
     rl.close()
+
+    # Words follow the interface language (English), numbers the reader's locale: a pt-BR
+    # browser gets English names, comma decimals and a numeric day-first date.
+    ptc = browser.new_context(locale='pt-BR', permissions=['clipboard-read', 'clipboard-write'])
+    route_markets(ptc, [])
+    route_weather(ptc, [])
+    ptp = ptc.new_page()
+    ptp.goto(f'{BASE}/#/t/markets')
+    pt = ptp.locator('details.card[data-tool="markets"]')
+    poll_page(ptp, lambda: pt.locator('.mk-sec[data-sec="fiat"] .mk-row').count() > 0, 15)
+    pt_usd = pt.locator('.mk-sec[data-sec="fiat"] .mk-row[data-market="f:USD"]')
+    pt_price = pt_usd.locator('.mk-price').inner_text().strip() if pt_usd.count() else ''
+    check('markets: in pt-BR the names stay English and the numbers are local',
+          pt_usd.locator('.mk-sym').inner_text() == 'USD/BRL' and pt_usd.locator('.mk-label').inner_text() == 'US Dollar in Brazilian Real'
+          and bool(re.fullmatch(r'5,9\d{3}', pt_price)) and 'BRL · Brazilian Real' in pt.locator('select.mk-quote').inner_text(),
+          f"{pt_usd.inner_text() if pt_usd.count() else 'no row'!r}")
+    check('markets: in pt-BR the reference date is day first',
+          pt.locator('.mk-sec[data-sec="fiat"] .group-label').inner_text().lower().endswith('as of 22/11/2026'),
+          pt.locator('.mk-sec[data-sec="fiat"] .group-label').inner_text())
+    pt_usd.locator('.mk-price').click()
+    pt_clip = clip_after(ptp, lambda t: t.startswith('1 USD'))
+    check('markets: in pt-BR a pair copies with codes and the local decimal', pt_clip == f'1 USD = {pt_price} BRL', f'{pt_clip!r} vs {pt_price!r}')
+    ptc.close()
 
     # Eight pins, the cap: the bar never overflows, and "+N" lists what did not fit.
     for mid, sec in (('c:bitcoin', 'crypto'), ('c:solana', 'crypto'), ('c:dogecoin', 'crypto'), ('c:ripple', 'crypto'),
@@ -5439,6 +5543,9 @@ with sync_playwright() as p:
     check('markets: "+N" opens a menu listing every pin with Open and Unpin',
           mk_menu.count() == 8 and mk_menu.last.locator('button', has_text='Open').count() == 1
           and mk_menu.last.locator('button', has_text='Unpin').count() == 1, str(mk_menu.count()))
+    check('markets: the "+N" list names a currency by its pair',
+          mk_menu.last.locator('button', has_text='Open').get_attribute('title') == 'Open USD/JPY',
+          mk_menu.last.locator('button', has_text='Open').get_attribute('title') or '')
     mk_menu.last.locator('button', has_text='Unpin').click()
     check('markets: Unpin in that menu takes the pin off', bool(poll_page(mkp, lambda: len(mk_bar()) == 7, 5)), str(mk_bar()))
     # The list is rebuilt on every repaint, so focus has to be put back where it was.
@@ -5617,7 +5724,7 @@ with sync_playwright() as p:
     poll_page(rqp, lambda: 'weather-snapshot' in rqp.evaluate(KV_KEYS), 8)
     check('weather: the pinned place writes its snapshot', 'weather-snapshot' in rqp.evaluate(KV_KEYS))
     for _ in range(2):
-        rw.locator('.wx-actions button', has_text='Remove').click()
+        rw.locator('.wx-actions button', has_text='Forget').click()
         rqp.wait_for_timeout(400)
     check('weather: removing the last place unpins it and deletes its snapshot',
           bool(poll_page(rqp, lambda: 'weather-snapshot' not in rqp.evaluate(KV_KEYS), 5))
@@ -5723,6 +5830,22 @@ with sync_playwright() as p:
           wx.locator('.wx-hour').count() == 24 and wx.locator('.wx-h-time').first.inner_text() == 'Now'
           and wx.locator('.wx-day').count() == 7 and wx.locator('.wx-d-name').first.inner_text() == 'Today',
           f"{wx.locator('.wx-hour').count()} hours, {wx.locator('.wx-day').count()} days")
+    check('weather: the "Now" hour shows the same reading as the headline',
+          wx.locator('.wx-h-temp').first.inner_text() == wx.locator('.wx-temp').inner_text() == '21°',
+          f"{wx.locator('.wx-h-temp').first.inner_text()} vs {wx.locator('.wx-temp').inner_text()}")
+    check('weather: the percentages are labelled as the chance of rain',
+          wx.locator('.wx-sec .group-label').first.inner_text().lower() == 'next 24 hours · % chance of rain'
+          and wx.locator('.wx-dhead').inner_text().lower().split() == ['rain', 'low', 'high'],
+          f"{wx.locator('.wx-sec .group-label').first.inner_text()!r} {wx.locator('.wx-dhead').inner_text()!r}")
+    check('weather: weekdays are English words', wx.locator('.wx-d-name').nth(1).inner_text() in ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'),
+          wx.locator('.wx-d-name').nth(1).inner_text())
+    wp.set_viewport_size({'width': 390, 'height': 844})
+    wp.wait_for_timeout(300)
+    wx_nm, wx_wd = wx.locator('.wx-d-name').first.bounding_box() or {}, wx.locator('.wx-d-word').first.bounding_box() or {}
+    check('weather: on a phone the condition word sits under the day name',
+          wx.locator('.wx-d-word').first.is_visible() and wx_wd.get('y', 0) >= wx_nm.get('y', 0) + wx_nm.get('height', 0) - 1, f'{wx_nm} {wx_wd}')
+    wp.set_viewport_size({'width': 1280, 'height': 800})
+    wp.wait_for_timeout(300)
     check('weather: each day draws its range inside the week',
           all(wp.evaluate("() => [...document.querySelectorAll('.wx-fill')].map(f => !!f.style.width && !!f.style.left)")))
     check('weather: the forecast request carries coordinates rounded to two decimals',
@@ -5761,6 +5884,26 @@ with sync_playwright() as p:
     check('weather: the weather ticker shows a glyph and the temperature, and reads place and condition',
           '71°' in wtk.inner_text() and wtk.locator('.tk-sym').inner_text().strip() != '', wtk.inner_text())
     check('weather: its label names the place and the condition', 'Lisbon' in wtk_label and 'partly cloudy' in wtk_label, wtk_label)
+    check('weather: the chip names the place and the unit',
+          wtk.locator('.tk-sym').inner_text().startswith('Lisbon') and wtk.locator('.tk-price').inner_text() == '71°F', wtk.inner_text())
+    check('weather: on the place it shows, the pin reads as on the top bar',
+          wx.locator('button.wx-pin').inner_text() == '★ On the top bar' and wx.locator('button.wx-pin').get_attribute('aria-pressed') == 'true')
+    # On any other place the card says which place the bar shows and offers to switch it,
+    # rather than a ★ that described the default under another place's name.
+    wx.locator('button.wx-place', has_text='Near').click()
+    poll_page(wp, lambda: wx.locator('.wx-bar-note').count() == 1, 3)
+    check('weather: on a place the bar does not show, the card names the one it does',
+          wx.locator('.wx-bar-note').inner_text() == 'Top bar shows Lisbon' and wx.locator('button.wx-pin').count() == 0
+          and wx.locator('button.wx-show').inner_text() == 'Show Near 38.72, -9.14 on the top bar'
+          and wx.locator('button.wx-forget').inner_text() == 'Forget this location', wx.locator('.wx-actions').inner_text())
+    wx.locator('button.wx-show').click()
+    check('weather: a located place shows on the bar as Here',
+          bool(poll_page(wp, lambda: wtk.locator('.tk-sym').inner_text().startswith('Here'), 5)), wtk.inner_text())
+    wx.locator('button.wx-place', has_text='Lisbon').click()
+    wp.wait_for_timeout(200)
+    check('weather: a named place reads Forget <place>', wx.locator('button.wx-forget').inner_text() == 'Forget Lisbon')
+    wx.locator('button.wx-show').click()
+    poll_page(wp, lambda: wtk.locator('.tk-sym').inner_text().startswith('Lisbon'), 5)
     check('weather: the pin is stored', persisted(wxc, lambda q: q.locator('.topbar .ticker[data-weather]').count() == 1))
     wp.goto(BASE)
     wp.wait_for_selector('.composer', timeout=30000)

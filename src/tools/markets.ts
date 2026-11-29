@@ -14,7 +14,11 @@ import {
   SOURCE_NAME,
   currencyName,
   direction,
+  fiatPair,
+  pairLabel,
+  pairSentence,
   formatChange,
+  formatDay,
   formatPrice,
   itemOf,
   knownQuote,
@@ -27,7 +31,7 @@ import {
   type MarketKind,
   type Quote,
 } from '../core/market-data'
-import { MARKET_PINS_EVENT, MAX_PINS, activePins, loadMarketPrefs, marketPrefs, movePin, onFocusRequest, setQuote, takeFocus, takePinHint, togglePin } from '../core/market-pins'
+import { MARKET_PINS_EVENT, MAX_PINS, loadMarketPrefs, marketPrefs, movePin, onFocusRequest, setQuote, takeFocus, takePinHint, togglePin } from '../core/market-pins'
 import { Poller, formatTime, setCardPolling, type Failure, type PollOutcome } from '../core/poll'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyText, el, toast } from '../shell/ui'
@@ -64,16 +68,6 @@ function sparkline(values: number[] | null | undefined): Element {
   }
   return svg
 }
-
-const dayFormat = (() => {
-  try {
-    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
-  } catch {
-    return null
-  }
-})()
-/** A YYYY-MM-DD reference date in the reader's format, read as a calendar day (UTC) so no timezone shifts it. */
-const formatDay = (iso: string) => (dayFormat && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? dayFormat.format(new Date(`${iso}T12:00:00Z`)) : iso)
 
 const isStageView = () => document.documentElement.classList.contains('stage-view')
 
@@ -117,7 +111,13 @@ const tool: ToolModule = {
       quoteTimer = window.setTimeout(() => {
         const q = pendingQuote
         pendingQuote = null
-        if (q && !dead) void setQuote(q)
+        if (!q || dead) return
+        // A currency pinned to the bar has no price in itself, so it leaves the bar while it
+        // is the quote; said once, here, rather than letting the chip vanish.
+        const hides = q !== quote() && marketPrefs().pins.includes(`f:${q}`)
+        void setQuote(q).then(() => {
+          if (hides && !dead) toast(`${currencyName(q)} is off the top bar while prices are in ${q}.`, 5000)
+        })
       }, 400)
     })
 
@@ -181,22 +181,36 @@ const tool: ToolModule = {
       }
     }
 
+    /** Symbol badge over a name, one line on a wide card and two on a phone (tokens.css). */
+    const identity = (sym: string, label: string, title: string, pairCode: boolean, stable = false): HTMLElement => {
+      const labelEl = el('span', { class: 'mk-label', text: label })
+      if (stable) labelEl.append(el('span', { class: 'mk-tag', text: 'stable' }))
+      return el('span', { class: 'mk-id', title }, [el('span', { class: `mk-sym${pairCode ? ' pair' : ''}`, text: sym }), labelEl])
+    }
+
     const row = (item: MarketItem, sec: 'pinned' | 'list', index = 0, count = 0): HTMLElement => {
-      const q = knownQuote(quote(), item.id)
+      const qt = quote()
+      const q = knownQuote(qt, item.id)
       const pinned = marketPrefs().pins.includes(item.id)
+      // A currency row is a pair, USD/BRL, priced in the second currency (fiatPair), and
+      // named from the item's side so the name and the number agree.
+      const pair = item.kind === 'fiat' && q ? fiatPair(item.key, qt, q) : null
+      const code = pair ? `${pair.base}/${pair.counter}` : item.sym
+      const said = pair ? code : item.name
+      // A pinned currency that is now the quote currency has no price in itself.
+      const hiddenPin = sec === 'pinned' && item.kind === 'fiat' && item.key === qt
       const pin = el('button', {
         class: 'mk-pin',
         type: 'button',
         text: pinned ? '★' : '☆',
         title: pinned ? 'Unpin' : 'Pin to the top bar',
-        'aria-label': `Pin ${item.name}`,
+        'aria-label': `Pin ${said}`,
         'aria-pressed': String(pinned),
       })
       pin.dataset.part = 'pin'
       pin.addEventListener('click', () => void onPin(item))
 
-      const name = el('span', { class: 'mk-name', title: item.name }, [el('span', { class: 'mk-sym', text: item.sym }), el('span', { class: 'mk-label', text: item.name })])
-      if (item.stable) name.append(el('span', { class: 'mk-tag', text: 'stable' }))
+      const name = el('span', { class: 'mk-name' }, [identity(code, pair ? pairLabel(item.key, pair) : item.name, pair ? pairSentence(pair) : item.name, !!pair, item.stable)])
       if (sec === 'pinned') {
         const step = (by: -1 | 1) => {
           const b = el('button', {
@@ -204,7 +218,7 @@ const tool: ToolModule = {
             type: 'button',
             text: by < 0 ? '←' : '→',
             title: by < 0 ? 'Move left in the top bar' : 'Move right in the top bar',
-            'aria-label': `Move ${item.name} ${by < 0 ? 'left' : 'right'} in the top bar`,
+            'aria-label': `Move ${said} ${by < 0 ? 'left' : 'right'} in the top bar`,
           }) as HTMLButtonElement
           b.dataset.part = by < 0 ? 'left' : 'right'
           b.disabled = by < 0 ? index === 0 : index === count - 1
@@ -214,30 +228,64 @@ const tool: ToolModule = {
         name.append(el('span', { class: 'mk-move' }, [step(-1), step(1)]))
       }
 
+      if (hiddenPin) {
+        const r = el('div', { class: 'mk-row mk-off' }, [
+          pin,
+          name,
+          el('span', { class: 'mk-spark-gap' }),
+          el('span', { class: 'mk-note', text: `hidden while prices are in ${qt}` }),
+        ])
+        r.dataset.market = item.id
+        return r
+      }
+
       let price: HTMLElement
       let chg: HTMLElement
       if (q) {
-        const text = formatPrice(q.price, quote(), 'symbol', item.kind)
-        const when =
-          item.kind === 'fiat' ? `1 ${item.key} in ${quote()}, daily reference rate, as of ${formatDay(q.asOf)}` : `${SOURCE_NAME[q.source]}, updated ${formatTime(q.fetchedAt)}`
-        price = el('button', { class: 'mk-price', type: 'button', text, title: `Copy ${text} (${when})` })
+        const change = pair ? pair.change : q.change
+        // A pair is plain, like its ticker: the code already names the unit, and a symbol
+        // there was '$' for five different currencies. It copies as the whole sentence.
+        const text = pair ? formatPrice(pair.rate, pair.counter, 'plain', 'fiat', false) : formatPrice(q.price, qt, 'symbol', 'crypto')
+        const copy = pair ? pairSentence(pair) : text
+        const when = pair ? `reference rate of ${formatDay(q.asOf)}` : `${SOURCE_NAME[q.source]}, updated ${formatTime(q.fetchedAt)}`
+        price = el('button', { class: 'mk-price', type: 'button', text, title: `Copy ${copy} (${when})`, 'aria-label': `Copy ${copy}, ${when}` })
         price.dataset.part = 'price'
-        price.addEventListener('click', () => void copyText(text, ctx.clipboard.write))
-        const d = direction(q.change, 2)
+        price.addEventListener('click', () => void copyText(copy, ctx.clipboard.write))
+        const d = direction(change, 2)
         chg = el('span', {
           class: `mk-chg ${d}`,
-          text: formatChange(q.change, 2, ' '),
+          text: formatChange(change, 2, ' '),
           title:
-            d === 'na' ? `${SOURCE_NAME[q.source]} does not publish this change` : item.kind === 'crypto' ? 'Change over 24 hours' : 'Change against the previous reference day',
+            d === 'na'
+              ? `${SOURCE_NAME[q.source]} does not publish this change`
+              : item.kind === 'crypto'
+                ? 'Change over 24 hours'
+                : 'Change against the previous ECB reference day',
         })
       } else {
         price = el('span', { class: 'mk-price none', text: '–' })
         chg = el('span', { class: 'mk-chg na', text: '' })
       }
-      const r = el('div', { class: 'mk-row' }, [pin, name, sparkline(q?.spark), price, chg])
+      const r = el('div', { class: 'mk-row' }, [pin, name, sparkline(pair ? pair.spark : q?.spark), price, chg])
       r.dataset.market = item.id
       if (flash?.id === item.id && Date.now() < flash.until) r.classList.add('mk-flash')
       return r
+    }
+
+    /** The quote currency's own place in the list: muted and inert, since its price in itself is 1. */
+    const quoteRow = (code: string): HTMLElement =>
+      el('div', { class: 'mk-qrow', 'data-quote': code }, [
+        el('span', { class: 'mk-pin-gap' }),
+        el('span', { class: 'mk-name' }, [identity(code, currencyName(code), currencyName(code), false)]),
+        el('span', { class: 'mk-spark-gap' }),
+        el('span', { class: 'mk-note', text: `prices are in ${code}` }),
+      ])
+
+    /** "Crypto · 7-day chart · 24h change": the periods of the chart and the change, which differ by section. The chart part hides with the chart on a phone. */
+    const sectionLabel = (kind: MarketKind, asOf: string): HTMLElement => {
+      const chart = el('span', { class: 'mk-chart-note', text: kind === 'crypto' ? ' · 7-day chart' : ' · 30-day chart' })
+      const tail = kind === 'crypto' ? ' · 24h change' : ` · change vs previous ECB day${asOf ? ` · as of ${formatDay(asOf)}` : ''}`
+      return el('div', { class: 'group-label' }, [kind === 'crypto' ? 'Crypto' : 'Currencies', chart, tail])
     }
 
     // ---------- status ----------
@@ -300,15 +348,26 @@ const tool: ToolModule = {
 
       const qt = quote()
       const needle = query.trim().toLowerCase()
-      const match = (i: MarketItem) => !needle || i.sym.toLowerCase().includes(needle) || i.name.toLowerCase().includes(needle) || i.key.toLowerCase().includes(needle)
+      // A currency also answers to its pair code and the pair's name (usd/brl, "per US Dollar").
+      const words = (i: MarketItem) => {
+        const q = i.kind === 'fiat' ? knownQuote(qt, i.id) : undefined
+        const pair = q ? fiatPair(i.key, qt, q) : null
+        return [i.sym, i.name, i.key, pair ? `${pair.base}/${pair.counter}` : '', pair ? pairLabel(i.key, pair) : ''].join(' ').toLowerCase()
+      }
+      const match = (i: MarketItem) => !needle || words(i).includes(needle)
       const parts: HTMLElement[] = []
 
-      const pins = activePins()
-        .map(itemOf)
+      // Every pin, the one hidden while it is the quote currency included, so its ★ can
+      // still take it off.
+      const pins = marketPrefs()
+        .pins.map(itemOf)
         .filter((i): i is MarketItem => !!i)
       if (pins.length && !needle) {
         parts.push(
-          el('div', { class: 'mk-sec', 'data-sec': 'pinned' }, [el('div', { class: 'group-label', text: 'Pinned' }), ...pins.map((i, n) => row(i, 'pinned', n, pins.length))]),
+          el('div', { class: 'mk-sec', 'data-sec': 'pinned' }, [
+            el('div', { class: 'group-label', text: 'On the top bar, left to right' }),
+            ...pins.map((i, n) => row(i, 'pinned', n, pins.length)),
+          ]),
         )
       }
 
@@ -317,18 +376,19 @@ const tool: ToolModule = {
       for (const kind of kinds) {
         const items = ITEMS.filter((i) => i.kind === kind && !(kind === 'fiat' && i.key === qt) && match(i))
         const shown = items.filter((i) => knownQuote(qt, i.id))
-        matched += shown.length
-        if (needle && !shown.length) continue
+        const quoteItem = kind === 'fiat' ? itemOf(`f:${qt}`) : undefined
+        const showQuote = !!quoteItem && match(quoteItem)
+        matched += shown.length + (showQuote ? 1 : 0)
+        if (needle && !shown.length && !showQuote) continue
         // Reference dates can differ per currency; the label names the newest, each price's title its own.
         const newest = shown.reduce((d, i) => ((knownQuote(qt, i.id)?.asOf ?? '') > d ? (knownQuote(qt, i.id)?.asOf ?? '') : d), '')
-        const label = el('div', {
-          class: 'group-label',
-          text: kind === 'crypto' ? 'Crypto' : newest ? `Currencies, daily reference rate, as of ${formatDay(newest)}` : 'Currencies',
-        })
         const body: HTMLElement[] = shown.length
           ? shown.map((i) => row(i, 'list'))
-          : [el('div', { class: 'mk-empty muted small', text: result[kind] ? 'No prices to show.' : 'Loading...' })]
-        parts.push(el('div', { class: 'mk-sec', 'data-sec': kind }, [label, ...body]))
+          : needle
+            ? []
+            : [el('div', { class: 'mk-empty muted small', text: result[kind] ? 'No prices to show.' : 'Loading...' })]
+        if (showQuote) body.unshift(quoteRow(qt))
+        parts.push(el('div', { class: 'mk-sec', 'data-sec': kind }, [sectionLabel(kind, newest), ...body]))
       }
       if (needle && !matched) parts.push(el('div', { class: 'mk-empty muted small', text: `Nothing matches "${query.trim()}".` }))
       lists.replaceChildren(...parts)

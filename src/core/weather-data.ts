@@ -21,12 +21,14 @@ export interface Place {
   country: string
   lat: number
   lon: number
+  /** From "Use my location": named by its coordinates, so the bar calls it "Here". */
+  located?: boolean
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 
 /** A place with coordinates rounded to 2 decimals, or null when they are not real coordinates. */
-export function makePlace(name: unknown, admin: unknown, country: unknown, lat: unknown, lon: unknown): Place | null {
+export function makePlace(name: unknown, admin: unknown, country: unknown, lat: unknown, lon: unknown, located = false): Place | null {
   const la = finite(lat)
   const lo = finite(lon)
   if (la === null || lo === null || Math.abs(la) > 90 || Math.abs(lo) > 180) return null
@@ -34,14 +36,16 @@ export function makePlace(name: unknown, admin: unknown, country: unknown, lat: 
   const rlo = round2(lo)
   const n = text(name, 80)
   if (!n) return null
-  return { id: `${rla.toFixed(2)},${rlo.toFixed(2)}`, name: n, admin: text(admin, 80), country: text(country, 60), lat: rla, lon: rlo }
+  const p: Place = { id: `${rla.toFixed(2)},${rlo.toFixed(2)}`, name: n, admin: text(admin, 80), country: text(country, 60), lat: rla, lon: rlo }
+  if (located) p.located = true
+  return p
 }
 
 /** Validate a place read back from storage. */
 export function asPlace(v: unknown): Place | null {
   if (!v || typeof v !== 'object') return null
   const o = v as Record<string, unknown>
-  return makePlace(o.name, o.admin, o.country, o.lat, o.lon)
+  return makePlace(o.name, o.admin, o.country, o.lat, o.lon, o.located === true)
 }
 
 /** "Lisbon, Portugal"; the admin area is added only where a name alone is ambiguous (the search list). */
@@ -323,15 +327,26 @@ const toF = (c: number) => (c * 9) / 5 + 32
 export const formatTemp = (c: number, u: Units): string => `${Math.round(u === 'imperial' ? toF(c) : c)}°`
 export const tempUnit = (u: Units): string => (u === 'imperial' ? '°F' : '°C')
 export const formatWind = (kmh: number, u: Units): string => (u === 'imperial' ? `${Math.round(kmh / 1.609344)} mph` : `${Math.round(kmh)} km/h`)
-export const formatPrecip = (mm: number, u: Units): string => (u === 'imperial' ? `${(mm / 25.4).toFixed(2)} in` : `${mm.toFixed(1)} mm`)
+const decimals = (n: number) => {
+  try {
+    return new Intl.NumberFormat(undefined, { minimumFractionDigits: n, maximumFractionDigits: n })
+  } catch {
+    return null
+  }
+}
+const oneDecimal = decimals(1)
+const twoDecimals = decimals(2)
+/** In the reader's number format (0,2 mm in pt-BR), like every other figure on the card. */
+export const formatPrecip = (mm: number, u: Units): string =>
+  u === 'imperial' ? `${twoDecimals?.format(mm / 25.4) ?? (mm / 25.4).toFixed(2)} in` : `${oneDecimal?.format(mm) ?? mm.toFixed(1)} mm`
 
 const POINTS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
 /** 16-point compass name of the direction the wind blows from. */
 export const compass = (deg: number): string => POINTS[Math.round((((deg % 360) + 360) % 360) / 22.5) % 16]
 
-function utcFormat(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat | null {
+function utcFormat(opts: Intl.DateTimeFormatOptions, locale?: string): Intl.DateTimeFormat | null {
   try {
-    return new Intl.DateTimeFormat(undefined, { ...opts, timeZone: 'UTC' })
+    return new Intl.DateTimeFormat(locale, { ...opts, timeZone: 'UTC' })
   } catch {
     return null
   }
@@ -340,8 +355,10 @@ function utcFormat(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat | null
 // the reader's own timezone must not shift them.
 const hourFmt = utcFormat({ hour: 'numeric' })
 const clockFmt = utcFormat({ hour: '2-digit', minute: '2-digit' })
-const dayFmt = utcFormat({ weekday: 'short' })
-const longDayFmt = utcFormat({ weekday: 'long' })
+// Weekday names are words, so they follow the interface language next to "Today"; times
+// are numbers and follow the reader's locale.
+const dayFmt = utcFormat({ weekday: 'short' }, 'en')
+const longDayFmt = utcFormat({ weekday: 'long' }, 'en')
 const asUtc = (local: string) => new Date(`${local.length === 10 ? `${local}T12:00` : local}:00Z`)
 
 export const formatHour = (local: string): string => hourFmt?.format(asUtc(local)) ?? local.slice(11, 13)

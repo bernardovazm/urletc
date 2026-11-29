@@ -6,9 +6,10 @@
 import {
   INTERVALS,
   changePhrase,
-  currencyName,
   direction,
+  fiatPair,
   formatChange,
+  formatDay,
   formatPrice,
   intervalOf,
   isStale,
@@ -17,6 +18,7 @@ import {
   loadCrypto,
   loadFiat,
   oldestFetch,
+  pairSentence,
   onQuotes,
   seedQuotes,
   type MarketId,
@@ -52,24 +54,54 @@ export function marketTickers(): TickerSource {
     const { quote } = marketPrefs()
     const q = knownQuote(quote, id)
     const offline = !navigator.onLine
-    const tag = it.sym === it.name ? it.name : `${it.sym} ${it.name}`
-    const base = { key: id, attr: ['market', id] as [string, string], sym: it.sym, name: it.name, open: () => open(id), unpin: () => void unpin(id) }
-    if (!q) {
-      return { ...base, value: '–', chg: null, stale: true, label: `${tag}, no price yet`, title: offline ? 'No price yet, offline' : 'No price yet' }
+    // A crypto chip names its quote currency (BTC/BRL): next to a pair like USD/BRL a bare
+    // BTC 357,044 has no unit.
+    const cryptoSym = `${it.sym}/${quote}`
+    const base = {
+      key: id,
+      attr: ['market', id] as [string, string],
+      sym: it.kind === 'crypto' ? cryptoSym : it.sym,
+      name: it.name,
+      open: () => open(id),
+      unpin: () => void unpin(id),
     }
-    const d = direction(q.change, 1)
+    if (!q) {
+      return { ...base, value: '–', chg: null, stale: true, label: `${it.name}, no price yet`, title: offline ? 'No price yet, offline' : 'No price yet' }
+    }
     // A restored snapshot paints at once but stays dimmed until this page has refreshed it.
     const stale = offline || isStale(q, it.kind) || !!q.restored
     const at = formatTime(q.fetchedAt)
+    const status = stale ? `Updated ${at}, ${offline ? 'offline' : failing[it.kind] ? 'unreachable' : 'refreshing'}` : ''
+    if (it.kind === 'fiat') {
+      // A currency reads as a pair, USD/BRL 5.93: 1 dollar in reais, whichever of the two
+      // is the quote currency (fiatPair).
+      const pair = fiatPair(it.key, quote, q)
+      const code = `${pair.base}/${pair.counter}`
+      const d = direction(pair.change, 1)
+      const phrase = changePhrase(pair.change, 'fiat')
+      return {
+        ...base,
+        sym: code,
+        name: code,
+        value: formatPrice(pair.rate, pair.counter, 'plain', 'fiat'),
+        chg: d === 'na' ? null : { text: formatChange(pair.change, 1), dir: d },
+        stale,
+        at: q.fetchedAt,
+        label: `${pairSentence(pair, true)}, ${phrase}${stale ? `, updated ${at}` : ''}`,
+        title: stale ? status : `${pairSentence(pair)}, ${phrase}; reference rate of ${formatDay(q.asOf)}. Opens Markets.`,
+      }
+    }
+    const d = direction(q.change, 1)
+    const phrase = changePhrase(q.change, it.kind)
+    const value = formatPrice(q.price, quote, 'plain', it.kind)
     return {
       ...base,
-      value: formatPrice(q.price, quote, 'plain', it.kind),
+      value,
       chg: d === 'na' ? null : { text: formatChange(q.change, 1), dir: d },
       stale,
-      label: `${tag} ${formatPrice(q.price, quote, 'name', it.kind)}, ${changePhrase(q.change, it.kind)}${stale ? `, updated ${at}` : ''}`,
-      title: stale
-        ? `Updated ${at}, ${offline ? 'offline' : failing[it.kind] ? 'unreachable' : 'refreshing'}`
-        : `${it.name} in ${currencyName(quote)}, updated ${at}. Opens Markets.`,
+      at: q.fetchedAt,
+      label: `${it.name}, ${value} ${quote}, ${phrase}${stale ? `, updated ${at}` : ''}`,
+      title: stale ? status : `${it.name} in ${quote}, ${phrase}; updated ${at}. Opens Markets.`,
     }
   }
 

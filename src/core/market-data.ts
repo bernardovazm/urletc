@@ -54,9 +54,12 @@ const CRYPTO: ReadonlyArray<readonly [string, string, string, boolean?]> = [
 /** Every code is in the ECB set Frankfurter publishes, so the primary covers all of them. */
 export const FIAT_CODES = ['USD', 'EUR', 'GBP', 'JPY', 'CNY', 'BRL', 'CAD', 'AUD', 'CHF', 'INR', 'MXN', 'KRW', 'HKD', 'SGD', 'SEK', 'NOK', 'ZAR', 'TRY'] as const
 
+// Words follow the interface language (English) and numbers follow the reader's locale.
+// Names from the browser's own language read as a half-translated page ("Real brasileiro"
+// next to "per US Dollar"), so they are English here.
 const currencyNames = (() => {
   try {
-    return new Intl.DisplayNames([navigator.language], { type: 'currency' })
+    return new Intl.DisplayNames(['en'], { type: 'currency' })
   } catch {
     return null
   }
@@ -501,16 +504,83 @@ function digits(p: number, kind: MarketKind, compact: boolean): [string, Intl.Nu
   const places = (n: number): Intl.NumberFormatOptions => ({ minimumFractionDigits: n, maximumFractionDigits: n })
   // Whole units from 100,000 up, so BTC in KRW or JPY still fits its column.
   if (p >= 1000) return compact || p >= 100_000 ? ['0', places(0)] : ['2', places(2)]
-  if (p >= 1) return kind === 'fiat' ? ['4', places(4)] : ['2', places(2)]
+  // An exchange rate keeps four places in the card, where its daily move shows, and two in
+  // the bar, where it is read at a glance (5.93, not 5.9312).
+  if (p >= 1) return kind === 'fiat' && !compact && p < 100 ? ['4', places(4)] : ['2', places(2)]
   return ['s', { minimumSignificantDigits: 4, maximumSignificantDigits: 4 }]
 }
 
-/** 'symbol' for the card ($60,815.12), 'plain' for the bar (60,815), 'name' for screen readers (60,815 US dollars). */
-export function formatPrice(p: number, quote: string, style: 'symbol' | 'plain' | 'name', kind: MarketKind = 'crypto'): string {
-  const [band, opts] = digits(p, kind, style !== 'symbol')
+/**
+ * 'symbol' for a crypto price in the card (US$ 60.815,12 in pt-BR, $60,815.12 in en-US),
+ * 'plain' for the bar and for currency pairs, whose code already names the unit. The full
+ * symbol, not the narrow one: narrow '$' stood for five different currencies and '¥' for two.
+ * `compact` is the bar's precision.
+ */
+export function formatPrice(p: number, quote: string, style: 'symbol' | 'plain', kind: MarketKind = 'crypto', compact = style === 'plain'): string {
+  const [band, opts] = digits(p, kind, compact)
   const key = `${style}|${quote}|${band}`
   if (style === 'plain') return numberFormat(key, opts).format(p)
-  return numberFormat(key, { style: 'currency', currency: quote, currencyDisplay: style === 'name' ? 'name' : 'narrowSymbol', ...opts }).format(p)
+  return numberFormat(key, { style: 'currency', currency: quote, currencyDisplay: 'symbol', ...opts }).format(p)
+}
+
+// A short numeric date in the reader's locale (24/11/2026, 11/24/26): a medium date spells
+// the month in the browser's language, which the English interface around it does not.
+const dayFormat = (() => {
+  try {
+    return new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeZone: 'UTC' })
+  } catch {
+    return null
+  }
+})()
+/** A YYYY-MM-DD reference date in the reader's format, read as a calendar day (UTC) so no timezone shifts it. */
+export const formatDay = (iso: string) => (dayFormat && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? dayFormat.format(new Date(`${iso}T12:00:00Z`)) : iso)
+
+// ---------- currency pairs ----------
+
+/** Market order for naming a pair: of two currencies the one that comes first here is the
+ *  base, and a currency missing from it is quoted against any that is listed. That gives
+ *  EUR/USD 1.08, USD/BRL 5.93 and USD/JPY 150 whichever of the two is the quote currency. */
+const BASE_ORDER = ['EUR', 'GBP', 'AUD', 'NZD', 'USD', 'CAD', 'CHF']
+
+export interface FiatPair {
+  base: string
+  counter: string
+  /** Units of `counter` for 1 `base`. */
+  rate: number
+  change: number | null
+  spark: number[] | null
+}
+
+/**
+ * A currency quote the way it is read: 1 US dollar is 5.93 reais. A quote prices one unit of
+ * the item in the quote currency, which for the real priced in dollars came out as "BRL
+ * 0.1680", a number nobody uses. When the quote currency ranks first it becomes the base and
+ * the rate, its change and its history are inverted. Two unlisted currencies keep the item
+ * as the base (1 yen in reais).
+ */
+export function fiatPair(code: string, quote: string, q: Pick<Quote, 'price' | 'change' | 'spark'>): FiatPair {
+  const rank = (c: string) => {
+    const i = BASE_ORDER.indexOf(c)
+    return i < 0 ? BASE_ORDER.length : i
+  }
+  const invert = rank(quote) < rank(code)
+  if (!invert) return { base: code, counter: quote, rate: q.price, change: q.change, spark: q.spark }
+  const change = q.change === null ? null : (1 / (1 + q.change / 100) - 1) * 100
+  return { base: quote, counter: code, rate: 1 / q.price, change: Number.isFinite(change) ? change : null, spark: q.spark?.map((v) => 1 / v) ?? null }
+}
+
+/** "1 USD = 5.9522 BRL": codes in the sentence, the number in the reader's locale. */
+export function pairSentence(pair: FiatPair, compact = false): string {
+  return `1 ${pair.base} = ${formatPrice(pair.rate, pair.counter, 'plain', 'fiat', compact)} ${pair.counter}`
+}
+
+/**
+ * The row's name, said from the item's side of the pair so it agrees with the number:
+ * "Brazilian Real per US Dollar" for USD/BRL, "Euro in US Dollar" for EUR/USD. The item's
+ * own name comes first, so an ellipsis cuts the tail.
+ */
+export function pairLabel(code: string, pair: FiatPair): string {
+  return code === pair.base ? `${currencyName(code)} in ${currencyName(pair.counter)}` : `${currencyName(code)} per ${currencyName(pair.base)}`
 }
 
 export type Direction = 'up' | 'down' | 'flat' | 'na'

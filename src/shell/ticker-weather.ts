@@ -42,20 +42,24 @@ export function weatherTicker(): TickerSource {
       unpin: () => void setWeatherPinned(false),
       chg: null,
     }
+    // The chip names its place and unit ("São Paulo ☁ 21°C"); a glyph and "21°" alone
+    // said neither where nor which scale.
+    const where = place.located ? 'Here' : place.name.length > 12 ? `${place.name.slice(0, 11).trimEnd()}…` : place.name
     if (!f)
-      return { ...base, sym: '·', value: '–', stale: true, label: `Weather in ${place.name}, not loaded yet`, title: offline ? 'No forecast yet, offline' : 'No forecast yet' }
+      return { ...base, sym: where, value: '–', stale: true, label: `Weather in ${place.name}, not loaded yet`, title: offline ? 'No forecast yet, offline' : 'No forecast yet' }
     const c = condition(f.current.code, f.current.isDay)
     // The stored snapshot carries no hours: it paints at once, dimmed until refreshed.
     const stale = offline || isStaleForecast(f) || !f.hours.length
     const at = formatTime(f.fetchedAt)
-    const t = formatTemp(f.current.temp, units)
+    const t = formatTemp(f.current.temp, units).replace('°', tempUnit(units))
     return {
       ...base,
-      sym: c.glyph,
+      sym: `${where} ${c.glyph}`,
       value: t,
       stale,
-      label: `Weather in ${place.name}: ${t.replace('°', ` ${tempUnit(units)}`)}, ${c.word.toLowerCase()}${stale ? `, updated ${at}` : ''}`,
-      title: stale ? `Updated ${at}, ${offline ? 'offline' : failing ? 'unreachable' : 'refreshing'}` : `${place.name}: ${c.word}, updated ${at}. Opens Weather.`,
+      at: f.fetchedAt,
+      label: `Weather in ${place.name}: ${t.replace('°', ' °')}, ${c.word.toLowerCase()}${stale ? `, updated ${at}` : ''}`,
+      title: stale ? `Updated ${at}, ${offline ? 'offline' : failing ? 'unreachable' : 'refreshing'}` : `${place.name}: ${c.word}, ${t}, updated ${at}. Opens Weather.`,
     }
   }
 

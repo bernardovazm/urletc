@@ -230,7 +230,7 @@ const tool: ToolModule = {
       }
       const lat = Math.round(pos.coords.latitude * 100) / 100
       const lon = Math.round(pos.coords.longitude * 100) / 100
-      const p = makePlace(`Near ${lat.toFixed(2)}, ${lon.toFixed(2)}`, '', '', lat, lon)
+      const p = makePlace(`Near ${lat.toFixed(2)}, ${lon.toFixed(2)}`, '', '', lat, lon, true)
       geoNote = ''
       if (p) await choose(p)
       else render()
@@ -315,44 +315,63 @@ const tool: ToolModule = {
         }),
       )
 
-      const { pinned, defaultId } = weatherPrefs()
+      // The pin control speaks about the place on screen. The bar shows the default place, so
+      // on any other place it says which one the bar shows, and offers to switch it.
+      const { pinned } = weatherPrefs()
       const def = defaultPlace()
+      const saved = isSaved(viewed)
+      const here = viewed
       const actions: HTMLElement[] = []
-      if (def) {
+      if (def && here.id === def.id) {
         const pin = button(
-          pinned ? '★ Pinned to the top bar' : '☆ Pin to the top bar',
+          pinned ? '★ On the top bar' : '☆ Pin to the top bar',
           () => void togglePin(),
           'ghost wx-pin',
-          pinned ? 'Unpin' : `Pin the weather for ${def.name}, the default place, to the top bar`,
+          pinned ? `Take ${here.name} off the top bar` : `Show the weather for ${here.name} on the top bar`,
         )
         pin.setAttribute('aria-pressed', String(pinned))
         actions.push(keep(pin, 'pin'))
-      }
-      if (isSaved(viewed) && viewed.id !== defaultId)
+      } else if (pinned && def) {
+        actions.push(el('span', { class: 'wx-bar-note', text: `Top bar shows ${def.name}` }))
+        if (saved)
+          actions.push(
+            keep(
+              button(
+                `Show ${here.name} on the top bar`,
+                () => void setDefaultPlace(here.id),
+                'ghost wx-show',
+                `Make ${here.name} the default place: it opens first and the top bar shows it`,
+              ),
+              'show',
+            ),
+          )
+      } else if (saved) {
+        const pin = button(
+          `☆ Pin ${here.name} to the top bar`,
+          () => void pinPlace(here.id),
+          'ghost wx-pin',
+          `Make ${here.name} the default place and show its weather on the top bar`,
+        )
+        pin.setAttribute('aria-pressed', 'false')
+        actions.push(keep(pin, 'pin'))
         actions.push(
           keep(
-            button('Make default', () => void setDefaultPlace(viewed?.id ?? ''), 'ghost', 'Open on this place first, and show it on the top bar when pinned'),
+            button('Make default', () => void setDefaultPlace(here.id), 'ghost', 'Open on this place first'),
             'default',
           ),
         )
-      if (isSaved(viewed))
+      }
+      if (saved)
         actions.push(
           keep(
-            button('Remove', () => void removePlace(viewed?.id ?? ''), 'ghost', `Remove ${viewed.name} from saved places`),
+            button(`Forget ${here.located ? 'this location' : here.name}`, () => void removePlace(here.id), 'ghost wx-forget', `Remove ${here.name} from saved places`),
             'remove',
           ),
         )
       else
         actions.push(
           keep(
-            button(
-              'Save place',
-              () => {
-                if (viewed) void choose(viewed)
-              },
-              'ghost',
-              `Keep ${viewed.name} in saved places`,
-            ),
+            button('Save place', () => void choose(here), 'ghost', `Keep ${here.name} in saved places`),
             'save',
           ),
         )
@@ -382,17 +401,20 @@ const tool: ToolModule = {
       }
       const u = units()
       hoursEl.replaceChildren(
-        el('div', { class: 'group-label', text: 'Next 24 hours' }),
+        el('div', { class: 'group-label', text: 'Next 24 hours · % chance of rain' }),
         el(
           'div',
           { class: 'wx-hours', role: 'list' },
           hours.map((h, i) => {
-            const cond = condition(h.code, !isNight(f as Forecast, h.time))
+            // "Now" is the current reading, the same figure as the headline above it; the
+            // forecast for the hour that already started differed from it by a degree or two.
+            const now = i === 0 && f ? f.current : null
+            const cond = now ? condition(now.code, now.isDay) : condition(h.code, !isNight(f as Forecast, h.time))
             return el('div', { class: 'wx-hour', role: 'listitem' }, [
-              el('span', { class: 'wx-h-time', text: i === 0 ? 'Now' : formatHour(h.time) }),
+              el('span', { class: 'wx-h-time', text: now ? 'Now' : formatHour(h.time) }),
               el('span', { class: 'wx-h-glyph', text: cond.glyph, 'aria-hidden': 'true' }),
               el('span', { class: 'sr-only', text: cond.word }),
-              el('span', { class: 'wx-h-temp', text: formatTemp(h.temp, u) }),
+              el('span', { class: 'wx-h-temp', text: formatTemp(now ? now.temp : h.temp, u) }),
               el('span', { class: `wx-h-pop${(h.pop ?? 0) >= 30 ? ' wet' : ''}`, text: h.pop === null ? '' : `${h.pop}%`, title: 'Chance of rain' }),
             ])
           }),
@@ -411,10 +433,14 @@ const tool: ToolModule = {
       const span = Math.max(...days.map((d) => d.max)) - lo || 1
       daysEl.replaceChildren(
         el('div', { class: 'group-label', text: '7 days' }),
-        el(
-          'div',
-          { class: 'wx-days' },
-          days.map((d, i) => {
+        el('div', { class: 'wx-days' }, [
+          // Column heads on the same grid: the percentage alone read as humidity.
+          el('div', { class: 'wx-dhead', 'aria-hidden': 'true' }, [
+            el('span', { class: 'wx-dh-pop', text: 'Rain' }),
+            el('span', { class: 'wx-dh-min', text: 'Low' }),
+            el('span', { class: 'wx-dh-max', text: 'High' }),
+          ]),
+          ...days.map((d, i) => {
             const cond = condition(d.code)
             // Per-property CSSOM, which style-src 'self' allows; a style attribute it would not.
             const fill = el('span', { class: 'wx-fill' })
@@ -424,13 +450,18 @@ const tool: ToolModule = {
               el('span', { class: 'wx-d-name', text: i === 0 ? 'Today' : formatWeekday(d.date), title: formatWeekday(d.date, true) }),
               el('span', { class: 'wx-d-glyph', text: cond.glyph, 'aria-hidden': 'true' }),
               el('span', { class: 'wx-d-word', text: cond.word }),
-              el('span', { class: `wx-d-pop${(d.pop ?? 0) >= 30 ? ' wet' : ''}`, text: d.pop === null ? '' : `${d.pop}%`, title: 'Chance of rain' }),
+              el('span', {
+                class: `wx-d-pop${(d.pop ?? 0) >= 30 ? ' wet' : ''}`,
+                text: d.pop === null ? '' : `${d.pop}%`,
+                title: 'Chance of rain',
+                'aria-label': d.pop === null ? '' : `${d.pop}% chance of rain`,
+              }),
               el('span', { class: 'wx-d-min', text: formatTemp(d.min, u), 'aria-label': `low ${formatTemp(d.min, u)}` }),
               el('span', { class: 'wx-range', 'aria-hidden': 'true' }, [fill]),
               el('span', { class: 'wx-d-max', text: formatTemp(d.max, u), 'aria-label': `high ${formatTemp(d.max, u)}` }),
             ])
           }),
-        ),
+        ]),
       )
     }
 
@@ -453,10 +484,19 @@ const tool: ToolModule = {
       if (focusKey) container.querySelector<HTMLElement>(`[data-k="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true })
     }
 
+    const pinHint = async () => {
+      if (await takeWeatherPinHint()) toast('Pinned weather refreshes from Open-Meteo every 15 minutes, only while this tab is visible.', 7000)
+    }
     const togglePin = async () => {
       const on = !weatherPrefs().pinned
       await setWeatherPinned(on)
-      if (on && (await takeWeatherPinHint())) toast('Pinned weather refreshes from Open-Meteo every 15 minutes, only while this tab is visible.', 7000)
+      if (on) await pinHint()
+    }
+    /** Pin a saved place that is not the default: the bar shows the default, so it becomes one. */
+    const pinPlace = async (id: string) => {
+      await setDefaultPlace(id)
+      await setWeatherPinned(true)
+      await pinHint()
     }
 
     // ---------- polling ----------

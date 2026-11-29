@@ -12,6 +12,7 @@
 // a sibling of .topbar rather than a child, which keeps the bar's own fit unchanged.
 
 import type { Direction } from '../core/market-data'
+import { formatTime } from '../core/poll'
 import { button, el } from './ui'
 
 /** One button on the bar, as a source describes it. */
@@ -24,6 +25,8 @@ export interface TickerItem {
   value: string
   chg: { text: string; dir: Direction } | null
   stale: boolean
+  /** When the shown value was fetched, for the bar's "as of" note while stale. */
+  at?: number
   label: string
   title: string
   /** For the overflow menu's button titles. */
@@ -74,7 +77,10 @@ export function mountTickers(o: Options): TickerBar {
   const host = el('div', { class: 'tickers hidden', role: 'group', 'aria-label': 'Pinned to the top bar' })
   // A disclosure, not a menu: the list is a group of ordinary buttons reached with Tab.
   const more = el('button', { class: 'ticker-more tk-off', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'ticker-menu' })
-  host.append(more)
+  // Said in words while any chip is stale, "offline · 05:12" or "as of 05:12"; the dimming
+  // alone only explained itself on hover, which touch never has.
+  const note = el('span', { class: 'tk-note tk-off' })
+  host.append(more, note)
   const rail = el('div', { class: 'ticker-rail' })
   const rootEl = document.documentElement
   const narrow = window.matchMedia(RAIL_QUERY)
@@ -153,6 +159,7 @@ export function mountTickers(o: Options): TickerBar {
   const fitPass = () => {
     const list = items.map((it) => buttons.get(it.key)).filter((b): b is HTMLElement => !!b)
     for (const b of list) b.classList.remove('tk-off')
+    note.classList.toggle('tk-off', !note.textContent)
     more.classList.add('tk-off')
     if (narrow.matches || !list.length || fits()) {
       // Everything fits, so "+N" is gone; a list anchored to it closes, and focus that was
@@ -174,8 +181,9 @@ export function mountTickers(o: Options): TickerBar {
     }
     more.setAttribute('aria-label', `${hidden} more pinned ${hidden === 1 ? 'item' : 'items'}`)
     more.title = 'Everything pinned to the top bar'
-    // Not even "+N" fits: the bar's own controls take the whole width. The cards still
-    // hold every pin.
+    // Not even "+N" fits: the bar's own controls take the whole width. The stale note goes
+    // first, then "+N"; the cards still hold every pin.
+    if (!fits()) note.classList.add('tk-off')
     if (!fits()) more.classList.add('tk-off')
   }
   const queueFit = () => {
@@ -233,7 +241,7 @@ export function mountTickers(o: Options): TickerBar {
       return b
     }
     menu.replaceChildren(
-      el('div', { class: 'group-label', text: 'Pinned to the top bar' }),
+      el('div', { class: 'group-label', text: note.textContent ? `Pinned to the top bar · ${note.textContent}` : 'Pinned to the top bar' }),
       ...items.map((it) =>
         el('div', { class: `tk-menu-row${it.stale ? ' stale' : ''}`, 'data-key': it.key }, [
           el('span', { class: 'tk-sym', text: it.sym }),
@@ -281,10 +289,23 @@ export function mountTickers(o: Options): TickerBar {
   })
 
   // ---------- render ----------
+  /** "offline · 05:12" or "as of 05:12" for the oldest stale value, '' while all are fresh. */
+  const staleNote = (): string => {
+    const stale = items.filter((it) => it.stale)
+    if (!stale.length) return ''
+    const at = Math.min(...stale.map((it) => it.at ?? Infinity))
+    const when = Number.isFinite(at) ? formatTime(at) : ''
+    if (!navigator.onLine) return when ? `offline · ${when}` : 'offline'
+    return when ? `as of ${when}` : ''
+  }
+
   const render = () => {
     items = o.sources.flatMap((s) => s.items())
     rootEl.classList.toggle('has-tickers', items.length > 0)
     host.classList.toggle('hidden', !items.length)
+    const noteText = staleNote()
+    note.textContent = noteText
+    note.classList.toggle('tk-off', !noteText)
     const keys = new Set(items.map((it) => it.key))
     for (const [key, b] of buttons) {
       if (!keys.has(key)) {

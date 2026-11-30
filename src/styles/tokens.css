@@ -1177,32 +1177,72 @@ button.icon.on {
 }
 
 /* Expanded stage. The in-document counterpart to the chromeless #/stage route: the stage
-   takes the window and the roster stays usable. The composer goes too, apart from the
-   mute and camera-off toggles of your own live mic or camera, so nothing but the stream is
-   on screen. Stopping a share is the topbar's screen button or the stop on your own tile.
-   Shrinking or collapsing the stage brings the feed and the composer back. */
-:root.stage-max .feed,
-:root.stage-max .captions,
-:root.stage-max .composer textarea,
-:root.stage-max .composer .bar > :not(.live-toggle),
-:root.stage-max .composer-wrap:not(:has(.live-toggle:not(.hidden))) {
+   takes the window and the roster stays usable. On a narrow or portrait window the feed and
+   the composer go, apart from the mute and camera-off toggles of your own live mic or
+   camera; on a wide one they stay as a chat column beside the stage (below). Stopping a
+   share is the topbar's screen button or the stop on your own tile. Shrinking or collapsing
+   the stage brings the feed and the composer back. */
+:root.stage-max .captions {
   display: none;
 }
-:root.stage-max .center {
-  grid-template-rows: 1fr auto;
-}
-/* what is left of the composer shrinks to the toggles it holds */
-:root.stage-max .composer-wrap {
-  padding-block: 0 0.5rem;
-}
-:root.stage-max .composer {
-  width: max-content;
-  padding: 0.2rem;
+@media not all and (min-width: 1000px) and (min-aspect-ratio: 5/4) {
+  :root.stage-max .feed,
+  :root.stage-max .composer textarea,
+  :root.stage-max .composer .bar > :not(.live-toggle),
+  :root.stage-max .composer-wrap:not(:has(.live-toggle:not(.hidden))) {
+    display: none;
+  }
+  :root.stage-max .center {
+    grid-template-rows: 1fr auto;
+  }
+  /* what is left of the composer shrinks to the toggles it holds */
+  :root.stage-max .composer-wrap {
+    padding-block: 0 0.5rem;
+  }
+  :root.stage-max .composer {
+    width: max-content;
+    padding: 0.2rem;
+  }
 }
 :root.stage-max .tiles-region {
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+/* A wide window keeps the chat beside an expanded stage: the feed and a one-line message
+   box in a column on the right, so people watching a shared table keep reading and writing
+   the room, and the sharer reads them, without shrinking the stage. Narrow or portrait
+   windows keep the stage alone, where Shrink brings the chat back. */
+@media (min-width: 1000px) and (min-aspect-ratio: 5/4) {
+  :root.stage-max .center {
+    grid-template-columns: minmax(0, 1fr) clamp(280px, 26vw, 380px);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  :root.stage-max .center > .tiles-region {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+  }
+  :root.stage-max .center > .feed {
+    grid-column: 2;
+    grid-row: 1;
+    padding: 0.6rem 0.5rem 0.4rem;
+    border-left: 1px solid var(--border);
+  }
+  :root.stage-max .center > .composer-wrap {
+    grid-column: 2;
+    grid-row: 2;
+    padding: 0.3rem 0.5rem 0.6rem;
+    border-left: 1px solid var(--border);
+  }
+  :root.stage-max .composer {
+    width: auto;
+    padding: 0.35rem 0.45rem;
+  }
+  /* Send and your live mic and camera toggles stay; attach, media and tool buttons are a
+     Shrink away. */
+  :root.stage-max .composer .bar > :not(.live-toggle):not(.primary):not(.spacer) {
+    display: none;
+  }
 }
 :root.stage-max .tiles.stage {
   max-width: 100%;

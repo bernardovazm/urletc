@@ -1286,9 +1286,11 @@ with sync_playwright() as p:
         check('stage has an expand-to-window toggle', exp.count() == 1)
         exp.click()
         page.wait_for_timeout(200)
-        check('expanding the stage hides the feed',
+        # 1280x720, a wide window: the feed stays as a column beside the expanded stage.
+        check('expanding the stage moves the feed into a column beside it',
               page.evaluate("document.documentElement.classList.contains('stage-max')")
-              and not page.locator('.feed').is_visible())
+              and page.evaluate("() => document.querySelector('.feed').getBoundingClientRect().left"
+                                " >= document.querySelector('.tiles-region').getBoundingClientRect().right - 1"))
         page.locator('.tiles-head button[title*="Shrink the stage"]').click()
         page.wait_for_timeout(200)
         check('shrinking the stage restores the feed', page.locator('.feed').is_visible())
@@ -6294,10 +6296,12 @@ with sync_playwright() as p:
     # --- an expanded stage hides the composer, apart from your own live mic and camera ---
     # While a screen has the expanded stage, nothing but the stream is on screen. The mute
     # and camera-off toggles of your own live sources are the controls kept.
+    # A narrow window (under 1000px or near square) keeps the stage alone; a wide one keeps
+    # the chat beside it, checked at the end of this block.
     TH_CODE = 'x' + os.urandom(3).hex()
-    thctx_a = browser.new_context(viewport={'width': 1280, 'height': 800})
+    thctx_a = browser.new_context(viewport={'width': 900, 'height': 800})
     thctx_a.add_init_script(FAKE_SCREEN)
-    thctx_b = browser.new_context(viewport={'width': 1280, 'height': 800}, permissions=['microphone', 'camera'])
+    thctx_b = browser.new_context(viewport={'width': 900, 'height': 800}, permissions=['microphone', 'camera'])
     th_a, th_b = thctx_a.new_page(), thctx_b.new_page()
     for _pg in (th_a, th_b):
         _pg.goto(f'{BASE}/#/join/{TH_CODE}')
@@ -6323,6 +6327,18 @@ with sync_playwright() as p:
     th_b.locator('.tiles-head button[title*="Collapse"]').click()
     check('theater: collapsing the stage brings the composer back',
           bool(poll(lambda: th_b.evaluate(COMPOSER_VIS)['ta'], 5)), str(th_b.evaluate(COMPOSER_VIS)))
+    # A wide window keeps a chat column beside the expanded stage: the feed and a one-line
+    # message box with Send, so a viewer keeps talking to the room during a share.
+    th_b.set_viewport_size({'width': 1440, 'height': 900})
+    th_b.locator('.tiles-head button.stage-expand').click()
+    poll(lambda: th_b.evaluate(TH_MAX), 5)
+    th_w = th_b.evaluate(COMPOSER_VIS)
+    th_feed = th_b.evaluate("() => { const f = document.querySelector('.feed'), s = document.querySelector('.tiles-region');"
+                            " const a = f.getBoundingClientRect(), b = s.getBoundingClientRect();"
+                            " return { feed: getComputedStyle(f).display !== 'none' && a.width > 200, beside: a.left >= b.right - 1 } }")
+    check('theater: on a wide window the chat stays beside the expanded stage',
+          th_b.evaluate(TH_MAX) and th_feed['feed'] and th_feed['beside'] and th_w['ta']
+          and 'Send to every connected device (Enter)' in th_w['shown'] and 'Attach a file' not in th_w['shown'], f'{th_feed} {th_w}')
     thctx_a.close()
     thctx_b.close()
 

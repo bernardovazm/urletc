@@ -1539,9 +1539,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // the next share expanded a stage whose tiles were still hidden and the viewer got an
     // empty window while everyone else watched the screen.
     if (on) setTilesCollapsed(false)
-    // Words, not a square glyph: an expanded stage hides the feed and the message box, and
-    // this is the way back to them.
-    expandBtn.textContent = on ? 'Show chat' : 'Expand'
+    // Words, not a square glyph: on a narrow window an expanded stage hides the feed and
+    // the message box, and this is the way back to them.
+    expandBtn.textContent = on ? 'Shrink' : 'Expand'
     const t = on ? 'Shrink the stage back into the feed' : 'Expand the stage to fill the window'
     expandBtn.title = t
     expandBtn.setAttribute('aria-label', t)

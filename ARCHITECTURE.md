@@ -616,7 +616,7 @@ ships today.
   fullscreen and record). A screen share, incoming or local, pins itself and expands the stage
   over the feed while nothing else is pinned, since the stage is otherwise capped at the feed
   column; that expansion is released when the share ends, unless the expand control has been
-  pressed in between, which hands the state to the user. Several screens can be shared at
+  pressed in between, which hands the state to the user. On a window at least 1000px wide and wider than 5:4, the feed and a one-line message box stay as a chat column beside the expanded stage; narrower windows show the stage alone. Several screens can be shared at
   once (a game table and a music tab). While one is live the top bar and the stage head offer
   Add screen, and with several live the top bar reads "Sharing 2 screens" and asks which to
   stop, each entry named by number, surface and sound. Each of your own screens carries a bar

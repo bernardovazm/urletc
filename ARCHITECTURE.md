@@ -340,9 +340,15 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
   Auto-detect the worker runs one decoder step after `<|startoftranscript|>` on the first
   30 s and takes the most likely language token, then transcribes with it; the result
   carries the language, shown as "Portuguese, detected". tiny and base decode with
-  `repetition_penalty: 1.15`: greedy decoding on unclear speech looped one phrase to the end
-  of the chunk (a 95 s voice note returned the same three words 80 times), and the penalty
-  ends the loop without changing clear speech.
+  `repetition_penalty: 1.15`, and tiny also with `no_repeat_ngram_size: 3`: greedy decoding
+  on unclear speech looped one phrase to the end of the chunk (a 95 s voice note returned
+  the same three words 80 times). A last pass cuts any run of 1 to 8 words repeated more
+  than twice in a row. The audio card names the language and model and can run again with
+  another language or with whisper-small.
+- A file copied in a Linux file manager pastes as its location (`file:///...` in
+  `text/uri-list`, or a bare path in `text/plain`), never as the file, and a page cannot
+  read a path. Such a paste becomes a card saying so, with a file picker filtered to the
+  file's kind; a bare path counts only for audio and image extensions.
 - Files and video decode chain: what ships is `decodeAudioData` resampled to 16 kHz mono
   through the Web Audio API (`src/tools/stt/index.ts`). The WebCodecs `AudioDecoder` and
   ffmpeg.wasm fallbacks are not built, so a container `decodeAudioData` cannot read, video

@@ -1811,6 +1811,38 @@ with sync_playwright() as p:
         check('stt: and transcribes on the feed, on this device', bool(_fdone) and 'ask not what your country' in _fcard.locator('pre').inner_text().lower(),
               _fcard.locator('pre').inner_text()[:160] if _fcard.count() else 'no card')
         check('stt: the transcript is what the card copies', 'stt-out' in (_fcard.locator('pre').get_attribute('class') or ''))
+        # The card names the language and the model, and can run again in another language or
+        # with the larger model, without opening the STT card.
+        check('stt: the audio card names the language and the model it used',
+              'English, detected' in _fcard.locator('.stt-lang').inner_text() and 'whisper-' in _fcard.locator('.stt-lang').inner_text(),
+              _fcard.locator('.stt-lang').inner_text())
+        check('stt: the audio card offers another language and the more accurate model',
+              _fcard.locator('.stt-redo select').count() == 1 and _fcard.locator('.stt-redo button', has_text='More accurate').count() == 1)
+        _fcard.locator('.stt-redo select').select_option('english')
+        rpoll(fp, lambda: 'stt-out' in (_fcard.locator('pre').get_attribute('class') or '') and 'detected' not in _fcard.locator('.stt-lang').inner_text(), 240, 1)
+        check('stt: choosing a language transcribes again in it',
+              _fcard.locator('.stt-lang').inner_text().startswith('English ·') and 'ask not what your country' in _fcard.locator('pre').inner_text().lower(),
+              _fcard.locator('.stt-lang').inner_text() + ' | ' + _fcard.locator('pre').inner_text()[:80])
+        # A file copied in a Linux file manager pastes as its location. The page cannot read a
+        # path, so a card offers the picker, filtered to audio, and the chosen file transcribes.
+        fp.evaluate('''() => { const dt = new DataTransfer(); dt.setData('text/uri-list', 'file:///home/u/%C3%81udio/voice-note.ogg')
+          dt.setData('text/plain', 'file:///home/u/%C3%81udio/voice-note.ogg'); document.querySelector('.composer textarea').focus()
+          document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })) }''')
+        _floc = fp.locator('.feed .sys.file-location').last
+        check('paste: a pasted file location explains itself and offers the picker',
+              bool(rpoll(fp, lambda: _floc.count() == 1, 5)) and 'voice-note.ogg' in _floc.inner_text()
+              and _floc.locator('button', has_text='Choose the audio file').count() == 1
+              and fp.locator('.composer textarea').input_value() == '', _floc.inner_text()[:160] if _floc.count() else 'no card')
+        _naudio = fp.locator('.feed audio.feed-audio').count()
+        with fp.expect_file_chooser() as _fc:
+            _floc.locator('button', has_text='Choose the audio file').click()
+        check('paste: the picker asks for audio', 'audio/*' in (_fc.value.element.get_attribute('accept') or ''))
+        _fc.value.set_files(files=[{'name': 'voice-note.ogg', 'mimeType': 'audio/ogg', 'buffer': _jfk}])
+        check('paste: the chosen file lands as an audio card', bool(rpoll(fp, lambda: fp.locator('.feed audio.feed-audio').count() == _naudio + 1, 10)))
+        fp.evaluate('''() => { const dt = new DataTransfer(); dt.setData('text/plain', '/etc/hosts'); document.querySelector('.composer textarea').blur()
+          document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })) }''')
+        fp.wait_for_timeout(500)
+        check('paste: a path to something that is not media stays text', fp.locator('.feed .sys.file-location').count() == 1)
         fp.close()
     rc.close()
 

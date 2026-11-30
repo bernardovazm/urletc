@@ -3052,17 +3052,21 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const u = URL.createObjectURL(file)
       body.append(el('audio', { controls: '', preload: 'metadata', src: u, class: 'feed-audio' }))
       const out = el('pre', { class: 'muted' })
-      const lang = el('div', { class: 'muted small stt-lang' })
-      const retry = button('Transcribe', () => void runSttInto(file, out, retry, lang), 'ghost hidden', 'Transcribe this audio on your device')
+      const stt: SttCardParts = {
+        out,
+        lang: el('span', { class: 'muted small stt-lang' }),
+        retry: button('Transcribe', () => void runSttInto(file, stt), 'ghost hidden', 'Transcribe this audio on your device'),
+        redo: el('div', { class: 'row small stt-redo hidden' }),
+      }
       actions.append(
-        retry,
+        stt.retry,
         copyBtn(() => out.textContent ?? ''),
       )
       const sf = sendFileBtn(() => file)
       if (sf) actions.append(sf)
-      body.append(actions, lang, out)
+      body.append(actions, el('div', { class: 'row small stt-meta' }, [stt.lang, stt.redo]), out)
       addCard(card, () => URL.revokeObjectURL(u))
-      void runSttInto(file, out, retry, lang)
+      void runSttInto(file, stt)
       return
     } else {
       const sf = sendFileBtn(() => file)
@@ -3071,18 +3075,68 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     addCard(card)
   }
+  /** File names from a paste that carries file locations rather than files: text/uri-list,
+   *  or text/plain made only of file:// URIs. At most 10, names only, decoded. */
+  function pastedFileLocations(dt: DataTransfer): string[] {
+    const raw = dt.getData('text/uri-list') || dt.getData('text/plain')
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'))
+    // A bare absolute path counts only for an audio or image file: GNOME Files puts the
+    // path, not a file:// URI, in text/plain, and a path to anything else is more likely
+    // text meant for the message box.
+    const media = /\.(ogg|oga|opus|mp3|m4a|aac|wav|flac|weba|amr|png|jpe?g|gif|webp|bmp|avif)$/i
+    const located = (l: string) => /^file:\/\/\S+$/i.test(l) || ((/^\/[^\0]+$/.test(l) || /^[A-Za-z]:\\[^\0]+$/.test(l)) && media.test(l))
+    if (!lines.length || !lines.every(located)) return []
+    return lines.slice(0, 10).map((l) => {
+      const last = l.split(/[\\/]/).pop() ?? l
+      try {
+        return decodeURIComponent(last).slice(0, 120)
+      } catch {
+        return last.slice(0, 120)
+      }
+    })
+  }
+  /** What to do with a pasted file location: the browser will not read the file from its
+   *  path, so the card offers the picker (filtered to the file's kind) and says that
+   *  dragging works. A file chosen there goes through handleAttach like a dropped one. */
+  function fileLocationCard(names: string[]): HTMLElement {
+    const audio = names.every((n) => AUDIO_NAME.test(n))
+    const image = !audio && names.every((n) => /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(n))
+    const pick = el('input', { type: 'file', class: 'hidden', accept: audio ? 'audio/*,.ogg,.oga,.opus,.m4a,.amr' : image ? 'image/*' : '' }) as HTMLInputElement
+    pick.addEventListener('change', () => {
+      for (const f of [...(pick.files ?? [])].slice(0, 10)) void handleAttach(f)
+    })
+    const label = names.length === 1 ? names[0] : `${names.length} files`
+    return el('div', { class: 'sys stack file-location' }, [
+      el('span', {
+        text: `The clipboard holds where ${label} is, not the file itself, and a web page cannot open a file from its location. Drag the file into this window, or choose it:`,
+      }),
+      el('div', { class: 'row' }, [button(audio ? 'Choose the audio file' : image ? 'Choose the image' : 'Choose the file', () => pick.click(), 'primary small'), pick]),
+    ])
+  }
   /** Audio by type, or by name when the source gave no type (a file copied in a file manager
    *  often arrives as ''), so a WhatsApp .ogg or .opus voice note is recognised. */
   const AUDIO_NAME = /\.(ogg|oga|opus|mp3|m4a|aac|wav|flac|weba|amr)$/i
   const isAudioFile = (f: File) => f.type.startsWith('audio/') || (f.type === '' && AUDIO_NAME.test(f.name))
-  async function runSttInto(file: File, out: HTMLElement, retry: HTMLElement, lang: HTMLElement): Promise<void> {
+  interface SttCardParts {
+    out: HTMLElement
+    lang: HTMLElement
+    retry: HTMLElement
+    /** Language override and the more accurate model, shown once a transcript exists. */
+    redo: HTMLElement
+  }
+  async function runSttInto(file: File, p: SttCardParts, opts: { model?: string; language?: string } = {}): Promise<void> {
+    const { out, lang, retry, redo } = p
     retry.classList.add('hidden')
+    redo.classList.add('hidden')
     out.classList.add('muted')
     out.classList.remove('stt-out')
     out.textContent = 'Transcribing on this device...'
     try {
-      const { transcribeFile, languageName } = await import('../tools/stt')
-      const t = await transcribeFile(file, (s) => (out.textContent = s))
+      const { transcribeFile, languageName, LANGS, MODEL_SMALL, modelLabel } = await import('../tools/stt')
+      const t = await transcribeFile(file, (s) => (out.textContent = s), opts)
       if (t === null) {
         out.textContent = 'Not transcribed: the speech model download was declined.'
         retry.classList.remove('hidden')
@@ -3091,7 +3145,25 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       out.classList.remove('muted')
       out.textContent = t.text || '(no speech detected)'
       if (t.text) out.classList.add('stt-out') // what Copy on the card takes as the audio's text
-      lang.textContent = t.language ? `${languageName(t.language)}${t.detected ? ', detected' : ''}` : ''
+      lang.textContent = [t.language ? `${languageName(t.language)}${t.detected ? ', detected' : ''}` : '', modelLabel(t.model)].filter(Boolean).join(' · ')
+      // A wrong guess or a weak result is fixed here rather than in the STT card: the
+      // language can be set by hand, and the larger model reads accents and names better.
+      const pick = el('select', { 'aria-label': 'Transcribe again in this language' }) as HTMLSelectElement
+      pick.append(...LANGS.map((l) => el('option', { value: l.v, text: l.v ? l.label : 'Language: auto' })))
+      pick.value = opts.language ?? ''
+      pick.addEventListener('change', () => void runSttInto(file, p, { ...opts, language: pick.value }))
+      redo.replaceChildren(pick)
+      if (t.model !== MODEL_SMALL) {
+        redo.append(
+          button(
+            'More accurate',
+            () => void runSttInto(file, p, { ...opts, model: MODEL_SMALL }),
+            'ghost small',
+            'Transcribe again with whisper-small: better with accents and names, a 252 MB download and slower',
+          ),
+        )
+      }
+      redo.classList.remove('hidden')
     } catch (e) {
       out.textContent = `Transcription failed: ${(e as Error).message}`
       retry.classList.remove('hidden')
@@ -4573,6 +4645,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (file) {
       e.preventDefault()
       void handleAttach(file)
+      return
+    }
+    // A file copied in a Linux file manager (and some others) reaches the page as its
+    // location, file:///home/..., and never as the file: a page cannot open a path. Pasted
+    // into the message box it read like a link and nothing was transcribed or attached.
+    const located = pastedFileLocations(dt)
+    if (located.length) {
+      e.preventDefault()
+      addCard(fileLocationCard(located))
       return
     }
     if (document.activeElement !== ta) {

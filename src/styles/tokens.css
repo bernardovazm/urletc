@@ -1754,6 +1754,19 @@ button.badge.off {
   width: 100%;
   max-width: 28rem;
 }
+/* Under a transcript: the language and model it used, then the rerun controls. */
+.stt-meta {
+  align-items: center;
+  gap: 0.3rem 0.6rem;
+}
+.stt-meta select {
+  font-size: 0.78rem;
+  padding: 0.1rem 0.3rem;
+  min-height: 28px;
+}
+.stt-redo {
+  gap: 0.4rem;
+}
 button.offline-toggle.on {
   border-color: var(--border-strong);
   background: var(--surface-2);

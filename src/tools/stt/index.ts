@@ -24,6 +24,7 @@ async function chosenModel(): Promise<string> {
 
 export interface Transcript {
   text: string
+  model: string
   /** Whisper language code, e.g. 'pt'. */
   language: string | null
   /** True when the language was detected rather than chosen. */
@@ -33,6 +34,9 @@ export interface Transcript {
 /** "Portuguese", from a Whisper code, for the line under a transcript. */
 export function languageName(code: string | null): string {
   if (!code) return ''
+  // A language chosen by hand comes back as Whisper's name for it ('portuguese').
+  const named = LANGS.find((l) => l.v === code)
+  if (named) return named.label
   try {
     return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code
   } catch {
@@ -40,14 +44,26 @@ export function languageName(code: string | null): string {
   }
 }
 
-const LANGS: Array<{ v: string; label: string; bcp: string }> = [
+export const LANGS: Array<{ v: string; label: string; bcp: string }> = [
   { v: '', label: 'Auto-detect', bcp: 'en-US' },
   { v: 'english', label: 'English', bcp: 'en-US' },
   { v: 'portuguese', label: 'Portuguese', bcp: 'pt-BR' },
   { v: 'spanish', label: 'Spanish', bcp: 'es-ES' },
   { v: 'french', label: 'French', bcp: 'fr-FR' },
   { v: 'german', label: 'German', bcp: 'de-DE' },
+  { v: 'italian', label: 'Italian', bcp: 'it-IT' },
+  { v: 'dutch', label: 'Dutch', bcp: 'nl-NL' },
+  { v: 'polish', label: 'Polish', bcp: 'pl-PL' },
+  { v: 'russian', label: 'Russian', bcp: 'ru-RU' },
+  { v: 'turkish', label: 'Turkish', bcp: 'tr-TR' },
+  { v: 'japanese', label: 'Japanese', bcp: 'ja-JP' },
+  { v: 'chinese', label: 'Chinese', bcp: 'zh-CN' },
+  { v: 'korean', label: 'Korean', bcp: 'ko-KR' },
+  { v: 'hindi', label: 'Hindi', bcp: 'hi-IN' },
+  { v: 'arabic', label: 'Arabic', bcp: 'ar-SA' },
 ]
+export const MODEL_SMALL = 'Xenova/whisper-small'
+export const modelLabel = (id: string): string => id.replace(/^Xenova\//, '')
 
 // The Whisper worker is one shared instance, because loading the model twice would double
 // the memory and the download. Requests are routed by monotonic `reqSeq` id, so several
@@ -98,7 +114,7 @@ function disposeWhenIdle(): void {
 
 /** Transcribe an audio file from the feed. Resolves null when the model download is
  *  declined; rejects when the file holds no audio the browser can decode. */
-export async function transcribeFile(blob: Blob, onStatus: (s: string) => void): Promise<Transcript | null> {
+export async function transcribeFile(blob: Blob, onStatus: (s: string) => void, opts: { model?: string; language?: string } = {}): Promise<Transcript | null> {
   if (!(await askConsent())) return null
   feedRuns++
   // A reload would drop the transcript being made, so an update waits for it.
@@ -111,7 +127,8 @@ export async function transcribeFile(blob: Blob, onStatus: (s: string) => void):
     } catch {
       throw new Error('this browser cannot read the audio in this file')
     }
-    const t = await transcribe(audio, await chosenModel(), '', onStatus) // '' = detect the language
+    const model = opts.model && MODELS.some((m) => m.id === opts.model) ? opts.model : await chosenModel()
+    const t = await transcribe(audio, model, opts.language ?? '', onStatus) // '' = detect the language
     return { ...t, text: t.text.trim() }
   } finally {
     if (--feedRuns === 0) {
@@ -155,7 +172,7 @@ function transcribe(audio: Float32Array, model: string, language: string, onStat
         }
       } else if (m.type === 'result') {
         w.removeEventListener('message', onMsg)
-        resolve({ text: typeof m.text === 'string' ? m.text : '', language: typeof m.language === 'string' ? m.language : null, detected: m.detected === true })
+        resolve({ text: typeof m.text === 'string' ? m.text : '', model, language: typeof m.language === 'string' ? m.language : null, detected: m.detected === true })
       } else if (m.type === 'error') {
         w.removeEventListener('message', onMsg)
         reject(new Error(m.message))

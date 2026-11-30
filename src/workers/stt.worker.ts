@@ -157,7 +157,36 @@ function progress(data) {
 // with <|en|>, which transcribes English and turns any other speech into an English
 // rendering of it. So "auto" is done here, the way Whisper itself does it: one decoder step
 // after <|startoftranscript|> on the first 30 s, and the most likely language token wins.
-const REPEATS_PENALISED = new Set(['Xenova/whisper-tiny', 'Xenova/whisper-base'])
+// Decoding settings per model against loops (see the transcriber call). tiny still looped
+// with the penalty alone ("ter que ter que ..." to the end of a chunk), so it also bans
+// repeating any 3-token sequence.
+const ANTI_LOOP = {
+  'Xenova/whisper-tiny': { repetition_penalty: 1.15, no_repeat_ngram_size: 3 },
+  'Xenova/whisper-base': { repetition_penalty: 1.15 },
+}
+
+/** Any run of 1 to 8 words repeated more than twice in a row is cut to one occurrence. The
+ *  last guard against a decoding loop, for whatever the settings above miss. */
+function collapseRepeats(text) {
+  const words = text.split(/\s+/).filter(Boolean)
+  const key = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+  for (let n = 8; n >= 1; n--) {
+    const out = []
+    for (let i = 0; i < words.length;) {
+      let reps = 1
+      while (i + (reps + 1) * n <= words.length && words.slice(i + reps * n, i + (reps + 1) * n).every((w, k) => key(w) === key(words[i + k]))) reps++
+      if (reps > 2 && words.slice(i, i + n).some((w) => key(w))) {
+        out.push(...words.slice(i, i + n))
+        i += reps * n
+      } else {
+        out.push(words[i])
+        i++
+      }
+    }
+    words.splice(0, words.length, ...out)
+  }
+  return words.join(' ')
+}
 
 async function detectLanguage(transcriber, audio) {
   const { model, processor } = transcriber
@@ -242,10 +271,10 @@ self.onmessage = async (e) => {
       // Greedy decoding on the smaller models falls into loops on unclear speech, one phrase
       // repeated to the end of the chunk; a Portuguese voice note came back with "que eu vou
       // lá" 80 times. A mild penalty ends the loop and leaves clear speech as it was.
-      ...(REPEATS_PENALISED.has(model) ? { repetition_penalty: 1.15 } : {}),
+      ...(ANTI_LOOP[model] ?? {}),
     })
     const text = Array.isArray(out) ? out.map((o) => o.text).join(' ') : out.text
-    post({ type: 'result', text: typeof text === 'string' ? text : '', language: lang, detected })
+    post({ type: 'result', text: typeof text === 'string' ? collapseRepeats(text) : '', language: lang, detected, model })
   } catch (err) {
     post({ type: 'error', message: err && err.message ? err.message : String(err) })
   } finally {

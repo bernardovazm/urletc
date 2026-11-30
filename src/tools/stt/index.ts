@@ -1,3 +1,4 @@
+import { getItem, setItem } from '../../core/store'
 import { holdUpdateWhile } from '../../core/update-hold'
 import type { ToolContext, ToolModule } from '../../shell/registry'
 import { button, consent, el, toast } from '../../shell/ui'
@@ -8,10 +9,36 @@ import { button, consent, el, toast } from '../../shell/ui'
 // fail until that add-on lands. The live path uses the browser SpeechRecognition service
 // and is opt-in and warned, because it sends audio to a third party.
 
+// Download sizes are the pinned files' total (stt-assets.ts FILES).
 const MODELS = [
-  { id: 'Xenova/whisper-base', label: 'whisper-base: multilingual, more accurate' },
-  { id: 'Xenova/whisper-tiny', label: 'whisper-tiny: smaller, faster' },
+  { id: 'Xenova/whisper-base', label: 'whisper-base: balanced, 80 MB' },
+  { id: 'Xenova/whisper-small', label: 'whisper-small: most accurate, slower, 252 MB' },
+  { id: 'Xenova/whisper-tiny', label: 'whisper-tiny: fastest, least accurate, 44 MB' },
 ]
+const DEFAULT_MODEL = 'Xenova/whisper-base'
+/** The model last picked in an STT card, also used for audio pasted on the feed. */
+async function chosenModel(): Promise<string> {
+  const v = await getItem<string>('stt-model').catch(() => undefined)
+  return MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_MODEL
+}
+
+export interface Transcript {
+  text: string
+  /** Whisper language code, e.g. 'pt'. */
+  language: string | null
+  /** True when the language was detected rather than chosen. */
+  detected: boolean
+}
+
+/** "Portuguese", from a Whisper code, for the line under a transcript. */
+export function languageName(code: string | null): string {
+  if (!code) return ''
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code
+  } catch {
+    return code
+  }
+}
 
 const LANGS: Array<{ v: string; label: string; bcp: string }> = [
   { v: '', label: 'Auto-detect', bcp: 'en-US' },
@@ -43,7 +70,10 @@ async function askConsent(): Promise<boolean> {
   if (consented) return true
   consented = await consent({
     title: 'Download speech model',
-    permissions: ['Download a Whisper model of tens of MB from huggingface.co, cached after the first use', 'Run speech-to-text fully on your device'],
+    permissions: [
+      'Download a Whisper model from huggingface.co (44 to 252 MB, depending on the model chosen in Speech to text), cached after the first use',
+      'Run speech-to-text fully on your device',
+    ],
     runLabel: 'Download & transcribe',
   })
   return consented
@@ -52,7 +82,6 @@ async function askConsent(): Promise<boolean> {
 // Audio pasted or dropped on the feed (a voice note) is transcribed here too, with no STT
 // card open. The worker then outlives the run for a while, since the next voice note
 // usually follows and loading the model again costs seconds, and is freed once idle.
-const FEED_MODEL = 'Xenova/whisper-base' // multilingual, the language is detected
 const IDLE_DISPOSE_MS = 120_000
 let feedRuns = 0
 let idleTimer = 0
@@ -69,7 +98,7 @@ function disposeWhenIdle(): void {
 
 /** Transcribe an audio file from the feed. Resolves null when the model download is
  *  declined; rejects when the file holds no audio the browser can decode. */
-export async function transcribeFile(blob: Blob, onStatus: (s: string) => void): Promise<string | null> {
+export async function transcribeFile(blob: Blob, onStatus: (s: string) => void): Promise<Transcript | null> {
   if (!(await askConsent())) return null
   feedRuns++
   // A reload would drop the transcript being made, so an update waits for it.
@@ -82,7 +111,8 @@ export async function transcribeFile(blob: Blob, onStatus: (s: string) => void):
     } catch {
       throw new Error('this browser cannot read the audio in this file')
     }
-    return (await transcribe(audio, FEED_MODEL, '', onStatus)).trim()
+    const t = await transcribe(audio, await chosenModel(), '', onStatus) // '' = detect the language
+    return { ...t, text: t.text.trim() }
   } finally {
     if (--feedRuns === 0) {
       releaseFeedHold?.()
@@ -111,7 +141,7 @@ async function decodeToMono16k(file: Blob): Promise<Float32Array> {
   return rendered.getChannelData(0).slice()
 }
 
-function transcribe(audio: Float32Array, model: string, language: string, onStatus: (s: string) => void): Promise<string> {
+function transcribe(audio: Float32Array, model: string, language: string, onStatus: (s: string) => void): Promise<Transcript> {
   const id = ++reqSeq
   return new Promise((resolve, reject) => {
     const w = getWorker()
@@ -125,7 +155,7 @@ function transcribe(audio: Float32Array, model: string, language: string, onStat
         }
       } else if (m.type === 'result') {
         w.removeEventListener('message', onMsg)
-        resolve(m.text)
+        resolve({ text: typeof m.text === 'string' ? m.text : '', language: typeof m.language === 'string' ? m.language : null, detected: m.detected === true })
       } else if (m.type === 'error') {
         w.removeEventListener('message', onMsg)
         reject(new Error(m.message))
@@ -142,6 +172,8 @@ const tool: ToolModule = {
     let torn = false // set on deactivate; teardown must not transcribe or respawn the worker
     const modelSel = el('select') as HTMLSelectElement
     modelSel.append(...MODELS.map((m) => el('option', { value: m.id, text: m.label })))
+    void chosenModel().then((m) => (modelSel.value = m))
+    modelSel.addEventListener('change', () => void setItem('stt-model', modelSel.value).catch(() => {}))
     const langSel = el('select') as HTMLSelectElement
     langSel.append(...LANGS.map((l) => el('option', { value: l.v, text: l.label })))
 
@@ -168,12 +200,12 @@ const tool: ToolModule = {
           return
         }
         if (torn) return // closed while decoding: transcribing now would respawn the worker
-        const text = await transcribe(audio, modelSel.value, langSel.value, (s) => {
+        const t = await transcribe(audio, modelSel.value, langSel.value, (s) => {
           status.textContent = s
         })
-        const clean = text.trim() || '(no speech detected)'
+        const clean = t.text.trim() || '(no speech detected)'
         out.textContent = append && out.textContent ? `${out.textContent}\n${clean}` : clean
-        status.textContent = 'Done.'
+        status.textContent = t.detected && t.language ? `Done. Detected language: ${languageName(t.language)}.` : 'Done.'
       } catch (e) {
         status.textContent = `Failed: ${(e as Error).message}`
       } finally {

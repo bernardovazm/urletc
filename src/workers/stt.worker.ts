@@ -7,7 +7,7 @@
 // transformers.js reads it, so neither a later push to the repo, the host serving other
 // bytes for that commit, nor a stored copy changes what runs here.
 
-import { pipeline, env } from '@huggingface/transformers'
+import { pipeline, env, Tensor } from '@huggingface/transformers'
 import { installTrustedTypes } from '../core/trusted-types'
 // The model pins and digests and ONNX Runtime's same-origin loader and binary.
 import { FILES, MODEL_CACHE, ORT_MJS, ORT_WASM, REVISIONS } from './stt-assets'
@@ -30,8 +30,7 @@ env.backends.onnx.wasm.wasmPaths = { mjs: ORT_MJS, wasm: ORT_WASM }
 // commit, and from either only once its size and SHA-256 match FILES. transformers.js keeps
 // no cache of its own, since it would read its copy back unchecked. The cache keys still
 // name main, so copies stored before the check existed are found and checked like any
-// other, and the cache is named after the pins instead; the service worker drops the ones
-// two deploys old (sw.ts).
+// other; the cache name is fixed in stt-assets.ts.
 env.useBrowserCache = false
 const HF_FILE = /^https:\/\/huggingface\.co\/([^/]+\/[^/]+)\/resolve\/main\/(.+)$/
 const baseFetch = env.fetch
@@ -154,6 +153,33 @@ function progress(data) {
   for (const wid of waiting) postMessage({ id: wid, type: 'progress', data })
 }
 
+// transformers.js 4.3.2 does not detect the language: with none given, Whisper is prompted
+// with <|en|>, which transcribes English and turns any other speech into an English
+// rendering of it. So "auto" is done here, the way Whisper itself does it: one decoder step
+// after <|startoftranscript|> on the first 30 s, and the most likely language token wins.
+const REPEATS_PENALISED = new Set(['Xenova/whisper-tiny', 'Xenova/whisper-base'])
+
+async function detectLanguage(transcriber, audio) {
+  const { model, processor } = transcriber
+  const gc = model.generation_config
+  const langs = gc?.lang_to_id
+  const sot = gc?.decoder_start_token_id
+  if (!langs || typeof sot !== 'number') return null
+  const { input_features } = await processor(audio.subarray(0, 16000 * 30))
+  const { logits } = await model({ input_features, decoder_input_ids: new Tensor('int64', BigInt64Array.from([BigInt(sot)]), [1, 1]) })
+  const row = logits.data.subarray(logits.data.length - logits.dims[logits.dims.length - 1])
+  let best = null
+  let bestScore = -Infinity
+  for (const [token, tokenId] of Object.entries(langs)) {
+    const v = row[tokenId]
+    if (v > bestScore) {
+      bestScore = v
+      best = token
+    }
+  }
+  return best ? best.slice(2, -2) : null // '<|pt|>' -> 'pt'
+}
+
 function release(entry) {
   if (--entry.users > 0 || !entry.superseded) return
   void entry.promise.then((p) => p?.dispose?.()).catch(() => {})
@@ -200,15 +226,26 @@ self.onmessage = async (e) => {
     } finally {
       waiting.delete(id)
     }
+    let lang = language || null
+    let detected = false
+    if (!lang) {
+      post({ type: 'status', text: 'Detecting the language...' })
+      lang = await detectLanguage(transcriber, audio).catch(() => null)
+      detected = !!lang
+    }
     post({ type: 'status', text: 'Transcribing...' })
     const out = await transcriber(audio, {
       chunk_length_s: 30,
       stride_length_s: 5,
-      language: language || null,
+      language: lang,
       task: 'transcribe',
+      // Greedy decoding on the smaller models falls into loops on unclear speech, one phrase
+      // repeated to the end of the chunk; a Portuguese voice note came back with "que eu vou
+      // lá" 80 times. A mild penalty ends the loop and leaves clear speech as it was.
+      ...(REPEATS_PENALISED.has(model) ? { repetition_penalty: 1.15 } : {}),
     })
     const text = Array.isArray(out) ? out.map((o) => o.text).join(' ') : out.text
-    post({ type: 'result', text: typeof text === 'string' ? text : '' })
+    post({ type: 'result', text: typeof text === 'string' ? text : '', language: lang, detected })
   } catch (err) {
     post({ type: 'error', message: err && err.message ? err.message : String(err) })
   } finally {

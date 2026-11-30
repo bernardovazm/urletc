@@ -2838,16 +2838,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const u = URL.createObjectURL(file)
       body.append(el('audio', { controls: '', preload: 'metadata', src: u, class: 'feed-audio' }))
       const out = el('pre', { class: 'muted' })
-      const retry = button('Transcribe', () => void runSttInto(file, out, retry), 'ghost hidden', 'Transcribe this audio on your device')
+      const lang = el('div', { class: 'muted small stt-lang' })
+      const retry = button('Transcribe', () => void runSttInto(file, out, retry, lang), 'ghost hidden', 'Transcribe this audio on your device')
       actions.append(
         retry,
         copyBtn(() => out.textContent ?? ''),
       )
       const sf = sendFileBtn(() => file)
       if (sf) actions.append(sf)
-      body.append(actions, out)
+      body.append(actions, lang, out)
       addCard(card, () => URL.revokeObjectURL(u))
-      void runSttInto(file, out, retry)
+      void runSttInto(file, out, retry, lang)
       return
     } else {
       const sf = sendFileBtn(() => file)
@@ -2860,22 +2861,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  often arrives as ''), so a WhatsApp .ogg or .opus voice note is recognised. */
   const AUDIO_NAME = /\.(ogg|oga|opus|mp3|m4a|aac|wav|flac|weba|amr)$/i
   const isAudioFile = (f: File) => f.type.startsWith('audio/') || (f.type === '' && AUDIO_NAME.test(f.name))
-  async function runSttInto(file: File, out: HTMLElement, retry: HTMLElement): Promise<void> {
+  async function runSttInto(file: File, out: HTMLElement, retry: HTMLElement, lang: HTMLElement): Promise<void> {
     retry.classList.add('hidden')
     out.classList.add('muted')
     out.classList.remove('stt-out')
     out.textContent = 'Transcribing on this device...'
     try {
-      const { transcribeFile } = await import('../tools/stt')
-      const text = await transcribeFile(file, (s) => (out.textContent = s))
-      if (text === null) {
+      const { transcribeFile, languageName } = await import('../tools/stt')
+      const t = await transcribeFile(file, (s) => (out.textContent = s))
+      if (t === null) {
         out.textContent = 'Not transcribed: the speech model download was declined.'
         retry.classList.remove('hidden')
         return
       }
       out.classList.remove('muted')
-      out.textContent = text || '(no speech detected)'
-      if (text) out.classList.add('stt-out') // what Copy on the card takes as the audio's text
+      out.textContent = t.text || '(no speech detected)'
+      if (t.text) out.classList.add('stt-out') // what Copy on the card takes as the audio's text
+      lang.textContent = t.language ? `${languageName(t.language)}${t.detected ? ', detected' : ''}` : ''
     } catch (e) {
       out.textContent = `Transcription failed: ${(e as Error).message}`
       retry.classList.remove('hidden')

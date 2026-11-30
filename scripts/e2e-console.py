@@ -1689,10 +1689,26 @@ with sync_playwright() as p:
         _sout = rstt.locator('pre').last.inner_text()
         check('stt: a speech file transcribes on-device', 'ask not what your country' in _sout.lower(),
               f'{_sst.inner_text()[:160]!r} {_sout[:80]!r}')
+        # Auto-detect is real: transformers.js prompts <|en|> when no language is given, so
+        # every other language came back as English. The worker detects it first.
+        check('stt: auto-detect names the language it found', 'Detected language: English' in _sst.inner_text(), _sst.inner_text()[:160])
+        try:
+            _fr = rp.request.get('https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/main/french-audio.mp3', timeout=60000)
+            _frb = _fr.body() if _fr.ok else None
+        except Exception:
+            _frb = None
+        if _frb:
+            rstt.locator('input[type=file]').set_input_files(files=[{'name': 'french.mp3', 'mimeType': 'audio/mpeg', 'buffer': _frb}])
+            rstt.locator('button', has_text='Transcribe file').click()
+            rpoll(rp, lambda: _sst.inner_text().startswith(('Done', 'Failed')) and 'French' in _sst.inner_text() or _sst.inner_text().startswith('Failed'), 180, 1)
+            _frout = rstt.locator('pre').last.inner_text().lower()
+            check('stt: French speech is detected and transcribed in French, not translated',
+                  'Detected language: French' in _sst.inner_text() and any(w in _frout for w in ('aime', 'adore', 'déteste')),
+                  f'{_sst.inner_text()[:120]!r} {_frout[:120]!r}')
         # The keys keep main and fetch the commit, so the cache is named after the pins.
         _skeys = rp.evaluate('() => caches.keys()')
-        check('stt: the model is cached under a name that carries the pins',
-              any(k.startswith('transformers-cache-') for k in _skeys) and 'transformers-cache' not in _skeys, str(_skeys))
+        check('stt: the model is cached under the name stt-assets.ts fixes',
+              re.search(r"MODEL_CACHE = '([\w-]+)'", STT_ASSETS).group(1) in _skeys and 'transformers-cache' not in _skeys, str(_skeys))
         # Every file comes through the worker's checked fetch, which forwards no request
         # headers, and each file is stored under the key transformers.js asks for.
         check('stt: no request to the model host carries a Range header', not _hf_ranges, str(_hf_ranges[:3]))
@@ -7886,10 +7902,10 @@ with sync_playwright() as p:
     }""")
     check('cache: the precache is in a cache named after the build',
           bool(rc_cur) and rc_cur.startswith('wt-precache-') and rc_cur != 'wt-precache-v1', str(rc_cur))
-    # The speech model cache is named after the pins in stt-assets.ts, and the service worker
-    # keeps the current one and the previous build's; the unpinned name is the old cache.
+    # The speech model cache name is fixed in stt-assets.ts, and the service worker keeps it
+    # and the previous build's; the unpinned name is the old cache.
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'workers', 'stt-assets.ts')) as _f:
-        RC_MODEL = 'transformers-cache-' + ''.join(m[:8] for m in re.findall(r"'([0-9a-f]{40})'", _f.read()))
+        RC_MODEL = re.search(r"MODEL_CACHE = '([\w-]+)'", _f.read()).group(1)
     rc_pg.evaluate("""async ({ cur, model }) => {
       await (await caches.open('wt-precache-v1')).put('/e2e-old-build', new Response('old'))
       await (await caches.open('transformers-cache')).put('/e2e-old-model', new Response('old model'))

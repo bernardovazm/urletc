@@ -329,13 +329,20 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
 
 - An audio file pasted or dropped on the feed (a voice note: `.ogg`, `.opus`, `.m4a`, `.mp3`,
   `.wav`, or audio by MIME type) lands as a card with a player and is transcribed there with
-  whisper-base, language detected, after the same once-per-page download consent as the STT
-  card. The worker stays loaded for two minutes after a feed transcription, since the next
+  the model last chosen in the STT card (whisper-base until one is chosen), language
+  detected, after the same once-per-page download consent as the STT card. The worker stays loaded for two minutes after a feed transcription, since the next
   voice note usually follows, and an update waits for a transcription in progress.
-- Default whisper-base for multilingual, with whisper-tiny as a fallback gated by
-  `navigator.deviceMemory` (iOS WKWebView OOM risk). Download sizes are tens of MB for base
-  and smaller for tiny. Surface the build-measured byte count in the download dialog instead
-  of a hardcoded figure, and never auto-fetch.
+- Models: whisper-base by default (80 MB), whisper-small for accuracy (252 MB, about the
+  audio's own length to transcribe on a desktop CPU) and whisper-tiny (44 MB); the choice is
+  stored as `stt-model`. The `deviceMemory` gate for tiny is not built. Never auto-fetch.
+- Language detection: transformers.js 4.3.2 implements none and prompts `<|en|>` when no
+  language is given, which turned Portuguese speech into an English rendering. With
+  Auto-detect the worker runs one decoder step after `<|startoftranscript|>` on the first
+  30 s and takes the most likely language token, then transcribes with it; the result
+  carries the language, shown as "Portuguese, detected". tiny and base decode with
+  `repetition_penalty: 1.15`: greedy decoding on unclear speech looped one phrase to the end
+  of the chunk (a 95 s voice note returned the same three words 80 times), and the penalty
+  ends the loop without changing clear speech.
 - Files and video decode chain: what ships is `decodeAudioData` resampled to 16 kHz mono
   through the Web Audio API (`src/tools/stt/index.ts`). The WebCodecs `AudioDecoder` and
   ffmpeg.wasm fallbacks are not built, so a container `decodeAudioData` cannot read, video
@@ -361,8 +368,9 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
   the hashes of its JSON files. A file outside that set reads as missing, a body past its
   pinned size is cut off, and the one-byte range probes transformers.js sends for sizes are
   answered from the table, so a cached model loads offline. transformers.js keeps no cache
-  of its own, since it would read its copy back unchecked; the worker's cache is named after
-  the pins, and the service worker drops it two deploys after a pin change. ONNX Runtime's
+  of its own, since it would read its copy back unchecked. The worker's cache name is fixed
+  (`MODEL_CACHE`): every stored file is checked against `FILES` on read, so a changed or
+  added pin needs no new cache, and renaming it would make every install download again. ONNX Runtime's
   loader and WASM binary (the plain CPU build, 13.6 MB; the asyncify build is for WebGPU)
   are served from this origin (`?url` imports), not from jsdelivr, and the service worker
   carries the binary from one build's cache to the next.

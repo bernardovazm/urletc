@@ -63,9 +63,9 @@ self.addEventListener('install', (event) => {
 // read by main.ts as well.
 const META = 'wt-meta'
 const META_KEY = '/__wt-current-build'
-// The speech model cache follows the same rule, by its own name (stt-assets.ts): a pin
-// change opens a new one, and a tab still on the previous bundle keeps its model until the
-// deploy after.
+// The speech model cache is kept by its own name (stt-assets.ts), and the previous build's
+// name with it. The name is fixed now, so this only ever drops caches from builds that
+// derived it from the pins.
 const MODELS_KEY = '/__wt-current-models'
 const MODEL_PREFIX = 'transformers-cache'
 

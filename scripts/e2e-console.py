@@ -6227,8 +6227,22 @@ with sync_playwright() as p:
     lgg.pages[0].wait_for_timeout(4000)
     check('room log: a #/join/<code> session opens no socket to a log-only relay',
           not [u for (lab, u) in lg.opened if lab == 'g' and u in LOG_ONLY], str([u for (lab, u) in lg.opened if lab == 'g']))
-    check('room log: and sends no log frame to the relay it shares with signaling',
-          not [t for (lab, _u, t) in lg.frames if lab == 'g' and '7421' in t])
+    # Matched on the frame's structure: signaling frames carry random payloads in which the
+    # digits 7421 turn up by chance.
+    def lg_is_log_frame(t):
+        try:
+            f = json.loads(t)
+        except ValueError:
+            return False
+        if not isinstance(f, list) or not f:
+            return False
+        if f[0] == 'EVENT' and len(f) > 1 and isinstance(f[-1], dict):
+            return f[-1].get('kind') in (7421, 37421)
+        if f[0] == 'REQ':
+            return any(isinstance(flt, dict) and set(flt.get('kinds') or []) & {7421, 37421} for flt in f[2:])
+        return False
+    lg_g_log = [t[:160] for (lab, _u, t) in lg.frames if lab == 'g' and lg_is_log_frame(t)]
+    check('room log: and sends no log frame to the relay it shares with signaling', not lg_g_log, str(lg_g_log[:2]))
 
     # Make this room persistent: S from one 16-byte CSPRNG draw; a code in a #/r/ link is refused.
     lgh = lg_ctx('h')

@@ -9,9 +9,13 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from playwright.sync_api import sync_playwright
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from e2e_fake_relays import FakeLogRelays, log_relay_urls  # noqa: E402
 
 # Overridable so the suite isn't pinned to one host/path (see scripts/e2e.sh, CI).
 BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
@@ -6009,6 +6013,348 @@ with sync_playwright() as p:
           ' | '.join(u[:60] for u in hv_log[:4]))
     hvc.close()
 
+    # --- room log: persistent rooms (#/r member, #/v read) on fake relays ---
+    # Every log relay is faked with route_web_socket (scripts/e2e_fake_relays.py), so no frame
+    # reaches a real one. relay.primal.net is also a signaling relay: the fake carries the
+    # contexts' ephemeral Trystero signaling as well, next to the real signaling relays.
+    LOG_URLS = log_relay_urls()
+    LOG_ONLY = [u for u in LOG_URLS if u.replace('wss://', '') not in relay_hosts()]
+    lg = FakeLogRelays(LOG_URLS)
+    lg_errs = []
+    lg_S = base64.urlsafe_b64encode(os.urandom(16)).decode().rstrip('=')
+    while re.fullmatch(r'[2-9a-hj-km-np-z]+', lg_S):  # code-shaped secrets are refused by design
+        lg_S = base64.urlsafe_b64encode(os.urandom(16)).decode().rstrip('=')
+    lg_ctxs = []
+
+    def lg_ctx(label, **kw):
+        c = browser.new_context(viewport={'width': 1280, 'height': 800}, **kw)
+        lg.attach(c, label)
+        lg_ctxs.append(c)
+        return c
+
+    def lg_page(c, url):
+        pg = c.new_page()
+        pg.on('pageerror', lambda e: lg_errs.append(f'pageerror: {e}'))
+        pg.on('console', lambda m: lg_errs.append(m.text) if m.type == 'error' and any(
+            w in m.text.lower() for w in ('content security policy', 'trustedhtml', 'trusted type', 'refused to')) else None)
+        pg.on('dialog', lambda d: d.accept())
+        pg.goto(url)
+        pg.wait_for_selector('.composer', timeout=30000)
+        return pg
+
+    def lg_texts(pg):
+        return pg.locator('.feed .msg[data-msg-id] .bubble').all_inner_texts()
+
+    def lg_say(pg, text):
+        ta = pg.locator('.composer textarea')
+        ta.fill(text)
+        ta.press('Enter')
+
+    def lg_msg(pg, text):
+        return pg.locator('.feed .msg[data-msg-id]', has=pg.locator('.bubble', has_text=re.compile('^' + re.escape(text) + '$')))
+
+    def lg_saved(pg, text):
+        m = lg_msg(pg, text).locator('.log-saved')
+        return m.first.inner_text() if m.count() else ''
+
+    lga = lg_ctx('a')
+    pa = lg_page(lga, f'{BASE}/#/r/{lg_S}')
+    poll_page(pa, lambda: pa.locator('.sys', has_text='No saved messages').count() > 0, 15)
+    check('room log: a member link opens a persistent room, kept at its own address',
+          bool(poll_page(pa, lambda: pa.locator('.code-chip').inner_text().strip() == 'saved room', 15)) and pa.evaluate('location.hash') == f'#/r/{lg_S}',
+          f"{pa.evaluate('location.hash')} chip={pa.locator('.code-chip').inner_text()!r}")
+    A_TEXTS = ['ana 1', 'ana 2', 'ana 3']
+    for t in A_TEXTS:
+        lg_say(pa, t)
+        pa.wait_for_timeout(150)
+    check('room log: each own message says it is saved on 5/5',
+          bool(poll_page(pa, lambda: all(lg_saved(pa, t) == 'saved 5/5' for t in A_TEXTS), 10)), str([lg_saved(pa, t) for t in A_TEXTS]))
+    lg_keys_a = {e['pubkey'] for e in lg.kind_events(LOG_URLS[0])}
+    lgb = lg_ctx('b')
+    pb = lg_page(lgb, f'{BASE}/#/r/{lg_S}')
+    check('room log: a second device reads the history from the log before anyone speaks',
+          bool(poll_page(pb, lambda: lg_texts(pb)[:3] == A_TEXTS, 15)), str(lg_texts(pb)))
+    for t in ('bob 1', 'bob 2'):
+        lg_say(pb, t)
+        pb.wait_for_timeout(150)
+    poll_page(pb, lambda: all(lg_saved(pb, t) == 'saved 5/5' for t in ('bob 1', 'bob 2')), 10)
+    lg_keys_b = {e['pubkey'] for e in lg.kind_events(LOG_URLS[0])} - lg_keys_a
+    check('room log: each device writes under its own outer key', len(lg_keys_a) == 1 and len(lg_keys_b) == 1, f'{lg_keys_a} {lg_keys_b}')
+    ALL_TEXTS = A_TEXTS + ['bob 1', 'bob 2']
+    check('room log: a message reaching a device by the log and by live chat shows once',
+          bool(poll_page(pa, lambda: lg_texts(pa) == ALL_TEXTS, 10)), str(lg_texts(pa)))
+
+    pa.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+    pa.wait_for_selector('.modal input.log-link-input', timeout=5000)
+    lg_links = pa.locator('.modal input.log-link-input').evaluate_all('els => els.map(e => e.value)')
+    lg_modal = pa.locator('.modal').inner_text()
+    LOG_WARNINGS = ['Anyone with this link can read the whole history, now and later, without asking. Treat it like a password.',
+                    "Stored encrypted on 5 public relays we don't run. Deleting is a request; copies may remain.",
+                    'Pasting the link into an AI tool gives that company the key.', 'History expires after 90 days.']
+    check('room log: Connect shows the member link, the read link and the four warnings',
+          len(lg_links) == 2 and lg_links[0].endswith(f'#/r/{lg_S}') and '#/v/' in lg_links[1]
+          and 'Member link (read and post)' in lg_modal and 'Read link (read only)' in lg_modal
+          and all(w in lg_modal for w in LOG_WARNINGS), str(lg_links))
+    pa.keyboard.press('Escape')
+    lg_R = lg_links[1].split('#/v/')[1] if len(lg_links) == 2 else ''
+
+    # Cold read in a fresh profile from the read link alone.
+    # The relays answer twice and out of order, as some were seen to.
+    lg.dupes, lg.shuffle = set(LOG_URLS), set(LOG_URLS)
+    lgc = lg_ctx('c')
+    pc = lg_page(lgc, f'{BASE}/#/v/{lg_R}')
+    check('room log: a fresh context reads every message in order from the read link, through duplicating and reordering relays',
+          bool(poll_page(pc, lambda: lg_texts(pc) == ALL_TEXTS, 15)), str(lg_texts(pc)))
+    lg.dupes, lg.shuffle = set(), set()
+    lg_who = pc.locator('.feed .msg[data-msg-id] .who').all_inner_texts()
+    check('room log: a log message names its device unless its safety number was checked',
+          len(lg_who) == len(ALL_TEXTS) and all(re.search(r' · device [0-9a-f]{6}$', w) for w in lg_who), str(lg_who))
+    check('room log: the read link shows the read-only banner and cannot post',
+          pc.locator('.log-banner').inner_text() == 'Read-only link: you can read this room, not post in it.'
+          and pc.locator('.composer textarea').is_disabled() and pc.locator('.composer button', has_text='Send').is_disabled())
+    pc.wait_for_timeout(1500)
+    c_frames = [t for (lab, _u, t) in lg.frames if lab == 'c']
+    check('room log: the read link joins no room: every frame it sends is about the log',
+          bool(c_frames) and all('7421' in t or t.startswith('["CLOSE"') for t in c_frames)
+          and not pc.locator('.code-chip:not(.hidden)').count(), str([t[:60] for t in c_frames if '7421' not in t][:3]))
+
+    # Junk under the room's tag, and a delete of ana's message by another device.
+    lg_dump = os.path.join(tempfile.gettempdir(), f'urletc-log-{os.getpid()}.json')
+    with open(lg_dump, 'w') as fh:
+        json.dump(lg.dump(), fh)
+    # Forged by another member, who holds the write key: a record reusing ana's id, that
+    # member's delete of the id, a kind 5 for ana's event, and a Lamport-poison record.
+    lg_forged = json.loads(subprocess.run(['node', 'scripts/room-log-check.mjs', 'forge', lg_S, lg_dump, 'ana 1'],
+                                          cwd=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'),
+                                          capture_output=True, text=True, timeout=60).stdout or '{}')
+    lg.publish(lg_forged.get('events', []))
+    lgd = lg_ctx('d')
+    pd = lg_page(lgd, f'{BASE}/#/v/{lg_R}')
+    poll_page(pd, lambda: len(lg_texts(pd)) >= len(ALL_TEXTS), 15)
+    pd.wait_for_timeout(500)
+    check('room log: junk under the tag (bad write signature, garbage content) is not displayed',
+          len(lg_forged.get('events', [])) == 6 and not any('JUNK' in t for t in lg_texts(pd)), str(lg_texts(pd)))
+    check("room log: another member reusing a message's id and deleting it removes only its own copy",
+          lg_texts(pd) == ALL_TEXTS, str(lg_texts(pd)))
+    check('room log: an open member device keeps the message the forged delete targeted',
+          'ana 1' in lg_texts(pa) and 'ana 1' in lg_texts(pb) and not any('SHADOW' in t for t in lg_texts(pa)), f'{lg_texts(pa)} {lg_texts(pb)}')
+    check("room log: another member's kind 5 leaves the event on every relay",
+          bool(lg_forged.get('target')) and all(lg.has_event(u, lg_forged['target']) for u in LOG_URLS))
+    check('room log: a record with an out-of-range Lamport clock is not displayed', not any('POISON' in t for t in lg_texts(pd) + lg_texts(pa)))
+
+    # Own delete: kind 5 by the device's outer key plus a del record.
+    lg_forged_k5 = lg_forged.get('kind5', '')
+
+    def lg_own_k5(u):
+        return [e for e in lg.kind_events(u, 5) if e['id'] != lg_forged_k5]
+
+    lg_msg(pa, 'ana 2').locator('button.log-del').click()
+    check('room log: an own delete takes the message off this device',
+          bool(poll_page(pa, lambda: 'ana 2' not in lg_texts(pa), 5)), str(lg_texts(pa)))
+    check('room log: an open member device hides it live', bool(poll_page(pb, lambda: 'ana 2' not in lg_texts(pb), 10)), str(lg_texts(pb)))
+    check('room log: the relays drop the deleted event (kind 5 by the same outer key)',
+          bool(poll_page(pa, lambda: all(lg_own_k5(u) for u in LOG_URLS), 8))
+          and all(not lg.has_event(u, t[1]) for u in LOG_URLS for k5 in lg_own_k5(u) for t in k5['tags'] if t[0] == 'e'))
+    lge = lg_ctx('e')
+    pe = lg_page(lge, f'{BASE}/#/v/{lg_R}')
+    LEFT = ['ana 1', 'ana 3', 'bob 1', 'bob 2']
+    check('room log: a reader opening later does not see the deleted message',
+          bool(poll_page(pe, lambda: lg_texts(pe) == LEFT, 15)), str(lg_texts(pe)))
+
+    # Two relays refuse a write; the next open republishes it to them.
+    lg.refuse = set(LOG_URLS[3:])
+    lg_say(pa, 'two relays refuse')
+    check('room log: with 2 of 5 relays refusing, a write still reports saved 3/5',
+          bool(poll_page(pa, lambda: lg_saved(pa, 'two relays refuse') == 'saved 3/5', 10)), lg_saved(pa, 'two relays refuse'))
+    lg.refuse = set()
+    lgf = lg_ctx('f')
+    pf = lg_page(lgf, f'{BASE}/#/v/{lg_R}')
+    check('room log: a message sent after a Lamport-poison record is still read back',
+          bool(poll_page(pf, lambda: 'two relays refuse' in lg_texts(pf), 15)), str(lg_texts(pf)))
+    check('room log: the next open syncs the missing event to both relays',
+          bool(poll_page(pf, lambda: all({e['id'] for e in lg.kind_events(u)} >= {e['id'] for e in lg.kind_events(LOG_URLS[0])} for u in LOG_URLS[3:]), 15)),
+          str([len(lg.kind_events(u)) for u in LOG_URLS]))
+
+    # The agent CLI reads the same transcript from the same relays.
+    with open(lg_dump, 'w') as fh:
+        json.dump(lg.dump(), fh)
+    lg_cli = subprocess.run(['node', 'scripts/room-log-check.mjs', 'parity', lg_dump, f'https://urletc.vercel.app/#/v/{lg_R}'],
+                            cwd=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'), capture_output=True, text=True, timeout=60)
+    try:
+        lg_cli_texts = [m['text'] for m in json.loads(lg_cli.stdout)['messages']]
+    except (ValueError, KeyError):
+        lg_cli_texts = None
+    check('room log: the CLI reads the same messages as the app, in the same order',
+          lg_cli_texts == lg_texts(pf), f'cli={lg_cli_texts} app={lg_texts(pf)} err={lg_cli.stderr[-200:]}')
+    os.remove(lg_dump)
+
+    # A code session never touches the log: no socket to a log-only relay, no log frame on the
+    # relay it shares with signaling.
+    lgg = lg_ctx('g')
+    lg_page(lgg, f'{BASE}/#/join/lg{os.urandom(3).hex()}')
+    lgg.pages[0].wait_for_timeout(4000)
+    check('room log: a #/join/<code> session opens no socket to a log-only relay',
+          not [u for (lab, u) in lg.opened if lab == 'g' and u in LOG_ONLY], str([u for (lab, u) in lg.opened if lab == 'g']))
+    check('room log: and sends no log frame to the relay it shares with signaling',
+          not [t for (lab, _u, t) in lg.frames if lab == 'g' and '7421' in t])
+
+    # Make this room persistent: S from one 16-byte CSPRNG draw; a code in a #/r/ link is refused.
+    lgh = lg_ctx('h')
+    lgh.add_init_script("""(() => { const real = crypto.getRandomValues.bind(crypto); window.__rnd16 = []
+      crypto.getRandomValues = (a) => { const r = real(a); if (a && a.length === 16) window.__rnd16.push(btoa(String.fromCharCode(...a)).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '')); return r } })()""")
+    lg_old = f'lh{os.urandom(3).hex()}'
+    ph = lg_page(lgh, f'{BASE}/#/join/{lg_old}')
+    # A second device in the same code room, which would replay the room's history.
+    lgj = lg_ctx('j')
+    pj = lg_page(lgj, f'{BASE}/#/join/{lg_old}')
+    pj.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+    pj.wait_for_selector('.modal', timeout=5000)
+    pj.locator('.modal label', has_text='Send them to people who join by code').locator('input').check()
+    pj.keyboard.press('Escape')
+    # A code-tier peer specifically: every context here also shares the nearby tier, which
+    # carries chat but never the member link (makePersistent sends on code and personal).
+    LG_CODE_PEERS = ("() => { const g = [...document.querySelectorAll('.sidebar .pgroup')]"
+                     ".find(x => x.querySelector('summary').textContent.startsWith('Code '));"
+                     " return g ? g.querySelectorAll('.peer').length : 0 }")
+    poll_page(ph, lambda: ph.evaluate(LG_CODE_PEERS) > 0 and pj.evaluate(LG_CODE_PEERS) > 0, 40)
+    # Said by pj itself: only a device's own words are replayed, and a message from ph could
+    # reach pj over the shared nearby tier first, whose messages never are.
+    lg_say(pj, 'before persistence')
+    poll_page(ph, lambda: 'before persistence' in lg_texts(ph), 15)
+    ph.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+    ph.wait_for_selector('.modal button.log-make', timeout=5000)
+    check('room log: Connect offers to make the room persistent, with the warnings shown first',
+          all(w in ph.locator('.modal').inner_text() for w in LOG_WARNINGS))
+    ph.locator('.modal button.log-make').click()
+    poll_page(ph, lambda: ph.locator('.modal input.log-link-input').count() == 2, 10)
+    lg_links_h = ph.locator('.modal input.log-link-input').evaluate_all('els => els.map(e => e.value)')
+    lg_new = lg_links_h[0].split('#/r/')[1] if lg_links_h else ''
+    check('room log: a new persistent room takes its secret from a 16-byte CSPRNG draw',
+          bool(re.fullmatch(r'[A-Za-z0-9_-]{22}', lg_new)) and lg_new in ph.evaluate('window.__rnd16'), lg_new)
+    check('room log: the dialog then shows both links', len(lg_links_h) == 2)
+    check('room log: the member link is not written into the address bar', '#/r/' not in ph.evaluate('location.href'), ph.evaluate('location.href'))
+    ph.keyboard.press('Escape')
+    # The device left behind is offered the link with a Join button, and stays where it is.
+    lg_offer = pj.locator('.feed .msg', has_text='#/r/').locator('button', has_text='Join persistent room')
+    check('room log: a device in the old room gets the member link as a Join button, never an automatic join',
+          bool(poll_page(pj, lambda: lg_offer.count() == 1, 15)) and pj.evaluate('location.hash') == f'#/join/{lg_old}', pj.evaluate('location.hash'))
+    # A later joiner of the old room is replayed its history, without the member link.
+    lgk = lg_ctx('k')
+    pk = lg_page(lgk, f'{BASE}/#/join/{lg_old}')
+    poll_page(pk, lambda: pk.locator('.history-card').count() > 0, 40)
+    pk.wait_for_timeout(1000)
+    lg_hist_k = pk.locator('.history-card').evaluate_all('els => els.map(e => e.textContent)')
+    check("room log: the old room's replayed history leaves the member link out",
+          any('before persistence' in h for h in lg_hist_k) and not any('#/r/' in h for h in lg_hist_k), str([h[:120] for h in lg_hist_k]))
+    ph.evaluate("location.hash = '#/r/k4mn2x7q'")
+    check('room log: a join code in a #/r/ link is refused as a log secret',
+          bool(poll_page(ph, lambda: ph.locator('.sys', has_text='not a persistent room link').count() > 0, 5)))
+
+    # P2P replay and the log together: a message this device sent while every log relay
+    # refused is replayed over P2P; everything the log holds is not repeated.
+    pa.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+    pa.wait_for_selector('.modal', timeout=5000)
+    lg_share = pa.locator('.modal label', has_text='Send them to people who join by code').locator('input')
+    if not lg_share.is_checked():
+        lg_share.check()
+    pa.keyboard.press('Escape')
+    lg.refuse = set(LOG_URLS)
+    lg_say(pa, 'only over p2p')
+    poll_page(pa, lambda: lg_saved(pa, 'only over p2p').startswith('not saved'), 10)
+    lg.refuse = set()
+    lg_p2p = bool(poll_page(pb, lambda: 'only over p2p' in lg_texts(pb), 25))
+    # A device that never saw it: the log gives it everything else, ana's replay the rest.
+    lgi = lg_ctx('i')
+    pi = lg_page(lgi, f'{BASE}/#/r/{lg_S}')
+    poll_page(pi, lambda: pi.locator('.history-card').count() > 0, 40)
+    pi.wait_for_timeout(1500)
+    lg_hist = pi.locator('.history-card').evaluate_all('els => els.map(e => e.textContent)')  # collapsed: innerText is the summary only
+    check('room log: with a message missing from the log, P2P replay still delivers it',
+          lg_p2p and any('only over p2p' in h for h in lg_hist), f'p2p={lg_p2p} history={[h[:80] for h in lg_hist]}')
+    check('room log: replayed and logged copies of a message collapse by id',
+          all(lg_texts(pi).count(t) == 1 for t in LEFT + ['two relays refuse'])
+          and not any(w in h for h in lg_hist for w in ('ana 1', 'ana 3', 'bob 1', 'two relays refuse', 'ana 2')),
+          f'feed={lg_texts(pi)} history={[h[:120] for h in lg_hist]}')
+    # Relays that cut a query short are not counted as read, and history does not wait for
+    # the slowest: one log-only relay answers CLOSED, another never sends EOSE.
+    lg.closed, lg.stall = {LOG_ONLY[0]}, {LOG_ONLY[1]}
+    lgl = lg_ctx('l')
+    pl = lg_page(lgl, f'{BASE}/#/v/{lg_R}')
+    lg_t0 = pl.evaluate('Date.now()')
+    lg_early = poll_page(pl, lambda: len(lg_texts(pl)) >= len(LEFT), 6, 0.1)
+    lg_early_ms = pl.evaluate('Date.now()') - lg_t0
+    check('room log: history renders once 3 relays answered, not after the slowest', bool(lg_early) and lg_early_ms < 4000, f'{lg_early_ms} ms')
+    check('room log: a relay that answers CLOSED or never ends is not counted as read',
+          bool(poll_page(pl, lambda: pl.locator('.sys', has_text='read from 3 of 5 relays').count() > 0, 20)),
+          str(pl.locator('.sys').all_inner_texts()[-2:]))
+    lg.closed, lg.stall = set(), set()
+
+    # A read-link tab follows Rooms off from another tab and closes its log sockets.
+    lgv = lg_ctx('v')
+    pv = lg_page(lgv, f'{BASE}/#/v/{lg_R}')
+    poll_page(pv, lambda: len(lg_texts(pv)) >= len(LEFT), 15)
+    check('room log: a read-link tab holds open log sockets while rooms are on', lg.open_sockets('v') > 0)
+    pn = lg_page(lgv, f'{BASE}/#/join/lv{os.urandom(3).hex()}')
+    pn.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+    pn.wait_for_selector('.modal input.offline-chk', timeout=5000)
+    pn.locator('.modal input.offline-chk').check()
+    check('room log: Rooms off in another tab closes the read-link tab\'s log sockets',
+          bool(poll_page(pv, lambda: lg.open_sockets('v') == 0, 10)), f'{lg.open_sockets("v")} open')
+    pn.locator('.modal input.offline-chk').uncheck()
+    check('room log: and Rooms on reopens them', bool(poll_page(pv, lambda: lg.open_sockets('v') > 0, 10)))
+    pn.close()
+
+    # A persistent room survives a load with Rooms off: turning rooms on reopens it.
+    lgr = lg_ctx('r')
+    pr = lg_page(lgr, f'{BASE}/#/r/{lg_S}')
+    poll_page(pr, lambda: pr.locator('.code-chip').inner_text().strip() == 'saved room', 20)
+    pr.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+    pr.wait_for_selector('.modal input.offline-chk', timeout=5000)
+    pr.locator('.modal input.offline-chk').check()
+    pr.wait_for_timeout(800)
+    pr.goto(BASE)
+    pr.wait_for_selector('.composer', timeout=30000)
+    pr.wait_for_timeout(1500)
+    pr.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+    pr.wait_for_selector('.modal input.offline-chk', timeout=5000)
+    pr.locator('.modal input.offline-chk').uncheck()
+    pr.keyboard.press('Escape')
+    check('room log: after a load with Rooms off, turning them on reopens the persistent room',
+          bool(poll_page(pr, lambda: pr.locator('.code-chip').inner_text().strip() == 'saved room' and 'ana 1' in lg_texts(pr), 20)),
+          f"chip={pr.locator('.code-chip').inner_text()!r} texts={lg_texts(pr)}")
+
+    # With no log relay answering, the room says it is not saving.
+    lg.down = set(LOG_URLS)
+    lgu = lg_ctx('u')
+    pu = lg_page(lgu, f'{BASE}/#/r/{lg_S}')
+    lg_unsaved = poll_page(pu, lambda: pu.locator('.code-chip').inner_text().strip() == 'room, not saving', 20)
+    lg.down = set()
+    check('room log: a persistent room whose relays all fail says it is not saving',
+          bool(lg_unsaved) and pu.locator('.sys', has_text='None of the 5 history relays answered').count() > 0,
+          f"chip={pu.locator('.code-chip').inner_text()!r}")
+
+    # A persistent room never sends its live code to the online list. Control: a code room
+    # offers the invite for the same peer.
+    lgp, lgq = lg_ctx('p'), lg_ctx('q')
+    pp = lg_page(lgp, f'{BASE}/#/r/{lg_S}')
+    pq = lg_page(lgq, f'{BASE}/#/join/lq{os.urandom(3).hex()}')
+    poll_page(pp, lambda: pp.locator('.code-chip').inner_text().strip() == 'saved room', 20)
+    lg_online = nearby_off(pp) and nearby_off(pq)
+    for _pg in (pp, pq):
+        _pg.locator('.topbar button[title*="devices & people"]').click()
+        _pg.locator('label', has_text='Go online').locator('input[type=checkbox]').check()
+    lg_name_p = pp.locator('.sidebar input[aria-label="This device name"]').input_value()
+    lg_name_q = pq.locator('.sidebar input[aria-label="This device name"]').input_value()
+    lg_ctrl = poll(lambda: pq.locator('.sidebar .peer', has_text=lg_name_p).locator('button[title^="Connect to "]').count() == 1, 150)
+    lg_seen = poll(lambda: pp.locator('.sidebar .peer', has_text=lg_name_q).count() >= 1, 30)
+    check('room log: the online list offers no room-code invite from a persistent room',
+          lg_online and bool(lg_ctrl) and bool(lg_seen) and pp.locator('.sidebar .peer', has_text=lg_name_q).locator('button[title^="Connect to "]').count() == 0,
+          f'control={bool(lg_ctrl)} seen={bool(lg_seen)}')
+
+    check('room log: no CSP, Trusted Types or page error on the room log paths', not lg_errs, ' | '.join(lg_errs)[:300])
+    for c in lg_ctxs:
+        c.close()
+
     # --- connect launcher entry: pinned by default, right after Tools, unpinnable ---
     cnctx = browser.new_context()
     cnp = cnctx.new_page()
@@ -8124,6 +8470,10 @@ with sync_playwright() as p:
     check('csp: every manifest net origin is in connect-src',
           len(_declared) >= 9 and all(o in _connect for o in _declared),
           'missing: ' + ', '.join(o for o in _declared if o not in _connect) + f' ({len(_declared)} declared)')
+    # The room log dials LOG_RELAYS (src/p2p/log-core.mjs); one missing from connect-src
+    # silently drops that relay from every read and write on the deploy.
+    _log_missing = [u for u in log_relay_urls() if u not in _connect]
+    check('csp: every room log relay is in connect-src', not _log_missing, 'missing: ' + ', '.join(_log_missing))
 
     # --- factory reset ("Delete everything on this device") ---
     # Last in the suite and in its own context on purpose: the main page auto-accepts every

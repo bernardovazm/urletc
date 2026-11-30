@@ -75,10 +75,13 @@ run_suite() {
   return "$rc"
 }
 
-# 4. Run the suite.
+# 4. Room log core and agent CLI against in-memory relays: no network, a few seconds.
+node scripts/room-log-check.mjs
+
+# 5. Run the suite.
 run_suite scripts/e2e-console.py
 
-# 5. Two-context history replay. Its own harness because it needs a second browser
+# 6. Two-context history replay. Its own harness because it needs a second browser
 #    context and real rendezvous between them, which the single-page suite above is not
 #    shaped for. Slower than everything else here, hence the opt-out.
 if [ "${E2E_NO_HISTORY:-0}" != "1" ]; then

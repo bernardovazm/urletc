@@ -96,7 +96,7 @@ export function presenceRoom(): Promise<{ roomId: string; password: string }> {
 // candidate codes offline: 6 characters (2^29.7) behind two fast hashes fell to one core
 // in under two hours, or to a lookup table for every room at once. 8 characters (2^39.6)
 // behind PBKDF2 at CODE_KDF_ITERATIONS put a table at about a GPU-year.
-const CODE_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'
+export const CODE_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'
 export const CODE_LENGTH = 8
 const CODE_KDF_ITERATIONS = 200_000
 

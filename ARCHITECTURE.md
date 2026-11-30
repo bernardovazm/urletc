@@ -587,6 +587,103 @@ ships today.
   tells the user outright that public-room rosters can be Sybil-flooded and should not be
   treated as authenticated identity.
 
+### 5.6 Persistent rooms: the room log
+A persistent room keeps its chat history as encrypted Nostr events on public storage relays,
+so a link holder can read it with nobody online and nobody asked: the link is the consent.
+Phase 1 carries chat records only.
+
+- **Capabilities.** A member link `#/r/<S>` carries S, 16 bytes from
+  `crypto.getRandomValues` (22 base64url characters). HKDF-SHA256 with salt `urletc/log/v1`
+  derives the read key `r = HKDF(S,"read",16)`, the room write key
+  `wsk = HKDF(S,"write",32)` (secp256k1 Schnorr, x-only public key wpk),
+  `tag = hex(HKDF(r ‖ wpk,"tag",16))` and the AES key `K = HKDF(r ‖ wpk,"aes",32)`. A read
+  link `#/v/<R>` carries `R = r ‖ wpk` (48 bytes, 64 characters): enough to find, decrypt and
+  verify records, not to write them. The tag and key cover wpk, so a forwarded read link
+  with another wpk names another room: its holder cannot serve a fork in which copied
+  genuine records keep their device signatures, which cover the tag. A member link reads, posts, syncs and deletes its own
+  records; a read link reads and syncs; a relay or observer that knows the tag can push junk
+  that readers drop, and decrypt nothing.
+- **Entropy rule.** S only ever comes from the CSPRNG (`newMemberSecret`). `memberSecret()`
+  accepts exactly 16 canonically encoded bytes and refuses any string written only in the
+  join-code alphabet, so no join code, at any length, becomes a log secret. A random S falls
+  entirely in that alphabet with probability (31/64)^22, about 1e-7. A stored log can be
+  harvested by kind and guessed later, which an 8-character code (2^39.6) would not survive.
+- **Records.** Regular kind 7421, tags `["t",tag]` and `["expiration",now+90d]` (NIP-40).
+  Content is `base64(iv12 ‖ AES-256-GCM(pad256(json(body))))` with AAD `"7421|"+tag`. The
+  body is `{v:1, t:"chat"|"del", id, ts, lc, prev, from:{name,deviceId,pub}, dsig, ..., wsig}`.
+  `wsig` is a Schnorr signature by wsk over
+  `sha256("urletc/log/v1|"+tag+"|"+canonical(body without wsig))` and proves membership;
+  `dsig` is the device's Ed25519 signature (`src/core/identity.ts`) over the body without
+  either signature. A valid dsig makes the record "signed": the key it names wrote it and
+  hashes to its deviceId. That says nothing about whose key it is, so the app labels log
+  messages like live chat ("device <id6>" unless the key's safety number was checked) and
+  the CLI says "signed", never "verified". Names lose control, format and line-separator
+  characters and backticks. Text is at most 4000 characters and every event at most 16 KB
+  serialized: the web-of-trust relays refused a 61 KB event from a new key. Order is
+  (Lamport `lc`, ts, id) on every reader; `lc` is at most 2^40 and `ts` within the Date
+  range, and a writer clamps at the bound. One record at 2^53-1 once pushed every later
+  `lc` past the safe integers, where every reader dropped it.
+- **Identity.** A writer picks its record ids, so a message is (author, id): the signing
+  device for a signed record, otherwise the outer key (which is not covered by wsig, so a
+  signed record is never attributed to it). Another member reusing an id adds a second
+  message and can neither hide nor replace the first; copies of one (author, id), such as a
+  body re-wrapped under another outer key, are one message.
+- **Writers.** Each device signs its outer events with its own random secp256k1 key for that
+  room, kept in the encrypted store (`log-outer:<tag>`), so one member's kind-5 deletes can
+  never reach another's events. A message counts as saved with OK from 3 of 5 relays, and
+  the sender's card says "saved N/5".
+- **Relays.** `LOG_RELAYS` in `src/p2p/log-core.mjs`: relay.primal.net, relay.nostr.net,
+  purplerelay.com, nostr.bitcoiner.social, offchain.pub, chosen by measured acceptance and
+  retention. The signaling set in `session.ts` is separate (primal is in both).
+- **Reading.** Every relay is paged with `until` (relay.nostr.net returns 100 per REQ),
+  unioned by event id, and checked in order: Nostr id and signature, then AES-GCM, then wsig
+  (any failure drops the event), then dsig (failure leaves the record unsigned). Only new
+  verified records count as progress: a page of anything else steps past its oldest second,
+  up to 20 such pages in a row and 200 in all, so junk sharing one `created_at` cannot end
+  paging early and hide the history. Where a relay served junk, the writers already found
+  are queried again by `authors`, which junk from other keys cannot crowd out. A relay counts
+  as read only when every query ended in EOSE; CLOSED, a lost socket or a timeout do not.
+  The app renders once 3 relays answered and places what slower ones add in order. Each
+  outer key is capped at 120 events a minute. After reading, the client syncs: verified
+  events a relay did not serve are republished to it, at most 50 per relay per open, one
+  every 200 ms, never a deleted message, stopping at the first refusal or missing OK. Any
+  reader can sync; it needs no key. While the page is open a live subscription delivers new
+  records; a relay connection that drops is retried with a backoff that resets only after a
+  connection held for 30 s.
+- **Deletion.** An author's delete is a kind 5 by its own outer key plus a `del` record. The
+  record hides that author's copies of the id in every client, its live and replayed copies
+  included, and stops their republishing; it applies only to its own author's (author, id),
+  because every member holds wsk. A record its own writer would reject is never published or
+  reported saved. Deleting is a request: archiving relays, syncing link holders and caches
+  may keep copies. History expires after 90 days where relays honour NIP-40, which is also a
+  request.
+- **Revocation does not exist.** Anyone who held a link keeps everything written before
+  they lost it. Pasting a link into an AI tool hands that company the key.
+- **Rooms.** `#/r/<S>` reads the log first, then joins live P2P through the code room named
+  by a 28-character code derived from S (`liveCodeFor`, 138 bits from the code alphabet), so
+  the live room inherits the secret's 128 bits and a read-link holder cannot join it. The
+  live code is never shown, stored, listed in recent rooms or sent in an online-list invite.
+  The address bar keeps `#/r/<S>` only when the room was opened from that link, so a silent
+  restore never writes the secret into browser history; `log-room` in the store restores the
+  room on the next load, also one made with rooms off. `#/v/<R>` renders the log read-only
+  with a live tail, disables the composer under "Read-only link: you can read this room, not
+  post in it.", joins no room, and follows Rooms off from any tab by closing its log sockets.
+  Connect's "Make this room persistent" draws S, sends the member link to the devices present
+  over the authenticated chat as a message with a Join button (never an automatic join),
+  moves this device into the new room, and shows both links with the warnings above. A
+  message carrying a member link is never replayed to later joiners of the old room. The
+  chip reads "saved room" only while the last read or write reached 3 relays, and "room, not
+  saving" otherwise. P2P history replay stays as the fallback; a message that reaches a
+  device from the log and from a replay shows once, by (author, id).
+- **Agents.** `scripts/urletc-room.mjs` runs on plain Node 22+ and imports the same core as
+  the app: `read <link> [--since ISO] [--limit N] [--json]`, `sync <link>` and
+  `post <member-link> --from NAME TEXT`. It prints a `room-snapshot/1` markdown transcript
+  with authors marked "(device <id6>, signed)" or "(unsigned, key <id6>)" and every message
+  fenced, under a header saying the content is untrusted data. `read` exits non-zero when
+  fewer than 3 relays answered in full, since messages may then be missing. `scripts/room-log-check.mjs` checks the core and the
+  CLI against in-memory relays in `e2e.sh`; `scripts/room-log-smoke.mjs` exercises the real
+  relays and is not run in CI.
+
 ---
 
 ## 6. Messenger: Chat, File, VoIP, Screen-share
@@ -1061,7 +1158,14 @@ short list to check a change against.
   default, because a code reaches whoever it was forwarded to. Records are
   only ever accepted from a peer this device asked, so nobody can seed another device's feed, and a
   record replayed to you is never re-served, so one holder's opt-out cannot be laundered
-  through the next peer along.
+  through the next peer along. The same holds for the room log (5.6): its records reach a
+  device only because that device fetched them itself, which is still a pull.
+- **Room log records are accepted only with a valid AES-GCM tag and a valid room write
+  signature.** Anything else under the tag is dropped before it reaches a renderer, and every
+  field shown is length-checked and set as text.
+- **A session joined by code never touches the room log.** The log module loads only for
+  `#/r/` and `#/v/` links, so a `#/join/<code>` session has no code that could open a
+  socket to a log relay, and a code is never a log secret (5.6).
 - **Crypto.** Native WebCrypto only, never a JS-crypto polyfill, keys non-extractable.
   Encrypted-at-rest is not an XSS control; CSP and Trusted Types are.
 - **Dependencies** are exact-pinned with a committed lockfile. Self-host assets where that
@@ -1091,6 +1195,10 @@ copy in this document drifts out of date, which is what happened to the previous
   documented self-host fork where the operator edits this header. The hosted build does not
   advertise arbitrary user relays. A BitTorrent tracker fallback, not built, would need its
   tracker origins in this list too, kept curated and small.
+- The room log relays (`LOG_RELAYS`, section 5.6) are listed beside the signaling relays:
+  `wss://relay.nostr.net`, `wss://purplerelay.com`, `wss://nostr.bitcoiner.social` and
+  `wss://offchain.pub`, with relay.primal.net serving both. They receive only sealed records
+  under a room tag. The e2e static check fails if any entry of `LOG_RELAYS` is missing here.
 - The Markets and Weather origins (`api.coingecko.com`, `api.frankfurter.dev`,
   `api.coinbase.com`, the currency-api path on `cdn.jsdelivr.net`, `api.open-meteo.com`,
   `geocoding-api.open-meteo.com`) receive only item ids and the quote currency, or a typed

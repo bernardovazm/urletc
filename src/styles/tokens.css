@@ -2827,6 +2827,76 @@ button.ticker-more {
   display: none !important;
 }
 
+/* ---------- Room log (src/p2p/log.ts, console.ts): saved state, read-only mode, links ---------- */
+/* Under an own message in a persistent room: how many relays hold it, and a delete for
+   everyone. Muted and small, like the author line above the bubble. */
+.msg .log-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.7rem;
+  color: var(--fg-mute);
+}
+.msg > .log-meta button.log-del {
+  margin-top: 0;
+  padding: 0.05rem 0.4rem;
+  font-size: 0.7rem;
+  color: var(--fg-mute);
+}
+.msg > .log-meta button.log-del:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+/* A read link: the composer stays visible, disabled, under a line saying why. The line
+   takes the composer's width, so the two read as one block. */
+.log-banner {
+  max-width: var(--maxw);
+  margin: 0 auto 0.4rem;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--border-strong);
+  font-size: 0.82rem;
+  color: var(--fg-dim);
+}
+.composer-wrap.log-readonly textarea:disabled,
+.composer-wrap.log-readonly button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+/* The persistence section in Connect. The link fields hold base64url, which is case
+   sensitive, so they are mono and never lowercased (unlike .mono-input). */
+.log-warnings {
+  margin: 0.1rem 0 0.2rem;
+  padding-left: 1.1rem;
+  color: var(--fg-dim);
+}
+.log-warnings li + li {
+  margin-top: 0.2rem;
+}
+.log-link {
+  gap: 0.25rem;
+}
+.log-link .row {
+  flex-wrap: nowrap;
+}
+input.log-link-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+}
+/* A read-only tab joins no room, so the screen controls would reach no one. */
+:root.log-view .topbar button.screen-share,
+:root.log-view .topbar button.screen-add {
+  display: none;
+}
+/* The chip says "saved room" instead of a 28-character live code, with no "code" label. */
+.topbar button.code-chip.saved-room::before {
+  content: none;
+}
+.topbar button.code-chip.saved-room {
+  letter-spacing: 0.04em;
+}
+
 /* Phones. Last block in the sheet on purpose: a media query adds no specificity, so these
    rules only beat the base .feed / .feed-item / .composer-wrap / .captions rules by
    sitting after them.

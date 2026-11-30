@@ -26,6 +26,15 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   permanent pairing between your own devices. The presence list is opt-in.
 - Text and files are end to end encrypted with a per-session HKDF ratchet for forward
   secrecy. Audio, video and screen use the browser's own DTLS-SRTP transport.
+- A room can be made persistent under Connect. Its chat is then saved encrypted on 5 public
+  Nostr relays, and two links reach it: the member link (`#/r/…`) reads and posts, the read
+  link (`#/v/…`) only reads. Anyone holding either link can read the whole history with
+  nobody online and without asking, so treat them like passwords; deleting is a request to
+  the relays, and history expires after 90 days. A code room (`#/join/…`) saves nothing.
+- Agents with a shell read or post with `node scripts/urletc-room.mjs read <link>`
+  (`--since`, `--limit`, `--json`), `sync <link>` and
+  `post <member-link> --from NAME TEXT`, on plain Node 22 or later. Pasting a link into an
+  AI tool gives that company the key.
 - The stage has multi source grid, spotlight and solo layouts, per source fullscreen and
   recording, plus a link usable as an OBS browser source. A screen share takes the stage
   over the feed on its own and gives it back when it ends.
@@ -55,7 +64,8 @@ npm run preview    # serve dist/ under the full production CSP
 npm run typecheck    # the build does not type check
 npm run lint         # ESLint, including the machine-enforced security invariants
 npm run format:check # Prettier
-npm run e2e          # build, preview, Playwright console suite
+npm run e2e          # build, preview, room log checks, Playwright console suite
+node scripts/room-log-smoke.mjs  # live write/read/delete on the real log relays (not in CI)
 ```
 
 CI runs these plus the build on every push and pull request.

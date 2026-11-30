@@ -27,6 +27,7 @@ import { getItem, removeItem, setItem } from '../core/store'
 import { CODE_LENGTH, abortProbes, codeRoom, generateJoinCode, nearbyRoom, normalizeJoinCode, publicIp } from '../p2p/discovery'
 import { noteRelayOnlyAtLoad } from '../p2p/policy'
 import { ensurePersonalSecret, onSecretReplaced, pairLink, personalRoom, resetPersonalSecret } from '../p2p/personal'
+import type { Link, LogRecord, RoomLog } from '../p2p/log'
 import type { ChatMessage, HistoryRecord, InviteSignal, PeerTransport, ReceivedFile, RoomSession, RosterPeer, SessionEvents, TransportState } from '../p2p/session'
 import { setTransientGuard } from '../tools/close-guard'
 import { markActivity } from './attention'
@@ -90,6 +91,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const sessions = new Map<Tier, RoomSession>()
   const rosters = new Map<Tier, RosterPeer[]>()
   let codeLabel = ''
+  // A persistent room (#/r/<S>, ARCHITECTURE 5.6): its member secret and the live code
+  // derived from it. The code room joined with that code is the room's live half; joining
+  // any other code leaves the persistent room.
+  let memberRoom: { secret: string; code: string } | null = null
   let nearbyState: 'searching' | 'on' | 'unavailable' | 'off' = p2pReady ? 'searching' : 'off'
   // No baked-in "me": a random nickname by default, renameable under Connect. The stored
   // name is read first and only a device that has none is given one, so an existing
@@ -148,6 +153,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     /* an unreadable store starts empty rather than refusing to boot */
   }
   const seenIds = new Set<string>(transcript.map((r) => r.id))
+  // Messages on screen this page, from any source (the room log, live chat or a replayed
+  // history card), keyed by author and id: "d:<deviceId>|<id>". A writer picks its record id,
+  // so an id alone does not name a message, and another member reusing one must neither
+  // hide nor replace the original. A message that reaches this device twice (the log and a
+  // peer's replay) shows once.
+  const shownIds = new Set<string>()
+  const msgKey = (deviceId: string, id: string) => `d:${deviceId}|${id}`
+  /** A persistent room's member link anywhere in a text. */
+  const MEMBER_LINK_RE = /#\/r\/[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])/
   // Sending and receiving are separate decisions with separate defaults. Paired devices
   // are your own machines, so sending defaults on there. A code room defaults off: a code
   // travels, and whoever it was forwarded to would otherwise get everything
@@ -201,6 +215,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const stageRoute = /^#\/stage\/([A-Za-z0-9-]{2,64})$/.exec(location.hash)
   const stageViewCode = stageRoute ? stageRoute[1] : null
   const stageView = !!stageViewCode
+  // A read link (#/v/<R>) only reads the room log: it joins no room, so like the stage view
+  // it is decided at mount and the auto-pilot stops before any join.
+  const logViewRoute = /^#\/v\/([A-Za-z0-9_-]{64})$/.exec(location.hash)
+  const logView = logViewRoute ? logViewRoute[1] : null
 
   // ---------- merged view over all tiers ----------
   const mergedPeers = (): Array<{ tier: Tier; peer: RosterPeer }> => {
@@ -792,10 +810,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const shareableHistory = (tier: Tier): HistoryRecord[] => {
     const room = roomOf(tier)
     if (!room) return []
-    return transcript
-      .filter((r) => !r.replayed && (r.tier === 'me' || HISTORY_TIERS.includes(r.tier)))
-      .filter((r) => tier === 'personal' || r.room === room || !!r.rooms?.includes(room))
-      .map(({ id, deviceId, name, text, ts, kind, size }) => ({ id, deviceId, name, text, ts, kind, size }))
+    return (
+      transcript
+        .filter((r) => !r.replayed && (r.tier === 'me' || HISTORY_TIERS.includes(r.tier)))
+        .filter((r) => tier === 'personal' || r.room === room || !!r.rooms?.includes(room))
+        // A persistent room's member link reads its whole history. It is offered once, live, to
+        // the devices present; replayed, it would reach whoever joins the old room later.
+        .filter((r) => !MEMBER_LINK_RE.test(r.text))
+        .map(({ id, deviceId, name, text, ts, kind, size }) => ({ id, deviceId, name, text, ts, kind, size }))
+    )
   }
 
   /** Whether we answer history requests in this tier. Two switches, two defaults. */
@@ -820,7 +843,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // messages are one card and not eight.
   const backfillBuf = new Map<string, { recs: HistoryRecord[]; timer: number }>()
   function queueBackfill(recs: HistoryRecord[], fromPeerId: string, tier: Tier, room: string | undefined): void {
-    const fresh = recs.filter((r) => remember({ ...r, tier, replayed: true, room }))
+    // Kept locally either way; shown only when neither the room log nor live chat already
+    // put the same message id on screen.
+    const fresh = recs.filter((r) => !roomLog?.isDeleted(r.id, r.deviceId) && remember({ ...r, tier, replayed: true, room }) && !shownIds.has(msgKey(r.deviceId, r.id)))
+    for (const r of fresh) shownIds.add(msgKey(r.deviceId, r.id))
     if (!fresh.length) return
     const hit = backfillBuf.get(fromPeerId)
     if (hit) {
@@ -1153,7 +1179,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // already WebRTC-connected and authenticated, which is how the fingerprint next to
     // it is known; what it lacks is a room that carries traffic. This hands them one.
     const pending = pendingInvites.has(p.pubKeyHex)
-    if (tier === 'presence' && p.ready) {
+    // Not from a persistent room: the invite carries the room's code, and that live code is
+    // derived from the member secret. Its member link is shared on purpose, from Connect.
+    if (tier === 'presence' && p.ready && !(memberRoom && codeLabel === memberRoom.code)) {
       ctl.append(
         pending
           ? button('⏹', () => void cancelInvite(p), 'icon sm', `Cancel the invite to ${who}`)
@@ -1248,10 +1276,192 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   const chatCard = (m: ChatMessage, via?: string) =>
     // Hovering a message reveals when it was sent (native tooltip, no extra chrome).
-    el('div', { class: `msg ${m.mine ? 'me' : ''}`, title: new Date(m.ts).toLocaleString() }, [
+    el('div', { class: `msg ${m.mine ? 'me' : ''}`, title: new Date(m.ts).toLocaleString(), 'data-msg-id': m.id, 'data-device': m.deviceId }, [
       el('div', { class: 'who', text: via ? `${m.name} · ${via}` : m.name }),
       el('div', { class: 'bubble', text: m.text }),
     ])
+
+  // ---------- room log (src/p2p/log.ts) ----------
+  // Loaded only for #/r/ and #/v/ links. History renders as ordinary chat cards in log
+  // order; own messages carry "saved N/5" and a delete for everyone. Every field shown
+  // came through the log's checks and is set as text.
+  let roomLog: RoomLog | null = null
+  let stopLogLive: (() => void) | null = null
+  let myDeviceId = ''
+  // Whether this device's messages are actually being saved: the last read or write reached
+  // at least 3 relays. An open log whose relays all fail must not read as a saved room.
+  let logSaving = false
+  // startLog and appendToLog only run after mount has built the top bar (router, boot pass,
+  // Connect, a read link), so the chip exists by then.
+  const refreshChip = () => updateCodeChip()
+  const LOG_WARNINGS = [
+    'Anyone with this link can read the whole history, now and later, without asking. Treat it like a password.',
+    "Stored encrypted on 5 public relays we don't run. Deleting is a request; copies may remain.",
+    'Pasting the link into an AI tool gives that company the key.',
+    'History expires after 90 days.',
+  ]
+  const savedText = (ok: number, total: number) => (ok >= 3 ? `saved ${ok}/${total}` : `not saved (${ok}/${total})`)
+  const logMeta = (id: string, saved: string): { meta: HTMLElement; status: HTMLElement } => {
+    const status = el('span', { class: 'log-saved', text: saved })
+    const del = button('Delete', () => void deleteLogMessage(id), 'ghost log-del', 'Delete this message for everyone')
+    return { meta: el('div', { class: 'log-meta' }, [status, del]), status }
+  }
+  /** The author key of a log record, as log-core's authorOf: the signing device, else the outer key. */
+  const logKey = (rec: LogRecord) => (rec.verified ? msgKey(rec.from.deviceId, rec.id) : `k:${rec.pubkey}|${rec.id}`)
+  const ownDeviceId = () => myDeviceId || selfDeviceId()
+  const logChatNode = (rec: LogRecord): HTMLElement => {
+    const log = roomLog
+    const mine = !logView && !!myDeviceId && rec.verified && rec.from.deviceId === myDeviceId
+    // The same provenance rule as live chat: a name alone only for a key whose safety number
+    // was checked. A valid device signature proves which key wrote it, not whose key it is.
+    const via = mine ? undefined : !rec.verified ? 'unsigned' : verified.has(rec.from.pub) ? undefined : `device ${rec.from.deviceId.slice(0, 6)}`
+    const node = chatCard(
+      { id: rec.id, peerId: 'log', deviceId: rec.verified ? rec.from.deviceId : '', name: mine ? `${rec.from.name} (you)` : rec.from.name, text: rec.text ?? '', ts: rec.ts, mine },
+      via,
+    )
+    if (!rec.verified) node.dataset.logKey = rec.pubkey
+    node.dataset.logOrder = JSON.stringify([rec.lc, rec.ts, rec.id])
+    if (mine && log?.canWrite) node.append(logMeta(rec.id, savedText(log.relaysHaving(rec.eventId), log.total)).meta)
+    return node
+  }
+  /** Add a log card at its place in log order among the log cards already shown. History can
+   *  arrive in parts (relays answer at different speeds), and a record one relay was missing
+   *  belongs between two others, not at the bottom. */
+  const insertLogCard = (node: HTMLElement) => {
+    addCard(node)
+    const wrap = node.closest('.feed-item')
+    const mine = JSON.parse(node.dataset.logOrder ?? '[]') as [number, number, string]
+    const after = (o: [number, number, string]) => o[0] - mine[0] || o[1] - mine[1] || (o[2] > mine[2] ? 1 : o[2] < mine[2] ? -1 : 0)
+    for (const other of feedInner.querySelectorAll<HTMLElement>('.msg[data-log-order]')) {
+      if (other === node) continue
+      if (after(JSON.parse(other.dataset.logOrder ?? '[]') as [number, number, string]) > 0) {
+        const at = other.closest('.feed-item')
+        if (wrap && at) feedInner.insertBefore(wrap, at)
+        return
+      }
+    }
+  }
+  /** Take every message its own author deleted off the feed and out of the local history, so
+   *  P2P replay cannot hand it back. Only that author's copies: a signed message goes by its
+   *  device, an unsigned log record by its outer key, and a different author's message with
+   *  the same id stays. Its id stays in seenIds, so a replay of it is not stored again. */
+  const applyLogDeletes = () => {
+    if (!roomLog) return
+    const { deletions } = roomLog.visible()
+    const gone = new Set<string>()
+    for (const d of deletions) {
+      const sel = d.deviceId
+        ? `[data-msg-id="${CSS.escape(d.id)}"][data-device="${CSS.escape(d.deviceId)}"]`
+        : `[data-msg-id="${CSS.escape(d.id)}"][data-log-key="${CSS.escape(d.pubkey)}"]`
+      for (const n of feedInner.querySelectorAll(sel)) n.closest('.feed-item')?.remove()
+      if (d.deviceId) gone.add(msgKey(d.deviceId, d.id))
+    }
+    const kept = transcript.filter((r) => !gone.has(msgKey(r.deviceId, r.id)))
+    if (kept.length !== transcript.length) {
+      transcript = kept
+      saveHistory()
+    }
+  }
+  const onLogRecord = (log: RoomLog, rec: LogRecord) => {
+    if (roomLog !== log) return
+    if (rec.t === 'del') return applyLogDeletes()
+    const k = logKey(rec)
+    if (shownIds.has(k) || log.visible().deleted.has(k)) return
+    shownIds.add(k)
+    announce(`${rec.from.name}: ${rec.text}`)
+    insertLogCard(logChatNode(rec))
+  }
+  function stopLog(): void {
+    logSaving = false
+    stopLogLive?.()
+    stopLogLive = null
+    roomLog?.close()
+    roomLog = null
+  }
+  /**
+   * Read the log, render what is not on screen yet, then follow it live and sync gaps.
+   * History renders once 3 relays answered (or after 2 s), and what slower relays add is
+   * placed in order when they finish. Returns whether the log is open.
+   */
+  async function startLog(link: Link): Promise<boolean> {
+    stopLog()
+    if (offline) {
+      sys('Rooms are off, so this room history was not read. Turn rooms on in Connect, then open the link again.')
+      return false
+    }
+    let log: RoomLog
+    let mod: typeof import('../p2p/log')
+    try {
+      mod = await import('../p2p/log')
+      if (!myDeviceId && p2pReady && link.kind === 'member') myDeviceId = (await loadOrCreateIdentity()).deviceId
+      log = await mod.openRoomLog(link, () => displayName)
+    } catch (e) {
+      sys(`Could not open this room's history: ${(e as Error).message}`)
+      return false
+    }
+    roomLog = log
+    const render = () => {
+      if (roomLog !== log) return
+      for (const r of log.visible().chats) {
+        const k = logKey(r)
+        if (shownIds.has(k)) continue
+        shownIds.add(k)
+        insertLogCard(logChatNode(r))
+      }
+      applyLogDeletes()
+    }
+    const early = window.setTimeout(render, 2000)
+    const { stats } = await log.fetch({ onProgress: (done) => done >= mod.SAVED_AT && render() })
+    window.clearTimeout(early)
+    if (roomLog !== log) {
+      log.close()
+      return false
+    }
+    render()
+    const reached = Object.values(stats).filter((x) => x.ok).length
+    logSaving = !!log.canWrite && reached >= mod.SAVED_AT
+    refreshChip()
+    const n = log.visible().chats.length
+    if (!reached) sys(`None of the ${log.total} history relays answered in full, so earlier messages could not be read. New ones still show here.`)
+    else
+      sys(
+        n
+          ? `Room history: ${n} message${n === 1 ? '' : 's'}, read from ${reached} of ${log.total} relays.`
+          : `No saved messages in this room yet (${reached} of ${log.total} relays read).`,
+      )
+    stopLogLive = log.live((rec) => onLogRecord(log, rec))
+    void log.sync().catch(() => {})
+    return true
+  }
+  /** Save a message this device just sent to the log, and say on its card how many relays hold it. */
+  async function appendToLog(node: HTMLElement, id: string, text: string): Promise<void> {
+    const log = roomLog
+    if (!log?.canWrite) return
+    const { meta, status } = logMeta(id, 'saving…')
+    node.append(meta)
+    try {
+      const r = await log.post(text, id)
+      status.textContent = savedText(r.ok, r.total)
+      logSaving = r.saved
+      refreshChip()
+      status.title = r.results.map((x) => `${x.relay.replace('wss://', '')}: ${x.ok ? 'ok' : x.ok === false ? 'refused' : 'no answer'}`).join('\n')
+    } catch (e) {
+      status.textContent = 'not saved'
+      status.title = (e as Error).message
+    }
+  }
+  async function deleteLogMessage(id: string): Promise<void> {
+    const log = roomLog
+    if (!log?.canWrite) return
+    if (!confirm('Delete this message for everyone? The relays are asked to drop it and every copy of the app hides it, but copies may remain.')) return
+    try {
+      const r = await log.remove(id)
+      applyLogDeletes()
+      toast(r.saved ? 'Deleted for everyone' : `The delete reached ${r.ok} of ${r.total} relays`)
+    } catch (e) {
+      toast(`Could not delete: ${(e as Error).message}`)
+    }
+  }
 
   const fileCard = (f: ReceivedFile, via?: string) => {
     const who = via ? `${senderLabel(f.from)} · ${via}` : senderLabel(f.from)
@@ -2770,8 +2980,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // a digit-less one of that shape, gets a Join button (could be a word).
     const id = crypto.randomUUID()
     const ts = Date.now()
-    const node = chatCard({ id, peerId: 'self', deviceId: selfDeviceId(), name: `${displayName} (you)`, text, ts, mine: true })
+    const node = chatCard({ id, peerId: 'self', deviceId: ownDeviceId(), name: `${displayName} (you)`, text, ts, mine: true })
     remember({ id, deviceId: selfDeviceId(), name: displayName, text, ts, kind: 'chat', tier: 'me', rooms: openRooms() })
+    shownIds.add(msgKey(ownDeviceId(), id))
+    // In a persistent room every message also goes to the log, whoever is connected.
+    const logged = !!roomLog?.canWrite && !!memberRoom && codeLabel === memberRoom.code
+    if (logged) void appendToLog(node, id, text)
     const found = p2pReady ? chatCodeCandidate(text) : null
     const c = found && found.code !== codeLabel ? found : null
     // Never switch rooms under people who are in the current one: they would lose you
@@ -2797,7 +3011,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // nearby stranger included, would be handed it. Other digit-bearing words ("10min")
       // are ordinary replies.
       outbox.push({ text, id, code: codeLabel })
-      toast('No one connected. Message queued; sends when a device joins')
+      toast(logged ? 'Saving to the room history. No device is connected right now.' : 'No one connected. Message queued; sends when a device joins')
     }
     ta.value = ''
     autosize()
@@ -3006,8 +3220,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     onChat: (m) => {
       if (dropped.has(m.deviceId)) return
       remember({ id: m.id, deviceId: m.deviceId, name: m.name, text: m.text, ts: m.ts, kind: 'chat', tier, room: histRoom })
+      // Already on screen from the room log, or deleted there by its author.
+      if (shownIds.has(msgKey(m.deviceId, m.id)) || roomLog?.isDeleted(m.id, m.deviceId)) return
+      shownIds.add(msgKey(m.deviceId, m.id))
       if (!m.mine) announce(`${m.name}: ${m.text}`)
       const node = chatCard(m, provenance(tier, m.deviceId))
+      // A persistent-room link in a message gets a Join button and never moves anyone on its
+      // own, like a code: switching rooms is the user's decision.
+      const roomLink = m.mine || logView ? null : /#\/r\/([A-Za-z0-9_-]{22})(?![A-Za-z0-9_-])/.exec(m.text)
+      if (roomLink && roomLink[1] !== memberRoom?.secret)
+        node.append(button('Join persistent room', () => void openMemberRoom(roomLink[1]), 'ghost small', 'Open this persistent room and its history'))
       // A code that arrives in a peer's message always requires an explicit click,
       // never the auto-join branch the composer uses for text you typed yourself.
       // Auto-joining on inbound text let any peer who can chat you (including an
@@ -3203,16 +3425,25 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  copying the address bar propagates that opt-in as a question. It is written from our
    *  own state, so declining an inbound flag sticks: the next write drops it. */
   const syncCodeUrl = () => {
-    if (stageView) return
+    if (stageView || logView) return
     const h = location.hash
-    if (h && h !== '#' && h !== '#/' && !/^#\/join\/[A-Za-z0-9-]{2,64}(\?p=1)?$/.test(h)) return
+    if (h && h !== '#' && h !== '#/' && !/^#\/join\/[A-Za-z0-9-]{2,64}(\?p=1)?$/.test(h) && !/^#\/r\/[A-Za-z0-9_-]{22}$/.test(h)) return
     const base = `${location.pathname}${location.search}`
-    const next = codeLabel ? `${base}#/join/${codeLabel}${presenceWanted ? '?p=1' : ''}` : base
+    // A persistent room never puts its live code in the address bar (that code opens the live
+    // room without its history), and never writes its member link there either: the secret
+    // would land in browser history and synced history on a silent restore. The address
+    // keeps #/r/<S> only when the room was opened from that very link; 'log-room' restores
+    // the room on reload.
+    const persistent = !!memberRoom && codeLabel === memberRoom.code
+    const next = persistent ? (h === `#/r/${memberRoom!.secret}` ? `${base}${h}` : base) : codeLabel ? `${base}#/join/${codeLabel}${presenceWanted ? '?p=1' : ''}` : base
     if (`${base}${h}` !== next) history.replaceState(null, '', next)
   }
 
   /** The link that is the invite: it opens urletc already joined to our code room. */
-  const inviteLink = (code: string) => `${location.origin}${location.pathname}#/join/${code}${presenceWanted ? '?p=1' : ''}`
+  const inviteLink = (code: string) =>
+    memberRoom && code === memberRoom.code
+      ? `${location.origin}${location.pathname}#/r/${memberRoom.secret}`
+      : `${location.origin}${location.pathname}#/join/${code}${presenceWanted ? '?p=1' : ''}`
 
   // ---------- recent rooms ----------
   // Every code room this device joined, newest first, so going back to one (the room a
@@ -3295,6 +3526,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return false
     }
     pendingCode = ''
+    // Any other code leaves the persistent room, its log and its stored link, so the next
+    // load returns to the room used last, as with join-code.
+    if (code !== memberRoom?.code) {
+      memberRoom = null
+      stopLog()
+      if (!stageView) await removeItem('log-room').catch(() => {})
+    }
     // An invite to the room being left would send its invitee into a room nobody is in.
     void withdrawInvites((pend) => pend.code !== code)
     await leaveTier('code')
@@ -3317,11 +3555,66 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     // A #/stage view (an OBS browser source, often in the same profile) only watches, so
     // it leaves the room this device rejoins and its recent-rooms list as they were.
-    if (!stageView) await (codeLabel ? setItem('join-code', codeLabel) : removeItem('join-code'))
+    // A persistent room is restored from 'log-room' instead: its live code is never stored or
+    // listed, since rejoining by that code alone would bring back the room without its log.
+    const persistent = !!memberRoom && codeLabel === memberRoom.code
+    if (!stageView) await (codeLabel && !persistent ? setItem('join-code', codeLabel) : removeItem('join-code'))
     updateCodeChip()
     syncCodeUrl()
-    if (codeLabel && !stageView) await rememberRoom(codeLabel).catch(() => {}) // the list is a convenience; the join stands without it
+    if (codeLabel && !stageView && !persistent) await rememberRoom(codeLabel).catch(() => {}) // the list is a convenience; the join stands without it
     return !!codeLabel
+  }
+
+  /** Open a persistent room from its member secret: read the log first, then join the live
+   *  room its derived code names. The secret is checked to be 16 random bytes, so a join
+   *  code typed into a #/r/ link is never used as a log secret. */
+  async function openMemberRoom(secret: string): Promise<void> {
+    if (!p2pReady || logView) return
+    // Claimed before the first await, so the boot pass does not mint and join a random code
+    // room (and put it in the address bar) while the log loads.
+    if (/^[A-Za-z0-9_-]{22}$/.test(secret)) codeAsked = true
+    const mod = await import('../p2p/log')
+    if (!mod.memberSecret(secret)) {
+      sys('That is not a persistent room link: one carries 22 characters after #/r/.')
+      return
+    }
+    if (memberRoom?.secret === secret && roomLog) return
+    const code = await mod.liveCodeFor(secret)
+    // Kept even with rooms off, so turning them on opens this room and its log instead of
+    // minting a random code room and dropping the stored link.
+    memberRoom = { secret, code }
+    void setItem('log-room', secret).catch(() => {})
+    if (offline) {
+      sys('Rooms are off, so this persistent room opens when they are turned back on in Connect.')
+      return
+    }
+    const logOpen = await startLog({ kind: 'member', secret })
+    if (memberRoom?.secret !== secret) return
+    if (await setCode(code))
+      sys(
+        logOpen && logSaving
+          ? 'Persistent room open. Messages sent here are saved for anyone with its link.'
+          : 'Joined this persistent room live, but its history could not be opened, so messages sent here are not being saved.',
+      )
+  }
+
+  /** Make a new persistent room with a fresh 16-byte secret and move this device into it.
+   *  The devices present get the member link over the authenticated chat, as a message they
+   *  have to press Join on. */
+  async function makePersistent(): Promise<void> {
+    const mod = await import('../p2p/log')
+    const secret = mod.newMemberSecret()
+    const text = `This room is now persistent, with its history saved. Join it here: ${mod.memberLink(secret)}`
+    const id = crypto.randomUUID()
+    const sent = droppedKeys()
+    const skipped = sent.size
+    for (const tier of ['code', 'personal'] as Tier[]) {
+      const sess = sessions.get(tier)
+      if (sess) for (const k of await sess.sendChat(text, sent, id)) sent.add(k)
+    }
+    const told = sent.size - skipped
+    await openMemberRoom(secret)
+    if (told) sys(`Sent the member link to ${told} device${told === 1 ? '' : 's'} in the old room. They join when they press Join.`)
   }
 
   // ---------- visible to reachable: invites on the presence tier ----------
@@ -3330,6 +3623,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   async function invitePeer(p: RosterPeer): Promise<void> {
     const presence = sessions.get('presence')
     if (!presence) return
+    if (memberRoom && codeLabel === memberRoom.code) {
+      toast('A persistent room is shared by its member link, from Connect, not by invite.')
+      return
+    }
     const who = peerLabel(p, 'presence')
     if (!codeLabel && !(await setCode(generateJoinCode()))) {
       toast('Could not open a room to invite them to')
@@ -3553,6 +3850,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         }
       }
 
+      // A read link reads one room's history and joins nothing; joining starts from a member
+      // link or a code in a normal tab.
+      if (logView) {
+        content.append(
+          el('div', { class: 'muted small', text: 'This tab is a read-only link to one room. It joins no room and connects to no device. To post, open the member link instead.' }),
+          el('div', { class: 'row' }, [el('span', { class: 'spacer' }), button('Close', close, 'ghost')]),
+        )
+        return
+      }
+
       // "This device" is the name peers see. Renames propagate live to connected peers.
       // The same field is in the roster, so both are built by nameField().
       content.append(el('div', { class: 'group-label', text: 'This device' }), nameField())
@@ -3632,7 +3939,24 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
 
       content.append(el('div', { class: 'group-label', text: codeLabel ? 'Or have them join you' : 'Or create a code to share' }))
-      if (codeLabel) {
+      if (inPersistentRoom()) {
+        // The live code is derived from the member secret and opens the live room without
+        // its history, so it is never shown or handed out: the member link is the invite.
+        content.append(
+          el('div', { class: 'muted small', text: 'They join with the member link below, which also carries the history.' }),
+          el('div', { class: 'row' }, [
+            button('Copy member link', () => void copyText(inviteLink(codeLabel)), 'ghost', 'Anyone with it can read the whole history and post'),
+            button(
+              'Leave persistent room',
+              () => {
+                void setCode(null).then(render)
+              },
+              'ghost',
+              'Leave this room. Its history stays on the relays for anyone with its links',
+            ),
+          ]),
+        )
+      } else if (codeLabel) {
         // The invite link spares the other person any typing: it opens urletc
         // already joined to this room (#/join/<code>, see the router).
         const invite = inviteLink(codeLabel)
@@ -3673,6 +3997,56 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
               },
               'ghost',
               'Generate a random join code to share',
+            ),
+          ]),
+        )
+      }
+
+      // A persistent room keeps its history on relays for anyone holding its link. Made here,
+      // never from a code: the secret is 16 fresh random bytes (makePersistent).
+      content.append(el('div', { class: 'group-label', text: 'Persistent room' }))
+      const warnings = el(
+        'ul',
+        { class: 'log-warnings small' },
+        LOG_WARNINGS.map((t) => el('li', { text: t })),
+      )
+      const linkRow = (label: string, url: string) => {
+        const field = el('input', { type: 'text', class: 'log-link-input full', readonly: 'readonly', value: url, 'aria-label': label, spellcheck: 'false' }) as HTMLInputElement
+        return el('div', { class: 'log-link stack' }, [
+          el('div', { class: 'small', text: label }),
+          el('div', { class: 'row' }, [field, button('Copy', () => void copyText(url), 'ghost', `Copy the ${label.toLowerCase()}`)]),
+        ])
+      }
+      if (inPersistentRoom() && memberRoom) {
+        const mod = await import('../p2p/log')
+        const room = roomLog?.room
+        content.append(
+          el('div', {
+            class: 'muted small',
+            text: logSaving
+              ? 'This room keeps its history. Whoever opens one of these links reads it, with nobody online and nobody asked.'
+              : "This room's history could not be opened, so nothing sent now is saved. Opening the member link again retries.",
+          }),
+          linkRow('Member link (read and post)', mod.memberLink(memberRoom.secret)),
+          ...(room ? [linkRow('Read link (read only)', mod.readLink(room))] : []),
+          warnings,
+        )
+      } else {
+        content.append(
+          el('div', {
+            class: 'muted small',
+            text: "Save this room's messages so anyone with its link can read them later, with nobody online. You get a new link; the devices here are sent it and join if they choose.",
+          }),
+          warnings,
+          el('div', { class: 'row' }, [
+            button(
+              'Make this room persistent',
+              async () => {
+                await makePersistent()
+                void render()
+              },
+              'ghost log-make',
+              'Create a persistent room with a new random link and move this device into it',
             ),
           ]),
         )
@@ -3856,21 +4230,33 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     clearBtn.title = 'Clear everything in the feed'
     clearBtn.setAttribute('aria-label', clearBtn.title)
   }
+  const CODE_CHIP_TITLE = 'Your join code. Anyone who types it under Connect reaches you. Click to copy.'
+  const inPersistentRoom = () => !!memberRoom && codeLabel === memberRoom.code
   const codeChip = button(
     '',
     () => {
       if (!codeLabel) return
+      // In a persistent room the chip hands over the member link, which carries the history.
+      const persistent = inPersistentRoom()
       void navigator.clipboard
-        .writeText(codeLabel)
-        .then(() => toast('Code copied'))
+        .writeText(persistent ? inviteLink(codeLabel) : codeLabel)
+        .then(() => toast(persistent ? 'Member link copied. Anyone with it can read the whole history.' : 'Code copied'))
         .catch(() => toast('Copy blocked'))
     },
     'code-chip hidden',
-    'Your join code. Anyone who types it under Connect reaches you. Click to copy.',
+    CODE_CHIP_TITLE,
   )
   const updateCodeChip = () => {
-    codeChip.textContent = codeLabel ? codeLabel.toUpperCase() : ''
+    const persistent = inPersistentRoom()
+    const saving = persistent && logSaving
+    codeChip.textContent = persistent ? (saving ? 'saved room' : 'room, not saving') : codeLabel ? codeLabel.toUpperCase() : ''
     codeChip.classList.toggle('hidden', !codeLabel)
+    codeChip.classList.toggle('saved-room', persistent)
+    codeChip.title = saving
+      ? 'Persistent room: its history is saved encrypted on 5 public relays. Click to copy the member link.'
+      : persistent
+        ? 'Persistent room, but its history could not be opened, so nothing sent now is saved. Click to copy the member link.'
+        : CODE_CHIP_TITLE
   }
   /** The room link, minted on demand. A code is created if there is not one yet, so the
    *  button always has something to hand over instead of being disabled on a fresh load. */
@@ -3878,6 +4264,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     '🔗',
     () => {
       void (async () => {
+        // A read-only page joins nothing, so its link is the read link it was opened with.
+        if (logView) {
+          if (await copyText(location.href)) toast('Read link copied')
+          return
+        }
         let code = codeLabel
         if (!code) {
           // Held back, a minted code would only be queued, and replace the stored room once
@@ -4024,7 +4415,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   // What this device already holds, restored on load, so closing the tab is not the same
   // as losing the thread. Collapsed and at the top, exactly like a peer's backfill.
-  if (!stageView && transcript.length) storedCards()
+  // A read link shows one room's log, not what this device holds from other rooms.
+  if (!stageView && !logView && transcript.length) storedCards()
 
   // ---------- Studio controller ----------
   // Implements the seam declared in studio.ts so the Studio tool (a lazy module) can drive
@@ -4126,6 +4518,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (man) void launchTool(man)
       return
     }
+    // A read-only page joins nothing, so arriving at a member or code link from it, or at a
+    // read link from a normal page, starts the page over in the right mode.
+    if (logView ? /^\/(r|join|stage)\//.test(path) : /^\/v\//.test(path)) {
+      location.reload()
+      return
+    }
+    // #/r/<S> opens a persistent room: its log first, then its live room.
+    const pr = /^\/r\/([A-Za-z0-9_-]{1,64})$/.exec(path)
+    if (pr) {
+      if (p2pReady) void openMemberRoom(pr[1])
+      return
+    }
     // #/join/<code> is the "Copy invite link" target: the recipient lands already
     // connected to the sender's code room, zero typing. A trailing "?p=1" says the sender
     // is on the online list; it is captured at mount (invitedToPresence) and asked about,
@@ -4196,6 +4600,31 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       .catch(() => {})
     if (offline) app.append(el('div', { class: 'stage-notice', text: 'Rooms are off on this device, so this stage shows nothing. Turn them on in Connect and it fills.' }))
     else void setCode(normalizeJoinCode(stageViewCode!))
+    return
+  }
+
+  // Read link (#/v/<R>): the room log, read only, with a live tail. No room is joined, so
+  // nothing composed here could reach anyone, and the composer says so instead of taking
+  // text it cannot send.
+  if (logView) {
+    document.documentElement.classList.add('log-view')
+    ta.disabled = true
+    ta.placeholder = 'Read-only link'
+    for (const b of composer.querySelectorAll('button')) (b as HTMLButtonElement).disabled = true
+    composerWrap.classList.add('log-readonly')
+    composerWrap.prepend(el('div', { class: 'log-banner', role: 'status', text: 'Read-only link: you can read this room, not post in it.' }))
+    // Rooms off holds for the device: this tab follows a change made in another tab, and one
+    // made while it was loading, and closes its log sockets like any other relay socket.
+    roomsChannel?.addEventListener('message', (e) => {
+      const off = (e.data as { off?: unknown } | null)?.off
+      if (typeof off === 'boolean') void setOffline(off, true)
+    })
+    void getItem<boolean>('p2p-off')
+      .then((v) => {
+        if ((v ?? false) !== offline) void setOffline(v ?? false, true)
+      })
+      .catch(() => {})
+    void startLog({ kind: 'read', secret: logView })
     return
   }
 
@@ -4431,7 +4860,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // A code held back wins over the room still open: it was asked for after that one.
     const held = pendingCode && pendingCode !== codeLabel ? pendingCode : ''
     const stored = normalizeJoinCode((await getItem<string>('join-code')) ?? '')
-    const joinCode = held || (sessions.has('code') ? null : stored.length >= 4 ? stored : mint ? generateJoinCode() : null)
+    const joinCode = held || (sessions.has('code') ? null : memberRoom ? memberRoom.code : stored.length >= 4 ? stored : mint ? generateJoinCode() : null)
     if (!held) pendingCode = ''
     await Promise.all([
       (async () => {
@@ -4471,6 +4900,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // A code switch on its way finishes, or is held, before the rooms are left.
       await codeSwitch
       for (const tier of [...sessions.keys()]) await leaveTier(tier)
+      stopLog() // the log relays are relays too: rooms off contacts none
       engine?.disconnectAll()
       abortProbes() // nearby's STUN request for the public address, if one is still running
       nearbyState = 'off'
@@ -4480,7 +4910,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     } else {
       engine?.reconnect()
       sys('Rooms on. Reconnecting...')
-      await connectRooms(true)
+      // A read-only tab joins no room: it only reopens its log.
+      if (logView) await startLog({ kind: 'read', secret: logView })
+      else {
+        if (memberRoom && !roomLog) await startLog({ kind: 'member', secret: memberRoom.secret })
+        await connectRooms(true)
+      }
     }
     renderRoster()
     updateStatus()
@@ -4523,9 +4958,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   //    one for a first-timer. It announces nothing beyond setCode() putting it in the
   //    topbar chip and in the address bar.
   void (async () => {
-    if (codeAsked || offline) return // an invite link (#/join/...) already claimed the code room, or rooms are off
+    if (codeAsked) return // an invite link (#/join/...) already claimed the code room
     const saved = normalizeJoinCode((await getItem<string>('join-code')) ?? '')
+    const savedRoom = await getItem<string>('log-room').catch(() => undefined)
     if (codeAsked) return
+    // With rooms off the stored persistent room is still restored, joinless, so turning
+    // rooms on opens it (openMemberRoom stops before any socket while offline).
+    if (offline) {
+      if (typeof savedRoom === 'string' && /^[A-Za-z0-9_-]{22}$/.test(savedRoom)) await openMemberRoom(savedRoom)
+      return
+    }
+    if (typeof savedRoom === 'string' && /^[A-Za-z0-9_-]{22}$/.test(savedRoom)) {
+      await openMemberRoom(savedRoom)
+      if (memberRoom) return
+    }
     await setCode(saved.length >= 4 ? saved : generateJoinCode())
   })()
 }

@@ -1596,9 +1596,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     } else if (d.kind === 'json') {
       let formatted = d.text ?? ''
       try {
-        formatted = JSON.stringify(JSON.parse(d.text ?? ''), null, 2)
+        // Lossless: JSON.parse would print an integer above 2^53 as another number.
+        const { parseJson } = await import('../tools/json-lossless')
+        formatted = JSON.stringify(parseJson(d.text ?? ''), null, 2)
       } catch {
-        /* leave */
+        /* leave it as pasted, including when it cannot be reformatted exactly */
       }
       const out = el('pre', { text: formatted })
       actions.append(copyBtn(() => out.textContent ?? ''))

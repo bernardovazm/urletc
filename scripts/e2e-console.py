@@ -2144,6 +2144,17 @@ with sync_playwright() as p:
     rpoll(rp, lambda: '1234567890123456' in rcb.inner_text(), 5)
     check('clipboard card: the JSON view keeps an integer above 2^53',
           '"id": 1234567890123456789' in rcb.inner_text(), rcb.inner_text()[-160:])
+    # The feed's own JSON card, from a paste with no tool open.
+    fjc, fjp = rf_open(['clipboard-write'])
+    fjp.evaluate(f'navigator.clipboard.writeText({RJSON!r})')
+    fjp.evaluate('document.activeElement.blur()')
+    fjp.keyboard.press('Control+V')
+    fj_card = fjp.locator('.feed details.card', has=fjp.locator('.badge', has_text='JSON'))
+    rpoll(fjp, lambda: fj_card.count() > 0, 5)
+    fj_txt = fj_card.last.locator('pre').first.inner_text() if fj_card.count() else ''
+    check('feed: a pasted JSON card keeps an integer above 2^53 and a decimal as written',
+          '"id": 1234567890123456789' in fj_txt and '"b": 1.50' in fj_txt, repr(fj_txt))
+    fjc.close()
     rp.evaluate("location.hash = '#/t/workshop'")
     rws = rp.locator('details.card[data-tool="workshop"]')
     rws.locator('button', has_text='Sign & install').wait_for(timeout=15000)

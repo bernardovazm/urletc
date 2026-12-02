@@ -13,6 +13,7 @@
 
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyButton, el } from '../shell/ui'
+import { carriesKeyLink } from '../core/key-links'
 
 const ENDPOINT = 'https://spoo.me/'
 const HISTORY_MAX = 12
@@ -38,6 +39,10 @@ export function validateTarget(input: string): Validation {
   }
   if (!u.hostname || (!u.hostname.includes('.') && u.hostname !== 'localhost')) {
     return { error: 'That host does not look like a real domain.' }
+  }
+  // The whole URL is posted, fragment included, and a short link is public.
+  if (carriesKeyLink(u.hash)) {
+    return { error: 'This link holds a room or pairing key after the #. Short links are public and can be guessed, so anyone could open it. Share the full link instead.' }
   }
   return { url: u.toString() }
 }

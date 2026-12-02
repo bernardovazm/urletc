@@ -732,7 +732,8 @@ Phase 1 carries chat records only.
   Connect's "Make this room persistent" draws S, sends the member link to the devices present
   over the authenticated chat as a message with a Join button (never an automatic join),
   moves this device into the new room, and shows both links with the warnings above. A
-  message carrying a member link is never replayed to later joiners of the old room. The
+  message carrying a member, read or pairing link (`src/core/key-links.ts`) is never replayed
+  to later joiners of the old room, and the link shortener refuses those links. The
   chip reads "saved room" only while the last read or write reached 3 relays, and "room, not
   saving" otherwise. P2P history replay stays as the fallback; a message that reaches a
   device from the log and from a replay shows once, by (author, id).

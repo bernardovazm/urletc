@@ -21,6 +21,7 @@
 import type { CryptoCaps } from '../core/crypto'
 import { detectItems, detectText, kindLabel, type Detected } from '../core/clipboard'
 import { CryptoUnsupportedError, loadOrCreateIdentity } from '../core/identity'
+import { carriesKeyLink } from '../core/key-links'
 import { randomNickname } from '../core/nickname'
 import { getOcrMode } from '../core/prefs'
 import { getItem, removeItem, setItem } from '../core/store'
@@ -160,8 +161,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // peer's replay) shows once.
   const shownIds = new Set<string>()
   const msgKey = (deviceId: string, id: string) => `d:${deviceId}|${id}`
-  /** A persistent room's member link anywhere in a text. */
-  const MEMBER_LINK_RE = /#\/r\/[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])/
   // Sending and receiving are separate decisions with separate defaults. Paired devices
   // are your own machines, so sending defaults on there. A code room defaults off: a code
   // travels, and whoever it was forwarded to would otherwise get everything
@@ -814,9 +813,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       transcript
         .filter((r) => !r.replayed && (r.tier === 'me' || HISTORY_TIERS.includes(r.tier)))
         .filter((r) => tier === 'personal' || r.room === room || !!r.rooms?.includes(room))
-        // A persistent room's member link reads its whole history. It is offered once, live, to
-        // the devices present; replayed, it would reach whoever joins the old room later.
-        .filter((r) => !MEMBER_LINK_RE.test(r.text))
+        // A persistent room's member or read link reads its whole history, and a pairing link
+        // joins this person's devices. Each is offered once, live, to the devices present;
+        // replayed, it would reach whoever joins the old room later.
+        .filter((r) => !carriesKeyLink(r.text))
         .map(({ id, deviceId, name, text, ts, kind, size }) => ({ id, deviceId, name, text, ts, kind, size }))
     )
   }

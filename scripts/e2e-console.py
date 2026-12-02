@@ -3257,6 +3257,17 @@ with sync_playwright() as p:
     check('shorten: rejects a non-URL locally', 'not a url' in sh.locator('.shorten-status').inner_text().lower(),
           sh.locator('.shorten-status').inner_text()[:110])
     check('shorten: invalid input never reaches the network', len(offsite) == pre_reqs, str(offsite[pre_reqs:])[:140])
+    # A room or pairing key sits in the fragment, which is posted with the rest, and a short
+    # link is public: such links are refused before anything is sent.
+    for kl_label, kl_url in (('member link', f'{BASE}/#/r/xF5SEYzWaZ505LsS6MSFNA'),
+                             ('read link', f'https://urletc.vercel.app/#/v/{"zMyS_lCX" * 8}'),
+                             ('pairing link', f'{BASE}/#/pair?s=QUJDREVGR0hJSktMTU5PUA%3D%3D')):
+        sh.locator('input.full').fill(kl_url)
+        sh.locator('button', has_text='Shorten').first.click()
+        page.wait_for_timeout(400)
+        kl_st = sh.locator('.shorten-status').inner_text().lower()
+        check(f'shorten: a {kl_label} is refused, naming the key in it', 'key after the #' in kl_st, kl_st[:140])
+    check('shorten: a refused key link never reaches the network', len(offsite) == pre_reqs, str(offsite[pre_reqs:])[:140])
 
     err_before = len(logs)
     sh.locator('input.full').fill('https://example.com/a/long/path/worth/shortening?utm_source=e2e')
@@ -6468,6 +6479,9 @@ with sync_playwright() as p:
     # reach pj over the shared nearby tier first, whose messages never are.
     lg_say(pj, 'before persistence')
     poll_page(ph, lambda: 'before persistence' in lg_texts(ph), 15)
+    lg_say(pj, f'read it at {BASE}/#/v/{"Rk9vYmFy" * 8}')
+    lg_say(pj, f'pair with {BASE}/#/pair?s=QUJDREVGR0hJSktMTU5PUA%3D%3D')
+    poll_page(ph, lambda: any('#/pair?s=' in t for t in lg_texts(ph)), 15)
     ph.locator('.topbar button.tool-pin[data-tool="connect"]').click()
     ph.wait_for_selector('.modal button.log-make', timeout=5000)
     check('room log: Connect offers to make the room persistent, with the warnings shown first',
@@ -6493,6 +6507,8 @@ with sync_playwright() as p:
     lg_hist_k = pk.locator('.history-card').evaluate_all('els => els.map(e => e.textContent)')
     check("room log: the old room's replayed history leaves the member link out",
           any('before persistence' in h for h in lg_hist_k) and not any('#/r/' in h for h in lg_hist_k), str([h[:120] for h in lg_hist_k]))
+    check("room log: the replayed history leaves read and pairing links out too",
+          not any('#/v/' in h or '#/pair' in h for h in lg_hist_k), str([h[:120] for h in lg_hist_k]))
     ph.evaluate("location.hash = '#/r/k4mn2x7q'")
     check('room log: a join code in a #/r/ link is refused as a log secret',
           bool(poll_page(ph, lambda: ph.locator('.sys', has_text='not a persistent room link').count() > 0, 5)))

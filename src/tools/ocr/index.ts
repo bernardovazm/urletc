@@ -4,6 +4,15 @@ import type { ToolContext, ToolModule } from '../../shell/registry'
 import { button, copyButton, el, toast } from '../../shell/ui'
 import { prepareForOcr } from './preprocess'
 
+/** Offer a translation under `out` when the text is in a language the browser does not
+ *  list (src/tools/translate.ts, loaded only when there is text). */
+export function offerTranslation(out: HTMLElement, text: string, confidence: number): void {
+  const next = out.nextElementSibling
+  if (next?.classList.contains('translation')) next.remove() // from an earlier reading
+  if (!text) return
+  void import('../translate').then((m) => m.attachTranslation(out, text, confidence)).catch(() => {})
+}
+
 // Tesseract.js v7, fully self-hosted core + worker (see public/tesseract/), so the
 // strict CSP keeps script-src 'self'. Only the language data is fetched from a CDN
 // (allowed in connect-src) on first use, checked against a pinned SHA-256 and cached by the
@@ -144,6 +153,8 @@ function getWorker(): ReturnType<typeof createWorker> {
 
 export interface OcrResult {
   text: string
+  /** Tesseract's mean word confidence, 0 to 100, for the reading returned. */
+  confidence: number
 }
 
 /** First passes at or above this mean confidence are kept as they are. Every screenshot in
@@ -188,7 +199,7 @@ export async function recognizeImage(image: Blob | string, onProgress?: (p: numb
     const prepared = typeof image === 'string' ? null : await prepareForOcr(image)
     progressCb = onProgress ? (p) => onProgress(p * FIRST_SHARE) : null
     const first = await read(worker, prepared ?? image)
-    if (typeof image === 'string' || !prepared || first.confidence >= RETRY_BELOW) return { text: first.text }
+    if (typeof image === 'string' || !prepared || first.confidence >= RETRY_BELOW) return { text: first.text, confidence: first.confidence }
     let best = first
     const modes = ['light', 'dark'] as const
     for (const [i, mode] of modes.entries()) {
@@ -198,7 +209,7 @@ export async function recognizeImage(image: Blob | string, onProgress?: (p: numb
       const r = await read(worker, masked)
       if (r.confidence >= first.confidence + RETRY_MARGIN && r.mass >= first.mass * RETRY_KEEP && r.confidence > best.confidence) best = r
     }
-    return { text: best.text }
+    return { text: best.text, confidence: best.confidence }
   } finally {
     if (--inFlight === 0 && liveCards === 0) disposeWhenIdle()
   }
@@ -234,12 +245,14 @@ const tool: ToolModule = {
       preview.onerror = () => URL.revokeObjectURL(url) // decode failure would otherwise leak the URL
       status.textContent = 'Loading the OCR engine and language. The first run downloads the model.'
       try {
-        const { text } = await recognizeImage(src, (p) => {
+        const { text, confidence } = await recognizeImage(src, (p) => {
           status.textContent = `Recognizing... ${Math.round(p * 100)}%`
         })
+        const clean = text.trim()
         out.classList.remove('muted')
-        out.textContent = text.trim() || '(no text found)'
+        out.textContent = clean || '(no text found)'
         status.textContent = 'Done.'
+        offerTranslation(out, clean, confidence)
       } catch (e) {
         status.textContent = `OCR failed: ${(e as Error).message}`
       }

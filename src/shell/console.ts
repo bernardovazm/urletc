@@ -1542,13 +1542,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     out.classList.remove('hidden', 'ocr-out')
     out.textContent = 'Reading text (OCR)...'
     try {
-      const { recognizeImage } = await import('../tools/ocr')
-      const { text } = await recognizeImage(blob, (p) => {
+      const { recognizeImage, offerTranslation } = await import('../tools/ocr')
+      const { text, confidence } = await recognizeImage(blob, (p) => {
         out.textContent = `Recognizing... ${Math.round(p * 100)}%`
       })
       const clean = text.trim()
       out.textContent = clean || '(no text found)'
       if (clean) out.classList.add('ocr-out') // what Copy on the card takes as the image's text
+      offerTranslation(out, clean, confidence)
       if (clean && copyAfter) {
         try {
           await navigator.clipboard.writeText(clean)

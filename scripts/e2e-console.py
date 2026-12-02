@@ -1609,6 +1609,207 @@ with sync_playwright() as p:
         rc.unroute('https://tessdata.projectnaptha.com/**')
     rc.close()
 
+    # Text read from an image in a language the browser does not list is translated into
+    # the browser's language (src/tools/translate.ts). The browser's own Translator is
+    # stood in for here, recording each call and whether it ran inside a click: creating
+    # one whose language pack must be downloaded needs that click's activation.
+    FAKE_TRANSLATOR = """
+      window.__tr = { state: 'available', created: [], calls: [] }
+      Object.defineProperty(globalThis, 'Translator', { configurable: true, value: {
+        availability: async () => window.__tr.state,
+        create: (o) => {
+          window.__tr.created.push([o.sourceLanguage, o.targetLanguage, !!navigator.userActivation?.isActive])
+          window.__tr.state = 'available'
+          return Promise.resolve({ translate: async (t) => { window.__tr.calls.push(t); return '[EN] ' + t }, destroy() {} })
+        },
+      } })
+      Object.defineProperty(globalThis, 'LanguageDetector', { configurable: true, value: undefined })
+    """
+    NO_TRANSLATOR = """
+      Object.defineProperty(globalThis, 'Translator', { configurable: true, value: undefined })
+      Object.defineProperty(globalThis, 'LanguageDetector', { configurable: true, value: undefined })
+    """
+    PT_LINES = ['As instrucoes de instalacao do servidor estao na', 'pasta compartilhada. Nao esqueca de reiniciar o', 'roteador depois da atualizacao do sistema.']
+    EN_LINES = ['The server installation instructions are in the', 'shared folder. Remember to restart the router', 'after the system update finishes.']
+
+    def text_png(pg, lines):
+        return base64.b64decode(pg.evaluate('''(lines) => {
+          const c = document.createElement('canvas'); c.width = 1100; c.height = 60 + lines.length * 56
+          const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height)
+          g.fillStyle = '#000'; g.font = '36px Arial, sans-serif'; g.textBaseline = 'top'
+          lines.forEach((l, i) => g.fillText(l, 20, 20 + i * 56))
+          return c.toDataURL('image/png').split(',')[1] }''', lines))
+
+    def ocr_card(pg, lines, name):
+        """Open an OCR card, read an image of `lines`, and return the card once done."""
+        pg.evaluate("location.hash = '#/t/ocr'")
+        card = pg.locator('details.card[data-tool="ocr"]').last
+        card.locator('input[type=file]').wait_for(timeout=10000)
+        card.locator('input[type=file]').set_input_files(files=[{'name': name, 'mimeType': 'image/png', 'buffer': text_png(pg, lines)}])
+        rpoll(pg, lambda: card.locator('div.muted').first.inner_text() in ('Done.',) or card.locator('div.muted').first.inner_text().startswith('OCR failed'), 90)
+        return card
+
+    tc = browser.new_context(locale='en-US')
+    tc.add_init_script(FAKE_TRANSLATOR)
+    tp = tc.new_page()
+    tlogs = []
+    tp.on('console', lambda m: tlogs.append(m.text))
+    tp.goto(BASE)
+    tp.wait_for_selector('.composer', timeout=20000)
+    card = ocr_card(tp, PT_LINES, 'pt.png')
+    out = rpoll(tp, lambda: card.locator('.translation-out:not(.hidden)').count() and card.locator('.translation-out').inner_text(), 30) or ''
+    calls = tp.evaluate('window.__tr.calls')
+    check('translate: Portuguese read by OCR is translated at once when the browser has the pair',
+          out.startswith('[EN] ') and 'compartilhada' in out and card.locator('.translation button', has_text='Translate from').count() == 0,
+          f'{out[:160]!r} {card.locator(".translation").all_inner_texts()!r}')
+    check('translate: lines of one paragraph go to the translator as one text, not line by line',
+          len(calls) == 1 and 'na pasta compartilhada' in calls[0] and calls[0].endswith('sistema.'), repr(calls))
+    check('translate: the OCR text is marked with its detected language',
+          card.locator('pre').first.get_attribute('lang') == 'pt', str(card.locator('pre').first.get_attribute('lang')))
+    check('translate: the card names the source language and says it ran on this device',
+          'Translated from Portuguese on this device' in card.locator('.translation-head').inner_text(), card.locator('.translation-head').inner_text())
+    # English on an English browser is left alone.
+    card2 = ocr_card(tp, EN_LINES, 'en.png')
+    tp.wait_for_timeout(1500)
+    check('translate: text in the browser language gets no translation',
+          card2.locator('.translation').count() == 0 and card2.locator('pre').first.get_attribute('lang') == 'en',
+          f'{card2.locator(".translation").count()} {card2.locator("pre").first.get_attribute("lang")}')
+
+    # A pair whose language pack is not on the device waits for a click, and the
+    # translator is created inside that click.
+    tp2 = tc.new_page()
+    tp2.goto(BASE)
+    tp2.wait_for_selector('.composer', timeout=20000)
+    tp2.evaluate("window.__tr.state = 'downloadable'")
+    card = ocr_card(tp2, PT_LINES, 'pt2.png')
+    btn = card.locator('.translation button', has_text='Translate from Portuguese')
+    shown = rpoll(tp2, lambda: btn.count() > 0, 30)
+    check('translate: a pair that needs a language pack download offers a button instead',
+          bool(shown) and 'downloads the language pack once' in card.locator('.translation-head').inner_text() and tp2.evaluate('window.__tr.created.length') == 0,
+          card.locator('.translation').all_inner_texts().__repr__())
+    if shown:
+        btn.click()
+        out = rpoll(tp2, lambda: card.locator('.translation-out:not(.hidden)').count() and card.locator('.translation-out').inner_text(), 15) or ''
+        created = tp2.evaluate('window.__tr.created')
+        check('translate: the click creates the translator while its activation is still live',
+              out.startswith('[EN] ') and created == [['pt', 'en', True]], f'{created!r} {out[:80]!r}')
+
+    # A detection the detector is unsure of (Portuguese without accents, barely ahead of
+    # Italian) waits for a click even when the pair is ready.
+    tp2.evaluate("window.__tr.state = 'available'; window.__tr.calls = []")
+    card = ocr_card(tp2, ['Selecione uma opcao no menu de configuracao'], 'unsure.png')
+    btn = card.locator('.translation button', has_text='Translate from Portuguese')
+    check('translate: an unsure detection offers a button instead of translating unasked',
+          bool(rpoll(tp2, lambda: btn.count() > 0, 30)) and tp2.evaluate('window.__tr.calls.length') == 0,
+          f'{card.locator(".translation").all_inner_texts()!r} {card.locator("pre").first.inner_text()!r}')
+
+    # "Only when I click Translate" in Settings holds even a pair that needs no download.
+    tp2.evaluate("location.hash = '#/t/settings'")
+    sel = tp2.locator('details.card[data-tool="settings"]').last.locator('select.translate-select')
+    sel.wait_for(timeout=10000)
+    sel.select_option('ask')
+    tp3 = tc.new_page()
+    def ask_mode_holds():
+        tp3.goto(BASE)
+        tp3.wait_for_selector('.composer', timeout=20000)
+        c = ocr_card(tp3, PT_LINES, 'pt3.png')
+        b = c.locator('.translation button', has_text='Translate from Portuguese')
+        return bool(rpoll(tp3, lambda: b.count() > 0, 20)) and tp3.evaluate('window.__tr.calls.length') == 0
+    held = False
+    for _ in range(3):  # the store write can trail the select's change event
+        if ask_mode_holds():
+            held = True
+            break
+    check('translate: with "only when I click", an available pair still waits for the click', held)
+    tp3.evaluate("location.hash = '#/t/settings'")
+    sel = tp3.locator('details.card[data-tool="settings"]').last.locator('select.translate-select')
+    sel.wait_for(timeout=10000)
+    sel.select_option('auto')
+    tp3.wait_for_timeout(1500)
+    check('translate: no CSP violation or error from the translation path',
+          not [m for m in tlogs if 'content security policy' in m.lower() or 'trusted' in m.lower()], ' | '.join(tlogs)[:300])
+    tc.close()
+
+    # Without a browser Translator, a pinned OPUS-MT model translates after a consent
+    # dialog that names its size and host, and once cached it runs without asking.
+    tc = browser.new_context(locale='en-US')
+    tc.add_init_script(NO_TRANSLATOR)
+    tp = tc.new_page()
+    tlogs = []
+    tp.on('console', lambda m: tlogs.append(m.text))
+    tp.goto(BASE)
+    tp.wait_for_selector('.composer', timeout=20000)
+    card = ocr_card(tp, PT_LINES, 'pt.png')
+    btn = card.locator('.translation button', has_text='Translate from Portuguese')
+    shown = rpoll(tp, lambda: btn.count() > 0, 30)
+    check('translate: without a browser translator the model is offered with its download size',
+          bool(shown) and 'Downloads 119 MB once' in card.locator('.translation-head').inner_text(), card.locator('.translation').all_inner_texts().__repr__())
+    if shown:
+        btn.click()
+        modal = tp.locator('.modal')
+        modal.wait_for(timeout=10000)
+        mtext = modal.inner_text()
+        check('translate: the model download asks first, naming the host and size',
+              'huggingface.co' in mtext and '119 MB' in mtext, mtext[:200])
+        modal.locator('button', has_text='Download & translate').click()
+        out = rpoll(tp, lambda: card.locator('.translation-out:not(.hidden)').count() and card.locator('.translation-out').inner_text(), 300) or ''
+        check('translate: the pinned model translates Portuguese into English on the device',
+              'server' in out.lower() and ('folder' in out.lower() or 'router' in out.lower()) and 'OPUS-MT' in card.locator('.translation-head').inner_text(),
+              f'{out[:200]!r} {card.locator(".translation-head").inner_text()[:200]!r}')
+        tp2 = tc.new_page()
+        tp2.goto(BASE)
+        tp2.wait_for_selector('.composer', timeout=20000)
+        card = ocr_card(tp2, PT_LINES, 'pt2.png')
+        out = rpoll(tp2, lambda: card.locator('.translation-out:not(.hidden)').count() and card.locator('.translation-out').inner_text(), 120) or ''
+        check('translate: once cached, the model translates without a click or a dialog',
+              'server' in out.lower() and tp2.locator('.modal').count() == 0, f'{out[:120]!r}')
+        # A cached file that no longer matches its pin is never replaced from the network
+        # unasked: the worker drops it and refuses, and the card asks with the size again.
+        hf = []
+        tc.on('request', lambda r: hf.append(r.url) if 'huggingface.co' in r.url else None)
+        tp2.evaluate('''async () => {
+          const c = await caches.open('translation-models')
+          const k = 'https://huggingface.co/Xenova/opus-mt-ROMANCE-en/resolve/main/config.json'
+          const n = (await (await c.match(k)).blob()).size
+          await c.put(k, new Response(new Uint8Array(n).fill(32)))
+        }''')
+        tp3 = tc.new_page()
+        tp3.goto(BASE)
+        tp3.wait_for_selector('.composer', timeout=20000)
+        card = ocr_card(tp3, PT_LINES, 'pt3.png')
+        btn = card.locator('.translation button', has_text='Translate from Portuguese')
+        shown = rpoll(tp3, lambda: btn.count() > 0 and 'Downloads' in card.locator('.translation-head').inner_text(), 60)
+        check('translate: a damaged cached model file is not fetched again without asking',
+              bool(shown) and not hf and tp3.locator('.modal').count() == 0,
+              f'{card.locator(".translation").all_inner_texts()!r} {hf[:3]!r}')
+        if shown:
+            btn.click()
+            tp3.locator('.modal').wait_for(timeout=10000)
+            tp3.locator('.modal button', has_text='Download & translate').click()
+            out = rpoll(tp3, lambda: card.locator('.translation-out:not(.hidden)').count() and card.locator('.translation-out').inner_text(), 120) or ''
+            check('translate: after consent the damaged file is replaced and translation runs', 'server' in out.lower() and bool(hf), f'{out[:120]!r}')
+    check('translate: no CSP violation from the translation worker',
+          not [m for m in tlogs if 'content security policy' in m.lower() or 'trusted' in m.lower()], ' | '.join(tlogs)[:300])
+    tc.close()
+
+    # A worker that cannot load (its chunk gone after a deploy) fails the card instead of
+    # leaving it waiting. No service worker, so the blocked chunk cannot come from its cache.
+    tc = browser.new_context(locale='en-US', service_workers='block')
+    tc.add_init_script(NO_TRANSLATOR)
+    tc.route('**/assets/mt.worker-*.js', lambda r: r.abort())
+    tp = tc.new_page()
+    tp.goto(BASE)
+    tp.wait_for_selector('.composer', timeout=20000)
+    card = ocr_card(tp, PT_LINES, 'pt.png')
+    btn = card.locator('.translation button', has_text='Translate from Portuguese')
+    if rpoll(tp, lambda: btn.count() > 0, 30):
+        btn.click()
+        tp.locator('.modal').wait_for(timeout=10000)
+        tp.locator('.modal button', has_text='Download & translate').click()
+    head = rpoll(tp, lambda: 'failed' in card.locator('.translation-head').inner_text() and card.locator('.translation-head').inner_text(), 60) or ''
+    check('translate: a translation worker that fails to load ends in an error, not a wait', 'Translation failed' in head, card.locator('.translation').all_inner_texts().__repr__())
+    tc.close()
+
     # A getUserMedia that resolves after a newer Start, a Stop or the card closing is
     # stopped, so the camera light goes off. The init script holds each stream back for
     # half a second, standing in for a permission prompt, and keeps every stream it hands

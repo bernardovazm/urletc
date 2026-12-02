@@ -208,13 +208,14 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
         out.classList.add('muted')
         out.textContent = 'Reading text...'
         try {
-          const { recognizeImage } = await import('../ocr')
-          const { text } = await recognizeImage(d.blob as Blob, (p) => {
+          const { recognizeImage, offerTranslation } = await import('../ocr')
+          const { text, confidence } = await recognizeImage(d.blob as Blob, (p) => {
             out.textContent = `Recognizing... ${Math.round(p * 100)}%`
           })
           const clean = text.trim()
           out.classList.remove('muted')
           out.textContent = clean || '(no text found)'
+          offerTranslation(out, clean, confidence)
           if (clean && copyAfter) {
             try {
               await ctx.clipboard.write(clean)

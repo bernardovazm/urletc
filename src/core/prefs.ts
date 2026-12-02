@@ -30,3 +30,20 @@ export async function setOcrMode(mode: OcrMode): Promise<void> {
   await setItem('image-ocr', mode)
   window.dispatchEvent(new CustomEvent<OcrMode>(OCR_MODE_EVENT, { detail: mode }))
 }
+
+/** Translating text read from images (src/tools/translate.ts). auto: translate when nothing
+ *  has to be downloaded first, offer a button otherwise. ask: always wait for a click. */
+export type TranslateMode = 'auto' | 'ask' | 'off'
+
+export async function getTranslateMode(): Promise<TranslateMode> {
+  try {
+    const v = await getItem<string>('ocr-translate')
+    return v === 'ask' || v === 'off' ? v : 'auto'
+  } catch {
+    return 'ask'
+  }
+}
+
+export async function setTranslateMode(mode: TranslateMode): Promise<void> {
+  await setItem('ocr-translate', mode)
+}

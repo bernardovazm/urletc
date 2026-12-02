@@ -3014,3 +3014,17 @@ input.log-link-input {
     scroll-behavior: auto !important;
   }
 }
+
+/* A translation of OCR text, under the text it translates (src/tools/translate.ts). */
+.translation {
+  margin-top: 0.4rem;
+  padding-inline-start: 0.6rem;
+  border-inline-start: 2px solid var(--border-strong);
+}
+.translation-head {
+  align-items: center;
+  gap: 0.3rem 0.6rem;
+}
+.translation-out {
+  margin-top: 0.3rem;
+}

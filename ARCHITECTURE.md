@@ -398,6 +398,60 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
   disclosure, and pin the version. SpeechT5 is rejected (hundreds of MB, no advantage `[~]`).
   Piper is a viable WASM-only alternative if multilingual-without-WebGPU becomes a priority.
 
+### 4.5 Translation of text read from images
+OCR text in a language the browser does not list is translated into the browser's first
+language, on the device (`src/tools/translate.ts`, loaded only once OCR has text). It
+applies to the OCR card, images in the feed and the Clipboard card. Setting `ocr-translate`:
+automatically when nothing has to be downloaded first (default), only on a click, or never.
+
+- **When.** Nothing is offered below an OCR mean confidence of 60 or under 20 letters, or
+  when the detected language, or a close runner-up, is one of `navigator.languages`.
+  Detection uses the browser's `LanguageDetector` when it reports `available`, and
+  otherwise tinyld 1.3.4 limited to the 12 OCR languages and the browser's own (262 KB
+  gzip, lazy). tinyld's scores are relative: a right answer scored as low as 0.04, so it
+  counts as sure at 0.5 or a 1.5x margin over the runner-up, and a tie under 1.1x is noise.
+  It got 115 of 120 strings of 20 letters or more right on a 12-language corpus with
+  accent-stripped and OCR-noise variants. The OCR text element gets the detected `lang`.
+  An unsure detection never translates unasked; it offers the button.
+- **Units.** A line that runs on (no closing punctuation, next line lower case) joins the
+  next, across the blank lines Tesseract's sparse mode puts between most lines, and a
+  hyphenated word is rejoined. Each remaining line or paragraph is one call, rebuilt with
+  its original separators, because Chrome's translator drops line breaks inside a call.
+- **Target.** The base subtag of the browser's first language, except Traditional Chinese
+  (`zh-TW`, `zh-HK`, `zh-MO`, `zh-Hant`), which stays `zh-Hant`.
+- **Browser engine.** `Translator` (Chrome 138+ and Edge desktop) runs first when
+  `availability()` is not `unavailable`. The browser downloads its language packs, so the
+  page makes no fetch and `connect-src` is unchanged. Chrome reports `downloadable` for an
+  installed pack unless both languages are in Accept-Language or this site has created that
+  pair before, so most pairs need one click per site. `create()` for a pack that is not
+  `available` needs transient activation, which lasts 5 s and is spent by any await before
+  the call, so the click handler calls it first. Measured on Chrome 157 with the pack
+  present: create 123 ms, translate 74 ms.
+- **Model engine.** Elsewhere (Firefox, Safari), OPUS-MT Marian models converted by Xenova
+  run in `src/workers/mt.worker.ts` with dtype q8, held to the pins in
+  `src/workers/mt-assets.ts` exactly like the speech models, in their own cache
+  (`translation-models`, outside the prefix the service worker prunes). One model per
+  direction to or from English, 106.6 to 136.9 MB; a pair without English goes through
+  English with two. Portuguese comes from the ROMANCE models with a `>>pt_BR<<` or
+  `>>pt_PT<<` target token, placed by id: transformers.js 4.3.2 encodes through the
+  tokenizers library and skips MarianTokenizer's handling of it, and English to Portuguese
+  came out in Spanish. That model's output also gets the space after an in-word hyphen
+  removed ("e- mail"); other models' output keeps it, since "Ein- und Ausgang" is right.
+  Polish and Turkish translate only into English. A download asks first, naming host and
+  size; a cached model runs without asking. The page only sees which files are cached at
+  their pinned size, so the worker decides: a request carries whether its download was
+  consented to, and without that a file not cached intact is never fetched; the load fails
+  as `needs-download` and the card asks with the size again. Requests run one at a time
+  with one model loaded (about 300 MB each in memory). A worker that fails to load or dies
+  fails every pending request, and the next one starts a new worker. Measured in Firefox:
+  49 to 58 s with the 119 MB download, 4.2 s cached. Long paragraphs go sentence by
+  sentence under Marian's 512 positions.
+- **Rejected.** NLLB-200-distilled-600M (912 MB at q8, CC-BY-NC-4.0), M2M100-418M (640 MB),
+  the en-mul and mul-en models (much lower BLEU than single pairs). Bergamot (Firefox
+  Translations) models are 3 to 5 times smaller at similar quality, but the published
+  engine has had no release since 2022 and its models are served from Firefox's own
+  settings CDN.
+
 ---
 
 ## 5. P2P Layer: Discovery, Signaling, NAT, Identity

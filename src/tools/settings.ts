@@ -1,4 +1,4 @@
-import { OCR_MODE_EVENT, getOcrMode, setOcrMode, type OcrMode } from '../core/prefs'
+import { OCR_MODE_EVENT, getOcrMode, getTranslateMode, setOcrMode, setTranslateMode, type OcrMode, type TranslateMode } from '../core/prefs'
 import { disablePassphrase, enablePassphrase, getItem, getStoreMode, lockAll, removeItem, setItem, wipeAll } from '../core/store'
 import { relayOnlyAtLoad } from '../p2p/policy'
 import { checkRelay, deploymentRelay, describeRelay, parseIceServers, validateIceServers, type RelayCheck } from '../p2p/turn'
@@ -114,6 +114,19 @@ const tool: ToolModule = {
       )
       ocrSel.value = await getOcrMode()
       ocrSel.addEventListener('change', () => void setOcrMode(ocrSel.value as OcrMode))
+      // Translation runs on this device either way; the choice is only whether it starts
+      // unasked when no download is needed first.
+      const trSel = el('select', {
+        class: 'translate-select',
+        title: 'Whether text read from an image in a language your browser does not list is translated into your browser language',
+      }) as HTMLSelectElement
+      trSel.append(
+        el('option', { value: 'auto', text: 'translate it automatically when nothing needs downloading' }),
+        el('option', { value: 'ask', text: 'only when I click Translate' }),
+        el('option', { value: 'off', text: 'never offer a translation' }),
+      )
+      trSel.value = await getTranslateMode()
+      trSel.addEventListener('change', () => void setTranslateMode(trSel.value as TranslateMode))
       const ccChk = el('input', { type: 'checkbox' }) as HTMLInputElement
       ccChk.checked = (await getItem<boolean>('live-captions')) ?? false
       ccChk.addEventListener('change', () => void setItem('live-captions', ccChk.checked))
@@ -243,6 +256,7 @@ const tool: ToolModule = {
       container.append(
         el('div', { class: 'group-label', text: 'Console proactivity' }),
         el('label', { class: 'row small' }, [el('span', { text: 'Text in images you paste or attach (OCR):' }), ocrSel]),
+        el('label', { class: 'row small' }, [el('span', { text: 'Image text in another language:' }), trSel]),
         el('label', { class: 'row small' }, [ccChk, el('span', { text: 'Live-caption my microphone with on-device Whisper whenever I share it' })]),
         el('div', { class: 'group-label', text: 'Presence' }),
         el('label', { class: 'row small' }, [

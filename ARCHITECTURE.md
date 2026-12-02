@@ -366,7 +366,8 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
 - Cache weights in OPFS after an explicit, size-disclosed, user-triggered download. Verify
   the weight SHA-256 against a pinned digest before loading (supply-chain control, section 9).
   The digest check is built; the OPFS cache is not. `src/workers/stt.worker.ts` loads each
-  model at a pinned Hugging Face commit and refuses any other model. Every file the pipeline
+  model at a pinned Hugging Face commit and refuses any other model, through the loader in
+  `src/workers/hf-pin.ts` that the translation worker (4.5) shares. Every file the pipeline
   reads goes through the worker's fetch under the `resolve/main/` URL transformers.js builds
   (pipeline()'s `revision` option misses the config probes that pick which parts load): it
   comes from the worker's cache or from the pinned commit, and from either only once its

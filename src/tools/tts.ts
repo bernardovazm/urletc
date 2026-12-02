@@ -10,6 +10,34 @@ import { button, el, toast } from '../shell/ui'
 // module-level handle would let one card's teardown detach another card's listener.
 const cleanups = new WeakMap<HTMLElement, () => void>()
 
+// Chrome can stop speaking partway through a long utterance, so the
+// text is queued sentence by sentence, joined up to MAX_CHUNK characters, and a sentence
+// longer than that is cut at its last space before the limit.
+const MAX_CHUNK = 200
+export function speechChunks(text: string): string[] {
+  const out: string[] = []
+  let cur = ''
+  const push = (s: string) => {
+    if (cur && cur.length + s.length > MAX_CHUNK) {
+      out.push(cur.trim())
+      cur = ''
+    }
+    cur += s
+  }
+  for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(text)) {
+    let rest = segment
+    while (rest.length > MAX_CHUNK) {
+      const space = rest.lastIndexOf(' ', MAX_CHUNK)
+      const cut = space > 0 ? space + 1 : MAX_CHUNK - (/[\uD800-\uDBFF]/.test(rest[MAX_CHUNK - 1]) ? 1 : 0)
+      push(rest.slice(0, cut))
+      rest = rest.slice(cut)
+    }
+    push(rest)
+  }
+  if (cur.trim()) out.push(cur.trim())
+  return out.filter(Boolean)
+}
+
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
     if (!('speechSynthesis' in window)) {
@@ -45,12 +73,17 @@ const tool: ToolModule = {
 
     const speak = () => {
       speechSynthesis.cancel()
-      const u = new SpeechSynthesisUtterance(input.value)
       const v = shownVoices[Number(voiceSel.value)]
-      if (v) u.voice = v
-      u.rate = Number(rate.value)
-      u.onerror = () => toast('Speech failed')
-      speechSynthesis.speak(u)
+      for (const part of speechChunks(input.value)) {
+        const u = new SpeechSynthesisUtterance(part)
+        if (v) u.voice = v
+        u.rate = Number(rate.value)
+        // Stop and a new Speak cancel the queue, and every queued part reports that.
+        u.onerror = (e) => {
+          if (e.error !== 'interrupted' && e.error !== 'canceled') toast('Speech failed')
+        }
+        speechSynthesis.speak(u)
+      }
     }
 
     const pasteAndSpeak = async () => {

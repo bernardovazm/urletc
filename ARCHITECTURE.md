@@ -387,7 +387,8 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
 
 ### 4.4 TTS: Web Speech API by default, Kokoro as opt-in HQ `[v]`
 - Default `speechSynthesis`, filtered to `localService:true` voices only, because cloud voices
-  silently POST text off-device. Sentence-chunk to dodge Chrome's ~200-char cutoff `[~]`.
+  silently POST text off-device. Text is queued sentence by sentence, joined up to 200
+  characters, because Chrome can stop partway through a long utterance.
   Linux local voices may be espeak-only and robotic, so Kokoro is the real option there.
 - HQ path, not built: kokoro-js (Kokoro-82M-v1.0-ONNX, Apache-2.0) `[v]`. `src/tools/tts.ts`
   uses `speechSynthesis` only, and the unused dependency was removed (it installed a second

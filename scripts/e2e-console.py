@@ -736,6 +736,18 @@ with sync_playwright() as p:
         note = tts.locator('div.muted.small').last.inner_text()
         check('TTS explains voice availability', len(note) > 10, note)
         check('TTS has cloud-voices opt-in', tts.locator('input[type=checkbox]').count() == 1)
+        # Long text is queued sentence by sentence, each part at most 200 characters, and
+        # the parts put back together are the text. speak() is recorded, not played.
+        page.evaluate('''() => { window.__spoken = []; window.__speak = speechSynthesis.speak;
+          speechSynthesis.speak = (u) => window.__spoken.push(u.text) }''')
+        tts_text = ' '.join(f'Sentence number {i} is here to make this text long enough to be split.' for i in range(1, 9))
+        tts.locator('textarea').fill(tts_text)
+        tts.locator('button', has_text=re.compile(r'^Speak$')).click()
+        spoken = page.evaluate('window.__spoken')
+        page.evaluate('() => { speechSynthesis.speak = window.__speak }')
+        check('TTS splits long text into parts of at most 200 characters',
+              len(spoken) >= 3 and all(0 < len(t) <= 200 for t in spoken), str([len(t) for t in spoken]))
+        check('TTS parts put back together are the whole text', ' '.join(spoken) == tts_text, ' | '.join(spoken)[:200])
 
     # --- 11b. hash tool: multi-algorithm, known digests, auto re-hash on algo change ---
     tools_btn.hover()

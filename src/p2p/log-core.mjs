@@ -339,6 +339,7 @@ export class Relay {
     this.url = url
     this.WS = opts.WebSocket ?? globalThis.WebSocket
     this.timeoutMs = opts.timeoutMs ?? 8000
+    this.maxFrame = opts.maxFrame ?? MAX_FRAME
     this.ws = null
     this.opening = null
     this.waiters = new Set()
@@ -425,7 +426,7 @@ export class Relay {
   }
 
   onFrame(data) {
-    if (typeof data !== 'string' || data.length > MAX_FRAME) return
+    if (typeof data !== 'string' || data.length > this.maxFrame) return
     let msg
     try {
       msg = JSON.parse(data)
@@ -480,17 +481,25 @@ export class Relay {
     return new Promise((resolve) => {
       const sub = `q${rid()}`
       const events = []
+      const ids = new Set()
+      let cut = false
       const done = (ended) => {
         this.waiters.delete(w)
         clearTimeout(timer)
         this.send(['CLOSE', sub])
-        resolve({ events, ended })
+        resolve({ events, ended, cut })
       }
       const w = (msg) => {
         if (msg === null) return done('socket')
         if (msg[1] !== sub) return
-        if (msg[0] === 'EVENT' && events.length < max) events.push(msg[2])
-        else if (msg[0] === 'EOSE') done('eose')
+        if (msg[0] === 'EVENT') {
+          // A relay that repeats an event must not use up `max`; `cut` says events were dropped.
+          const id = msg[2]?.id
+          if (typeof id === 'string' && ids.has(id)) return
+          if (events.length >= max) return void (cut = true)
+          if (typeof id === 'string') ids.add(id)
+          events.push(msg[2])
+        } else if (msg[0] === 'EOSE') done('eose')
         else if (msg[0] === 'CLOSED') done('closed')
       }
       const timer = setTimeout(() => done('timeout'), this.timeoutMs + 2000)

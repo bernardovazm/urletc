@@ -1,7 +1,8 @@
 # urletc: architecture and security design
 
-urletc is a client-only web toolkit: one static bundle, no application backend, and security
-constraints chosen at design time rather than retrofitted. This document records the
+urletc is a client-only web toolkit: one static bundle, no application backend beyond one
+stateless function that renders shared pages (5.7), and security constraints chosen at design
+time rather than retrofitted. This document records the
 architecture, the threat model it answers to, and the places where the honest answer is a
 limit.
 
@@ -46,7 +47,7 @@ Security is cross-cutting: native WebCrypto only, strict CSP plus Trusted Types,
 encrypted-at-rest IndexedDB. There is no backend you operate in the core product. Three
 external dependencies are flagged instead of hidden (Nostr relays, Google and Cloudflare
 STUN, and a TURN relay when one is configured), along with one optional Vercel Edge Function
-(section 10). The target deployment is a small team, a handful of peers, which is what makes
+(section 10) and the stateless page link function (section 5.7). The target deployment is a small team, a handful of peers, which is what makes
 best-effort free infrastructure an acceptable trade.
 
 ```
@@ -748,14 +749,70 @@ Phase 1 carries chat records only.
   fewer than 3 relays answered in full, since messages may then be missing. `scripts/room-log-check.mjs` checks the core and the
   CLI against in-memory relays in `e2e.sh`; `scripts/room-log-smoke.mjs` exercises the real
   relays and is not run in CI.
-- **Copy for AI.** A chat AI without a shell cannot read a room by its link: its fetcher
-  never sends the fragment and runs no script, so it sees the app shell only. Connect and,
-  on a read link, the read-only banner copy the same `room-snapshot/1` transcript to the
-  clipboard instead, with nothing sent anywhere. Key links in messages and names are replaced
-  by a note, since the AI could not open them and its company would hold the key. Logged-out
-  ChatGPT answered pasted transcripts up to 80 KB and failed at 100 KB, so a longer copy
-  says it may be too long. The text is built without an await, so the clipboard write stays
-  inside the click, as Safari requires.
+- **Sharing without the key.** Connect and, on a read link, the read-only bar offer Copy as
+  text and Page link (5.7). Copy as text puts the messages on the clipboard as plain text,
+  each under a line with its author and UTC time and indented by two spaces, so a line inside
+  a message cannot pass for another author's. Key links in messages and names are replaced by
+  a note in both, since these copies travel to whoever gets them. The text is built without
+  an await, so the clipboard write stays inside the click, as Safari requires. Both take this
+  device's view of the log once its first read is done, so a message that reached the device
+  only over P2P is not in them.
+
+### 5.7 Page links
+
+A program that fetches a URL without running its script and without the fragment (the link
+reader of a chat app, a link preview, a reader view, a text-only browser, a screen reader
+service elsewhere) sees only the app shell at a room link: logged-out ChatGPT read a 64 KB
+server-rendered note in full by paging, and a room's read link as the word "urletc". A page
+link is a copy of a persistent room's messages at `/s/<token>`, served as plain HTML by one
+stateless Vercel Function, `api/page.mjs`; vercel.json rewrites `/s/:token` to it. The core,
+`src/p2p/page-core.mjs`, is plain JavaScript shared by the browser, the function and
+`scripts/page-check.mjs`.
+
+- **Making one** (`src/shell/page-link.ts`). The browser takes the messages shown, with key
+  links replaced (5.6), the newest up to 2,000 messages and 256 KB of JSON, deflates them and
+  seals them with AES-GCM under keys derived from the token. The token is 16 random bytes and
+  the 32-byte public key of a Nostr key made for this page only, base64url, 64 characters. Up
+  to 40 parts of at most 2,800 compressed bytes go to the room log relays as kind-7421 events
+  signed by that key, with a NIP-40 expiration of 1 hour, 1 day (default) or 1 week. Each
+  part's additional data binds the expiry and the part's index and count, and the head carries
+  a SHA-256 of the whole. The page key goes into the encrypted store before any part is sent,
+  so whatever reaches a relay can be stopped. A page counts as made once every part is on 3
+  relays; short of that, the parts that went out are stopped at once. A device keeps at most
+  40 working pages and refuses a 41st rather than drop a key.
+- **Reading one.** The function asks each relay for the page key's events only (`authors`), so
+  another key's events cannot crowd the page out or forge a part, an expiry or a stop. It
+  answers once the parts are complete and 3 relays have ended their answer, else at 5 s: 200
+  with the page, 404 when no page opens, 410 after the expiry or a stop, 503 when fewer than 3
+  relays answered in full. An answer cut at the event cap is not a full one, events a relay
+  repeats are kept once, and the answers are verified one after another, so each id
+  costs one signature check however many relays hold it (at most 192 checks a lookup). A log
+  line has status, a fixed reason and timing only. The page has no script, link, form or
+  image; its CSP is `default-src 'none'` with the style's hash and `sandbox`; it is `noindex`;
+  message text and names carry `lang=""` and are bidi-isolated, since their language is
+  unknown. vercel.json drops the app's headers for `/s/<token>` and `/api/page` only; every
+  other path, including `/s/a/b`, keeps them, since it serves the app.
+- **Stopping one.** The dialog lists the pages this device made from the room, with their
+  keys in the encrypted store. Stop publishes a kind 5 for the parts and a marker event by
+  the page key. A stop on 3 relays is always seen, since the function waits for 3 of 5. The
+  CDN keeps a rendered page at most 5 minutes (`Vercel-CDN-Cache-Control`), so a stopped page
+  stays readable that long, and whoever opened it keeps what they read.
+- **Who can read it.** Whoever holds the link, and the function while it renders, which
+  means Vercel too: the token is in the request path. The relays hold ciphertext. The room's
+  keys never leave the browser, and later messages are never added.
+- **Cost and abuse.** A lookup opens five TLS sockets and verifies a few Schnorr signatures.
+  The function allows 30 lookups a minute per address and 600 per instance, refuses a
+  malformed token before opening any socket, and logs status and timing only. Repeat reads
+  come from the CDN. On the Hobby plan, a sustained flood of fresh tokens can still use up the
+  deployment's allowance, which pauses the whole site, not only this function.
+- **Relays.** offchain.pub and nostr.bitcoiner.social take content of at most about 4,090
+  characters from a key outside their web of trust (4,087 taken, 4,187 refused), and only up
+  to a volume budget: after a few test pages from one address on 2026-12-03 they refused
+  every event from new keys. Parts are sized for the first limit; the second leaves many
+  pages on the other three relays.
+- **Measured.** A 157 KB page in 13 parts published in 3.8 s and opened in 1.3 to 1.6 s from
+  the real relays; a stop took effect on the next read. `scripts/page-check.mjs` runs in
+  `e2e.sh`, and the browser suite opens a page made in the app through the function.
 
 ---
 
@@ -1303,7 +1360,8 @@ device or the deployment configures one (per 5.2); without one the symmetric-NAT
 fails rather than falling back. Self-hosted coturn on Oracle Always Free would be a server
 you operate, one box, if relay reliability matters later. None of these is your application
 backend, but each dents a naive "fully serverless, depends on nothing" reading, so they are
-named here.
+named here. The one function that ships, `api/page.mjs` (5.7), holds no state and no secret:
+it renders a page from the relays with the key in the link.
 
 One optional Vercel concession: a stateless TURN-credential vending Edge Function holding a
 free-tier Metered or Cloudflare API key server-side and returning short-lived rotating TURN

@@ -78,6 +78,9 @@ run_suite() {
 # 4. Room log core and agent CLI against in-memory relays: no network, a few seconds.
 node scripts/room-log-check.mjs
 
+# 4b. Page links: the core and the page function against in-memory relays.
+node scripts/page-check.mjs
+
 # 5. Run the suite.
 run_suite scripts/e2e-console.py
 

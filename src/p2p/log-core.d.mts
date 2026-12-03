@@ -114,13 +114,16 @@ export function transcriptMarkdown(room: Room, chats: LogRecord[], stats?: Relay
 export interface RelayOptions {
   WebSocket?: typeof WebSocket
   timeoutMs?: number
+  /** Frames longer than this are dropped unparsed (default 256 KB). */
+  maxFrame?: number
 }
 
 export class Relay {
   constructor(url: string, opts?: RelayOptions)
   readonly url: string
   publish(ev: NostrEvent): Promise<{ ok: boolean | null; reason: string; ms: number }>
-  query(filter: object, max?: number): Promise<{ events: unknown[]; ended: 'eose' | 'closed' | 'socket' | 'timeout' }>
+  /** Repeated ids are kept once; `cut` is true when events past `max` were dropped. */
+  query(filter: object, max?: number): Promise<{ events: unknown[]; ended: 'eose' | 'closed' | 'socket' | 'timeout'; cut: boolean }>
   subscribe(filter: () => object, onEvent: (ev: unknown) => void): () => void
   close(): void
 }

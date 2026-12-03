@@ -2874,8 +2874,39 @@ button.ticker-more {
   font-size: 0.82rem;
   color: var(--fg-dim);
 }
+.log-banner {
+  flex-wrap: wrap;
+}
+.log-banner > span {
+  flex: 1 1 14rem;
+}
 .log-banner button {
   flex: none;
+}
+/* Copy as text and Page link, in Connect. */
+.log-share {
+  gap: 0.3rem;
+}
+.log-share .row {
+  flex-wrap: wrap;
+}
+.page-link .page-link-item + .page-link-item {
+  margin-top: 0.4rem;
+}
+/* An empty status line stays in the accessibility tree, so its first text is announced. */
+.page-link .page-link-status:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.page-link .page-link-progress {
+  width: 100%;
+}
+.page-link button[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: progress;
 }
 .composer-wrap.log-readonly textarea:disabled,
 .composer-wrap.log-readonly button:disabled {

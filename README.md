@@ -2,7 +2,7 @@
 
 Client-only TypeScript SPA: more than twenty utility modules plus encrypted
 device-to-device chat, file transfer, voice, video and screen sharing over WebRTC. Vite, no
-UI framework, no backend.
+UI framework, no backend beyond one stateless function that renders shared pages.
 
 Live: [urletc.vercel.app](https://urletc.vercel.app)
 

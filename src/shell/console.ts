@@ -28,7 +28,7 @@ import { getItem, removeItem, setItem } from '../core/store'
 import { CODE_LENGTH, abortProbes, codeRoom, generateJoinCode, nearbyRoom, normalizeJoinCode, publicIp } from '../p2p/discovery'
 import { noteRelayOnlyAtLoad } from '../p2p/policy'
 import { ensurePersonalSecret, onSecretReplaced, pairLink, personalRoom, resetPersonalSecret } from '../p2p/personal'
-import type { Link, LogRecord, RelayStats, RoomLog } from '../p2p/log'
+import type { Link, LogRecord, PageMessage, RoomLog } from '../p2p/log'
 import type { ChatMessage, HistoryRecord, InviteSignal, PeerTransport, ReceivedFile, RoomSession, RosterPeer, SessionEvents, TransportState } from '../p2p/session'
 import { setTransientGuard } from '../tools/close-guard'
 import { markActivity } from './attention'
@@ -1286,12 +1286,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // order; own messages carry "saved N/5" and a delete for everyone. Every field shown
   // came through the log's checks and is set as text.
   let roomLog: RoomLog | null = null
-  // The log module once a log is open, so Copy for AI builds its text without an await
+  // The log module once a log is open, so Copy as text builds its text without an await
   // between the click and the clipboard write.
   let logMod: typeof import('../p2p/log') | null = null
-  // The relays' answers to the first full read of the open log, and the log they belong to
-  // once that read is done. A copy before then would be partial and say 0/0 relays.
-  let logStats: RelayStats = {}
+  // The open log once its first full read is done. A copy before then would be partial.
   let logReadFor: RoomLog | null = null
   let logOpening = false
   let stopLogLive: (() => void) | null = null
@@ -1412,7 +1410,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     logOpening = false
     roomLog = log
     logMod = mod
-    logStats = {}
     const render = () => {
       if (roomLog !== log) return
       for (const r of log.visible().chats) {
@@ -1431,7 +1428,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return false
     }
     render()
-    logStats = stats
     logReadFor = log
     const reached = Object.values(stats).filter((x) => x.ok).length
     logSaving = !!log.canWrite && reached >= mod.SAVED_AT
@@ -1466,45 +1462,55 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
   }
   /**
-   * Copy the open room's messages as a room-snapshot/1 transcript to paste into an AI chat,
-   * the way to show a room to a chat that cannot open its link: the key is after the #, which
-   * no fetcher sends, and the text is encrypted. The text is built synchronously, so the
-   * clipboard write stays inside the click, as Safari requires.
-   * Key links inside messages and names (src/core/key-links.ts) are replaced by a note: the AI
-   * could not open them, and its company would hold the key. It copies this device's view of
-   * the log, so a message that reached this device only over P2P is not in it.
+   * The open room's messages, for Copy as text and page links, or null with a toast saying
+   * why. A chat app cannot read a room by its link: the key is after the #, which no fetcher
+   * sends, and the text is encrypted. Key links in messages and names (src/core/key-links.ts)
+   * are replaced by a note, since these copies travel to whoever gets them. This is this
+   * device's view of the log, so a message that reached it only over P2P is not in it.
    */
-  const copyForAi = () => {
+  const roomMessages = (): PageMessage[] | null => {
     const log = roomLog
     if ((!log && logOpening) || (log && logReadFor !== log)) {
       toast('Still reading the room history. Try again in a moment.')
-      return
+      return null
     }
     if (!log || !logMod) {
       toast("This room's history is not open")
-      return
+      return null
     }
-    const chats = log.visible().chats.map((r) => ({ ...r, text: maskKeyLinks(r.text ?? ''), from: { ...r.from, name: maskKeyLinks(r.from.name) } }))
-    if (!chats.length) {
+    const max = logMod.MAX_TEXT
+    return log.visible().chats.map((r) => {
+      let text = maskKeyLinks(r.text ?? '')
+      if (text.length > max) text = `${text.slice(0, /[\uD800-\uDBFF]/.test(text[max - 2]) ? max - 2 : max - 1)}…`
+      return { ts: r.ts, from: maskKeyLinks(r.from.name), dev: r.verified && /^[0-9a-f]{6}/.test(r.from.deviceId) ? r.from.deviceId.slice(0, 6) : '', text }
+    })
+  }
+  /** Built without an await, so the clipboard write stays inside the click, as Safari requires. */
+  const copyAsText = () => {
+    const messages = roomMessages()
+    if (!messages || !logMod) return
+    if (!messages.length) {
       toast('No messages to copy yet')
       return
     }
-    const text = logMod.transcriptMarkdown(log.room, chats, logStats)
-    const kb = Math.max(1, Math.round(new Blob([text]).size / 1024))
-    const copied = `Copied ${chats.length} message${chats.length === 1 ? '' : 's'} (${kb} KB).`
-    navigator.clipboard.writeText(text).then(
-      () => toast(kb > AI_PASTE_KB ? `${copied} That may be too long to paste into some AI chats.` : `${copied} Paste them into any AI chat.`),
+    navigator.clipboard.writeText(logMod.plainTranscript(messages)).then(
+      () => toast(`Copied ${messages.length} message${messages.length === 1 ? '' : 's'} as text`),
       () => toast('Copy blocked'),
     )
   }
-  // Logged-out ChatGPT answered pasted transcripts of 30, 60 and 80 KB correctly, failed twice
-  // at 100 KB ("Unable to connect") and would not send 250 KB (measured 2026-12-02).
-  const AI_PASTE_KB = 80
-  const COPY_FOR_AI_TITLE = "Copy the room's messages as text to paste into an AI chat. It gets the text, not the link"
-  const copyForAiRow = () =>
-    el('div', { class: 'row log-ai' }, [
-      button('Copy for AI', copyForAi, 'ghost', COPY_FOR_AI_TITLE),
-      el('span', { class: 'muted small', text: 'An AI chat cannot open this link. Paste the messages instead: it gets the text, not the key.' }),
+  /** `before` closes a dialog the button sits in, so the page link dialog is not stacked on it. */
+  const openPageLink = (before?: () => void) => {
+    const log = roomLog
+    if (!roomMessages() || !log) return
+    before?.()
+    void import('./page-link').then((m) => m.openPageLinkDialog({ room: log.room.tag, messages: () => (roomLog === log ? (roomMessages() ?? []) : []) }))
+  }
+  const COPY_TEXT_TITLE = 'Copy the messages as plain text, without the room link'
+  const PAGE_LINK_TITLE = 'Make a plain web page of the messages that anyone with its link can open'
+  const roomTextRow = (before?: () => void) =>
+    el('div', { class: 'stack log-share' }, [
+      el('div', { class: 'muted small', text: 'Share the messages without the room key: as text, or as a page anyone can open in any browser or app.' }),
+      el('div', { class: 'row' }, [button('Copy as text', copyAsText, 'ghost', COPY_TEXT_TITLE), button('Page link', () => openPageLink(before), 'ghost', PAGE_LINK_TITLE)]),
     ])
 
   async function deleteLogMessage(id: string): Promise<void> {
@@ -3987,7 +3993,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (logView) {
         content.append(
           el('div', { class: 'muted small', text: 'This tab is a read-only link to one room. It joins no room and connects to no device. To post, open the member link instead.' }),
-          copyForAiRow(),
+          roomTextRow(close),
           el('div', { class: 'row' }, [el('span', { class: 'spacer' }), button('Close', close, 'ghost')]),
         )
         return
@@ -4163,7 +4169,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           linkRow('Member link (read and post)', mod.memberLink(memberRoom.secret)),
           ...(room ? [linkRow('Read link (read only)', mod.readLink(room))] : []),
           warnings,
-          ...(room ? [copyForAiRow()] : []),
+          ...(room ? [roomTextRow(close)] : []),
         )
       } else {
         content.append(
@@ -4758,7 +4764,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     composerWrap.prepend(
       el('div', { class: 'log-banner' }, [
         el('span', { role: 'status', text: 'Read-only link: you can read this room, not post in it.' }),
-        button('Copy for AI', copyForAi, 'ghost small', COPY_FOR_AI_TITLE),
+        button('Copy as text', copyAsText, 'ghost small', COPY_TEXT_TITLE),
+        button('Page link', () => openPageLink(), 'ghost small', PAGE_LINK_TITLE),
       ]),
     )
     // Rooms off holds for the device: this tab follows a change made in another tab, and one

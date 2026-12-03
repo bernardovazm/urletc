@@ -1,7 +1,7 @@
 {
   "headers": [
     {
-      "source": "/((?!sandbox/).*)",
+      "source": "/((?!sandbox/|s/[^/]+$|api/page$).*)",
       "headers": [
         { "key": "Cross-Origin-Opener-Policy", "value": "same-origin" },
         { "key": "Cross-Origin-Embedder-Policy", "value": "credentialless" },
@@ -28,5 +28,8 @@
       ]
     }
   ],
-  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+  "rewrites": [
+    { "source": "/s/:token", "destination": "/api/page?t=:token" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
 }

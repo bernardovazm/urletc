@@ -13,6 +13,8 @@ import { LOG_RELAYS, RoomLog, deriveFromLink, hkdf, memberSecret, newOuterKey, t
 
 export { LOG_RELAYS, MAX_TEXT, SAVED_AT, newMemberSecret, parseLink, memberSecret, readCapability, transcriptMarkdown } from './log-core.mjs'
 export type { Link, LogRecord, PublishResult, RelayStats, Room, RoomLog } from './log-core.mjs'
+export { plainTranscript } from './page-core.mjs'
+export type { PageMessage } from './page-core.mjs'
 
 /** Characters of the live code a member secret derives. 28 from the 31-letter code
  *  alphabet is 138 bits, so the live room inherits the secret's full 128. */

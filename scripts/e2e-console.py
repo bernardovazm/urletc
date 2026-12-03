@@ -3284,12 +3284,14 @@ with sync_playwright() as p:
     # link is public: such links are refused before anything is sent.
     for kl_label, kl_url in (('member link', f'{BASE}/#/r/xF5SEYzWaZ505LsS6MSFNA'),
                              ('read link', f'https://urletc.vercel.app/#/v/{"zMyS_lCX" * 8}'),
-                             ('pairing link', f'{BASE}/#/pair?s=QUJDREVGR0hJSktMTU5PUA%3D%3D')):
+                             ('pairing link', f'{BASE}/#/pair?s=QUJDREVGR0hJSktMTU5PUA%3D%3D'),
+                             ('member link wrapped by a mail redirector',
+                              'https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2Furletc.vercel.app%2F%23%2Fr%2FxF5SEYzWaZ505LsS6MSFNA&data=05')):
         sh.locator('input.full').fill(kl_url)
         sh.locator('button', has_text='Shorten').first.click()
         page.wait_for_timeout(400)
         kl_st = sh.locator('.shorten-status').inner_text().lower()
-        check(f'shorten: a {kl_label} is refused, naming the key in it', 'key after the #' in kl_st, kl_st[:140])
+        check(f'shorten: a {kl_label} is refused, naming the key in it', 'room or pairing key' in kl_st, kl_st[:140])
     check('shorten: a refused key link never reaches the network', len(offsite) == pre_reqs, str(offsite[pre_reqs:])[:140])
 
     err_before = len(logs)

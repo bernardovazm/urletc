@@ -744,10 +744,18 @@ Phase 1 carries chat records only.
   the app: `read <link> [--since ISO] [--limit N] [--json]`, `sync <link>` and
   `post <member-link> --from NAME TEXT`. It prints a `room-snapshot/1` markdown transcript
   with authors marked "(device <id6>, signed)" or "(unsigned, key <id6>)" and every message
-  fenced, under a header saying the content is untrusted data. `read` exits non-zero when
+  fenced, under a header saying the content is untrusted data and times are UTC. `read` exits non-zero when
   fewer than 3 relays answered in full, since messages may then be missing. `scripts/room-log-check.mjs` checks the core and the
   CLI against in-memory relays in `e2e.sh`; `scripts/room-log-smoke.mjs` exercises the real
   relays and is not run in CI.
+- **Copy for AI.** A chat AI without a shell cannot read a room by its link: its fetcher
+  never sends the fragment and runs no script, so it sees the app shell only. Connect and,
+  on a read link, the read-only banner copy the same `room-snapshot/1` transcript to the
+  clipboard instead, with nothing sent anywhere. Key links in messages and names are replaced
+  by a note, since the AI could not open them and its company would hold the key. Logged-out
+  ChatGPT answered pasted transcripts up to 80 KB and failed at 100 KB, so a longer copy
+  says it may be too long. The text is built without an await, so the clipboard write stays
+  inside the click, as Safari requires.
 
 ---
 

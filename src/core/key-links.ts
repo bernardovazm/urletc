@@ -4,8 +4,9 @@
 // clipboard auto-share; and a #/join/ or #/stage/ link with a persistent room's 28-character
 // live code, which is derived from S and joins its live room. None can be revoked
 // (ARCHITECTURE 5.6), so the app never passes one on: not to a link shortener, whose short
-// codes are public and enumerable, and not in history replayed to whoever joins a room later.
-// A #/join/<code> invite with an ordinary code is meant to travel and is not one of them.
+// codes are public and enumerable, not in history replayed to whoever joins a room later, and
+// not in a transcript copied for an AI chat. A #/join/<code> invite with an ordinary code is
+// meant to travel and is not one of them.
 //
 // Each run of printable ASCII is checked as it is and after percent-decoding, since mail link
 // rewriters and redirectors (Outlook Safe Links, google.com/url) carry a link with its # as

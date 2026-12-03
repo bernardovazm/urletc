@@ -11,8 +11,8 @@ import { getItem, setItem } from '../core/store'
 import { CODE_ALPHABET } from './discovery'
 import { LOG_RELAYS, RoomLog, deriveFromLink, hkdf, memberSecret, newOuterKey, type Link, type Room, type Signer } from './log-core.mjs'
 
-export { LOG_RELAYS, MAX_TEXT, SAVED_AT, newMemberSecret, parseLink, memberSecret, readCapability } from './log-core.mjs'
-export type { Link, LogRecord, PublishResult, Room, RoomLog } from './log-core.mjs'
+export { LOG_RELAYS, MAX_TEXT, SAVED_AT, newMemberSecret, parseLink, memberSecret, readCapability, transcriptMarkdown } from './log-core.mjs'
+export type { Link, LogRecord, PublishResult, RelayStats, Room, RoomLog } from './log-core.mjs'
 
 /** Characters of the live code a member secret derives. 28 from the 31-letter code
  *  alphabet is 138 bits, so the live room inherits the secret's full 128. */

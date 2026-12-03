@@ -2863,12 +2863,19 @@ button.ticker-more {
 /* A read link: the composer stays visible, disabled, under a line saying why. The line
    takes the composer's width, so the two read as one block. */
 .log-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
   max-width: var(--maxw);
   margin: 0 auto 0.4rem;
   padding: 0.35rem 0.6rem;
   border: 1px solid var(--border-strong);
   font-size: 0.82rem;
   color: var(--fg-dim);
+}
+.log-banner button {
+  flex: none;
 }
 .composer-wrap.log-readonly textarea:disabled,
 .composer-wrap.log-readonly button:disabled {

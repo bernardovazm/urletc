@@ -119,6 +119,20 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
       // left: closed once Trystero's own synchronous setup on it has run.
       if (disconnected) setTimeout(() => this.close())
     }
+
+    // Trystero restarts ICE on a pooled offer older than 57 s by rolling back the unanswered
+    // offer and making a new one. Chromium leaves the data channel's m= section out of an
+    // offer made after a connection's first offer is rolled back, so that offer carries no
+    // transport: the peer answers, neither side gathers, and the device reads as unreachable.
+    // A peer arriving more than a minute after this page joined, or after it turned rooms
+    // back on, never connected while this side led the offer, and the lead is fixed for the
+    // pair by Trystero's per-page ids. In have-local-offer a new offer can replace the
+    // pending one, which keeps the data channel and gathers again (Trystero 0.26 does the
+    // same).
+    override setLocalDescription(description?: RTCLocalSessionDescriptionInit): Promise<void> {
+      if (description?.type === 'rollback' && this.signalingState === 'have-local-offer' && !this.remoteDescription) return Promise.resolve()
+      return super.setLocalDescription(description)
+    }
   }
   return trackedPc
 }

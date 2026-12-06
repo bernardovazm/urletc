@@ -4081,6 +4081,49 @@ with sync_playwright() as p:
     fctx_b.close()
     fctx_c.close()
 
+    # A device that has been in its room longer than Trystero's offerTtl (57 s) and leads the
+    # offer hands a newcomer a pooled offer that is ICE-restarted on the way out. In Chromium
+    # that offer carried no data channel section, so both sides exchanged SDP, gathered
+    # nothing and reported each other unreachable. Trystero draws its per-page id from
+    # Math.random when the engine loads, and the lower id leads, so the idle device boots
+    # with Math.random pinned low until it has joined.
+    LOW_ID = "(() => { const r = Math.random; window.__lowId = true; Math.random = () => (window.__lowId ? 0.00001 : r()) })()"
+    PC_BORN = """
+      (() => {
+        const Real = window.RTCPeerConnection
+        window.__pcsBorn = []
+        window.RTCPeerConnection = class extends Real {
+          constructor(...a) { super(...a); this.__born = Date.now(); window.__pcsBorn.push(this) }
+        }
+      })()
+    """
+    IDLE_CODE = 'i' + os.urandom(3).hex()
+    ictx_old, ictx_new = browser.new_context(), browser.new_context()
+    ictx_old.add_init_script(LOW_ID)
+    ictx_old.add_init_script(PC_BORN)
+    i_old = ictx_old.new_page()
+    i_old.goto(f'{BASE}/#/join/{IDLE_CODE}')
+    i_old.wait_for_selector('.composer', timeout=30000)
+    poll(lambda: 'Joined code' in feed_text(i_old), 20)
+    i_old.wait_for_timeout(3000)
+    i_old.evaluate('window.__lowId = false')
+    i_old.evaluate("() => window.dispatchEvent(new CustomEvent('wt:nearby', { detail: false }))")
+    i_old.wait_for_timeout(62000)
+    i_new = ictx_new.new_page()
+    i_new.goto(f'{BASE}/#/join/{IDLE_CODE}')
+    i_new.wait_for_selector('.composer', timeout=30000)
+    i_new.wait_for_timeout(2000)
+    i_new.evaluate("() => window.dispatchEvent(new CustomEvent('wt:nearby', { detail: false }))")
+    i_paired = poll(lambda: 'Secure channel established' in feed_text(i_old)
+                    and 'Secure channel established' in feed_text(i_new), 60)
+    i_lead = i_old.evaluate("window.__pcsBorn.filter((p) => p.connectionState === 'connected')"
+                            ".map((p) => [Math.round((Date.now() - p.__born) / 1000), p.currentLocalDescription?.type])")
+    check('failure: a device in its room for over a minute connects a newcomer when it leads the offer',
+          bool(i_paired) and any(age >= 57 and kind == 'offer' for age, kind in i_lead),
+          f'paired={bool(i_paired)} lead={i_lead} new={sys_lines(i_new)[-2:]}')
+    ictx_old.close()
+    ictx_new.close()
+
     # ============ sound the autoplay policy held back ============
     # Someone who opened an invite link and never clicked has no activation, and Chromium
     # refuses autoplay with sound for them, so the remote <video> stayed on a black first

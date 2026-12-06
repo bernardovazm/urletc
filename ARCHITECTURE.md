@@ -469,6 +469,18 @@ alone, on the three relays in `NOSTR_RELAYS` (`src/p2p/session.ts`). The BitTorr
 fallback is not built, and no tracker origin is in `connect-src`. Implement establishment
 retry and timeout, since relay latency can stall SDP.
 
+Trystero 0.25 keeps one pool of offering connections per page and ICE-restarts a pooled
+offer older than 57 s as it hands it out, rolling back the unanswered offer first. Chromium
+(measured on 157 and 159; Firefox is unaffected) leaves the data channel's `m=` section out
+of an offer made after a connection's first offer is rolled back. A device that had been in
+its room for over a minute and led the offer therefore sent an offer with no transport, and
+the peer was reported unreachable on every retry: the lower per-page Trystero id leads, so
+the lead is fixed for a pair until one side reloads. Rooms on after Rooms off hit it every
+time the other side led. The tracked `RTCPeerConnection` class passed as `rtcPolyfill`
+(`src/p2p/session.ts`) skips a rollback while no remote description is set, so the new offer
+replaces the pending one in `have-local-offer` and gathers again. Trystero 0.26.0 makes the
+same change upstream (dmotz/trystero#204).
+
 SDP-encryption nuance: Trystero encrypts SDP with a key derived from app ID plus room ID by
 default, which a relay operator can reverse-engineer from the public room and app IDs. Hiding
 SDP from relays requires passing a custom per-room password `[v]`. The app always supplies

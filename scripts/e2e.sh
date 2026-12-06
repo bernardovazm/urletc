@@ -81,6 +81,9 @@ node scripts/room-log-check.mjs
 # 4b. Page links: the core and the page function against in-memory relays.
 node scripts/page-check.mjs
 
+# 4c. Page view counting: the counted path never carries a fragment or token.
+node scripts/metrics-check.mjs
+
 # 5. Run the suite.
 run_suite scripts/e2e-console.py
 

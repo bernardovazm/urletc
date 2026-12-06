@@ -3,6 +3,7 @@ import { registerSW } from 'virtual:pwa-register'
 
 import { probeCrypto, type CryptoCaps } from './core/crypto'
 import { initStore, unlock } from './core/store'
+import { startMetrics } from './core/metrics'
 import { idleForReload } from './core/update-hold'
 import { installTrustedTypes } from './core/trusted-types'
 import { importPersonalSecret } from './p2p/personal'
@@ -16,6 +17,7 @@ import { initCloseGuard } from './tools/close-guard'
 installTrustedTypes() // before anything can construct a Worker
 applyTheme() // before paint
 initAttention() // listeners for the return, before anything can mark the tab
+startMetrics() // after the Trusted Types policy, which its script URL goes through
 
 async function afterUnlock(app: HTMLElement, caps: CryptoCaps): Promise<void> {
   registerBuiltins()

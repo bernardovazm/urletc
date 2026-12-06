@@ -41,6 +41,7 @@ import { DISPLAY_MEDIA_OPTIONS, screenShareSupport } from './screen-share'
 import { marketTickers } from './ticker-markets'
 import { weatherTicker } from './ticker-weather'
 import { mountTickers } from './tickers'
+import { countView } from '../core/metrics'
 import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, toast } from './ui'
 
@@ -2961,6 +2962,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   async function launchTool(m: ToolManifest) {
+    // Built-in tools only: a Workshop tool's id is whatever its author typed.
+    if (m.source === 'builtin') countView(m.id)
     let mod: ToolModule | null = null
     const container = el('div')
     // No copy-link button: on a phone it landed on top of the card's delete control, and

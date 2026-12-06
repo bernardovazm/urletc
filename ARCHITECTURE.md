@@ -1331,6 +1331,28 @@ than through Vercel.
   the page's address; otherwise it says why and offers that reload
   (`src/shell/stale-tool.ts`).
 
+- **Page views.** The production site counts page views in Vercel Web Analytics, for the
+  people who run it (`src/core/metrics.ts`). It does nothing until analytics is enabled for
+  the project in Vercel's dashboard, and nothing on previews, forks or local builds. A view is
+  counted under a fixed class rebuilt by `countedPath` (`src/core/metrics-core.mjs`): `/`,
+  `/room`, `/read`, `/live` or `/pair` for the kind of link the page opened at, and `/t/<id>`
+  when a built-in tool opens. Automatic tracking is off and every view passes `beforeSend`,
+  since Vercel's script otherwise reports `location.href`, fragment included, and room keys
+  live in the fragment. The script and its endpoints are under `/_vercel/insights/`,
+  same-origin, so `script-src` and `connect-src` need no new origin and the Trusted Types
+  policy accepts the script URL. Vercel tells visitors apart by a hash of the request that it
+  drops after 24 hours; there is no cookie. Global Privacy Control and Do Not Track turn
+  counting off. The script itself sends nothing from an automated browser
+  (`navigator.webdriver` or a headless user agent), so test runs are not counted; checked
+  against Vercel's production script served locally, it posted only
+  `{"o":"https://urletc.vercel.app/room"}` and `{"o":"https://urletc.vercel.app/t/markets"}`
+  for a room link and a tool, with no `Referer`. The Hobby plan includes 50,000 events a month
+  across the account's projects; past that, collection pauses and the site keeps running.
+  `scripts/metrics-report.mjs` reads the counts through Vercel's Web Analytics query API
+  (totals, then pages, days, referrers, countries and devices) with an access token from
+  `VERCEL_TOKEN`, which goes only in the `Authorization` header to `api.vercel.com`.
+  `scripts/metrics-check.mjs` runs in `e2e.sh`.
+
 Response headers and the SPA rewrite live in `vercel.json` at the repo root: COOP
 `same-origin`, COEP `credentialless`, `X-Content-Type-Options`, `X-Frame-Options`,
 `Referrer-Policy`, and the CSP. Read that file for the current directive values. An inline

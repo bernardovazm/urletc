@@ -8774,6 +8774,8 @@ with sync_playwright() as p:
     st_ctx = browser.new_context(service_workers='block')
     st_pg = st_ctx.new_page()
     st_pg.route('**/assets/studio-*.js', lambda r: r.fulfill(status=404, content_type='text/plain', body='not found'))
+    st_errs_va = []
+    st_pg.on('request', lambda r: st_errs_va.append(r.url) if '/_vercel/' in r.url else None)
     st_pg.goto(f'{BASE}/{st_room}')
     st_pg.wait_for_selector('.composer', timeout=30000)
     st_pg.evaluate("() => { window.__stBefore = 1; document.documentElement.dataset.closeGuard = 'on' }")
@@ -8791,6 +8793,55 @@ with sync_playwright() as p:
                        and st_pg.locator(f'details.card[data-tool="{st_id}"] :is(.stale-tool, pre)').count() == 0, 30)
     check('cache: the reload opens the tool once its chunk loads', bool(st_reopened) and st_pg.url == f'{BASE}/{st_room}', f'{st_pg.url} {st_card(st_pg)}')
     st_ctx.close()
+    check('metrics: a local build loads no analytics script', not st_errs_va,
+          'requests to /_vercel/ from the preview')
+
+    # --- page view counting (src/core/metrics.ts) ---
+    # The production host is served from this build, and Vercel's script is stood in for by
+    # one that follows its documented contract: it drains window.vaq, takes beforeSend, and
+    # for a pageview with a path reports location.href with that path, fragment kept (as the
+    # real one does). Whatever beforeSend lets through is what Vercel would receive.
+    PROD = 'https://urletc.vercel.app'
+    va_fake = """(() => {
+      const s = document.currentScript.dataset; let before = (e) => e; let path = null; const sent = []
+      window.__vaSent = sent
+      const send = () => {
+        const u = new URL(location.href); if (path && u.pathname !== path) { u.pathname = path; u.search = '' }
+        const ev = before({ type: 'pageview', url: u.href }); if (!ev) return
+        fetch('/_vercel/insights/view', { method: 'POST', body: JSON.stringify({ o: ev.url, r: document.referrer }) })
+      }
+      window.va = (c, a) => { if (c === 'beforeSend') before = a; else if (c === 'pageview') { if (a && a.path) path = a.path; send() } }
+      for (const [c, a] of window.vaq || []) window.va(c, a)
+      if (s.disableAutoTrack === undefined) send()
+    })()"""
+    va_ctx = browser.new_context(service_workers='block')
+    va_pg = va_ctx.new_page()
+    va_views, va_all = [], []
+
+    def va_route(route):
+        url = route.request.url
+        va_all.append(url)
+        path = url[len(PROD):] or '/'
+        if path.startswith('/_vercel/insights/script.js'):
+            return route.fulfill(status=200, content_type='text/javascript', body=va_fake)
+        if path.startswith('/_vercel/insights/'):
+            va_views.append(route.request.post_data or '')
+            return route.fulfill(status=200, body='ok')
+        return route.fulfill(response=route.fetch(url=BASE + path))
+    va_pg.route(f'{PROD}/**', va_route)
+    va_key = 'Zk3pQ9vT2xLmN8bR4cWy7A'
+    va_pg.goto(f'{PROD}/#/r/{va_key}')
+    va_pg.wait_for_selector('.composer', timeout=30000)
+    poll(lambda: len(va_views) >= 1, 15)
+    va_pg.locator('.topbar button', has_text='Tools').first.click()
+    va_pg.locator(f'.menu.tool-grid button.tool-open[data-tool="{tool_id_for("studio")}"]').click()
+    poll(lambda: len(va_views) >= 2, 15)
+    va_os = [json.loads(v).get('o') for v in va_views if v.startswith('{')]
+    check('metrics: a room link counts as /room and a tool as /t/<id>, with no fragment',
+          va_os[:2] == [f'{PROD}/room', f'{PROD}/t/{tool_id_for("studio")}'], str(va_os))
+    check('metrics: no request to the analytics endpoints carries the room key',
+          not any(va_key in v for v in va_views) and not any(va_key in u for u in va_all if '/_vercel/' in u), str(va_views)[:300])
+    va_ctx.close()
 
     # --- service worker: one online visit is enough to start offline ---
     # The entry chunk's static imports load before the worker exists on a first visit, and

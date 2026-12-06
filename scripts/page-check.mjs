@@ -195,7 +195,8 @@ const get = async (h, token, method = 'GET', path = 's') => {
   const csp = r.headers.get('content-security-policy')
   check(
     "headers: a CSP with no script, the style's own hash, sandboxed and unframable",
-    csp === `default-src 'none'; style-src 'sha256-${createHash('sha256').update(style).digest('base64')}'; sandbox; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+    csp ===
+      `default-src 'none'; style-src 'sha256-${createHash('sha256').update(style).digest('base64')}'; img-src 'self'; sandbox; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
     csp,
   )
   check(

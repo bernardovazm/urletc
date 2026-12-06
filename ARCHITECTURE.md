@@ -797,13 +797,14 @@ stateless Vercel Function, `api/page.mjs`; vercel.json rewrites `/s/:token` to i
   answers once the parts are complete and 3 relays have ended their answer, else at 5 s: 200
   with the page, 404 when no page opens, 410 after the expiry or a stop, 503 when fewer than 3
   relays answered in full. An answer cut at the event cap is not a full one, events a relay
-  repeats are kept once, and the answers are verified one after another, so each id
-  costs one signature check however many relays hold it (at most 192 checks a lookup). A log
-  line has status, a fixed reason and timing only. The page has no script, link, form or
-  image; its CSP is `default-src 'none'` with the style's hash and `sandbox`; it is `noindex`;
-  message text and names carry `lang=""` and are bidi-isolated, since their language is
-  unknown. vercel.json drops the app's headers for `/s/<token>` and `/api/page` only; every
-  other path, including `/s/a/b`, keeps them, since it serves the app.
+  repeats are kept once, and the answers are verified one after another, so each id costs one
+  signature check however many relays hold it (at most 192 checks a lookup). A log line has
+  status, a fixed reason and timing only. The page has no script, anchor, form or image, and
+  its one `<link>` is the site icon; its CSP is `default-src 'none'` with the style's hash,
+  `img-src 'self'` for that icon and `sandbox`; it is `noindex`; message text and names carry
+  `lang=""` and are bidi-isolated, since their language is unknown. vercel.json drops the
+  app's headers for `/s/<token>` and `/api/page` only; every other path, including `/s/a/b`,
+  keeps them, since it serves the app.
 - **Stopping one.** The dialog lists the pages this device made from the room, with their
   keys in the encrypted store. Stop publishes a kind 5 for the parts and a marker event by
   the page key. A stop on 3 relays is always seen, since the function waits for 3 of 5. The

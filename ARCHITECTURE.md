@@ -47,8 +47,9 @@ Security is cross-cutting: native WebCrypto only, strict CSP plus Trusted Types,
 encrypted-at-rest IndexedDB. There is no backend you operate in the core product. Three
 external dependencies are flagged instead of hidden (Nostr relays, Google and Cloudflare
 STUN, and a TURN relay when one is configured), along with one optional Vercel Edge Function
-(section 10) and the stateless page link function (section 5.7). The target deployment is a small team, a handful of peers, which is what makes
-best-effort free infrastructure an acceptable trade.
+(section 10) and the stateless page link function (section 5.7). The target deployment is a
+small team, a handful of peers, which is what makes best-effort free infrastructure an
+acceptable trade.
 
 ```
 +----------------------------------------------------------------------------+
@@ -1319,6 +1320,16 @@ short list to check a change against.
 
 Static deploy with generous free bandwidth, since P2P data flows browser to browser rather
 than through Vercel.
+
+- **Deploys and open tabs.** A deploy replaces every hashed chunk, and Vercel serves only the
+  current build's files. A tab opened before the deploy keeps its bundle until it is idle
+  (`src/main.ts`), and the service worker keeps the previous build's cache, so a tool the tab
+  already opened still loads. A tool it never opened asks for a chunk that is gone: the SPA
+  rewrite leaves `/assets/` out, so that is a 404 rather than `index.html` under a `.js` URL.
+  The card then reloads into the tool when nothing would be lost (no call, share, transfer,
+  armed close guard, other open tool or unsent message), at most once a minute per tool, keeping
+  the page's address; otherwise it says why and offers that reload
+  (`src/shell/stale-tool.ts`).
 
 Response headers and the SPA rewrite live in `vercel.json` at the repo root: COOP
 `same-origin`, COEP `credentialless`, `X-Content-Type-Options`, `X-Frame-Options`,

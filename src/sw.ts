@@ -157,9 +157,10 @@ self.addEventListener('fetch', (event) => {
 
 const STORABLE_PATH = /^\/(?:assets|tesseract)\/[\w.-]+$|^\/(?:icon(?:-alert)?\.svg|manifest\.webmanifest)$/
 
-// Vercel answers a path it no longer has with index.html (the SPA rewrite), so a chunk an
-// old tab asks for after a deploy comes back 200 text/html. Stored under the .js URL, that
-// page would break the import for good, so HTML is never stored for a subresource. Only a
+// A chunk an old tab asks for after a deploy is a 404 now that the SPA rewrite leaves
+// /assets/ out, but a host or proxy that falls back to index.html answers it 200 text/html.
+// Stored under the .js URL, that page would break the import for good, so HTML is never
+// stored for a subresource. Only a
 // full 200 is stored, since Cache.put rejects a partial response.
 function storable(res: Response): boolean {
   return res.status === 200 && res.type === 'basic' && !(res.headers.get('content-type') ?? '').startsWith('text/html')

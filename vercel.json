@@ -30,6 +30,6 @@
   ],
   "rewrites": [
     { "source": "/s/:token", "destination": "/api/page?t=:token" },
-    { "source": "/(.*)", "destination": "/index.html" }
+    { "source": "/((?!assets/|_vercel/).*)", "destination": "/index.html" }
   ]
 }

@@ -10,6 +10,24 @@ export function holdUpdateWhile(busy: () => boolean): () => void {
   return () => void probes.delete(busy)
 }
 
+/** A media element on a live track: local or remote media in a call or a share. */
+function liveMedia(): boolean {
+  return [...document.querySelectorAll<HTMLMediaElement>('video, audio')].some(
+    (m) => m.srcObject instanceof MediaStream && m.srcObject.getTracks().some((t) => t.readyState === 'live'),
+  )
+}
+
+/**
+ * Whether a reload now would lose nothing. Read off the DOM, since the state lives inside the
+ * console: live media, an armed close guard, or (in a visible tab) a peer that messages reach
+ * holds it, as does any probe registered here. A hidden tab reloads even with peers, since
+ * they rejoin on their own.
+ */
+export function idleForReload(): boolean {
+  if (updateHeld() || liveMedia() || document.documentElement.dataset.closeGuard === 'on') return false
+  return document.visibilityState === 'hidden' || !document.querySelector('.peer-state.ok')
+}
+
 export function updateHeld(): boolean {
   for (const busy of probes) {
     try {

@@ -41,6 +41,7 @@ import { DISPLAY_MEDIA_OPTIONS, screenShareSupport } from './screen-share'
 import { marketTickers } from './ticker-markets'
 import { weatherTicker } from './ticker-weather'
 import { mountTickers } from './tickers'
+import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, toast } from './ui'
 
 type Tier = 'personal' | 'nearby' | 'code' | 'presence'
@@ -2912,6 +2913,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           'ghost tool-open',
           `${m.description} (drag to reorder)`,
         )
+        b.dataset.tool = m.id
         b.draggable = true
         b.addEventListener('dragstart', () => {
           dragId = m.id
@@ -2985,7 +2987,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (removed) tool.deactivate?.(container)
       else mod = tool
     } catch (e) {
-      container.append(el('pre', { text: `Failed: ${(e as Error).message}` }))
+      // A chunk gone after a deploy reloads into the tool (null) or says why in the card.
+      const stale = isStaleChunk(e) ? staleToolNotice(m) : undefined
+      if (stale !== null) container.append(stale ?? el('pre', { text: `Failed: ${(e as Error).message}` }))
     }
   }
 
@@ -4651,6 +4655,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // #/t/<tool-id> opens that tool, so a tool is bookmarkable/shareable. Runs before
   // the P2P auto-pilot's tools-only early return, so links work without crypto too.
   // (#/pair is consumed in main.ts before mount and never reaches here.)
+  // A reload made to open a tool whose chunk had gone (stale-tool.ts) opens it now.
+  const reopen = toolToReopen()
+  const reopenMan = reopen ? registry.get(reopen) : undefined
+  if (reopenMan) void launchTool(reopenMan)
   new Router((path) => {
     const m = /^\/t\/([A-Za-z0-9_-]+)$/.exec(path)
     if (m) {

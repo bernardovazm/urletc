@@ -8743,12 +8743,53 @@ with sync_playwright() as p:
     st_pg = st_ctx.new_page()
     st_pg.route('**/assets/studio-*.js',
                 lambda r: r.fulfill(status=200, content_type='text/html', body='<!doctype html><title>urletc</title>'))
-    st_pg.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
+    st_room = f'#/join/x{os.urandom(3).hex()}'
+    st_id = tool_id_for('studio')
+
+    def st_open(pg):
+        pg.locator('.topbar button', has_text='Tools').first.click()
+        pg.locator(f'.menu.tool-grid button.tool-open[data-tool="{st_id}"]').click()
+
+    def st_card(pg):
+        c = pg.locator(f'details.card[data-tool="{st_id}"]')
+        return c.last.inner_text().replace('\n', ' / ')[:200] if c.count() else 'no card'
+
+    st_pg.goto(f'{BASE}/{st_room}')
     st_pg.wait_for_selector('.composer', timeout=30000)
-    st_pg.evaluate(f"location.hash = '#/t/{tool_id_for('studio')}'")
+    st_pg.evaluate('window.__stBefore = 1')
+    # Idle: the tab reloads into the tool once, keeping its room address. The chunk is still
+    # missing after it, so the card then says so instead of reloading again.
+    st_open(st_pg)
+    st_retry = poll(lambda: 'did not load, even after a reload' in st_card(st_pg), 30)
+    check('cache: an idle tab whose tool chunk is gone after a deploy reloads into the tool once',
+          bool(st_retry) and st_pg.evaluate('window.__stBefore') is None and st_pg.locator(f'details.card[data-tool="{st_id}"]').count() == 1,
+          st_card(st_pg))
+    check('cache: the reload keeps the room address', st_pg.url == f'{BASE}/{st_room}', st_pg.url)
     st_note = poll(lambda: st_pg.locator('.toast.update-ready').count() == 1, 15)
-    check('cache: a tool whose chunk is gone after a deploy offers the update', bool(st_note),
-          st_pg.locator('details.card').last.inner_text()[:160].replace('\n', ' / '))
+    check('cache: a tool whose chunk is gone after a deploy offers the update', bool(st_note), st_card(st_pg))
+    st_ctx.close()
+
+    # Not idle (an armed close guard stands for work a reload would lose): no reload, and the
+    # card offers one that reopens the tool. Vercel now answers a missing chunk 404.
+    st_ctx = browser.new_context(service_workers='block')
+    st_pg = st_ctx.new_page()
+    st_pg.route('**/assets/studio-*.js', lambda r: r.fulfill(status=404, content_type='text/plain', body='not found'))
+    st_pg.goto(f'{BASE}/{st_room}')
+    st_pg.wait_for_selector('.composer', timeout=30000)
+    st_pg.evaluate("() => { window.__stBefore = 1; document.documentElement.dataset.closeGuard = 'on' }")
+    st_open(st_pg)
+    st_btn = st_pg.locator(f'details.card[data-tool="{st_id}"] .stale-tool button', has_text='Reload and open')
+    st_offer = poll(lambda: st_btn.count() == 1, 15)
+    check('cache: a busy tab keeps running and its card offers to reload into the tool',
+          bool(st_offer) and st_pg.evaluate('window.__stBefore') == 1 and 'urletc was updated after this page opened' in st_card(st_pg),
+          st_card(st_pg))
+    st_pg.evaluate("() => { delete document.documentElement.dataset.closeGuard }")
+    st_pg.unroute('**/assets/studio-*.js')
+    if st_offer:
+        st_btn.click()
+    st_reopened = poll(lambda: st_pg.evaluate('window.__stBefore') is None and st_pg.locator(f'details.card[data-tool="{st_id}"]').count() == 1
+                       and st_pg.locator(f'details.card[data-tool="{st_id}"] :is(.stale-tool, pre)').count() == 0, 30)
+    check('cache: the reload opens the tool once its chunk loads', bool(st_reopened) and st_pg.url == f'{BASE}/{st_room}', f'{st_pg.url} {st_card(st_pg)}')
     st_ctx.close()
 
     # --- service worker: one online visit is enough to start offline ---

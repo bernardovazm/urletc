@@ -34,10 +34,17 @@ check(
 check('link: a bare fragment parses', core.parseTermLink(url.slice(url.indexOf('#')))?.kind === 'control')
 const frag = url.split('/').pop()
 check('link: one character short, or one too many, is no link', core.parseTermLink(`#/watch/${frag.slice(1)}`) === null && core.parseTermLink(`#/watch/${frag}x`) === null)
-// 32 bytes leave 4 unused bits in the last of 43 characters, so only A, Q, g and w end a
-// canonical link; the next character up decodes to the same bytes and must not count.
-const nonCanonical = frag.slice(0, 42) + String.fromCharCode(frag.charCodeAt(42) + 1)
-check('link: a non-canonical encoding of the same bytes is refused', 'AQgw'.includes(frag[42]) && core.parseTermLink(`#/watch/${nonCanonical}`) === null)
+// 43 characters carry 258 bits for 256, so a canonical link's last character has its low 2
+// bits clear (alphabet index a multiple of 4). The next character up sets one of those
+// bits, decodes to the same 32 bytes, and must not count as the same link.
+const B64U = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+const last = B64U.indexOf(frag[42])
+const nonCanonical = frag.slice(0, 42) + B64U[last + 1]
+check(
+  'link: a non-canonical encoding of the same bytes is refused',
+  last % 4 === 0 && eq(core.fromB64u(nonCanonical), core.fromB64u(frag)) && core.parseTermLink(`#/watch/${nonCanonical}`) === null,
+  frag[42],
+)
 check('link: another route word is no terminal link', core.parseTermLink(url.replace('#/control/', '#/r/')) === null)
 check('session code: four groups of four hex digits', /^[0-9a-f]{4}(-[0-9a-f]{4}){3}$/.test(core.sessionCode(A)))
 

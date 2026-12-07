@@ -23,7 +23,11 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from playwright.sync_api import sync_playwright
+
+# Actions pipes stdout with the ANSI code page on Windows; the agent's text is UTF-8.
+sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -63,8 +67,12 @@ os.makedirs(ENV['LOCALAPPDATA'])
 STARTUP = os.path.join(os.environ['APPDATA'], 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'urletc-e2e.txt')
 
 
+AGENTS = []
+
+
 class Agent:
     def __init__(self, cmd, *args):
+        AGENTS.append(self)
         self.proc = subprocess.Popen(['node', AGENT, cmd, '--lan', *args], cwd=WORK, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.buf = b''
         self.lock = threading.Lock()
@@ -281,6 +289,11 @@ try:
     else:
         print('SKIP refuse: this runner is not elevated')
         stop_all()
+except Exception:
+    # The job log needs a signed-in account to read, so a crash goes out as an annotation
+    # with what the agents printed.
+    tails = ' || '.join(f'agent {i}: ' + a_.text()[-1200:] for i, a_ in enumerate(AGENTS))
+    check('the run itself completes', False, traceback.format_exc()[-1500:] + ' || ' + tails)
 finally:
     stop_all()
     shutil.rmtree(WORK, ignore_errors=True)

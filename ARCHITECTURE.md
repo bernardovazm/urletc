@@ -833,7 +833,8 @@ stateless Vercel Function, `api/page.mjs`; vercel.json rewrites `/s/:token` to i
 ### 5.8 Terminal and screen share
 
 A web page cannot open a shell or read another computer's desktop, so sharing either takes a
-program on the host: `scripts/urletc-term.mjs`, plain Node 22+ on Linux and Windows. `share`
+program on the host: `scripts/urletc-term.mjs`, plain Node 22+ on Linux and Windows, and on
+Windows also `urletc-term.exe`, the same file inside Node, which needs nothing installed. `share`
 runs a shell (under util-linux `script(1)` on Linux, on a pseudo console on Windows) and
 `screen` reads the desktop; either joins Trystero rooms on the app's rendezvous relays with
 werift as its RTCPeerConnection. The other side is the app at `#/watch/<link>` or
@@ -847,13 +848,41 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
   `/urletc-term.mjs` from the same deploy as the view; a host needs Node and that file, not
   git and npm. The console's Terminal and screen share card (`src/tools/term-share.ts`) offers
   it with a curl line (`curl.exe` on Windows, where Windows PowerShell 5.1 aliases `curl` to
-  Invoke-WebRequest), the commands, and the file's commit and SHA-256 (`virtual:term-agent`);
-  on a device that is neither Linux nor Windows it says the steps belong on the computer to
-  share. `.gitattributes` keeps text files LF on every checkout, and the Windows helper's
+  Invoke-WebRequest), the commands, and the file's commit and SHA-256 (`virtual:term-agent`).
+  On Windows the card leads with urletc-term.exe (below) and its three steps, naming the
+  SmartScreen prompt and its buttons, with the prompt-free `curl.exe` download and the Node
+  way folded under it; on a device that is neither Linux nor Windows it shows both and says
+  the steps belong on the computer to share. `.gitattributes` keeps text files LF on every checkout, and the Windows helper's
   source is folded to LF as it is inlined, so a Windows build of a commit has the same digest. The output depends
   only on the tree and the commit id written into it, so the digest on the card can be
   compared with the one the CI run for the same commit shows as a notice, or with a local
   build of it.
+- **urletc-term.exe.** `scripts/term-exe.mjs` puts the single file into the official Node.js
+  26.14.0 for Windows as a single executable application (`--build-sea`, ESM main, no code
+  cache or snapshot), 102 MB. Builder and target are nodejs.org downloads pinned by SHA-256;
+  `--build-sea` injects into a binary of another platform, so CI builds it on Linux. node.exe's
+  Authenticode signature is removed first, since the injection leaves its certificate
+  directory pointing into the new resource section, a corrupt signature rather than none, and
+  the header checksum is recomputed after. Two builds of a commit are byte-identical. The exe
+  job builds it twice and compares, the windows job tests that file, and the release job
+  publishes it as a GitHub release asset with a build-provenance attestation, tagged with a
+  content id (the digest of the exe built with no commit written in), so only a change in the
+  agent or the pinned Node makes a new release. The card links to
+  `releases/latest/download/urletc-term.exe` rather than serving it: at 100 MB a download, a
+  thousand would spend Vercel Hobby's 100 GB of monthly transfer. The file is unsigned (a
+  certificate costs money, and SignPath Foundation's free signing for open source takes an
+  application), so a browser download carries the mark of the web and meets SmartScreen's
+  unknown-publisher prompt (More info, then Run anyway); one fetched with `curl.exe` carries no
+  mark and opens without it. Smart App Control blocks an unsigned exe outright; the Node way,
+  whose only binaries are signed, remains for those computers.
+- **Menu.** Started with no command on a console, the agent shows the four shares (screen or
+  terminal, watch only or with control) and starts the one whose number is pressed; options
+  on the command line (`--lan`, `--ttl`) apply to each. A choice that cannot start says why
+  and shows the menu again, so control refused on an administrator account leaves a share
+  without control one key away. From the menu a terminal opens in the home folder rather than
+  where the exe was saved, and on Windows the window stays open after the session until
+  Enter: a double-clicked console closes with its program, and with it why the session ended
+  and what changed during it. Without a console there is no menu, only the usage line.
 - **Links.** Each link is K‖A, 32 bytes as 43 base64url characters: K is 16 fresh random
   bytes per link and A is the first 16 bytes of SHA-256 of the agent's Ed25519 key, made in
   memory at start and never stored. Room id, SDP password and channel pre-shared key are HKDF
@@ -882,8 +911,13 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
   drops input and resize frames from anyone not pinned before reading them, and drops a
   viewer that sends more than a goodbye.
 - **The host's side.** The host keeps typing in the same window; Ctrl+] is the prefix for q
-  (end), k (stop sharing, keep the shell), v (pause remote typing) and the approval keys, and
-  closing the window ends the session. `stop` ends it from another terminal. Sessions end
+  (end), k (stop sharing, keep the shell), v (pause remote typing), c and w (copy the control
+  or watch link) and the approval keys, and closing the window ends the session. A screen
+  share's console has no shell to pass keys to, so there the same keys also work alone (Y and
+  N answer a request, Ctrl+C ends), which is what the approval prompt names; only a read that
+  is one key counts, since a link pasted there would otherwise copy, pause, approve and end
+  by its letters. Copying goes
+  through clip.exe, or wl-copy, xclip or xsel, and says how to copy by hand when none answers. `stop` ends it from another terminal. Sessions end
   after `--ttl` (1 h default, 24 h at most) or 15 minutes with nobody connected, on the wall
   clock so suspend counts. The shell gets an allow-listed environment (HOME, USER, PATH,
   locale, its own TERM; no ssh-agent, display, D-Bus or token variables). `--control` refuses
@@ -944,8 +978,8 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
   server is Xwayland, whose root window does not show native Wayland windows, and input on
   Wayland goes through the RemoteDesktop portal and its per-session consent, which is not
   built.
-- **Windows.** No executable or native module ships: node-pty's prebuilt binaries cannot
-  travel inside one `.mjs`, and Smart App Control blocks unsigned native modules. The agent
+- **Windows.** No native module ships: node-pty's prebuilt binaries cannot travel inside one
+  `.mjs`, and Smart App Control blocks unsigned native modules. The agent
   writes the C# of `scripts/term-win.cs` (carried inside the download) to
   `%LOCALAPPDATA%\urletc\term` and has Windows PowerShell 5.1, present on every Windows 10 and
   11, compile it with Add-Type, then speaks a framed protocol with it over stdio. For `share`
@@ -953,12 +987,15 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
   job object with KILL_ON_JOB_CLOSE, so ending the session, or the helper dying, ends
   everything the shell started, as the session kill does on Linux. For `screen` it copies the
   virtual desktop with GDI BitBlt, per-monitor DPI aware so coordinates are physical pixels,
-  and injects input with SetCursorPos and SendInput (scan codes). The only binaries that run
-  are node.exe and powershell.exe, both signed by their publishers, and a file fetched with
-  `curl.exe` carries no mark of the web, so nothing reaches SmartScreen and nothing needs a
-  certificate; a packaged executable would (free for open-source projects through SignPath
-  Foundation). A policy that puts PowerShell in Constrained Language Mode (AppLocker, App
-  Control) refuses Add-Type, and the agent then says so. `stop` reaches a session through a
+  and injects input with SetCursorPos and SendInput (scan codes). On the Node way the only
+  binaries that run are node.exe and powershell.exe, both signed by their publishers, and a
+  file fetched with `curl.exe` carries no mark of the web, so nothing reaches SmartScreen; the
+  exe compiles the same helper the same way. The pseudo console asks its terminal for
+  win32-input-mode (CSI ? 9001 h) when it starts; the agent removes that request, wherever it
+  appears in the shell's output, from what it echoes to the host's console, whose input would
+  otherwise turn into one escape sequence per key event, Ctrl+] included, so the host could
+  no longer approve, pause or end. A policy that puts PowerShell in Constrained
+  Language Mode (AppLocker, App Control) refuses Add-Type, and the agent then says so. `stop` reaches a session through a
   named pipe and a token in its pid file, since Windows has no signal for a clean end. The
   host rules have Windows versions: the shell gets an allow-listed environment (system paths
   and profile folders, not PSModulePath, which PowerShell 7 sets in a form that breaks
@@ -972,17 +1009,21 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
 - **Measured.** A watch tab showed the shell 2.1 s after opening the link (Chrome 159,
   same host, real relays). Without `--lan` the browser received 8 server-reflexive and no
   host candidates; with it, 9 host (4 IPv6) and 4 server-reflexive. `scripts/term-check.mjs`
-  (60 checks, no network: two builds of the download compared byte for byte, the screen
+  (72 checks, no network: two builds of the download compared byte for byte, the screen
   frames and their refusals, a tile PNG decoded back to its pixels, the X authority parser,
-  Windows command-line quoting, environment and administrator rules) and
-  `scripts/e2e-term.py` (43 checks: the download fetched through the card, run on a
-  pseudo-terminal of its own, Chromium tabs on the real relays) and `scripts/e2e-screen.py`
-  (20 checks on an Xvfb desktop whose Tk window records the input it gets: pixels, a click on
-  the same pixel, wheel, keys with Shift, pause, a held key released when the tab goes, a watch
-  link's input refused, Wayland refused) run in `e2e.sh`. The CI's windows job runs
-  `scripts/e2e-windows.py` on windows-latest against the served file: PowerShell on ConPTY,
-  the environment, `stop` through the pipe killing the job and reporting the Startup folder,
-  the elevated-window refusal, and the screen checks against a WinForms window. The control
+  Windows command-line quoting, environment and administrator rules, the menu's choices, the
+  exe's signature removal and checksum, the input-mode request kept off the host console) and `scripts/e2e-term.py` (49 checks: the download
+  fetched through the card, the card as Windows and macOS see it, run on a pseudo-terminal of
+  its own, Chromium tabs on the real relays) and `scripts/e2e-screen.py` (30 checks on an Xvfb
+  desktop whose Tk window records the input it gets: pixels, a click on the same pixel, wheel,
+  keys with Shift, pause, a held key released when the tab goes, a watch link's input refused,
+  the menu with single-key approval, pause and end, Wayland refused) run in `e2e.sh`. The CI's
+  windows job runs `scripts/e2e-windows.py` on windows-latest against the served file and the
+  exe: PowerShell on ConPTY, the environment, `stop` through the pipe killing the job and
+  reporting the Startup folder, the elevated-window refusal, the screen checks against a
+  WinForms window, and the exe on a pseudo console as a double-click starts it (menu, Y to
+  approve, a click, the window held until Enter, a terminal in the home folder, control
+  refused in the menu). The control
   path was also checked in Firefox 159 and on a phone-sized touch context.
 
 ---

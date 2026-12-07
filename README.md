@@ -37,15 +37,16 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   (`--since`, `--limit`, `--json`), `sync <link>` and
   `post <member-link> --from NAME TEXT`, on plain Node 22 or later. Pasting a link into an
   AI tool gives that company the key.
-- Terminal and screen share (Tools) downloads one file, `urletc-term.mjs`, to a Linux or
-  Windows computer with Node 22+; `node urletc-term.mjs share` shows its terminal to whoever
-  opens the watch link, read-only, `node urletc-term.mjs screen` shows its desktop instead
-  (an Xorg session on Linux), and `--control` adds a one-device control link that types into
-  the terminal, or uses the mouse and keyboard, after the host approves. On Windows nothing
-  else is installed: the program compiles its helper with the Windows PowerShell that ships
-  with the system, so there is no executable to sign or for SmartScreen to stop. End to end
-  encrypted over WebRTC with no server in between; see ARCHITECTURE 5.8 for what it refuses
-  and why.
+- Terminal and screen share (Tools) shows a computer's terminal or desktop to whoever opens
+  the watch link, read-only; a control link lets one device type, or use the mouse and
+  keyboard, after the host approves. On Windows it is `urletc-term.exe`, a GitHub release
+  asset with Node inside: double-click it and pick from its menu, nothing to install. It is
+  unsigned, so a browser download meets SmartScreen's prompt (More info, Run anyway) and a
+  `curl.exe` download does not. On Linux, or on Windows with Node 22+, it is one file,
+  `urletc-term.mjs`, served by the app: `node urletc-term.mjs` opens the same menu, and
+  `share`, `screen` and `--control` name a share directly (screen share needs an Xorg session
+  on Linux). End to end encrypted over WebRTC with no server in between; see ARCHITECTURE 5.8
+  for what it refuses and why.
 - The stage has multi source grid, spotlight and solo layouts, per source fullscreen and
   recording, plus a link usable as an OBS browser source. A screen share takes the stage
   over the feed on its own and gives it back when it ends.

@@ -187,6 +187,30 @@ def type_in(pg, text):
     pg.keyboard.press('Enter')
 
 
+# What werift gathers on this host with the agent's STUN servers and without --lan: the
+# candidate types in order with their times, then any STUN error werift logs. Shown when the
+# addresses check has nothing to look at, since that depends on this network.
+WERIFT_PROBE = """
+import { RTCPeerConnection } from 'werift'
+import { STUN_SERVERS } from './src/p2p/term-core.mjs'
+const t0 = Date.now(), seen = []
+const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS, iceUseIpv4: true, iceUseIpv6: false })
+pc.onicecandidate = (e) => e.candidate && seen.push((/ typ (\\w+)/.exec(e.candidate.candidate) || [])[1] + '@' + (Date.now() - t0) + 'ms')
+pc.createDataChannel('probe')
+await pc.setLocalDescription(await pc.createOffer())
+setTimeout(() => { console.log(seen.join(' ') || 'no candidate'); pc.close(); process.exit(0) }, 8000)
+"""
+
+
+def werift_probe():
+    try:
+        r = subprocess.run(['node', '--input-type=module', '-e', WERIFT_PROBE], cwd=REPO, env={**os.environ, 'DEBUG': 'werift-ice*'}, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return 'probe timed out'
+    errs = [l.strip() for l in r.stderr.splitlines() if 'error' in l.lower()]
+    return f'werift here gathers {r.stdout.strip()}' + (f'; {errs[0][:240]}' if errs else '')
+
+
 def session_pids(marker_word):
     out = subprocess.run(['pgrep', '-f', marker_word], capture_output=True, text=True).stdout.split()
     return [p for p in out if p.strip()]
@@ -350,7 +374,7 @@ with sync_playwright() as p:
     check(
         'addresses: without --lan the browser gets no host or IPv6 candidate from the agent',
         bool(got) and not any(' typ host' in c for c in got) and not any(re.search(r' [0-9a-fA-F]*:[0-9a-fA-F:]+ \d+ typ ', c) for c in got),
-        str(got[:4]),
+        str(got[:4]) if got else f'none in {CONNECT_TIMEOUT} s, tab {status(pg)!r}; {werift_probe()}',
     )
     a.stop()
     ctx.close()

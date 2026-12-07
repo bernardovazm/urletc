@@ -67,6 +67,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # The screen share suite draws its test desktop on Xvfb with a Tk window, run by the
+      # system Python since the setup-python one has no Tk.
+      - name: Screen share test desktop
+        run: sudo apt-get install -y --no-install-recommends xvfb python3-tk
+
       - name: End-to-end (Playwright)
         env:
           E2E_WITH_DEPS: '1'
@@ -80,3 +85,42 @@ jobs:
       - name: Preview server log
         if: failure()
         run: cat /tmp/urletc-e2e-preview.log || true
+
+  # Terminal and screen share on Windows: the served single file on a real Windows desktop,
+  # with the helper it compiles through Windows PowerShell, ConPTY, GDI capture and SendInput.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build
+        env:
+          VITE_RENDEZVOUS_NS: e2ew${{ github.run_id }}
+        run: npm run build
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Playwright
+        run: |
+          python -m pip install --quiet -r requirements.txt
+          python -m playwright install chromium
+
+      - name: Terminal and screen share on Windows
+        shell: bash
+        env:
+          E2E_NS: e2ew${{ github.run_id }}
+          E2E_BASE: http://localhost:5199
+        run: |
+          npm run preview -- --port 5199 --strictPort < /dev/null > preview.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf -o /dev/null "$E2E_BASE/" && break; sleep 0.5; done
+          python scripts/e2e-windows.py

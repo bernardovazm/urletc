@@ -106,3 +106,16 @@ fi
 if [ "${E2E_NO_TERM:-0}" != "1" ]; then
   run_suite "$PY" scripts/e2e-term.py
 fi
+
+# 8. Screen share: the agent on a private Xvfb display whose one window records the input it
+#    gets. Needs Xvfb and Tk (CI installs both); elsewhere a missing one is a skip, said once.
+if [ "${E2E_NO_TERM:-0}" != "1" ]; then
+  if command -v Xvfb >/dev/null && /usr/bin/python3 -c 'import tkinter' 2>/dev/null; then
+    run_suite "$PY" scripts/e2e-screen.py
+  elif [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::error title=e2e-screen::Xvfb or python3-tk missing on the runner"
+    exit 1
+  else
+    echo "> skipping screen share: needs Xvfb and python3-tk"
+  fi
+fi

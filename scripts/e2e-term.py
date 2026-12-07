@@ -373,4 +373,8 @@ shutil.rmtree(WORK, ignore_errors=True)
 print(f'\n=== term: {len(passed)} passed, {len(failed)} failed ===')
 for f in failed:
     print('  FAIL', f)
+    # Job logs need a signed-in account to read, while annotations are public through the
+    # check-runs API, so on Actions each failure is also raised as one.
+    if os.environ.get('GITHUB_ACTIONS'):
+        print('::error title=e2e-term check failed::' + f.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
 sys.exit(1 if failed else 0)

@@ -61,47 +61,48 @@ for i in $(seq 1 60); do
   if [ "$i" = 60 ]; then echo "preview did not come up at $BASE" >&2; exit 1; fi
 done
 
-# Each suite raises its own failed checks as annotations. A run that dies before its
-# summary line (an uncaught exception) raises nothing, and the job log that holds the
-# traceback needs a signed-in account to read, so on Actions its last lines become one.
+# The Python suites raise their own failed checks as annotations. A failure that raises
+# none (an uncaught exception, or a check script that reports only to its output) would
+# otherwise be visible only in the job log, which needs a signed-in account to read, so on
+# Actions its last lines become one.
 run_suite() {
   local out rc
   out=$(mktemp)
   set +e
-  E2E_BASE="$BASE" "$PY" "$1" 2>&1 | tee "$out"
+  E2E_BASE="$BASE" "$@" 2>&1 | tee "$out"
   rc=${PIPESTATUS[0]}
   set -e
-  if [ "$rc" != 0 ] && [ -n "${GITHUB_ACTIONS:-}" ] && ! grep -q '^=== ' "$out"; then
-    echo "::error title=$(basename "$1") crashed::$(tail -n 25 "$out" | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
+  if [ "$rc" != 0 ] && [ -n "${GITHUB_ACTIONS:-}" ] && ! grep -q '^::error' "$out"; then
+    echo "::error title=$(basename "${!#}") failed::$(tail -n 25 "$out" | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
   fi
   rm -f "$out"
   return "$rc"
 }
 
 # 4. Room log core and agent CLI against in-memory relays: no network, a few seconds.
-node scripts/room-log-check.mjs
+run_suite node scripts/room-log-check.mjs
 
 # 4b. Page links: the core and the page function against in-memory relays.
-node scripts/page-check.mjs
+run_suite node scripts/page-check.mjs
 
 # 4c. Page view counting: the counted path never carries a fragment or token.
-node scripts/metrics-check.mjs
+run_suite node scripts/metrics-check.mjs
 
 # 4d. Terminal share core and agent rules: links, rooms, the sealed channel, no network.
-node scripts/term-check.mjs
+run_suite node scripts/term-check.mjs
 
 # 5. Run the suite.
-run_suite scripts/e2e-console.py
+run_suite "$PY" scripts/e2e-console.py
 
 # 6. Two-context history replay. Its own harness because it needs a second browser
 #    context and real rendezvous between them, which the single-page suite above is not
 #    shaped for. Slower than everything else here, hence the opt-out.
 if [ "${E2E_NO_HISTORY:-0}" != "1" ]; then
-  run_suite scripts/e2e-history.py
+  run_suite "$PY" scripts/e2e-history.py
 fi
 
 # 7. Terminal share: the host agent on a pseudo-terminal of its own and browser contexts
 #    meeting it over the real relays, under the build's namespace.
 if [ "${E2E_NO_TERM:-0}" != "1" ]; then
-  run_suite scripts/e2e-term.py
+  run_suite "$PY" scripts/e2e-term.py
 fi

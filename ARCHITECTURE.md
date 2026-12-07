@@ -844,7 +844,8 @@ sealed again inside the data channel. `src/p2p/term-core.mjs` holds what both en
   curl line, the commands, and the file's commit and SHA-256 (`virtual:term-agent`); on a
   device that is not Linux it says the steps belong on the Linux computer. The output depends
   only on the tree and the commit id written into it, so the digest on the card can be
-  compared with the one CI logs for the same commit, or with a local build of it.
+  compared with the one the CI run for the same commit shows as a notice, or with a local
+  build of it.
 - **Links.** Each link is K‖A, 32 bytes as 43 base64url characters: K is 16 fresh random
   bytes per link and A is the first 16 bytes of SHA-256 of the agent's Ed25519 key, made in
   memory at start and never stored. Room id, SDP password and channel pre-shared key are HKDF

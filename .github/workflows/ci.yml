@@ -56,11 +56,12 @@ jobs:
           VITE_RENDEZVOUS_NS: e2e${{ github.run_id }}
         run: npm run build
 
-      # The console card states the SHA-256 of the terminal share download it serves. This
-      # log is a separate build of the same commit to compare it with; scripts/term-bundle.mjs
-      # keeps the file free of anything but the tree and the commit id.
+      # The console card states the SHA-256 of the terminal share download it serves. This is
+      # a separate build of the same commit to compare it with; scripts/term-bundle.mjs keeps
+      # the file free of anything but the tree and the commit id. A notice annotation, since
+      # the run page and the check-runs API show those without signing in and the log does not.
       - name: Terminal share download digest
-        run: sha256sum dist/urletc-term.mjs
+        run: echo "::notice title=urletc-term.mjs SHA-256::$(sha256sum dist/urletc-term.mjs | cut -d' ' -f1)"
 
       - uses: actions/setup-python@v7
         with:

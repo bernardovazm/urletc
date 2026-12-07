@@ -41,8 +41,8 @@ function runsLinux(): boolean {
 }
 
 // The file states its source: the commit it was built from and its SHA-256, which
-// `sha256sum urletc-term.mjs` prints for a good download and which the CI log for the same
-// commit shows from a separate build (scripts/term-bundle.mjs keeps the output reproducible).
+// `sha256sum urletc-term.mjs` prints for a good download and which the CI run for the same
+// commit shows as a notice from a separate build (scripts/term-bundle.mjs keeps the output reproducible).
 function provenance(): HTMLElement {
   const short = commit.slice(0, 7)
   return el('span', { class: 'muted small term-digest' }, [

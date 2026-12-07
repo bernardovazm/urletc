@@ -6,8 +6,8 @@
 //
 // The output depends only on the commit's tree and the commit id written into it: no
 // machine path, time or environment. So the SHA-256 the card shows can be checked against
-// the CI log for the same commit, or against a local `npm ci --ignore-scripts && npm run
-// build` of it; scripts/term-check.mjs builds it twice and compares.
+// the notice on the CI run for the same commit, or against a local `npm ci --ignore-scripts
+// && npm run build` of it; scripts/term-check.mjs builds it twice and compares.
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'

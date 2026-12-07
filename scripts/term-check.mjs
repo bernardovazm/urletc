@@ -15,7 +15,7 @@ import { crc32, HeldInput, pngTile, TileScreen } from './term-screen.mjs'
 import { cleanWinEnv, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
 import { findCookie, parseDisplay } from './term-x11.mjs'
 import { peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
-import { cleanEnv, MENU, menuChoice, oscFilter, parseArgs, parseDuration, rootEquivalence, runCommand, stripHostCandidates } from './urletc-term.mjs'
+import { cleanEnv, dropSequences, HOST_DROPPED, MENU, menuChoice, oscFilter, parseArgs, parseDuration, rootEquivalence, runCommand, stripHostCandidates } from './urletc-term.mjs'
 
 let pass = 0
 let fail = 0
@@ -483,6 +483,25 @@ check(
   bare.status === 2 && bare.stderr.includes('usage:') && !bare.stdout.includes('Press 1'),
   bare.stdout + bare.stderr,
 )
+
+{
+  // Every split of output carrying the request twice, around text and a lone ESC that is not it.
+  const text = 'a\x1b[?9001h\x1b[?1004hb\x1b[?9001hc\x1b[1md\x1b[?9001l'
+  const want = 'a\x1b[?1004hbc\x1b[1md'
+  let ok = true
+  for (let i = 0; i <= text.length; i++)
+    for (let j = i; j <= text.length; j++) {
+      const f = dropSequences(HOST_DROPPED)
+      const out = [text.slice(0, i), text.slice(i, j), text.slice(j)].map((t) => Buffer.from(f(Buffer.from(t, 'latin1'))).toString('latin1')).join('')
+      if (out !== want) ok = false
+    }
+  check("host console: the pseudo console's win32-input-mode request never reaches it, however output is split", ok)
+  const f = dropSequences(HOST_DROPPED)
+  check(
+    'host console: only a tail that could start the request waits for the next chunk',
+    Buffer.from(f(Buffer.from('x\x1b[?90'))).toString() === 'x' && Buffer.from(f(Buffer.from('2y'))).toString() === '\x1b[?902y',
+  )
+}
 
 // ---------- urletc-term.exe ----------
 check(

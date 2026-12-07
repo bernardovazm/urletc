@@ -162,6 +162,31 @@ export function rootEquivalence({ uid, groups, sudoOk }) {
 }
 
 /**
+ * A streaming filter that removes exact byte sequences from terminal output, across chunk
+ * boundaries: a tail that could begin one is held until the next chunk.
+ */
+export function dropSequences(seqs) {
+  const list = seqs.map((s) => Buffer.from(s, 'latin1'))
+  const longest = Math.max(...list.map((s) => s.length))
+  let carry = Buffer.alloc(0)
+  return (chunk) => {
+    let b = Buffer.concat([carry, chunk])
+    for (const s of list) for (let i = b.indexOf(s); i >= 0; i = b.indexOf(s, i)) b = Buffer.concat([b.subarray(0, i), b.subarray(i + s.length)])
+    let keep = 0
+    for (let n = Math.min(longest - 1, b.length); n > 0 && !keep; n--) if (list.some((s) => s.subarray(0, n).equals(b.subarray(b.length - n)))) keep = n
+    carry = Buffer.from(b.subarray(b.length - keep))
+    return b.subarray(0, b.length - keep)
+  }
+}
+
+// Windows' pseudo console asks its terminal for win32-input-mode (CSI ? 9001 h) when it starts.
+// That request is for the agent, which writes plain bytes to it; passed on to the host's own
+// console it switches that console's input to one escape sequence per key event, after which
+// Ctrl+] no longer arrives as a byte and the host cannot approve, pause or end. A program in
+// the shared shell could print it too, so it is removed from everything the host's console gets.
+export const HOST_DROPPED = ['\x1b[?9001h', '\x1b[?9001l']
+
+/**
  * A streaming filter that drops the OSC sequences numbered in `dropped` from terminal output,
  * across chunk boundaries. systemd's shell integration (/etc/profile.d, systemd 257+) prints
  * OSC 3008 context on every prompt, carrying the machine id, boot id and hostname: invisible
@@ -900,8 +925,9 @@ async function share(o, fromMenu = false) {
     for (const p of ready()) sendOutput(p, bytes)
   }
   const forPeers = oscFilter()
+  const forHost = dropSequences(HOST_DROPPED)
   pty?.onData((raw) => {
-    if (tty) process.stdout.write(raw)
+    if (tty) process.stdout.write(forHost(raw))
     const buf = forPeers(raw)
     if (!buf.length) return
     ring.push(buf)

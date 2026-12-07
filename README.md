@@ -37,11 +37,15 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   (`--since`, `--limit`, `--json`), `sync <link>` and
   `post <member-link> --from NAME TEXT`, on plain Node 22 or later. Pasting a link into an
   AI tool gives that company the key.
-- Terminal share (Tools → Terminal share) downloads one file, `urletc-term.mjs`, to a Linux
-  computer with Node 22+; `node urletc-term.mjs share` shows its terminal to whoever opens
-  the watch link, read-only, and `--control` adds a one-device control link that types into
-  it after the host approves. End to end encrypted
-  over WebRTC with no server in between; see ARCHITECTURE 5.8 for what it refuses and why.
+- Terminal and screen share (Tools) downloads one file, `urletc-term.mjs`, to a Linux or
+  Windows computer with Node 22+; `node urletc-term.mjs share` shows its terminal to whoever
+  opens the watch link, read-only, `node urletc-term.mjs screen` shows its desktop instead
+  (an Xorg session on Linux), and `--control` adds a one-device control link that types into
+  the terminal, or uses the mouse and keyboard, after the host approves. On Windows nothing
+  else is installed: the program compiles its helper with the Windows PowerShell that ships
+  with the system, so there is no executable to sign or for SmartScreen to stop. End to end
+  encrypted over WebRTC with no server in between; see ARCHITECTURE 5.8 for what it refuses
+  and why.
 - The stage has multi source grid, spotlight and solo layouts, per source fullscreen and
   recording, plus a link usable as an OBS browser source. A screen share takes the stage
   over the feed on its own and gives it back when it ends.

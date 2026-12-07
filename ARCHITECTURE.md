@@ -828,21 +828,27 @@ stateless Vercel Function, `api/page.mjs`; vercel.json rewrites `/s/:token` to i
   the real relays; a stop took effect on the next read. `scripts/page-check.mjs` runs in
   `e2e.sh`, and the browser suite opens a page made in the app through the function.
 
-### 5.8 Terminal share
+### 5.8 Terminal and screen share
 
-A web page cannot open a shell, so sharing a terminal takes a program on the host:
-`scripts/urletc-term.mjs`, plain Node 22+ on Linux. It runs a shell under util-linux
-`script(1)` and joins Trystero rooms on the app's rendezvous relays with werift as its
-RTCPeerConnection; the other side is the app at `#/watch/<link>` or `#/control/<link>` (`src/term/view.ts`, xterm 6). Nothing in
-between sees the terminal: signalling is SDP sealed with the room password, and frames are
-sealed again inside the data channel. `src/p2p/term-core.mjs` holds what both ends share.
+A web page cannot open a shell or read another computer's desktop, so sharing either takes a
+program on the host: `scripts/urletc-term.mjs`, plain Node 22+ on Linux and Windows. `share`
+runs a shell (under util-linux `script(1)` on Linux, on a pseudo console on Windows) and
+`screen` reads the desktop; either joins Trystero rooms on the app's rendezvous relays with
+werift as its RTCPeerConnection. The other side is the app at `#/watch/<link>` or
+`#/control/<link>` (`src/term/view.ts` with xterm 6, or `src/term/screen-view.ts`, a canvas,
+once the agent says it shares a screen). Nothing in between sees the terminal or the screen:
+signalling is SDP sealed with the room password, and frames are sealed again inside the data
+channel. `src/p2p/term-core.mjs` holds what both ends share.
 
 - **Download.** `scripts/term-bundle.mjs` bundles the agent with werift, Trystero and
   term-core into one unminified file (2.1 MB, 0.5 MB compressed), which the build serves at
   `/urletc-term.mjs` from the same deploy as the view; a host needs Node and that file, not
-  git and npm. The console's Terminal share card (`src/tools/term-share.ts`) offers it with a
-  curl line, the commands, and the file's commit and SHA-256 (`virtual:term-agent`); on a
-  device that is not Linux it says the steps belong on the Linux computer. The output depends
+  git and npm. The console's Terminal and screen share card (`src/tools/term-share.ts`) offers
+  it with a curl line (`curl.exe` on Windows, where Windows PowerShell 5.1 aliases `curl` to
+  Invoke-WebRequest), the commands, and the file's commit and SHA-256 (`virtual:term-agent`);
+  on a device that is neither Linux nor Windows it says the steps belong on the computer to
+  share. `.gitattributes` keeps text files LF on every checkout, and the Windows helper's
+  source is folded to LF as it is inlined, so a Windows build of a commit has the same digest. The output depends
   only on the tree and the commit id written into it, so the digest on the card can be
   compared with the one the CI run for the same commit shows as a notice, or with a local
   build of it.
@@ -902,23 +908,77 @@ sealed again inside the data channel. `src/p2p/term-core.mjs` holds what both en
   344 KB, 88 KB gzip) loads only on a terminal route.
 - **Limits.** Write access is everything the account can do, including after the session
   ends; the persistence list catches common footholds, not a controller who hides them, and
-  once a controller is in, lines on the host console can be forged. Viewers in one watch room
-  connect to each other (Trystero's mesh) and see each other's addresses; the tab ignores
-  them. Linux only: the PTY is util-linux `script(1)`, teardown reads `/proc`, and the root
-  and persistence checks are Linux's. Windows needs ConPTY (node-pty ships prebuilt
-  binaries, which a single `.mjs` cannot carry, so a packaged executable) and its own
-  equivalents of every host-side rule; macOS needs BSD `script` and no `/proc`.
-- **Screen control** is not built. No page can move another computer's pointer or type into
-  its desktop, so it needs input injection in this agent (XTest on X11, the RemoteDesktop
-  portal on Wayland, SendInput on Windows, CGEvent with Accessibility on macOS), bound to a
-  monitor share from the host's own tab and approved on the host's console.
+  once a controller is in, lines on the host console can be forged. A screen session cannot
+  end what a controller started from the desktop; the persistence list is what it reports.
+  Viewers in one watch room connect to each other (Trystero's mesh) and see each other's
+  addresses; the tab ignores them. Windows keeps the lock screen and UAC prompts on a secure
+  desktop that no user program can read or type into, so devices keep the last picture and
+  the tab says the screen is locked until it is back, and a window running as administrator
+  ignores input from a non-elevated agent (UIPI). Wayland is refused (above). macOS is not
+  supported: it needs BSD `script` without `/proc`, and screen capture and input need the
+  Screen Recording and Accessibility permissions granted to the program that runs.
+- **Screen.** `screen` sends SCREEN frames instead of terminal output: SIZE, then TILES (64-px
+  tiles as 8-bit RGB PNGs, each row filtered None, Sub or Up by the usual smallest-residue
+  heuristic, which suits flat interface colours), then END with a sequence number and the
+  pointer position, which the tab draws as a marker because captures carry no cursor. Each
+  capture is compared with the last tile by tile, every device keeps its own set of tiles
+  changed since its last update, and a device gets the next update only after it acknowledged
+  the previous one (ACK), with the current content of every tile changed meanwhile: a slow
+  connection skips intermediate states instead of queueing them, and the agent captures at
+  most every 80 ms and only while some device can take an update. A controller sends POINTER
+  (move, button down and up, wheel in notches of 100 px) and KEY frames carrying
+  `KeyboardEvent.code`, the physical key, mapped to a Linux input code or a set-1 scan code
+  (`KEY_CODES`), so the host's keyboard layout decides the character, as for a keyboard
+  plugged into it. What the controller holds down is released when it leaves, when the host
+  pauses control (Ctrl+] v) and when the session ends, and the tab releases it on blur and
+  when hidden; in full screen the Keyboard Lock API lets Escape and system shortcuts reach the
+  host. The agent ignores pointer and key frames from anyone not pinned, as it does terminal
+  input, and drops a viewer that sends more than 60 frames a second.
+- **X11.** `scripts/term-x11.mjs` is a minimal X client over the display's Unix socket:
+  MIT-MAGIC-COOKIE-1 from XAUTHORITY or ~/.Xauthority, GetImage of the root window in 64-row
+  strips (32 bpp, little-endian), QueryPointer, and XTEST FakeInput for the pointer, buttons
+  (wheel as buttons 4 to 7) and keys (Linux input code + 8). Plain JavaScript keeps the
+  download a single file. A Wayland session is refused with how to pick an Xorg one: its X
+  server is Xwayland, whose root window does not show native Wayland windows, and input on
+  Wayland goes through the RemoteDesktop portal and its per-session consent, which is not
+  built.
+- **Windows.** No executable or native module ships: node-pty's prebuilt binaries cannot
+  travel inside one `.mjs`, and Smart App Control blocks unsigned native modules. The agent
+  writes the C# of `scripts/term-win.cs` (carried inside the download) to
+  `%LOCALAPPDATA%\urletc\term` and has Windows PowerShell 5.1, present on every Windows 10 and
+  11, compile it with Add-Type, then speaks a framed protocol with it over stdio. For `share`
+  it runs the shell on a pseudo console (ConPTY, Windows 10 1809+), started suspended inside a
+  job object with KILL_ON_JOB_CLOSE, so ending the session, or the helper dying, ends
+  everything the shell started, as the session kill does on Linux. For `screen` it copies the
+  virtual desktop with GDI BitBlt, per-monitor DPI aware so coordinates are physical pixels,
+  and injects input with SetCursorPos and SendInput (scan codes). The only binaries that run
+  are node.exe and powershell.exe, both signed by their publishers, and a file fetched with
+  `curl.exe` carries no mark of the web, so nothing reaches SmartScreen and nothing needs a
+  certificate; a packaged executable would (free for open-source projects through SignPath
+  Foundation). A policy that puts PowerShell in Constrained Language Mode (AppLocker, App
+  Control) refuses Add-Type, and the agent then says so. `stop` reaches a session through a
+  named pipe and a token in its pid file, since Windows has no signal for a clean end. The
+  host rules have Windows versions: the shell gets an allow-listed environment (system paths
+  and profile folders, not PSModulePath, which PowerShell 7 sets in a form that breaks
+  Windows PowerShell); `--control` refuses an elevated window (High or System integrity in
+  `whoami /groups`) or an administrator account that UAC elevates without asking; and the
+  persistence list covers the Run and RunOnce keys, Command Processor AutoRun, HKCU\Environment,
+  the Startup folder, PowerShell profiles, scheduled task names and ~/.ssh.
 - **Measured.** A watch tab showed the shell 2.1 s after opening the link (Chrome 159,
   same host, real relays). Without `--lan` the browser received 8 server-reflexive and no
   host candidates; with it, 9 host (4 IPv6) and 4 server-reflexive. `scripts/term-check.mjs`
-  (43 checks, no network, including two builds of the download compared byte for byte) and
-  `scripts/e2e-term.py` (42 checks: the download fetched through the card, run on a
-  pseudo-terminal of its own, Chromium tabs on the real relays) run in `e2e.sh`; the control path was also
-  checked in Firefox 159 and on a phone-sized touch context.
+  (59 checks, no network: two builds of the download compared byte for byte, the screen
+  frames and their refusals, a tile PNG decoded back to its pixels, the X authority parser,
+  Windows command-line quoting, environment and administrator rules) and
+  `scripts/e2e-term.py` (43 checks: the download fetched through the card, run on a
+  pseudo-terminal of its own, Chromium tabs on the real relays) and `scripts/e2e-screen.py`
+  (20 checks on an Xvfb desktop whose Tk window records the input it gets: pixels, a click on
+  the same pixel, wheel, keys with Shift, pause, a held key released when the tab goes, a watch
+  link's input refused, Wayland refused) run in `e2e.sh`. The CI's windows job runs
+  `scripts/e2e-windows.py` on windows-latest against the served file: PowerShell on ConPTY,
+  the environment, `stop` through the pipe killing the job and reporting the Startup folder,
+  the elevated-window refusal, and the screen checks against a WinForms window. The control
+  path was also checked in Firefox 159 and on a phone-sized touch context.
 
 ---
 

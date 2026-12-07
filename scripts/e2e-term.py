@@ -187,30 +187,6 @@ def type_in(pg, text):
     pg.keyboard.press('Enter')
 
 
-# What werift gathers on this host with the agent's STUN servers and without --lan: the
-# candidate types in order with their times, then any STUN error werift logs. Shown when the
-# addresses check has nothing to look at, since that depends on this network.
-WERIFT_PROBE = """
-import { RTCPeerConnection } from 'werift'
-import { STUN_SERVERS } from './src/p2p/term-core.mjs'
-const t0 = Date.now(), seen = []
-const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS, iceUseIpv4: true, iceUseIpv6: false })
-pc.onicecandidate = (e) => e.candidate && seen.push((/ typ (\\w+)/.exec(e.candidate.candidate) || [])[1] + '@' + (Date.now() - t0) + 'ms')
-pc.createDataChannel('probe')
-await pc.setLocalDescription(await pc.createOffer())
-setTimeout(() => { console.log(seen.join(' ') || 'no candidate'); pc.close(); process.exit(0) }, 8000)
-"""
-
-
-def werift_probe():
-    try:
-        r = subprocess.run(['node', '--input-type=module', '-e', WERIFT_PROBE], cwd=REPO, env={**os.environ, 'DEBUG': 'werift-ice*'}, capture_output=True, text=True, timeout=30)
-    except subprocess.TimeoutExpired:
-        return 'probe timed out'
-    errs = [l.strip() for l in r.stderr.splitlines() if 'error' in l.lower()]
-    return f'werift here gathers {r.stdout.strip()}' + (f'; {errs[0][:240]}' if errs else '')
-
-
 def session_pids(marker_word):
     out = subprocess.run(['pgrep', '-f', marker_word], capture_output=True, text=True).stdout.split()
     return [p for p in out if p.strip()]
@@ -356,25 +332,28 @@ with sync_playwright() as p:
 
     # ---------- addresses ----------
     # Without --lan the agent's own interface addresses never reach the browser. Read from
-    # what the browser is handed, so it holds whether or not this network lets the two meet
-    # without them.
+    # what the browser is handed once the agent's description has arrived, plus a few seconds
+    # of trickled candidates. The agent gathers host candidates on every network, while a
+    # server-reflexive one needs a STUN answer that some networks never give (werift's STUN
+    # requests go unanswered on GitHub's runners), so this holds whether or not the two can
+    # meet without host candidates.
     a = Agent(lan=False)
     ctx = browser.new_context()
     ctx.add_init_script(
-        "window.__cands=[];const add=RTCPeerConnection.prototype.addIceCandidate;"
+        "window.__cands=[];window.__described=0;const add=RTCPeerConnection.prototype.addIceCandidate;"
         "RTCPeerConnection.prototype.addIceCandidate=function(c){window.__cands.push(String((c&&c.candidate)||''));return add.apply(this,arguments)};"
         "const srd=RTCPeerConnection.prototype.setRemoteDescription;"
-        "RTCPeerConnection.prototype.setRemoteDescription=function(d){for(const l of String((d&&d.sdp)||'').split('\\r\\n'))if(l.startsWith('a=candidate'))window.__cands.push(l);return srd.apply(this,arguments)}"
+        "RTCPeerConnection.prototype.setRemoteDescription=function(d){window.__described++;for(const l of String((d&&d.sdp)||'').split('\\r\\n'))if(l.startsWith('a=candidate'))window.__cands.push(l);return srd.apply(this,arguments)}"
     )
     pg = ctx.new_page()
     pg.goto(a.links['watch'])
-    got = wait_for(lambda: [c for c in pg.evaluate('window.__cands') if ' typ ' in c] or None, CONNECT_TIMEOUT) or []
-    time.sleep(3)
+    described = wait_for(lambda: pg.evaluate('window.__described'), CONNECT_TIMEOUT)
+    time.sleep(5)
     got = [c for c in pg.evaluate('window.__cands') if ' typ ' in c]
     check(
         'addresses: without --lan the browser gets no host or IPv6 candidate from the agent',
-        bool(got) and not any(' typ host' in c for c in got) and not any(re.search(r' [0-9a-fA-F]*:[0-9a-fA-F:]+ \d+ typ ', c) for c in got),
-        str(got[:4]) if got else f'none in {CONNECT_TIMEOUT} s, tab {status(pg)!r}; {werift_probe()}',
+        bool(described) and not any(' typ host' in c for c in got) and not any(re.search(r' [0-9a-fA-F]*:[0-9a-fA-F:]+ \d+ typ ', c) for c in got),
+        f'agent description {"arrived" if described else "never arrived"}, tab {status(pg)!r}, candidates {got[:4]}',
     )
     a.stop()
     ctx.close()

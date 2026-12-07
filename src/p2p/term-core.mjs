@@ -17,8 +17,9 @@ export const TERM_KINDS = /** @type {const} */ (['watch', 'control'])
 export const TERM_RELAYS = ['wss://relay.snort.social', 'wss://bucket.coracle.social', 'wss://relay.primal.net']
 export const STUN_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }]
 
-/** Frame types. OUT and STATE come from the agent; IN and RESIZE only from a controller. */
-export const F = { OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5 }
+/** Frame types. OUT, STATE and SCREEN come from the agent; IN, RESIZE, POINTER and KEY only
+ *  from a controller; ACK from any device watching a screen. */
+export const F = { OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, SCREEN: 6, POINTER: 7, KEY: 8, ACK: 9 }
 export const MAX_IN = 4096 // bytes of keyboard input per frame
 // Plaintext is padded to one of these sizes, so frame length shows a size class and never a
 // keystroke count or a password's length.
@@ -244,4 +245,218 @@ export function decodeSize(b) {
   const v = new DataView(b.buffer, b.byteOffset, 4)
   const clamp = (n) => Math.min(500, Math.max(1, n))
   return { cols: clamp(v.getUint16(0)), rows: clamp(v.getUint16(2)) }
+}
+
+// ---------- screen ----------
+//
+// A screen session (`screen` instead of `share`) sends the desktop as 64-pixel PNG tiles: the
+// agent sends the tiles that changed since what each device last acknowledged, and a device
+// acknowledges each update once drawn, so a slow connection gets fewer, larger updates instead
+// of a growing queue. A SCREEN payload starts with one of these:
+//   SIZE  w u16, h u16: the desktop size; every tile follows
+//   TILES n u8, then n × (x u16, y u16, w u8, h u8, length u16, PNG)
+//   END   seq u32, pointer x u16, pointer y u16: draw, then ACK seq u32
+// A controller sends POINTER (kind u8, x u16, y u16, button u8, dx i16, dy i16) and KEY
+// (down u8, then the KeyboardEvent.code in ASCII). Codes name physical keys, so the host's
+// keyboard layout applies, as it does for a keyboard plugged into it.
+export const TILE = 64
+export const SCREEN_OP = { SIZE: 1, TILES: 2, END: 3 }
+export const POINTER_KIND = { MOVE: 1, DOWN: 2, UP: 3, WHEEL: 4 }
+/** Buttons as MouseEvent.button numbers them: main, middle, secondary, back, forward. */
+export const BUTTONS = 5
+
+/** KeyboardEvent.code → [Linux input code, PC set-1 scan code with 0xe000 for the E0 prefix].
+ *  An X server on evdev numbers its keycodes as the Linux code + 8; Windows takes the scan code. */
+export const KEY_CODES = {
+  Escape: [1, 0x01],
+  Digit1: [2, 0x02],
+  Digit2: [3, 0x03],
+  Digit3: [4, 0x04],
+  Digit4: [5, 0x05],
+  Digit5: [6, 0x06],
+  Digit6: [7, 0x07],
+  Digit7: [8, 0x08],
+  Digit8: [9, 0x09],
+  Digit9: [10, 0x0a],
+  Digit0: [11, 0x0b],
+  Minus: [12, 0x0c],
+  Equal: [13, 0x0d],
+  Backspace: [14, 0x0e],
+  Tab: [15, 0x0f],
+  KeyQ: [16, 0x10],
+  KeyW: [17, 0x11],
+  KeyE: [18, 0x12],
+  KeyR: [19, 0x13],
+  KeyT: [20, 0x14],
+  KeyY: [21, 0x15],
+  KeyU: [22, 0x16],
+  KeyI: [23, 0x17],
+  KeyO: [24, 0x18],
+  KeyP: [25, 0x19],
+  BracketLeft: [26, 0x1a],
+  BracketRight: [27, 0x1b],
+  Enter: [28, 0x1c],
+  ControlLeft: [29, 0x1d],
+  KeyA: [30, 0x1e],
+  KeyS: [31, 0x1f],
+  KeyD: [32, 0x20],
+  KeyF: [33, 0x21],
+  KeyG: [34, 0x22],
+  KeyH: [35, 0x23],
+  KeyJ: [36, 0x24],
+  KeyK: [37, 0x25],
+  KeyL: [38, 0x26],
+  Semicolon: [39, 0x27],
+  Quote: [40, 0x28],
+  Backquote: [41, 0x29],
+  ShiftLeft: [42, 0x2a],
+  Backslash: [43, 0x2b],
+  KeyZ: [44, 0x2c],
+  KeyX: [45, 0x2d],
+  KeyC: [46, 0x2e],
+  KeyV: [47, 0x2f],
+  KeyB: [48, 0x30],
+  KeyN: [49, 0x31],
+  KeyM: [50, 0x32],
+  Comma: [51, 0x33],
+  Period: [52, 0x34],
+  Slash: [53, 0x35],
+  ShiftRight: [54, 0x36],
+  NumpadMultiply: [55, 0x37],
+  AltLeft: [56, 0x38],
+  Space: [57, 0x39],
+  CapsLock: [58, 0x3a],
+  F1: [59, 0x3b],
+  F2: [60, 0x3c],
+  F3: [61, 0x3d],
+  F4: [62, 0x3e],
+  F5: [63, 0x3f],
+  F6: [64, 0x40],
+  F7: [65, 0x41],
+  F8: [66, 0x42],
+  F9: [67, 0x43],
+  F10: [68, 0x44],
+  NumLock: [69, 0x45],
+  ScrollLock: [70, 0x46],
+  Numpad7: [71, 0x47],
+  Numpad8: [72, 0x48],
+  Numpad9: [73, 0x49],
+  NumpadSubtract: [74, 0x4a],
+  Numpad4: [75, 0x4b],
+  Numpad5: [76, 0x4c],
+  Numpad6: [77, 0x4d],
+  NumpadAdd: [78, 0x4e],
+  Numpad1: [79, 0x4f],
+  Numpad2: [80, 0x50],
+  Numpad3: [81, 0x51],
+  Numpad0: [82, 0x52],
+  NumpadDecimal: [83, 0x53],
+  IntlBackslash: [86, 0x56],
+  F11: [87, 0x57],
+  F12: [88, 0x58],
+  IntlRo: [89, 0x73],
+  NumpadEnter: [96, 0xe01c],
+  ControlRight: [97, 0xe01d],
+  NumpadDivide: [98, 0xe035],
+  PrintScreen: [99, 0xe037],
+  AltRight: [100, 0xe038],
+  Home: [102, 0xe047],
+  ArrowUp: [103, 0xe048],
+  PageUp: [104, 0xe049],
+  ArrowLeft: [105, 0xe04b],
+  ArrowRight: [106, 0xe04d],
+  End: [107, 0xe04f],
+  ArrowDown: [108, 0xe050],
+  PageDown: [109, 0xe051],
+  Insert: [110, 0xe052],
+  Delete: [111, 0xe053],
+  AudioVolumeMute: [113, 0xe020],
+  AudioVolumeDown: [114, 0xe02e],
+  AudioVolumeUp: [115, 0xe030],
+  NumpadEqual: [117, 0x59],
+  IntlYen: [124, 0x7d],
+  MetaLeft: [125, 0xe05b],
+  MetaRight: [126, 0xe05c],
+  ContextMenu: [127, 0xe05d],
+}
+
+export function encodePointer(kind, x, y, button = 0, dx = 0, dy = 0) {
+  const b = new Uint8Array(10)
+  const v = new DataView(b.buffer)
+  b[0] = kind
+  v.setUint16(1, x)
+  v.setUint16(3, y)
+  b[5] = button
+  v.setInt16(6, dx)
+  v.setInt16(8, dy)
+  return b
+}
+/** {kind, x, y, button, dx, dy}, or null for anything malformed. */
+export function decodePointer(b) {
+  if (b.length !== 10 || b[0] < 1 || b[0] > 4 || b[5] >= BUTTONS) return null
+  const v = new DataView(b.buffer, b.byteOffset, 10)
+  return { kind: b[0], x: v.getUint16(1), y: v.getUint16(3), button: b[5], dx: v.getInt16(6), dy: v.getInt16(8) }
+}
+export const encodeKey = (code, down) => concat(Uint8Array.of(down ? 1 : 0), enc.encode(code))
+/** {code, down} for a known key, or null. */
+export function decodeKey(b) {
+  if (b.length < 2 || b.length > 33 || b[0] > 1) return null
+  const code = new TextDecoder().decode(b.subarray(1))
+  return Object.hasOwn(KEY_CODES, code) ? { code, down: b[0] === 1 } : null
+}
+export const encodeAck = (seq) => {
+  const b = new Uint8Array(4)
+  new DataView(b.buffer).setUint32(0, seq)
+  return b
+}
+export const decodeAck = (b) => (b.length === 4 ? new DataView(b.buffer, b.byteOffset, 4).getUint32(0) : null)
+
+/** One SCREEN payload of the given op. */
+export function encodeScreen(op, fields) {
+  if (op === SCREEN_OP.SIZE) {
+    const b = new Uint8Array(5)
+    b[0] = op
+    new DataView(b.buffer).setUint16(1, fields.width)
+    new DataView(b.buffer).setUint16(3, fields.height)
+    return b
+  }
+  if (op === SCREEN_OP.END) {
+    const b = new Uint8Array(9)
+    const v = new DataView(b.buffer)
+    b[0] = op
+    v.setUint32(1, fields.seq)
+    v.setUint16(5, fields.x)
+    v.setUint16(7, fields.y)
+    return b
+  }
+  const parts = [Uint8Array.of(op, fields.tiles.length)]
+  for (const t of fields.tiles) {
+    const h = new Uint8Array(8)
+    const v = new DataView(h.buffer)
+    v.setUint16(0, t.x)
+    v.setUint16(2, t.y)
+    h[4] = t.w
+    h[5] = t.h
+    v.setUint16(6, t.png.length)
+    parts.push(h, t.png)
+  }
+  return concat(...parts)
+}
+/** The fields of a SCREEN payload, or null for anything malformed. */
+export function decodeScreen(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.length)
+  if (b[0] === SCREEN_OP.SIZE && b.length === 5) return { op: b[0], width: v.getUint16(1), height: v.getUint16(3) }
+  if (b[0] === SCREEN_OP.END && b.length === 9) return { op: b[0], seq: v.getUint32(1), x: v.getUint16(5), y: v.getUint16(7) }
+  if (b[0] !== SCREEN_OP.TILES || b.length < 2) return null
+  const tiles = []
+  let o = 2
+  for (let i = 0; i < b[1]; i++) {
+    if (o + 8 > b.length) return null
+    const n = v.getUint16(o + 6)
+    const t = { x: v.getUint16(o), y: v.getUint16(o + 2), w: b[o + 4], h: b[o + 5], png: b.subarray(o + 8, o + 8 + n) }
+    if (!t.w || !t.h || t.w > TILE || t.h > TILE || t.png.length !== n) return null
+    tiles.push(t)
+    o += 8 + n
+  }
+  return o === b.length ? { op: b[0], tiles } : null
 }

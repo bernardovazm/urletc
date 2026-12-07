@@ -1,15 +1,18 @@
 #!/usr/bin/env node
-// Terminal share (ARCHITECTURE section 5.8): runs a shell on this computer and shows it in a
-// browser through a link, end-to-end encrypted over WebRTC, with no server in between.
-// Linux, Node 22+. The app serves it as one file at /urletc-term.mjs (scripts/term-bundle.mjs
-// inlines its dependencies); from a checkout it runs after `npm ci`.
+// Terminal and screen share (ARCHITECTURE section 5.8): runs a shell on this computer, or reads
+// its screen, and shows it in a browser through a link, end-to-end encrypted over WebRTC, with
+// no server in between. Linux and Windows, Node 22+. The app serves it as one file at
+// /urletc-term.mjs (scripts/term-bundle.mjs inlines its dependencies); from a checkout it runs
+// after `npm ci`.
 //
 //   node scripts/urletc-term.mjs share [--control] [options] [-- command args…]
+//   node scripts/urletc-term.mjs screen [--control] [options]
 //   node scripts/urletc-term.mjs stop
 //
 // share prints a watch link; anyone holding it sees this terminal, live and read-only.
-// --control also prints a control link that lets one device type. The host keeps working in
-// this window the whole time; closing it ends the session.
+// --control also prints a control link that lets one device type. screen does the same for
+// the whole desktop, and its control link moves the mouse and types. The host keeps working
+// in this window the whole time; closing it ends the session.
 //
 // Defaults, and why (each from a measured failure in the design review):
 //   - Watching only. Typing needs --control, and then each device asks first: the host
@@ -22,12 +25,16 @@
 //   - No local network addresses reach the other side (host ICE candidates are dropped and
 //     IPv6 is off) unless --lan, which is also what two devices on one network may need.
 //   - --control refuses an account that can become root without a password (uid 0,
-//     passwordless sudo right now, or the docker, lxd, incus, libvirt or disk group) unless
-//     --allow-root.
+//     passwordless sudo right now, or the docker, lxd, incus, libvirt or disk group; on
+//     Windows, an elevated window or an administrator that UAC elevates without asking)
+//     unless --allow-root.
 //   - The shell gets an allow-listed environment: no ssh-agent, display, D-Bus or tokens.
-//   - Ending kills everything the shell started, including setsid and nohup jobs, and with
-//     --control lists the usual persistence points (shell rc files, authorized_keys, crontab,
-//     user units, this program's own files) that changed during the session.
+//   - Ending kills everything the shell started, including setsid and nohup jobs (on Windows,
+//     everything in the shell's job object), and with --control lists the usual persistence
+//     points (shell rc files, authorized_keys, crontab, user units, this program's own files;
+//     on Windows the Run keys, the Startup folder, scheduled tasks and PowerShell profiles)
+//     that changed during the session. A screen session cannot end what a controller started
+//     from the desktop; the list is what it reports.
 //
 // Write access is everything this account can do, and a controller can hide its tracks from
 // this process; the checks above catch the common cases, not a determined one.
@@ -35,10 +42,13 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as core from '../src/p2p/term-core.mjs'
+import { HeldInput, TileScreen, x11Source } from './term-screen.mjs'
+import { cleanWinEnv, windowsPersistence, windowsRootEquivalenceHere, winPty, winScreen } from './term-win.mjs'
 
 const ORIGIN = process.env.URLETC_ORIGIN || 'https://urletc.vercel.app'
 // A test build's namespace (VITE_RENDEZVOUS_NS in src/p2p/session.ts).
@@ -57,8 +67,13 @@ const MAX_INBOUND_RATE = 1024 * 1024 // bytes per second per connection, counted
 const HANDSHAKE_MS = 15_000
 const APPROVE_MS = 60_000
 const ROOT_GROUPS = ['docker', 'lxd', 'incus', 'libvirt', 'disk']
+const WIN = process.platform === 'win32'
+const SCREEN_MS = 80 // at most this often a capture, and only while a device can take an update
+const SCREEN_BACKLOG = 64 * 1024 * 1024 // one update in flight per device bounds it; this is the floor
 const USAGE = `usage: ${RUN} share [--control] [--no-approve] [--viewers N] [--ttl 1h] [--idle 15m]
        ${' '.repeat(RUN.length)}       [--join-window 10m] [--lan] [--allow-root] [--name LABEL] [-- command args…]
+       ${RUN} screen [--control] [--no-approve] [--viewers N] [--ttl 1h] [--idle 15m]
+       ${' '.repeat(RUN.length)}        [--join-window 10m] [--lan] [--allow-root] [--name LABEL]
        ${RUN} stop${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
 
 /** Milliseconds from "90s", "15m", "2h" or a number of seconds, or NaN. */
@@ -74,6 +89,7 @@ export function parseArgs(argv) {
     const a = argv[i]
     const val = () => argv[++i]
     if (a === '--') {
+      if (o.cmd === 'screen') return { error: 'a command after -- is for share; screen shows the whole desktop' }
       o.command = argv.slice(i + 1)
       break
     } else if (a === '--control') o.control = true
@@ -182,12 +198,19 @@ const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const sha = (b) => createHash('sha256').update(b).digest('hex')
 
+// On Windows both live under %LOCALAPPDATA%, which only this account can read.
 function stateDir() {
-  const d = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'urletc', 'term')
+  const base = WIN ? process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local') : process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state')
+  const d = path.join(base, 'urletc', 'term')
   mkdirSync(d, { recursive: true, mode: 0o700 })
   return d
 }
 function runDir() {
+  if (WIN) {
+    const d = path.join(stateDir(), 'run')
+    mkdirSync(d, { recursive: true })
+    return d
+  }
   const base = process.env.XDG_RUNTIME_DIR && existsSync(process.env.XDG_RUNTIME_DIR) ? process.env.XDG_RUNTIME_DIR : os.tmpdir()
   const d = path.join(base, `urletc-term-${process.getuid()}`)
   mkdirSync(d, { recursive: true, mode: 0o700 })
@@ -254,21 +277,23 @@ function persistenceSnapshot(self) {
       snap.set(label, 'absent')
     }
   }
-  for (const f of [
-    '.bashrc',
-    '.bash_profile',
-    '.bash_login',
-    '.profile',
-    '.zshrc',
-    '.zprofile',
-    '.zshenv',
-    '.config/fish/config.fish',
-    '.ssh/authorized_keys',
-    '.ssh/config',
-    '.config/autostart',
-    '.config/systemd/user',
-  ])
-    file(path.join(home, f), `~/${f}`)
+  if (WIN) windowsPersistence(snap, file, sha)
+  else
+    for (const f of [
+      '.bashrc',
+      '.bash_profile',
+      '.bash_login',
+      '.profile',
+      '.zshrc',
+      '.zprofile',
+      '.zshenv',
+      '.config/fish/config.fish',
+      '.ssh/authorized_keys',
+      '.ssh/config',
+      '.config/autostart',
+      '.config/systemd/user',
+    ])
+      file(path.join(home, f), `~/${f}`)
   // A controller who edits this program owns the next session too. The single file is all of
   // it; a checkout runs scripts/ plus the shared core and whatever npm installs.
   if (BUILD) file(self, 'this program')
@@ -276,6 +301,7 @@ function persistenceSnapshot(self) {
     const root = path.resolve(path.dirname(self), '..')
     for (const f of ['scripts', 'src/p2p/term-core.mjs', 'package.json', 'package-lock.json']) file(path.join(root, f), `checkout/${f}`)
   }
+  if (WIN) return snap
   const cmd = (label, bin, args) => {
     const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 5000 })
     snap.set(label, r.error ? 'unavailable' : sha(String(r.stdout)))
@@ -349,24 +375,103 @@ function agentPeerConnection(Base, lan) {
   }
 }
 
+// ---------- PTY ----------
+
+/** A login shell, or `command`, on a pseudo-terminal of its own through util-linux script(1). */
+async function linuxPty({ command, cols, rows, marker }) {
+  const shell = process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/sh'
+  const inner = command.length ? command.map(shq).join(' ') : `exec ${shq(shell)} -l`
+  const child = spawn('script', ['-qfec', `stty rows ${rows} cols ${cols} 2>/dev/null; ${inner}`, '/dev/null'], {
+    env: cleanEnv(process.env, shell, marker),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    cwd: process.cwd(),
+  })
+  let shellPid = 0
+  let slave = ''
+  for (let i = 0; i < 100 && !slave; i++) {
+    await sleep(20)
+    try {
+      shellPid = Number(readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, 'utf8').trim().split(/\s+/)[0]) || 0
+      if (shellPid) slave = readlinkSync(`/proc/${shellPid}/fd/0`)
+    } catch {
+      /* not forked yet */
+    }
+  }
+  if (!slave.startsWith('/dev/pts/')) {
+    child.kill('SIGKILL')
+    throw new Error('Could not start a terminal for the shell.')
+  }
+  const shellSid = procStat(shellPid)?.sid ?? shellPid
+  let resizeTimer = null
+  child.stderr.on('data', () => {})
+  return {
+    write: (b) => child.stdin.write(b),
+    onData: (fn) => child.stdout.on('data', fn),
+    onExit: (fn) => child.on('exit', fn),
+    resize(cols, rows) {
+      clearTimeout(resizeTimer)
+      resizeTimer = setTimeout(() => spawnSync('stty', ['-F', slave, 'rows', String(rows), 'cols', String(cols)], { stdio: 'ignore' }), 100)
+    },
+    /** Hangs up the session, then kills what is left of it, setsid and nohup jobs included. */
+    async kill() {
+      try {
+        child.stdin.end()
+      } catch {
+        /* closed */
+      }
+      const members = () => sessionProcesses(shellSid, marker)
+      signalAll(members(), 'SIGHUP')
+      signalAll(members(), 'SIGCONT')
+      for (let i = 0; i < 20 && members().length; i++) await sleep(100)
+      signalAll(members(), 'SIGKILL')
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        /* gone */
+      }
+    },
+  }
+}
+
+/** Windows PowerShell, or `command`, on a pseudo console through the helper (term-win.mjs). */
+function windowsPty({ command, cols, rows, marker }) {
+  const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  return winPty({ dir: stateDir(), argv: command.length ? command : [ps, '-NoLogo'], cwd: process.cwd(), env: cleanWinEnv(process.env, marker), cols, rows })
+}
+
 // ---------- share ----------
 
 async function share(o) {
-  if (process.platform !== 'linux') return fail('Terminal share runs on Linux for now.')
+  const screenMode = o.cmd === 'screen'
+  if (process.platform !== 'linux' && !WIN) return fail(`${screenMode ? 'Screen' : 'Terminal'} share runs on Linux and Windows for now.`)
   if (Number(process.versions.node.split('.')[0]) < 22) return fail(`Terminal share needs Node 22 or newer; this is ${process.version}.`)
-  const sv = spawnSync('script', ['--version'], { encoding: 'utf8' })
-  if (sv.error || !/util-linux/.test(sv.stdout)) return fail('Terminal share needs util-linux script(1).')
+  if (!WIN && !screenMode) {
+    const sv = spawnSync('script', ['--version'], { encoding: 'utf8' })
+    if (sv.error || !/util-linux/.test(sv.stdout)) return fail('Terminal share needs util-linux script(1).')
+  }
   if (o.control && !o.allowRoot) {
-    const groups = String(spawnSync('id', ['-Gn'], { encoding: 'utf8' }).stdout ?? '')
-      .trim()
-      .split(/\s+/)
-    const sudo = spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore', timeout: 3000 })
-    const why = rootEquivalence({ uid: process.getuid(), groups, sudoOk: !sudo.error && sudo.status === 0 })
+    let why = null
+    if (WIN) why = windowsRootEquivalenceHere()
+    else {
+      const groups = String(spawnSync('id', ['-Gn'], { encoding: 'utf8' }).stdout ?? '')
+        .trim()
+        .split(/\s+/)
+      const sudo = spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore', timeout: 3000 })
+      why = rootEquivalence({ uid: process.getuid(), groups, sudoOk: !sudo.error && sudo.status === 0 })
+    }
     if (why)
       return fail(
-        `Not sharing control: ${why}, so whoever types here could take over this whole computer, not just this account. ` +
+        `Not sharing control: ${why}, so whoever ${screenMode ? 'controls this screen' : 'types here'} could take over this whole computer, not just this account. ` +
           'Add --allow-root to share control anyway, or share without --control so the other side only watches.',
       )
+  }
+  let source = null
+  if (screenMode) {
+    try {
+      source = WIN ? await winScreen(stateDir()) : await x11Source()
+    } catch (e) {
+      return fail(String(e?.message ?? e))
+    }
   }
 
   const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
@@ -391,12 +496,13 @@ async function share(o) {
   // ----- audit -----
   const auditPath = path.join(stateDir(), 'audit.jsonl')
   let journal = null
-  try {
-    journal = spawn('systemd-cat', ['-t', 'urletc-term'], { stdio: ['pipe', 'ignore', 'ignore'] })
-    journal.on('error', () => (journal = null))
-  } catch {
-    journal = null
-  }
+  if (!WIN)
+    try {
+      journal = spawn('systemd-cat', ['-t', 'urletc-term'], { stdio: ['pipe', 'ignore', 'ignore'] })
+      journal.on('error', () => (journal = null))
+    } catch {
+      journal = null
+    }
   const audit = (ev, extra = {}) => {
     const line = JSON.stringify({ ts: new Date().toISOString(), ev, session: code, ...extra })
     try {
@@ -417,37 +523,25 @@ async function share(o) {
   const say = (text) => process.stdout.write(`\r\n\x1b[1;7m urletc \x1b[0m ${text}\r\n`)
   const hostSize = () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 })
 
-  // ----- PTY -----
-  const shell = process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/sh'
+  // ----- what is shared: a shell on a PTY, or the screen -----
   let size = hostSize()
-  const inner = o.command.length ? o.command.map(shq).join(' ') : `exec ${shq(shell)} -l`
-  const child = spawn('script', ['-qfec', `stty rows ${size.rows} cols ${size.cols} 2>/dev/null; ${inner}`, '/dev/null'], {
-    env: cleanEnv(process.env, shell, marker),
-    stdio: ['pipe', 'pipe', 'pipe'],
-    cwd: process.cwd(),
-  })
-  let shellPid = 0
-  let slave = ''
-  for (let i = 0; i < 100 && !slave; i++) {
-    await sleep(20)
+  let pty = null
+  if (!screenMode) {
     try {
-      shellPid = Number(readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, 'utf8').trim().split(/\s+/)[0]) || 0
-      if (shellPid) slave = readlinkSync(`/proc/${shellPid}/fd/0`)
-    } catch {
-      /* not forked yet */
+      pty = await (WIN ? windowsPty : linuxPty)({ command: o.command, cols: size.cols, rows: size.rows, marker })
+    } catch (e) {
+      return fail(String(e?.message ?? e))
     }
   }
-  if (!slave.startsWith('/dev/pts/')) {
-    child.kill('SIGKILL')
-    return fail('Could not start a terminal for the shell.')
-  }
-  const shellSid = procStat(shellPid)?.sid ?? shellPid
-  let resizeTimer = null
   const resizePty = (s) => {
     size = s
-    clearTimeout(resizeTimer)
-    resizeTimer = setTimeout(() => spawnSync('stty', ['-F', slave, 'rows', String(s.rows), 'cols', String(s.cols)], { stdio: 'ignore' }), 100)
+    pty?.resize(s.cols, s.rows)
   }
+  const tiles = new TileScreen()
+  const held = source ? new HeldInput(source) : null
+  let screenPointer = { x: 0, y: 0 }
+  let locked = false
+  let updateSeq = 0
 
   // ----- peers -----
   /** @type {Map<string, any>} */
@@ -467,10 +561,10 @@ async function share(o) {
   const ready = () => [...peers.values()].filter((p) => p.role === 'viewer' || p.role === 'controller')
   const state = (p) => ({
     v: core.TERM_VERSION,
+    mode: screenMode ? 'screen' : 'term',
     role: p.role,
     label,
-    cols: size.cols,
-    rows: size.rows,
+    ...(screenMode ? { width: tiles.width, height: tiles.height, locked } : { cols: size.cols, rows: size.rows }),
     ttlEnd,
     viewers: ready().filter((x) => x.role === 'viewer').length,
     controlled: ready().some((x) => x.role === 'controller'),
@@ -479,7 +573,8 @@ async function share(o) {
   const send = (p, type, payload) => {
     if (!p.channel || p.gone) return
     p.backlog += payload?.length ?? 0
-    if (p.backlog > MAX_BACKLOG) return drop(p, 'too far behind', 'Disconnected: this connection could not keep up with the terminal.')
+    if (p.backlog > (screenMode ? SCREEN_BACKLOG : MAX_BACKLOG))
+      return drop(p, 'too far behind', `Disconnected: this connection could not keep up with the ${screenMode ? 'screen' : 'terminal'}.`)
     p.q = p.q
       .then(async () => {
         if (p.gone) return
@@ -509,7 +604,10 @@ async function share(o) {
       audit('leave', { kind: p.kind, device: p.dev.slice(0, 16), why })
       say(`${p.role === 'controller' ? 'Controller' : 'Viewer'} ${p.dev.slice(0, 8)} left (${why}).`)
       if (!ready().length) idleSince = Date.now()
-      if (p.role === 'controller') resizePty(hostSize())
+      if (p.role === 'controller') {
+        if (held) held.release()
+        else resizePty(hostSize())
+      }
       broadcastState()
     }
     if (pendingApproval?.p === p) {
@@ -523,13 +621,22 @@ async function share(o) {
     if (role === 'controller') pinned.controller = p.dev
     if (role === 'viewer') pinned.viewers.add(p.dev)
     audit('join', { kind: p.kind, role, device: p.dev.slice(0, 16) })
-    say(`${role === 'controller' ? 'Controller' : 'Viewer'} ${p.dev.slice(0, 8)} joined.${role === 'controller' ? ' It can type into this shell.' : ''}`)
+    say(
+      `${role === 'controller' ? 'Controller' : 'Viewer'} ${p.dev.slice(0, 8)} joined.${role === 'controller' ? (screenMode ? ' It can use the mouse and keyboard of this computer.' : ' It can type into this shell.') : ''}`,
+    )
     sendState(p)
-    send(p, core.F.OUT, new TextEncoder().encode('\x1bc'))
-    for (const chunk of ring) sendOutput(p, chunk)
-    if (role === 'controller') {
-      const s = p.size ?? hostSize()
-      resizePty(s)
+    if (screenMode) {
+      // Its first update carries every tile, after the size.
+      p.inflight = 0
+      p.dirty = null
+      setImmediate(tick)
+    } else {
+      send(p, core.F.OUT, new TextEncoder().encode('\x1bc'))
+      for (const chunk of ring) sendOutput(p, chunk)
+      if (role === 'controller') {
+        const s = p.size ?? hostSize()
+        resizePty(s)
+      }
     }
     broadcastState()
   }
@@ -617,8 +724,8 @@ async function share(o) {
     r.tf.onMessage = async (data, ctx) => {
       const p = peers.get(ctx.peerId)
       if (!p?.channel || p.gone) return
-      // Before decrypting: a viewer has nothing to send but a goodbye, and a controller is
-      // capped well above typing speed.
+      // Before decrypting: a viewer has nothing to send but a goodbye (and, on a screen, an
+      // acknowledgement per update), and a controller is capped well above typing speed.
       p.frames++
       const now = Date.now()
       if (!p.rateStart || now - p.rateStart > 1000) {
@@ -626,7 +733,7 @@ async function share(o) {
         p.rateFrames = 0
       }
       p.rateFrames++
-      if ((p.role !== 'controller' && p.frames > 8) || p.rateFrames > 400) return drop(p, 'flooding')
+      if ((p.role !== 'controller' && (screenMode ? p.rateFrames > 60 : p.frames > 8)) || p.rateFrames > 400) return drop(p, 'flooding')
       let f
       try {
         f = await p.channel.open(data instanceof Uint8Array ? data : new Uint8Array(data))
@@ -634,9 +741,17 @@ async function share(o) {
         return drop(p, 'bad frame')
       }
       if (f.type === core.F.BYE) return drop(p, 'left')
+      if (screenMode && f.type === core.F.ACK) {
+        if (p.inflight && core.decodeAck(f.payload) === p.seq) {
+          p.inflight = 0
+          setImmediate(tick)
+        }
+        return
+      }
       if (p.role !== 'controller') return
+      if (screenMode) return screenInput(f)
       if (f.type === core.F.IN) {
-        if (!frozen && f.payload.length <= core.MAX_IN) child.stdin.write(f.payload)
+        if (!frozen && f.payload.length <= core.MAX_IN) pty.write(f.payload)
       } else if (f.type === core.F.RESIZE) {
         const s = core.decodeSize(f.payload)
         if (s) {
@@ -658,6 +773,86 @@ async function share(o) {
     else refuse(a.p, why || 'host refused', 'The host did not let this device type.')
   }
 
+  // ----- screen -----
+  // A controller's pointer and keys, within the desktop's bounds, unless paused.
+  function screenInput(f) {
+    if (frozen || !tiles.width) return
+    const inX = (v) => Math.min(Math.max(v, 0), tiles.width - 1)
+    const inY = (v) => Math.min(Math.max(v, 0), tiles.height - 1)
+    if (f.type === core.F.POINTER) {
+      const e = core.decodePointer(f.payload)
+      if (!e) return
+      if (e.kind === core.POINTER_KIND.WHEEL) return source.wheel(Math.max(-10, Math.min(10, e.dx)), Math.max(-10, Math.min(10, e.dy)))
+      source.move(inX(e.x), inY(e.y))
+      if (e.kind === core.POINTER_KIND.DOWN) held.button(e.button, true)
+      else if (e.kind === core.POINTER_KIND.UP) held.button(e.button, false)
+    } else if (f.type === core.F.KEY) {
+      const k = core.decodeKey(f.payload)
+      if (k) held.key(k.code, k.down)
+    }
+  }
+
+  let capturing = false
+  async function tick() {
+    if (!screenMode || capturing || !sharing || ending) return
+    const due = ready().filter((p) => !p.inflight)
+    if (!due.length) return
+    capturing = true
+    try {
+      const c = await source.capture()
+      if (c.locked || !c.width) {
+        if (!locked) {
+          locked = true
+          say('The screen is locked, or a secure desktop such as a UAC prompt is showing: devices keep the last picture until it is back.')
+          broadcastState()
+        }
+        return
+      }
+      if (locked) {
+        locked = false
+        broadcastState()
+      }
+      const changed = tiles.update(c.img, c.width, c.height)
+      screenPointer = c.pointer
+      for (const p of ready()) {
+        if (changed === 'resized' || !p.dirty) {
+          p.dirty = new Uint8Array(tiles.count).fill(1)
+          p.sizeDue = true
+        } else for (const i of changed) p.dirty[i] = 1
+      }
+      for (const p of due) sendUpdate(p)
+      if (changed === 'resized') broadcastState()
+    } catch (e) {
+      say(`Could not read the screen: ${e?.message ?? e}`)
+      void teardown('the screen could not be read', 1)
+    } finally {
+      capturing = false
+    }
+  }
+  // Every tile changed since this device's last update, then END, which it acknowledges.
+  function sendUpdate(p) {
+    const idx = []
+    for (let i = 0; i < p.dirty.length; i++)
+      if (p.dirty[i]) {
+        idx.push(i)
+        p.dirty[i] = 0
+      }
+    const at = `${screenPointer.x},${screenPointer.y}`
+    if (!idx.length && !p.sizeDue && p.pointerAt === at) return
+    if (p.sizeDue) {
+      send(p, core.F.SCREEN, core.encodeScreen(core.SCREEN_OP.SIZE, { width: tiles.width, height: tiles.height }))
+      p.sizeDue = false
+    }
+    for (const payload of tiles.payloads(idx)) send(p, core.F.SCREEN, payload)
+    updateSeq = (updateSeq + 1) >>> 0
+    p.seq = updateSeq
+    p.inflight = 1
+    p.pointerAt = at
+    const x = Math.min(Math.max(screenPointer.x, 0), tiles.width - 1)
+    const y = Math.min(Math.max(screenPointer.y, 0), tiles.height - 1)
+    send(p, core.F.SCREEN, core.encodeScreen(core.SCREEN_OP.END, { seq: p.seq, x, y }))
+  }
+
   // ----- output -----
   const flush = () => {
     flushTimer = null
@@ -669,7 +864,7 @@ async function share(o) {
     for (const p of ready()) sendOutput(p, bytes)
   }
   const forPeers = oscFilter()
-  child.stdout.on('data', (raw) => {
+  pty?.onData((raw) => {
     if (tty) process.stdout.write(raw)
     const buf = forPeers(raw)
     if (!buf.length) return
@@ -681,23 +876,24 @@ async function share(o) {
     if (pendingBytes >= FLUSH_BYTES) flush()
     else flushTimer ??= setTimeout(flush, FLUSH_MS)
   })
-  child.stderr.on('data', () => {})
 
   // ----- host keys -----
   let prefix = false
+  let hinted = false
   const help = () => say('Ctrl+] then: q end the session · k stop sharing (the shell stays here) · v pause or resume remote typing · y/n answer a request · Ctrl+] send Ctrl+]')
   const onHostKey = (buf) => {
     for (const byte of buf) {
       if (prefix) {
         prefix = false
         const k = String.fromCharCode(byte).toLowerCase()
-        if (byte === PREFIX) child.stdin.write(Buffer.from([PREFIX]))
+        if (byte === PREFIX) pty?.write(Buffer.from([PREFIX]))
         else if (k === 'q') void teardown('ended by the host')
         else if (k === 'k') stopSharing('stopped by the host')
         else if (k === 'v') {
           frozen = !frozen
+          if (frozen) held?.release()
           audit(frozen ? 'freeze' : 'unfreeze')
-          say(frozen ? 'Remote typing paused. Ctrl+] v resumes it.' : 'Remote typing resumed.')
+          say(frozen ? `Remote ${screenMode ? 'control' : 'typing'} paused. Ctrl+] v resumes it.` : `Remote ${screenMode ? 'control' : 'typing'} resumed.`)
           broadcastState()
         } else if (k === 'y') answer(true)
         else if (k === 'n') answer(false)
@@ -705,11 +901,16 @@ async function share(o) {
         continue
       }
       if (byte === PREFIX) prefix = true
-      else child.stdin.write(Buffer.from([byte]))
+      else if (pty) pty.write(Buffer.from([byte]))
+      else if (!hinted) {
+        hinted = true
+        help()
+      }
     }
   }
 
   function stopSharing(why) {
+    if (screenMode) return void teardown(why)
     if (!sharing) return
     sharing = false
     audit('stop', { why })
@@ -728,21 +929,10 @@ async function share(o) {
     for (const p of [...peers.values()]) drop(p, reason, `The session ended: ${reason}.`)
     await sleep(300)
     await Promise.allSettled(Object.values(rooms).map((r) => r.room.leave()))
-    try {
-      child.stdin.end()
-    } catch {
-      /* closed */
-    }
-    const members = () => sessionProcesses(shellSid, marker)
-    signalAll(members(), 'SIGHUP')
-    signalAll(members(), 'SIGCONT')
-    for (let i = 0; i < 20 && members().length; i++) await sleep(100)
-    signalAll(members(), 'SIGKILL')
-    try {
-      child.kill('SIGKILL')
-    } catch {
-      /* gone */
-    }
+    held?.release()
+    source?.close()
+    await pty?.kill()
+    stopServer?.close()
     if (tty) process.stdin.setRawMode(false)
     process.stdout.write(`\r\n[urletc] Session ${code ? 'failed' : 'ended'}: ${reason}.\n`)
     if (before) {
@@ -750,7 +940,12 @@ async function share(o) {
       if (changed.length) {
         process.stdout.write(`[urletc] Changed while control was shared, check these:\n${changed.map((c) => `  ${c}`).join('\n')}\n`)
         audit('changed', { items: changed })
-      } else process.stdout.write('[urletc] No change found in shell rc files, authorized_keys, crontab, user units or this program.\n')
+      } else
+        process.stdout.write(
+          WIN
+            ? '[urletc] No change found in the Run keys, the Startup folder, scheduled tasks, PowerShell profiles, authorized_keys or this program.\n'
+            : '[urletc] No change found in shell rc files, authorized_keys, crontab, user units or this program.\n',
+        )
     }
     try {
       unlinkSync(pidFile)
@@ -762,7 +957,28 @@ async function share(o) {
   }
 
   // ----- go -----
-  writeFileSync(pidFile, String(process.pid), { mode: 0o600 })
+  // `stop` finds this session through its pid file. Windows has no signal another process can
+  // send for a clean end, so there the file names a pipe and a token instead.
+  let stopServer = null
+  if (WIN) {
+    const token = randomBytes(16).toString('hex')
+    const pipe = `\\\\.\\pipe\\urletc-term-${process.pid}-${randomBytes(6).toString('hex')}`
+    stopServer = net.createServer((c) => {
+      let got = ''
+      c.on('error', () => {})
+      c.on('data', (d) => {
+        got += d.toString('utf8')
+        if (got.length > 100) return c.destroy()
+        if (got.trim() === token) {
+          c.end('stopping\n')
+          void teardown('stopped')
+        }
+      })
+    })
+    stopServer.on('error', () => {})
+    stopServer.listen(pipe)
+    writeFileSync(pidFile, JSON.stringify({ pid: process.pid, pipe, token }), { mode: 0o600 })
+  } else writeFileSync(pidFile, String(process.pid), { mode: 0o600 })
   process.on('SIGHUP', () => void teardown('the terminal window closed'))
   process.on('SIGTERM', () => void teardown('stopped'))
   process.on('SIGINT', () => void teardown('interrupted'))
@@ -774,7 +990,7 @@ async function share(o) {
     process.stderr.write(`[urletc] ${e?.stack ?? e}\n`)
     void teardown('internal error', 1)
   })
-  child.on('exit', () => void teardown('the shell exited'))
+  pty?.onExit(() => void teardown('the shell exited'))
   if (tty) {
     process.stdout.on('resize', () => {
       if (!ready().some((p) => p.role === 'controller')) resizePty(hostSize())
@@ -785,36 +1001,50 @@ async function share(o) {
   process.stdout.write(
     [
       '',
-      `urletc terminal share · session ${code} · ends in ${ttlText} or after ${Math.round(o.idle / MIN)} min with nobody connected`,
+      `urletc ${screenMode ? 'screen' : 'terminal'} share · session ${code} · ends in ${ttlText} or after ${Math.round(o.idle / MIN)} min with nobody connected`,
+      ...(screenMode ? [`Sharing the whole ${source.kind} desktop, every monitor.`] : []),
       '',
-      `Watch link (read-only, first ${o.viewers} device${o.viewers === 1 ? '' : 's'}):`,
+      `Watch link (${screenMode ? 'sees this screen, ' : ''}read-only, first ${o.viewers} device${o.viewers === 1 ? '' : 's'}):`,
       `  ${links.watch.url}`,
       ...(links.control
         ? [
             '',
-            `Control link (TYPES INTO THIS SHELL, one device, unused it expires in ${Math.round(o.joinWindow / MIN)} min):`,
+            `Control link (${screenMode ? 'USES THE MOUSE AND KEYBOARD OF THIS COMPUTER' : 'TYPES INTO THIS SHELL'}, one device, unused it expires in ${Math.round(o.joinWindow / MIN)} min):`,
             `  ${links.control.url}`,
-            o.approve ? '  You approve the device here before it can type.' : '  --no-approve: the first device to open it can type at once.',
-            '  Whoever types here can do anything this account can, even after the session ends.',
+            o.approve
+              ? `  You approve the device here before it can ${screenMode ? 'control anything' : 'type'}.`
+              : `  --no-approve: the first device to open it can ${screenMode ? 'control this computer' : 'type'} at once.`,
+            `  Whoever ${screenMode ? 'controls this screen' : 'types here'} can do anything this account can, even after the session ends.`,
             '  Never send this link because someone called or messaged asking for it.',
           ]
         : []),
       '',
-      'Links hold the key: send them only to the person who should see this terminal, and tell them to open',
+      `Links hold the key: send them only to the person who should see this ${screenMode ? 'screen' : 'terminal'}, and tell them to open`,
       'the link in a private window (browser history keeps the full address).',
       tty
-        ? 'Keep working here as usual. Ctrl+] ? lists the session keys; closing this window ends the session.'
-        : 'No console attached: end the session with `node scripts/urletc-term.mjs stop`.',
+        ? screenMode
+          ? 'Keep this window open: it runs the share. Ctrl+] ? lists the session keys; closing this window ends the session.'
+          : 'Keep working here as usual. Ctrl+] ? lists the session keys; closing this window ends the session.'
+        : `No console attached: end the session with \`${RUN} stop\`.`,
       '',
     ].join('\r\n') + '\r\n',
   )
-  audit('start', { control: !!links.control, approve: o.approve, viewers: o.viewers, ttl: o.ttl, lan: o.lan, command: o.command.length ? o.command[0] : 'login shell' })
+  audit('start', {
+    mode: screenMode ? 'screen' : 'term',
+    control: !!links.control,
+    approve: o.approve,
+    viewers: o.viewers,
+    ttl: o.ttl,
+    lan: o.lan,
+    command: screenMode ? source.kind : o.command.length ? o.command[0] : 'login shell',
+  })
   if (tty) {
     process.stdin.setRawMode(true)
     process.stdin.on('data', onHostKey)
   }
   attachRoom('watch')
   if (links.control) attachRoom('control')
+  if (screenMode) setInterval(() => void tick(), SCREEN_MS)
 
   let warned = false
   setInterval(() => {
@@ -834,10 +1064,42 @@ async function share(o) {
   }, 30_000)
 }
 
-function stop() {
+async function stop() {
   const dir = runDir()
   let n = 0
   for (const f of readdirSync(dir)) {
+    if (!f.endsWith('.pid')) continue
+    const file = path.join(dir, f)
+    if (WIN) {
+      let info = null
+      try {
+        info = JSON.parse(readFileSync(file, 'utf8'))
+      } catch {
+        /* not one of ours */
+      }
+      const ok =
+        !!info?.pipe &&
+        (await new Promise((resolve) => {
+          const c = net.connect(info.pipe, () => c.write(`${info.token}\n`))
+          c.setTimeout(3000, () => {
+            c.destroy()
+            resolve(false)
+          })
+          c.on('data', () => {
+            c.end()
+            resolve(true)
+          })
+          c.on('error', () => resolve(false))
+        }))
+      if (ok) n++
+      else
+        try {
+          unlinkSync(file)
+        } catch {
+          /* raced */
+        }
+      continue
+    }
     const pid = Number(f.replace(/\.pid$/, ''))
     if (!pid) continue
     let ours = false
@@ -851,12 +1113,12 @@ function stop() {
       n++
     } else
       try {
-        unlinkSync(path.join(dir, f))
+        unlinkSync(file)
       } catch {
         /* raced */
       }
   }
-  process.stdout.write(n ? `Stopped ${n} terminal share${n > 1 ? 's' : ''}.\n` : 'No terminal share is running.\n')
+  process.stdout.write(n ? `Stopped ${n} share${n > 1 ? 's' : ''}.\n` : 'No share is running.\n')
   return 0
 }
 
@@ -869,7 +1131,7 @@ export async function main(argv) {
   const o = parseArgs(argv)
   if (o.error) return fail(`${o.error}\n${USAGE}`)
   if (o.cmd === 'stop') return stop()
-  if (o.cmd === 'share') return (await share(o)) ?? 0
+  if (o.cmd === 'share' || o.cmd === 'screen') return (await share(o)) ?? 0
   return fail(USAGE)
 }
 

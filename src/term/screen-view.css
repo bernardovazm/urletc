@@ -1,0 +1,62 @@
+/* Screen share view (src/term/screen-view.ts), inside .term-view in place of the terminal. */
+
+.screen-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--bg);
+}
+.screen-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.9rem;
+  padding: 0.35rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+}
+.screen-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #000;
+}
+.screen-stage {
+  position: relative;
+  flex: none;
+}
+.screen-stage[hidden],
+.screen-pointer[hidden] {
+  display: none;
+}
+.screen-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+.screen-canvas.control {
+  touch-action: none;
+}
+.screen-canvas:focus-visible {
+  box-shadow: var(--ring);
+}
+/* Where the host's pointer is: drawn here because a capture does not include the cursor. */
+.screen-pointer {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow:
+    0 0 0 1.5px #000,
+    0 0 0 3px rgba(255, 255, 255, 0.6);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.screen-view:fullscreen .screen-area {
+  background: #000;
+}

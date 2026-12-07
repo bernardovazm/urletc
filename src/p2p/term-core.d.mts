@@ -5,7 +5,7 @@ export const TERM_VERSION: number
 export const TERM_KINDS: readonly TermKind[]
 export const TERM_RELAYS: string[]
 export const STUN_SERVERS: RTCIceServer[]
-export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number }
+export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; SCREEN: number; POINTER: number; KEY: number; ACK: number }
 export const MAX_IN: number
 export const MAX_PAYLOAD: number
 
@@ -48,3 +48,28 @@ export function encodeJson(v: unknown): Uint8Array<ArrayBuffer>
 export function decodeJson(b: Uint8Array): unknown
 export function encodeSize(cols: number, rows: number): Uint8Array<ArrayBuffer>
 export function decodeSize(b: Uint8Array): { cols: number; rows: number } | null
+
+export const TILE: number
+export const SCREEN_OP: { SIZE: number; TILES: number; END: number }
+export const POINTER_KIND: { MOVE: number; DOWN: number; UP: number; WHEEL: number }
+export const BUTTONS: number
+export const KEY_CODES: Record<string, [number, number]>
+export interface ScreenTile {
+  x: number
+  y: number
+  w: number
+  h: number
+  png: Uint8Array<ArrayBuffer>
+}
+export type ScreenPayload =
+  | { op: 1; width: number; height: number }
+  | { op: 2; tiles: ScreenTile[] }
+  | { op: 3; seq: number; x: number; y: number }
+export function encodePointer(kind: number, x: number, y: number, button?: number, dx?: number, dy?: number): Uint8Array<ArrayBuffer>
+export function decodePointer(b: Uint8Array): { kind: number; x: number; y: number; button: number; dx: number; dy: number } | null
+export function encodeKey(code: string, down: boolean): Uint8Array<ArrayBuffer>
+export function decodeKey(b: Uint8Array): { code: string; down: boolean } | null
+export function encodeAck(seq: number): Uint8Array<ArrayBuffer>
+export function decodeAck(b: Uint8Array): number | null
+export function encodeScreen(op: number, fields: { width?: number; height?: number; seq?: number; x?: number; y?: number; tiles?: ScreenTile[] }): Uint8Array<ArrayBuffer>
+export function decodeScreen(b: Uint8Array<ArrayBuffer>): ScreenPayload | null

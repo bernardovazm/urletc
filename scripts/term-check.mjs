@@ -5,11 +5,15 @@
 // Node 22.18+ (it imports a TypeScript module).
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { inflateSync } from 'node:zlib'
 import os from 'node:os'
 import path from 'node:path'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
 import * as core from '../src/p2p/term-core.mjs'
 import { bundleTermAgent } from './term-bundle.mjs'
+import { crc32, HeldInput, pngTile, TileScreen } from './term-screen.mjs'
+import { cleanWinEnv, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
+import { findCookie, parseDisplay } from './term-x11.mjs'
 import { cleanEnv, oscFilter, parseArgs, parseDuration, rootEquivalence, stripHostCandidates } from './urletc-term.mjs'
 
 let pass = 0
@@ -219,6 +223,217 @@ check(
   check('output: an unterminated OSC 3008 is let go after 4 KiB', new TextDecoder().decode(stuck).endsWith('visible'))
 }
 
+// ---------- screen share ----------
+{
+  const p = core.decodePointer(core.encodePointer(core.POINTER_KIND.WHEEL, 1919, 1079, 0, -3, 7))
+  check(
+    'screen: pointer frames round-trip, and a bad kind, button or length is refused',
+    p?.kind === core.POINTER_KIND.WHEEL &&
+      p.x === 1919 &&
+      p.y === 1079 &&
+      p.dx === -3 &&
+      p.dy === 7 &&
+      core.decodePointer(core.encodePointer(5, 0, 0)) === null &&
+      core.decodePointer(core.encodePointer(core.POINTER_KIND.DOWN, 0, 0, core.BUTTONS)) === null &&
+      core.decodePointer(new Uint8Array(9)) === null,
+    JSON.stringify(p),
+  )
+  const k = core.decodeKey(core.encodeKey('ShiftLeft', true))
+  check(
+    'screen: key frames carry a known KeyboardEvent.code only',
+    k?.code === 'ShiftLeft' &&
+      k.down &&
+      core.decodeKey(core.encodeKey('KeyA', false))?.down === false &&
+      core.decodeKey(core.encodeKey('Fn', true)) === null &&
+      core.decodeKey(Uint8Array.of(2, 65)) === null,
+  )
+  const codes = Object.entries(core.KEY_CODES)
+  const evdev = codes.map(([, v]) => v[0])
+  const scan = codes.map(([, v]) => v[1])
+  check(
+    'screen: every key maps to one Linux input code and one set-1 scan code, none shared',
+    codes.length > 100 &&
+      new Set(evdev).size === codes.length &&
+      new Set(scan).size === codes.length &&
+      evdev.every((n) => n > 0 && n < 248) &&
+      scan.every((n) => (n & 0xff) > 0 && (n >> 8 === 0 || n >> 8 === 0xe0)),
+    codes.length,
+  )
+  check('screen: ACK carries a 32-bit sequence', core.decodeAck(core.encodeAck(0xfffffffe)) === 0xfffffffe && core.decodeAck(new Uint8Array(3)) === null)
+  const png = Uint8Array.of(1, 2, 3)
+  const tilesMsg = core.encodeScreen(core.SCREEN_OP.TILES, { tiles: [{ x: 64, y: 128, w: 64, h: 7, png }] })
+  const dt = core.decodeScreen(tilesMsg)
+  check(
+    'screen: SIZE, TILES and END round-trip',
+    JSON.stringify(core.decodeScreen(core.encodeScreen(core.SCREEN_OP.SIZE, { width: 2560, height: 1440 }))) === '{"op":1,"width":2560,"height":1440}' &&
+      JSON.stringify(core.decodeScreen(core.encodeScreen(core.SCREEN_OP.END, { seq: 9, x: 3, y: 4 }))) === '{"op":3,"seq":9,"x":3,"y":4}' &&
+      dt?.tiles.length === 1 &&
+      dt.tiles[0].x === 64 &&
+      dt.tiles[0].h === 7 &&
+      eq(dt.tiles[0].png, png),
+  )
+  const bigTile = core.encodeScreen(core.SCREEN_OP.TILES, { tiles: [{ x: 0, y: 0, w: 65, h: 1, png }] })
+  check(
+    'screen: a truncated, padded or oversized tile is refused',
+    core.decodeScreen(tilesMsg.subarray(0, tilesMsg.length - 1)) === null &&
+      core.decodeScreen(Uint8Array.of(...tilesMsg, 0)) === null &&
+      core.decodeScreen(bigTile) === null &&
+      core.decodeScreen(Uint8Array.of(9)) === null,
+  )
+
+  // A minimal PNG reader for what pngTile writes: 8-bit RGB, filters None, Sub and Up.
+  const readPng = (b) => {
+    const buf = Buffer.from(b)
+    let o = 8
+    let w = 0
+    let h = 0
+    const idat = []
+    let crcOk = true
+    while (o < buf.length) {
+      const n = buf.readUInt32BE(o)
+      const type = buf.toString('latin1', o + 4, o + 8)
+      crcOk &&= crc32(buf.subarray(o + 4, o + 8 + n)) === buf.readUInt32BE(o + 8 + n)
+      if (type === 'IHDR') [w, h] = [buf.readUInt32BE(o + 8), buf.readUInt32BE(o + 12)]
+      if (type === 'IDAT') idat.push(buf.subarray(o + 8, o + 8 + n))
+      o += 12 + n
+    }
+    const raw = inflateSync(Buffer.concat(idat))
+    const row = w * 3
+    const out = Buffer.alloc(row * h)
+    for (let r = 0; r < h; r++) {
+      const f = raw[r * (row + 1)]
+      for (let i = 0; i < row; i++) {
+        const x = raw[r * (row + 1) + 1 + i]
+        const left = i >= 3 ? out[r * row + i - 3] : 0
+        const up = r ? out[(r - 1) * row + i] : 0
+        out[r * row + i] = (x + (f === 1 ? left : f === 2 ? up : 0)) & 0xff
+      }
+    }
+    return { w, h, rgb: out, crcOk }
+  }
+  const W = 150
+  const H = 70
+  const img = Buffer.alloc(W * H * 4)
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const o = (y * W + x) * 4
+      img[o] = (x * 7) & 0xff // B
+      img[o + 1] = y < 30 ? 200 : (x * y) & 0xff // G
+      img[o + 2] = x > 100 ? 17 : (y * 3) & 0xff // R
+    }
+  const tile = readPng(pngTile(img, W * 4, 128, 64, 22, 6))
+  let same = tile.w === 22 && tile.h === 6 && tile.crcOk
+  for (let y = 0; y < 6 && same; y++)
+    for (let x = 0; x < 22; x++) {
+      const s = ((64 + y) * W + 128 + x) * 4
+      const d = (y * 22 + x) * 3
+      if (tile.rgb[d] !== img[s + 2] || tile.rgb[d + 1] !== img[s + 1] || tile.rgb[d + 2] !== img[s]) same = false
+    }
+  check('screen: a tile PNG decodes to the same pixels, edge tile included', same, `${tile.w}x${tile.h} crc ${tile.crcOk}`)
+
+  const ts = new TileScreen()
+  const first = ts.update(img, W, H)
+  const next = Buffer.from(img)
+  next[(65 * W + 140) * 4] ^= 1 // one pixel in the bottom-right tile (col 2, row 1)
+  const changed = ts.update(next, W, H)
+  check(
+    'screen: the first capture is a resize, then only the tile that changed is reported',
+    first === 'resized' && ts.cols === 3 && ts.rows === 2 && JSON.stringify(changed) === '[5]' && JSON.stringify(ts.update(next, W, H)) === '[]',
+    JSON.stringify(changed),
+  )
+  const noisy = Buffer.alloc(1024 * 1024 * 4)
+  for (let i = 0; i < noisy.length; i++) noisy[i] = (i * 2654435761) >>> 24
+  const ns = new TileScreen()
+  ns.update(noisy, 1024, 1024)
+  const all = Array.from({ length: ns.count }, (_, i) => i)
+  const frames = ns.payloads(all)
+  const back = frames.map((f) => core.decodeScreen(f))
+  check(
+    'screen: tile updates split into frames within the payload limit, every tile once',
+    frames.length > 1 &&
+      frames.every((f) => f.length <= core.MAX_PAYLOAD) &&
+      back.every((m) => m?.op === core.SCREEN_OP.TILES) &&
+      back.reduce((n, m) => n + m.tiles.length, 0) === all.length,
+    frames.map((f) => f.length).join(),
+  )
+  const calls = []
+  const held = new HeldInput({ key: (c, d) => calls.push(`k${c}${d ? 1 : 0}`), button: (b, d) => calls.push(`b${b}${d ? 1 : 0}`) })
+  held.key('ControlLeft', true)
+  held.key('KeyA', true)
+  held.key('KeyA', false)
+  held.key('KeyB', false)
+  held.button(0, true)
+  held.release()
+  held.release()
+  check(
+    'screen: what a controller holds is let go when it leaves, and an unknown release is dropped',
+    calls.join() === 'kControlLeft1,kKeyA1,kKeyA0,b01,kControlLeft0,b00',
+    calls.join(),
+  )
+  check('screen: args refuse a command after --', !!parseArgs(['screen', '--', 'htop']).error && parseArgs(['screen', '--control']).control)
+}
+{
+  check(
+    'x11: DISPLAY :N and :N.S name the local socket, a remote display is refused',
+    parseDisplay(':0')?.socket === '/tmp/.X11-unix/X0' && parseDisplay(':12.0')?.number === '12' && parseDisplay('host:0') === null && parseDisplay(undefined) === null,
+  )
+  const entry = (family, address, number, name, data) => {
+    const s = (v) => {
+      const b = Buffer.from(v, 'latin1')
+      const l = Buffer.alloc(2)
+      l.writeUInt16BE(b.length)
+      return Buffer.concat([l, b])
+    }
+    const f = Buffer.alloc(2)
+    f.writeUInt16BE(family)
+    return Buffer.concat([f, s(address), s(number), s(name), s(data)])
+  }
+  const file = Buffer.concat([
+    entry(256, 'other', '0', 'MIT-MAGIC-COOKIE-1', 'wronghost'),
+    entry(256, 'box', '1', 'MIT-MAGIC-COOKIE-1', 'otherdisplay'),
+    entry(256, 'box', '0', 'XDM-AUTHORIZATION-1', 'otherscheme'),
+    entry(65535, '', '0', 'MIT-MAGIC-COOKIE-1', 'wild'),
+    entry(256, 'box', '0', 'MIT-MAGIC-COOKIE-1', 'mine'),
+  ])
+  check(
+    'x11: the cookie for this host and display wins over a wildcard; a truncated file still yields what was read',
+    findCookie(file, '0', 'box')?.toString() === 'mine' &&
+      findCookie(file, '0', 'nobox')?.toString() === 'wild' &&
+      findCookie(file, '7', 'box') === null &&
+      findCookie(file.subarray(0, file.length - 3), '0', 'box')?.toString() === 'wild',
+  )
+}
+{
+  // CommandLineToArgvW: backslashes are literal unless they precede a quote.
+  const line = windowsCommandLine(['C:\\Program Files\\x.exe', 'plain', 'a b', 'say "hi"', 'C:\\dir\\', ''])
+  check('windows: arguments are quoted the way CommandLineToArgvW reads them back', line === '"C:\\Program Files\\x.exe" plain "a b" "say \\"hi\\"" C:\\dir\\ ""', line)
+  const wenv = cleanWinEnv(
+    { Path: 'C:\\W', SystemRoot: 'C:\\Windows', USERPROFILE: 'C:\\Users\\u', PSModulePath: 'x', GITHUB_TOKEN: 't', SSH_AUTH_SOCK: 's', AWS_SECRET_ACCESS_KEY: 'k' },
+    'm',
+  )
+  check(
+    "windows: the shell gets the system's paths and its own TERM, no tokens and no PSModulePath",
+    wenv.Path === 'C:\\W' &&
+      wenv.SystemRoot === 'C:\\Windows' &&
+      wenv.URLETC_TERM === 'm' &&
+      !('PSModulePath' in wenv) &&
+      !('GITHUB_TOKEN' in wenv) &&
+      !('AWS_SECRET_ACCESS_KEY' in wenv) &&
+      !('SSH_AUTH_SOCK' in wenv),
+    Object.keys(wenv).join(),
+  )
+  const row = (sid) => `"Group","Well-known group","${sid}","Mandatory group"`
+  const admins = [row('S-1-5-32-544'), row('S-1-16-8192')].join('\r\n')
+  check(
+    'windows: an elevated window, or an admin UAC never asks about, refuses --control; a prompting admin or a standard user does not',
+    !!windowsRootEquivalence({ groupsCsv: row('S-1-16-12288'), consentPrompt: 5, luaEnabled: true }) &&
+      !!windowsRootEquivalence({ groupsCsv: admins, consentPrompt: 0, luaEnabled: true }) &&
+      !!windowsRootEquivalence({ groupsCsv: admins, consentPrompt: 5, luaEnabled: false }) &&
+      windowsRootEquivalence({ groupsCsv: admins, consentPrompt: 5, luaEnabled: true }) === null &&
+      windowsRootEquivalence({ groupsCsv: row('S-1-5-32-545'), consentPrompt: 0, luaEnabled: true }) === null,
+  )
+}
+
 // ---------- the app ----------
 const session = readFileSync(new URL('../src/p2p/session.ts', import.meta.url), 'utf8')
 const relays = /const NOSTR_RELAYS = \[([^\]]*)\]/
@@ -246,10 +461,7 @@ const C1 = '1'.repeat(40)
 const [b1, b2, b3] = [await bundleTermAgent(C1), await bundleTermAgent(C1), await bundleTermAgent('2'.repeat(40))]
 check('bundle: two builds of one tree and commit are byte-identical', b1.code === b2.code && b1.sha256 === b2.sha256)
 check('bundle: the commit is part of the file, so another commit has another digest', b1.code.includes(C1) && b1.sha256 !== b3.sha256)
-check(
-  'bundle: no path of the machine that built it is inside',
-  ![process.cwd(), os.homedir(), path.resolve(import.meta.dirname, '..')].some((p) => b1.code.includes(p)),
-)
+check('bundle: no path of the machine that built it is inside', ![process.cwd(), os.homedir(), path.resolve(import.meta.dirname, '..')].some((p) => b1.code.includes(p)))
 const lone = mkdtempSync(path.join(os.tmpdir(), 'urletc-term-bundle-'))
 writeFileSync(path.join(lone, 'urletc-term.mjs'), b1.code)
 const ran = spawnSync(process.execPath, ['urletc-term.mjs', '--help'], { cwd: lone, encoding: 'utf8', env: { PATH: process.env.PATH } })

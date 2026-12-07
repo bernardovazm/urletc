@@ -20,6 +20,7 @@ import { holdUpdateWhile } from '../core/update-hold'
 import * as core from '../p2p/term-core.mjs'
 import type { TermChannel, TermKind } from '../p2p/term-core.mjs'
 import { button, el } from '../shell/ui'
+import { createScreenView, type ScreenView } from './screen-view'
 
 const LINK_KEY = 'urletc-term-link'
 const DEV_KEY = 'urletc-term-device'
@@ -27,9 +28,13 @@ const HINT_MS = 30_000
 
 interface AgentState {
   role: 'viewer' | 'controller' | 'pending' | 'refused'
+  mode?: 'term' | 'screen'
   label: string
-  cols: number
-  rows: number
+  cols?: number
+  rows?: number
+  width?: number
+  height?: number
+  locked?: boolean
   ttlEnd: number
   viewers: number
   controlled: boolean
@@ -98,7 +103,8 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
   app.replaceChildren()
   const status = el('span', { class: 'term-status', text: 'Opening…' })
   const meta = el('span', { class: 'term-meta muted' })
-  const bar = el('div', { class: 'term-bar' }, [el('strong', { text: 'Terminal' }), status, meta])
+  const heading = el('strong', { text: 'Terminal' })
+  const bar = el('div', { class: 'term-bar' }, [heading, status, meta])
   const screen = el('div', { class: 'term-screen' })
   const note = el('div', { class: 'term-note muted' })
   app.append(el('div', { class: 'term-view' }, [bar, note, screen]))
@@ -164,6 +170,10 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
   let state: AgentState | null = null
   let ended = false
   let sendQ: Promise<unknown> = Promise.resolve()
+  // A screen session replaces the terminal with the screen view once the agent says so.
+  let screenView: ScreenView | null = null
+  let keysRow: HTMLElement | null = null
+  let copyButton: HTMLElement | null = null
   const tf = room.makeAction<Uint8Array<ArrayBuffer>>('tf')
   const th = room.makeAction<{ [k: string]: string | number }>('th')
   holdUpdateWhile(() => !!channel && !ended)
@@ -183,10 +193,23 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
     ended = true
     setStatus('Ended', why)
     term.options.disableStdin = true
+    screenView?.destroy()
     void room.leave()
   }
+  const enterScreen = (): ScreenView => {
+    if (screenView) return screenView
+    const v = createScreenView({ send })
+    screenView = v
+    heading.textContent = 'Screen'
+    document.title = 'Screen · urletc'
+    screen.hidden = true
+    keysRow?.remove()
+    copyButton?.remove()
+    screen.after(v.element)
+    return v
+  }
   const sendSize = () => {
-    if (watching || state?.role !== 'controller') return
+    if (watching || screenView || state?.role !== 'controller') return
     fit.fit()
     send(core.F.RESIZE, core.encodeSize(term.cols, term.rows))
   }
@@ -214,13 +237,15 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
     meta.textContent = `${s.label} · session ${code} · ends in ${left} min`
     if (s.role === 'pending') return setStatus('Waiting for the host', `The host is asked to let this device type. Their screen shows session ${code}.`)
     if (s.role === 'refused') return
+    const others = s.viewers ? `${s.viewers} other device${s.viewers > 1 ? 's' : ''} watching.` : ''
+    const locked = s.locked ? 'The host screen is locked or showing a secure prompt; the picture comes back with it.' : ''
     if (s.role === 'controller') {
-      setStatus(s.frozen ? 'Typing paused by the host' : 'Controlling', s.viewers ? `${s.viewers} other device${s.viewers > 1 ? 's' : ''} watching.` : '')
+      setStatus(s.frozen ? (screenView ? 'Control paused by the host' : 'Typing paused by the host') : 'Controlling', locked || others)
       term.options.disableStdin = s.frozen
       return
     }
-    setStatus('Watching', s.controlled ? 'Someone else is typing.' : 'Read-only: you see what the host does.')
-    if (term.cols !== s.cols || term.rows !== s.rows) term.resize(s.cols, s.rows)
+    setStatus('Watching', locked || (s.controlled ? `Someone else is ${screenView ? 'in control' : 'typing'}.` : 'Read-only: you see what the host does.'))
+    if (!screenView && s.cols && s.rows && (term.cols !== s.cols || term.rows !== s.rows)) term.resize(s.cols, s.rows)
   }
 
   th.onMessage = async (data, ctx) => {
@@ -257,11 +282,15 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
       return end('The connection to the host failed a security check and was closed.')
     }
     if (f.type === core.F.OUT) term.write(f.payload)
+    else if (f.type === core.F.SCREEN) enterScreen().handle(f.payload)
     else if (f.type === core.F.STATE) {
       const s = core.decodeJson(f.payload) as AgentState
       const wasController = state?.role === 'controller'
+      if (s.mode === 'screen') enterScreen()
       showState(s)
-      if (s.role === 'controller' && !wasController) {
+      // A watch link never controls, whatever the agent says.
+      screenView?.setControl(!watching && s.role === 'controller' && !s.frozen)
+      if (s.role === 'controller' && !wasController && !screenView) {
         sendSize()
         term.focus()
       }
@@ -276,6 +305,7 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
     channel = null
     agentPeer = ''
     state = null
+    screenView?.setControl(false)
     setStatus('Reconnecting', 'The connection to the host dropped. This tab rejoins if the host is still sharing.')
   }
 
@@ -312,7 +342,7 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
         ['↑', arrow('A'), 'Up'],
         ['→', arrow('C'), 'Right'],
       ]
-      const row = el('div', { class: 'term-keys' }, [ctrlKey, ...keys.map(([label, fn, title]) => button(label, fn, 'ghost small term-key', title))])
+      const row = (keysRow = el('div', { class: 'term-keys' }, [ctrlKey, ...keys.map(([label, fn, title]) => button(label, fn, 'ghost small term-key', title))]))
       // Keep focus in the terminal, so the on-screen keyboard stays up between keys.
       row.addEventListener('pointerdown', (e) => e.preventDefault())
       row.addEventListener('click', () => term.focus())
@@ -334,15 +364,16 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
     return true
   })
 
+  copyButton = button(
+    'Copy selection',
+    () => {
+      const sel = term.getSelection()
+      if (sel) void navigator.clipboard.writeText(sel).catch(() => {})
+    },
+    'ghost small',
+  )
   bar.append(
-    button(
-      'Copy selection',
-      () => {
-        const sel = term.getSelection()
-        if (sel) void navigator.clipboard.writeText(sel).catch(() => {})
-      },
-      'ghost small',
-    ),
+    copyButton,
     button(
       'Leave',
       () => {
@@ -363,5 +394,6 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
   }, HINT_MS)
   window.addEventListener('pagehide', () => {
     if (channel && !ended) send(core.F.BYE, core.encodeJson({ reason: 'left' }))
+    screenView?.destroy()
   })
 }

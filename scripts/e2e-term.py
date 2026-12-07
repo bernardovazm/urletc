@@ -227,18 +227,26 @@ with sync_playwright() as p:
     usage = subprocess.run(['node', AGENT, '--help'], cwd=WORK, env=ENV, capture_output=True, text=True, timeout=30)
     help_text = usage.stdout + usage.stderr
     check('download: it runs on its own, outside any checkout, and names the commit it was built from', AGENT == path and re.search(r'built from https://github\.com/\S+/commit/[0-9a-f]{7,}', help_text) is not None, help_text[-200:])
-    accepted = set(re.findall(r'--[a-z][a-z-]*|\b(?:share|stop)\b', help_text))
+    accepted = set(re.findall(r'--[a-z][a-z-]*|\b(?:share|screen|stop)\b', help_text))
     words = [w for c in cmds if c.startswith('node urletc-term.mjs ') for w in c.split()[2:]]
-    check('card: it lists the commands that share, give control and stop', {'share', 'stop', '--control'} <= set(words), str(cmds))
+    check('card: it lists the commands that share a terminal or the screen, give control and stop', {'share', 'screen', 'stop', '--control'} <= set(words), str(cmds))
     check('card: every subcommand and flag it shows is one the program accepts', bool(words) and set(words) <= accepted, str(sorted(set(words) - accepted)))
-    # Another system is told where the steps belong instead of being offered a file it cannot run.
-    ctx = browser.new_context()
-    ctx.add_init_script("Object.defineProperty(Navigator.prototype,'platform',{get:()=>'Win32'});Object.defineProperty(Navigator.prototype,'userAgentData',{get:()=>undefined})")
-    pg = ctx.new_page()
-    pg.goto(BASE + '/#/t/term-share')
-    note_el = pg.locator('details.card[data-tool="term-share"] .term-elsewhere')
-    check('card: a device that is not Linux is told to run the steps on the Linux computer', bool(wait_for(lambda: note_el.count() == 1, 20)) and 'Linux computer' in note_el.inner_text())
-    ctx.close()
+    # Windows gets the download command its PowerShell runs; another system is told where the
+    # steps belong instead of being offered a file it cannot run.
+    def card_as(platform):
+        ctx = browser.new_context()
+        ctx.add_init_script("Object.defineProperty(Navigator.prototype,'platform',{get:()=>'%s'});Object.defineProperty(Navigator.prototype,'userAgentData',{get:()=>undefined})" % platform)
+        pg = ctx.new_page()
+        pg.goto(BASE + '/#/t/term-share')
+        card = pg.locator('details.card[data-tool="term-share"]')
+        wait_for(lambda: card.locator('pre').count() >= 4, 20)
+        out = ([t.strip() for t in card.locator('pre').all_inner_texts()], card.locator('.term-elsewhere').all_inner_texts())
+        ctx.close()
+        return out
+    win_cmds, win_note = card_as('Win32')
+    check('card: on Windows it fetches with curl.exe, which PowerShell does not alias', f'curl.exe -fsSLO {BASE}/urletc-term.mjs' in win_cmds and not win_note and not any(c.startswith('curl -') for c in win_cmds), str(win_cmds[:2]))
+    mac_cmds, mac_note = card_as('MacIntel')
+    check('card: a device that is neither is told to run the steps on the computer to share', len(mac_note) == 1 and 'neither Linux nor Windows' in mac_note[0], str(mac_note))
 
     # ---------- watch ----------
     a = Agent('--viewers', '1', '--name', 'e2e-host')

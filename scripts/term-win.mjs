@@ -20,6 +20,11 @@ import * as core from '../src/p2p/term-core.mjs'
 
 const SOURCE = typeof __URLETC_WIN_HELPER__ === 'string' ? __URLETC_WIN_HELPER__ : readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'term-win.cs'), 'utf8')
 
+// System tools by full path: PATH search finds Git for Windows' coreutils first in a Git Bash
+// window, and its whoami prints a user name and ignores /groups, which read as no
+// administrator group at all.
+const sys32 = (exe) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', exe)
+
 const T = { START: 1, IN: 2, RESIZE: 3, CAPTURE: 4, MOVE: 5, BUTTON: 6, WHEEL: 7, KEY: 8, QUIT: 9, READY: 0x10, OUT: 0x11, EXIT: 0x12, FRAME: 0x13, ERROR: 0x14 }
 const MAGIC = Buffer.from('URLETC1\n')
 
@@ -101,6 +106,7 @@ export function cleanWinEnv(env, marker) {
  */
 export function windowsRootEquivalence({ groupsCsv, consentPrompt, luaEnabled }) {
   const lines = String(groupsCsv ?? '').split(/\r?\n/)
+  if (!lines.some((l) => /"S-1-\d/.test(l))) return 'whether this account is an administrator could not be read (whoami /groups gave no groups)'
   if (lines.some((l) => /"S-1-16-(12288|16384)"/.test(l))) return 'this window runs as administrator'
   const admin = lines.some((l) => /"S-1-5-32-544"/.test(l))
   if (admin && (luaEnabled === false || consentPrompt === 0)) return 'the account is an administrator that Windows elevates without asking'
@@ -108,13 +114,13 @@ export function windowsRootEquivalence({ groupsCsv, consentPrompt, luaEnabled })
 }
 
 const regValue = (key, name) => {
-  const r = spawnSync('reg', ['query', key, '/v', name], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+  const r = spawnSync(sys32('reg.exe'), ['query', key, '/v', name], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
   const m = new RegExp(`${name}\\s+REG_DWORD\\s+0x([0-9a-f]+)`, 'i').exec(r.stdout ?? '')
   return m ? parseInt(m[1], 16) : null
 }
 
 export function windowsRootEquivalenceHere() {
-  const groupsCsv = spawnSync('whoami', ['/groups', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 5000 }).stdout
+  const groupsCsv = spawnSync(sys32('whoami.exe'), ['/groups', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 5000 }).stdout
   const policy = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'
   return windowsRootEquivalence({ groupsCsv, consentPrompt: regValue(policy, 'ConsentPromptBehaviorAdmin'), luaEnabled: regValue(policy, 'EnableLUA') !== 0 })
 }
@@ -134,10 +140,10 @@ export function windowsPersistence(snap, file, sha) {
     'HKCU\\Software\\Microsoft\\Command Processor',
     'HKCU\\Environment',
   ]) {
-    const r = spawnSync('reg', ['query', key, '/s'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+    const r = spawnSync(sys32('reg.exe'), ['query', key, '/s'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
     snap.set(key, r.error ? 'unavailable' : sha(String(r.stdout)))
   }
-  const tasks = spawnSync('schtasks', ['/query', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
+  const tasks = spawnSync(sys32('schtasks.exe'), ['/query', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
   const names = [
     ...new Set(
       String(tasks.stdout ?? '')
@@ -187,7 +193,7 @@ class FrameReader {
 export async function startHelper(dir) {
   const file = path.join(dir, `helper-${createHash('sha256').update(SOURCE).digest('hex').slice(0, 12)}.cs`)
   writeFileSync(file, SOURCE, { mode: 0o600 })
-  const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const ps = sys32('WindowsPowerShell\\v1.0\\powershell.exe')
   const command = `$ErrorActionPreference='Stop'; Add-Type -Path '${file.replace(/'/g, "''")}'; exit [UrletcHelper]::Run()`
   const child = spawn(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], {
     stdio: ['pipe', 'pipe', 'pipe'],

@@ -432,6 +432,11 @@ check(
       windowsRootEquivalence({ groupsCsv: admins, consentPrompt: 5, luaEnabled: true }) === null &&
       windowsRootEquivalence({ groupsCsv: row('S-1-5-32-545'), consentPrompt: 0, luaEnabled: true }) === null,
   )
+  check(
+    'windows: groups that cannot be read refuse --control instead of passing as a standard user',
+    !!windowsRootEquivalence({ groupsCsv: 'runneradmin\r\n', consentPrompt: null, luaEnabled: true }) &&
+      !!windowsRootEquivalence({ groupsCsv: undefined, consentPrompt: null, luaEnabled: true }),
+  )
 }
 
 // ---------- the app ----------

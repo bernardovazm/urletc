@@ -202,7 +202,12 @@ try:
         check('term: the control link shows Windows PowerShell on a pseudo console', bool(shown), f'{status(c)} | {note(c)} | {screen_text(c)[-300:]}')
         print(f'  prompt in the tab {time.time() - t0:.1f} s after the agent started', flush=True)
         type_in(c, 'echo "SUM-$(6*7)"')
-        check('term: typed input runs and its output comes back', bool(wait_for(lambda: 'SUM-42' in screen_text(c), 20)), screen_text(c)[-300:])
+        # The first command of a session is slow on a fresh runner (module loading, the
+        # antivirus scanning PowerShell), so it gets a minute.
+        t1 = time.time()
+        ran = wait_for(lambda: 'SUM-42' in screen_text(c), 60)
+        check('term: typed input runs and its output comes back', bool(ran), screen_text(c)[-300:])
+        print(f'  first command answered in {time.time() - t1:.1f} s', flush=True)
         check('term: the view loads under the production CSP with no violation or error', c.evaluate('window.__csp.length') == 0 and not c.errors, f'{c.evaluate("window.__csp")} {c.errors[:3]}')
         type_in(c, 'echo "[$env:FAKE_API_TOKEN|$env:TERM|$($env:URLETC_TERM.Length)]"')
         check('term: the shell gets its own TERM and marker and no token variables', bool(wait_for(lambda: '[|xterm-256color|24]' in screen_text(c), 20)), screen_text(c)[-300:])
@@ -282,13 +287,35 @@ try:
         browser.close()
 
     # ---------- refusals ----------
-    elevated = 'S-1-16-12288' in subprocess.run(['whoami', '/groups', '/fo', 'csv', '/nh'], capture_output=True, text=True).stdout
-    r = subprocess.run(['node', AGENT, 'share', '--control'], cwd=WORK, env=ENV, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-    if elevated:
-        check('refuse: --control from an elevated window is refused without --allow-root', r.returncode == 2 and 'Not sharing control' in r.stderr and 'administrator' in r.stderr, r.stderr[-300:])
-    else:
-        print('SKIP refuse: this runner is not elevated')
+    # Whether this runner's account counts as administrator, read here independently of the
+    # agent: an elevated token, or an administrator that UAC elevates without asking (GitHub's
+    # runners have UAC off). The agent must reach the same verdict, also when Git for
+    # Windows' whoami comes first on PATH, as it does under `shell: bash`.
+    import winreg
+    groups = subprocess.run([os.path.join(os.environ['SystemRoot'], 'System32', 'whoami.exe'), '/groups', '/fo', 'csv', '/nh'], capture_output=True, text=True).stdout
+
+    def policy(name):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System') as k:
+                return winreg.QueryValueEx(k, name)[0]
+        except OSError:
+            return None
+    admin_like = '"S-1-16-12288"' in groups or ('"S-1-5-32-544"' in groups and (policy('EnableLUA') == 0 or policy('ConsentPromptBehaviorAdmin') == 0))
+    print(f'  runner account counts as administrator: {admin_like}', flush=True)
+    proc = subprocess.Popen(['node', AGENT, 'share', '--control'], cwd=WORK, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
+    try:
+        out, err = proc.communicate(timeout=60)
+        refused = proc.returncode == 2 and 'Not sharing control' in err
+    except subprocess.TimeoutExpired:
         stop_all()
+        proc.kill()
+        out, err = proc.communicate()
+        refused = False
+    check(
+        'refuse: --control without --allow-root is refused exactly when the account counts as administrator',
+        refused == admin_like,
+        f'expected refusal {admin_like}, got {refused}: {(err or out)[-300:]}',
+    )
 except Exception:
     # The job log needs a signed-in account to read, so a crash goes out as an annotation
     # with what the agents printed.

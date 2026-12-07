@@ -963,13 +963,16 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
   host rules have Windows versions: the shell gets an allow-listed environment (system paths
   and profile folders, not PSModulePath, which PowerShell 7 sets in a form that breaks
   Windows PowerShell); `--control` refuses an elevated window (High or System integrity in
-  `whoami /groups`) or an administrator account that UAC elevates without asking; and the
+  `whoami /groups`) or an administrator account that UAC elevates without asking, and refuses
+  when the groups cannot be read; whoami, reg and schtasks run from System32 by full path,
+  since in a Git Bash window PATH finds Git's coreutils whoami first, which ignores `/groups`
+  and so made an administrator pass as a standard user; and the
   persistence list covers the Run and RunOnce keys, Command Processor AutoRun, HKCU\Environment,
   the Startup folder, PowerShell profiles, scheduled task names and ~/.ssh.
 - **Measured.** A watch tab showed the shell 2.1 s after opening the link (Chrome 159,
   same host, real relays). Without `--lan` the browser received 8 server-reflexive and no
   host candidates; with it, 9 host (4 IPv6) and 4 server-reflexive. `scripts/term-check.mjs`
-  (59 checks, no network: two builds of the download compared byte for byte, the screen
+  (60 checks, no network: two builds of the download compared byte for byte, the screen
   frames and their refusals, a tile PNG decoded back to its pixels, the X authority parser,
   Windows command-line quoting, environment and administrator rules) and
   `scripts/e2e-term.py` (43 checks: the download fetched through the card, run on a

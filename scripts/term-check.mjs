@@ -1,10 +1,15 @@
 // Terminal share without a network (src/p2p/term-core.mjs, scripts/urletc-term.mjs,
 // ARCHITECTURE 5.8): links and their canonical form, room separation, what the sealed channel
 // refuses, and the agent's rules for arguments, the shell's environment, ICE candidates,
-// root-equivalent accounts and terminal output. Node 22.18+ (it imports a TypeScript module).
-import { readFileSync } from 'node:fs'
+// root-equivalent accounts and terminal output, and the single-file build the app serves.
+// Node 22.18+ (it imports a TypeScript module).
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
 import * as core from '../src/p2p/term-core.mjs'
+import { bundleTermAgent } from './term-bundle.mjs'
 import { cleanEnv, oscFilter, parseArgs, parseDuration, rootEquivalence, stripHostCandidates } from './urletc-term.mjs'
 
 let pass = 0
@@ -232,6 +237,27 @@ check(
 check(
   'key links: through %23 and a redirector too, and a room link is not a terminal link',
   carriesTermLink(`https://www.google.com/url?q=https://urletc.vercel.app/%23/control/${frag}`) && !carriesTermLink('https://urletc.vercel.app/#/r/AAAAAAAAAAAAAAAAAAAAAA'),
+)
+
+// ---------- the single file the app serves ----------
+// Its digest is published so a download can be checked against another build of the same
+// commit; that only works while the output depends on nothing but the tree and the commit.
+const C1 = '1'.repeat(40)
+const [b1, b2, b3] = [await bundleTermAgent(C1), await bundleTermAgent(C1), await bundleTermAgent('2'.repeat(40))]
+check('bundle: two builds of one tree and commit are byte-identical', b1.code === b2.code && b1.sha256 === b2.sha256)
+check('bundle: the commit is part of the file, so another commit has another digest', b1.code.includes(C1) && b1.sha256 !== b3.sha256)
+check(
+  'bundle: no path of the machine that built it is inside',
+  ![process.cwd(), os.homedir(), path.resolve(import.meta.dirname, '..')].some((p) => b1.code.includes(p)),
+)
+const lone = mkdtempSync(path.join(os.tmpdir(), 'urletc-term-bundle-'))
+writeFileSync(path.join(lone, 'urletc-term.mjs'), b1.code)
+const ran = spawnSync(process.execPath, ['urletc-term.mjs', '--help'], { cwd: lone, encoding: 'utf8', env: { PATH: process.env.PATH } })
+rmSync(lone, { recursive: true, force: true })
+check(
+  'bundle: it runs alone in an empty folder and names its commit',
+  b1.code.startsWith('#!/usr/bin/env node\n') && ran.stderr.includes('usage: node urletc-term.mjs share') && ran.stderr.includes(`/commit/${C1}`),
+  ran.stderr || ran.error,
 )
 
 console.log(`\n=== term: ${pass} passed, ${fail} failed ===`)

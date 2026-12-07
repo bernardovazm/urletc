@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { bundleTermAgent, TERM_AGENT } from './scripts/term-bundle.mjs'
 
 // Cross-origin isolation: enables SharedArrayBuffer / multithread WASM fast-paths.
 // COEP=credentialless, not require-corp, so no-CORP subresources still load
@@ -94,12 +95,46 @@ const xtermCsp: Plugin = {
   },
 }
 
+// The terminal share agent as one file (scripts/term-bundle.mjs), emitted at the site root.
+// The console card reads its digest and commit from `virtual:term-agent`, so the page states
+// which file it offers. Bundled once per build, before the app chunks that import the digest.
+const TERM_VIRTUAL = 'virtual:term-agent'
+function termAgent(): Plugin {
+  let agent: ReturnType<typeof bundleTermAgent> | null = null
+  const get = () => (agent ??= bundleTermAgent())
+  return {
+    name: 'term-agent',
+    buildStart() {
+      agent = null
+    },
+    resolveId: (id) => (id === TERM_VIRTUAL ? `\0${TERM_VIRTUAL}` : null),
+    async load(id) {
+      if (id !== `\0${TERM_VIRTUAL}`) return null
+      const { sha256, commit } = await get()
+      return `export const sha256 = ${JSON.stringify(sha256)}\nexport const commit = ${JSON.stringify(commit)}\n`
+    },
+    async generateBundle() {
+      if (!this.getModuleInfo(`\0${TERM_VIRTUAL}`)) return
+      this.emitFile({ type: 'asset', fileName: TERM_AGENT, source: (await get()).code })
+    },
+    configureServer(server) {
+      server.middlewares.use(`/${TERM_AGENT}`, (_req, res, next) => {
+        bundleTermAgent().then(({ code }) => {
+          res.setHeader('Content-Type', 'text/javascript')
+          res.end(code)
+        }, next)
+      })
+    },
+  }
+}
+
 export default defineConfig({
   server: { headers: isolation },
   preview: { headers: { ...isolation, ...hardening } },
   build: { target: 'es2022', sourcemap: true },
   plugins: [
     xtermCsp,
+    termAgent(),
     previewPathHeaders,
     VitePWA({
       strategies: 'injectManifest',

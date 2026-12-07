@@ -56,6 +56,12 @@ jobs:
           VITE_RENDEZVOUS_NS: e2e${{ github.run_id }}
         run: npm run build
 
+      # The console card states the SHA-256 of the terminal share download it serves. This
+      # log is a separate build of the same commit to compare it with; scripts/term-bundle.mjs
+      # keeps the file free of anything but the tree and the commit id.
+      - name: Terminal share download digest
+        run: sha256sum dist/urletc-term.mjs
+
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'

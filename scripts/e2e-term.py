@@ -1,7 +1,8 @@
 """E2E: terminal share (ARCHITECTURE 5.8) between the host agent and real browser contexts.
 
-The agent (scripts/urletc-term.mjs) runs on a pseudo-terminal of its own, as it would in a
-terminal window, so the host side is driven the way a person drives it: keys on its console,
+The agent is the single file the build serves (scripts/urletc-term.mjs bundled), downloaded
+through the console card as a person would. It runs on a pseudo-terminal of its own, as it
+would in a terminal window, so the host side is driven the way a person drives it: keys on its console,
 including the Ctrl+] prefix. It runs with a throwaway HOME, state and runtime directory, so
 the persistence check edits a scratch ~/.bashrc and `stop` reaches only this run's agents.
 Rendezvous goes through the real relays under this build's namespace (VITE_RENDEZVOUS_NS),
@@ -12,10 +13,12 @@ control link types, is single-use and reconnects only its pinned tab; host appro
 refusal; pausing remote typing and stopping the share from the console; the shell's
 allow-listed environment; that ending kills setsid and nohup jobs, writes no typescript
 file and reports a changed ~/.bashrc; and that the view loads under the production CSP with
-no violation.
+no violation; and that the console card downloads the program the build serves, which is
+what every run here uses, and shows only commands it accepts.
 """
 import fcntl
 import glob
+import hashlib
 import os
 import pty
 import re
@@ -28,6 +31,7 @@ import tempfile
 import termios
 import threading
 import time
+import urllib.request
 from playwright.sync_api import sync_playwright
 
 BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
@@ -194,6 +198,48 @@ check('setup: the served build has a test namespace', bool(NS), 'run against an 
 with sync_playwright() as p:
     browser = p.chromium.launch()
 
+    # ---------- the program, downloaded through the console card ----------
+    # What a person runs is the single file the build serves, fetched the way the card offers
+    # it, so every run below uses that download and not the checkout's script.
+    pg = open_link(browser, BASE + '/#/t/term-share')
+    card = pg.locator('details.card[data-tool="term-share"]')
+    cmds = [t.strip() for t in card.locator('pre').all_inner_texts()] if wait_for(lambda: card.locator('pre').count() >= 4, 30) else []
+    served = urllib.request.urlopen(BASE + '/urletc-term.mjs', timeout=30).read()
+    got = b''
+    try:
+        with pg.expect_download(timeout=30000) as dl:
+            card.locator('a.term-download').click()
+        path = os.path.join(WORK, dl.value.suggested_filename)
+        dl.value.save_as(path)
+        got = open(path, 'rb').read()
+    except Exception as e:
+        path = ''
+        print('download failed:', str(e)[:200])
+    check('card: Download saves urletc-term.mjs, byte for byte the file this origin serves', path.endswith('/urletc-term.mjs') and got == served and len(got) > 100_000, f'{path} {len(got)} vs {len(served)}')
+    shown = card.locator('.term-sha').inner_text().strip() if card.locator('.term-sha').count() else ''
+    check('card: the SHA-256 it shows is the served file\'s', shown == hashlib.sha256(served).hexdigest(), shown)
+    check('card: the terminal alternative fetches that same URL', f'curl -fsSLO {BASE}/urletc-term.mjs' in cmds, str(cmds[:1]))
+    check('card: on Linux it asks for nothing else', not card.locator('.term-elsewhere').count())
+    check('card: it renders under the production CSP with no error', not pg.evaluate('window.__csp') and not pg.errors, str(pg.evaluate('window.__csp'))[:120] + ' ' + str(pg.errors[:2])[:200])
+    pg.context.close()
+    if path and got == served:
+        AGENT = path
+    usage = subprocess.run(['node', AGENT, '--help'], cwd=WORK, env=ENV, capture_output=True, text=True, timeout=30)
+    help_text = usage.stdout + usage.stderr
+    check('download: it runs on its own, outside any checkout, and names the commit it was built from', AGENT == path and re.search(r'built from https://github\.com/\S+/commit/[0-9a-f]{7,}', help_text) is not None, help_text[-200:])
+    accepted = set(re.findall(r'--[a-z][a-z-]*|\b(?:share|stop)\b', help_text))
+    words = [w for c in cmds if c.startswith('node urletc-term.mjs ') for w in c.split()[2:]]
+    check('card: it lists the commands that share, give control and stop', {'share', 'stop', '--control'} <= set(words), str(cmds))
+    check('card: every subcommand and flag it shows is one the program accepts', bool(words) and set(words) <= accepted, str(sorted(set(words) - accepted)))
+    # Another system is told where the steps belong instead of being offered a file it cannot run.
+    ctx = browser.new_context()
+    ctx.add_init_script("Object.defineProperty(Navigator.prototype,'platform',{get:()=>'Win32'});Object.defineProperty(Navigator.prototype,'userAgentData',{get:()=>undefined})")
+    pg = ctx.new_page()
+    pg.goto(BASE + '/#/t/term-share')
+    note_el = pg.locator('details.card[data-tool="term-share"] .term-elsewhere')
+    check('card: a device that is not Linux is told to run the steps on the Linux computer', bool(wait_for(lambda: note_el.count() == 1, 20)) and 'Linux computer' in note_el.inner_text())
+    ctx.close()
+
     # ---------- watch ----------
     a = Agent('--viewers', '1', '--name', 'e2e-host')
     v = open_link(browser, a.links['watch'])
@@ -308,6 +354,7 @@ with sync_playwright() as p:
     )
     a.stop()
     ctx.close()
+
     browser.close()
 
 # ---------- refusals before anything starts ----------

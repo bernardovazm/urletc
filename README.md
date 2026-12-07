@@ -37,9 +37,10 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   (`--since`, `--limit`, `--json`), `sync <link>` and
   `post <member-link> --from NAME TEXT`, on plain Node 22 or later. Pasting a link into an
   AI tool gives that company the key.
-- `node scripts/urletc-term.mjs share` (Linux, Node 22+, from a checkout) shows this
-  computer's terminal to whoever opens its watch link, read-only; `--control` adds a
-  one-device control link that types into it after the host approves. End to end encrypted
+- Terminal share (Tools → Terminal share) downloads one file, `urletc-term.mjs`, to a Linux
+  computer with Node 22+; `node urletc-term.mjs share` shows its terminal to whoever opens
+  the watch link, read-only, and `--control` adds a one-device control link that types into
+  it after the host approves. End to end encrypted
   over WebRTC with no server in between; see ARCHITECTURE 5.8 for what it refuses and why.
 - The stage has multi source grid, spotlight and solo layouts, per source fullscreen and
   recording, plus a link usable as an OBS browser source. A screen share takes the stage

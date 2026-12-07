@@ -3122,3 +3122,66 @@ input.log-link-input {
   background: var(--fg);
   color: var(--bg);
 }
+/* Terminal share card in the console: the commands to run on the computer being shared. */
+.term-steps {
+  margin: 0.4rem 0;
+  padding-left: 1.3rem;
+}
+.term-steps li + li {
+  margin-top: 0.6rem;
+}
+.term-steps li > span {
+  display: block;
+}
+.term-steps li > span + span {
+  margin-top: 0.45rem;
+}
+.term-sha {
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+.term-get {
+  margin: 0.35rem 0 0.15rem;
+}
+/* The download is the step's one action, so it reads as the primary button beside it. */
+.term-download {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.45rem 0.7rem;
+  border-radius: var(--radius-sm);
+  background: var(--primary);
+  color: var(--primary-fg);
+  text-decoration: none;
+}
+.term-download:hover {
+  opacity: 0.9;
+}
+.term-download:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.term-elsewhere {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+}
+.term-cmd {
+  flex-wrap: nowrap;
+  margin-top: 0.25rem;
+}
+.term-cmd pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.term-word {
+  display: inline-block;
+  max-width: 100%;
+}
+.term-flag {
+  white-space: nowrap;
+  font-size: 0.9em;
+}
+.term-warn {
+  color: var(--danger);
+}

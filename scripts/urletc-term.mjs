@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Terminal share (ARCHITECTURE section 5.8): runs a shell on this computer and shows it in a
 // browser through a link, end-to-end encrypted over WebRTC, with no server in between.
-// Linux, Node 22+, run from a checkout after `npm ci`.
+// Linux, Node 22+. The app serves it as one file at /urletc-term.mjs (scripts/term-bundle.mjs
+// inlines its dependencies); from a checkout it runs after `npm ci`.
 //
 //   node scripts/urletc-term.mjs share [--control] [options] [-- command args…]
 //   node scripts/urletc-term.mjs stop
@@ -26,7 +27,7 @@
 //   - The shell gets an allow-listed environment: no ssh-agent, display, D-Bus or tokens.
 //   - Ending kills everything the shell started, including setsid and nohup jobs, and with
 //     --control lists the usual persistence points (shell rc files, authorized_keys, crontab,
-//     user units, this checkout) that changed during the session.
+//     user units, this program's own files) that changed during the session.
 //
 // Write access is everything this account can do, and a controller can hide its tracks from
 // this process; the checks above catch the common cases, not a determined one.
@@ -42,6 +43,9 @@ import * as core from '../src/p2p/term-core.mjs'
 const ORIGIN = process.env.URLETC_ORIGIN || 'https://urletc.vercel.app'
 // A test build's namespace (VITE_RENDEZVOUS_NS in src/p2p/session.ts).
 const APP_ID = process.env.URLETC_NS ? `urletc-${process.env.URLETC_NS}` : 'urletc'
+// The commit the single-file build was made from; empty when running from a checkout.
+const BUILD = typeof __URLETC_BUILD__ === 'string' ? __URLETC_BUILD__ : ''
+const RUN = BUILD ? 'node urletc-term.mjs' : 'node scripts/urletc-term.mjs'
 const PREFIX = 0x1d // Ctrl+]
 const HOUR = 3_600_000
 const MIN = 60_000
@@ -53,9 +57,9 @@ const MAX_INBOUND_RATE = 1024 * 1024 // bytes per second per connection, counted
 const HANDSHAKE_MS = 15_000
 const APPROVE_MS = 60_000
 const ROOT_GROUPS = ['docker', 'lxd', 'incus', 'libvirt', 'disk']
-const USAGE = `usage: node scripts/urletc-term.mjs share [--control] [--no-approve] [--viewers N] [--ttl 1h] [--idle 15m]
-                                     [--join-window 10m] [--lan] [--allow-root] [--name LABEL] [-- command args…]
-       node scripts/urletc-term.mjs stop`
+const USAGE = `usage: ${RUN} share [--control] [--no-approve] [--viewers N] [--ttl 1h] [--idle 15m]
+       ${' '.repeat(RUN.length)}       [--join-window 10m] [--lan] [--allow-root] [--name LABEL] [-- command args…]
+       ${RUN} stop${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
 
 /** Milliseconds from "90s", "15m", "2h" or a number of seconds, or NaN. */
 export function parseDuration(s) {
@@ -237,7 +241,7 @@ function signalAll(pids, sig) {
 
 // ---------- persistence points ----------
 
-function persistenceSnapshot(repoRoot) {
+function persistenceSnapshot(self) {
   const home = os.homedir()
   const snap = new Map()
   const file = (p, label = p) => {
@@ -265,7 +269,13 @@ function persistenceSnapshot(repoRoot) {
     '.config/systemd/user',
   ])
     file(path.join(home, f), `~/${f}`)
-  for (const f of ['scripts', 'src/p2p/term-core.mjs', 'package.json', 'package-lock.json']) file(path.join(repoRoot, f), `checkout/${f}`)
+  // A controller who edits this program owns the next session too. The single file is all of
+  // it; a checkout runs scripts/ plus the shared core and whatever npm installs.
+  if (BUILD) file(self, 'this program')
+  else {
+    const root = path.resolve(path.dirname(self), '..')
+    for (const f of ['scripts', 'src/p2p/term-core.mjs', 'package.json', 'package-lock.json']) file(path.join(root, f), `checkout/${f}`)
+  }
   const cmd = (label, bin, args) => {
     const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 5000 })
     snap.set(label, r.error ? 'unavailable' : sha(String(r.stdout)))
@@ -361,7 +371,7 @@ async function share(o) {
 
   const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
   const AgentPC = agentPeerConnection(RTCPeerConnection, o.lan)
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const self = fileURLToPath(import.meta.url)
   const marker = randomBytes(12).toString('hex')
   const label = o.name || `${os.userInfo().username}@${os.hostname()}`
 
@@ -376,7 +386,7 @@ async function share(o) {
   const start = Date.now()
   const ttlEnd = start + o.ttl
   const controlDeadline = start + o.joinWindow
-  const before = o.control ? persistenceSnapshot(repoRoot) : null
+  const before = o.control ? persistenceSnapshot(self) : null
 
   // ----- audit -----
   const auditPath = path.join(stateDir(), 'audit.jsonl')
@@ -736,11 +746,11 @@ async function share(o) {
     if (tty) process.stdin.setRawMode(false)
     process.stdout.write(`\r\n[urletc] Session ${code ? 'failed' : 'ended'}: ${reason}.\n`)
     if (before) {
-      const changed = persistenceDiff(before, persistenceSnapshot(repoRoot))
+      const changed = persistenceDiff(before, persistenceSnapshot(self))
       if (changed.length) {
         process.stdout.write(`[urletc] Changed while control was shared, check these:\n${changed.map((c) => `  ${c}`).join('\n')}\n`)
         audit('changed', { items: changed })
-      } else process.stdout.write('[urletc] No change found in shell rc files, authorized_keys, crontab, user units or this checkout.\n')
+      } else process.stdout.write('[urletc] No change found in shell rc files, authorized_keys, crontab, user units or this program.\n')
     }
     try {
       unlinkSync(pidFile)

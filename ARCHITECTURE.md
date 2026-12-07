@@ -831,13 +831,20 @@ stateless Vercel Function, `api/page.mjs`; vercel.json rewrites `/s/:token` to i
 ### 5.8 Terminal share
 
 A web page cannot open a shell, so sharing a terminal takes a program on the host:
-`scripts/urletc-term.mjs`, plain Node 22+ on Linux, run from a checkout after
-`npm ci --ignore-scripts`. It runs a shell under util-linux `script(1)` and joins Trystero
-rooms on the app's rendezvous relays with werift as its RTCPeerConnection; the other side is
-the app at `#/watch/<link>` or `#/control/<link>` (`src/term/view.ts`, xterm 6). Nothing in
+`scripts/urletc-term.mjs`, plain Node 22+ on Linux. It runs a shell under util-linux
+`script(1)` and joins Trystero rooms on the app's rendezvous relays with werift as its
+RTCPeerConnection; the other side is the app at `#/watch/<link>` or `#/control/<link>` (`src/term/view.ts`, xterm 6). Nothing in
 between sees the terminal: signalling is SDP sealed with the room password, and frames are
 sealed again inside the data channel. `src/p2p/term-core.mjs` holds what both ends share.
 
+- **Download.** `scripts/term-bundle.mjs` bundles the agent with werift, Trystero and
+  term-core into one unminified file (2.1 MB, 0.5 MB compressed), which the build serves at
+  `/urletc-term.mjs` from the same deploy as the view; a host needs Node and that file, not
+  git and npm. The console's Terminal share card (`src/tools/term-share.ts`) offers it with a
+  curl line, the commands, and the file's commit and SHA-256 (`virtual:term-agent`); on a
+  device that is not Linux it says the steps belong on the Linux computer. The output depends
+  only on the tree and the commit id written into it, so the digest on the card can be
+  compared with the one CI logs for the same commit, or with a local build of it.
 - **Links.** Each link is K‖A, 32 bytes as 43 base64url characters: K is 16 fresh random
   bytes per link and A is the first 16 bytes of SHA-256 of the agent's Ed25519 key, made in
   memory at start and never stored. Room id, SDP password and channel pre-shared key are HKDF
@@ -875,7 +882,8 @@ sealed again inside the data channel. `src/p2p/term-core.mjs` holds what both en
   lxd, incus, libvirt or disk groups) unless `--allow-root`. Ending sends HUP, CONT and then
   KILL to every process in the shell's session or carrying its environment marker, which
   covers setsid and nohup jobs, and with `--control` lists which shell rc files,
-  authorized_keys, crontab entries, user units or checkout files changed. An audit log
+  authorized_keys, crontab entries, user units or the agent's own files changed (the single
+  file, or `scripts/`, term-core and the npm manifests in a checkout). An audit log
   (mode 0600, `$XDG_STATE_HOME/urletc/term/audit.jsonl`, and journald when present) records
   start, joins, refusals and the end, never a link or input.
 - **Network.** Host candidates are dropped from the agent's descriptions and IPv6 is off, so
@@ -895,9 +903,10 @@ sealed again inside the data channel. `src/p2p/term-core.mjs` holds what both en
   ends; the persistence list catches common footholds, not a controller who hides them, and
   once a controller is in, lines on the host console can be forged. Viewers in one watch room
   connect to each other (Trystero's mesh) and see each other's addresses; the tab ignores
-  them. Linux only; macOS and Windows need their own PTY paths. There is no packaged
-  download: a single CI-built file with a published hash comes before anything is offered
-  beyond a checkout.
+  them. Linux only: the PTY is util-linux `script(1)`, teardown reads `/proc`, and the root
+  and persistence checks are Linux's. Windows needs ConPTY (node-pty ships prebuilt
+  binaries, which a single `.mjs` cannot carry, so a packaged executable) and its own
+  equivalents of every host-side rule; macOS needs BSD `script` and no `/proc`.
 - **Screen control** is not built. No page can move another computer's pointer or type into
   its desktop, so it needs input injection in this agent (XTest on X11, the RemoteDesktop
   portal on Wayland, SendInput on Windows, CGEvent with Accessibility on macOS), bound to a
@@ -905,8 +914,9 @@ sealed again inside the data channel. `src/p2p/term-core.mjs` holds what both en
 - **Measured.** A watch tab showed the shell 2.1 s after opening the link (Chrome 159,
   same host, real relays). Without `--lan` the browser received 8 server-reflexive and no
   host candidates; with it, 9 host (4 IPv6) and 4 server-reflexive. `scripts/term-check.mjs`
-  (39 checks, no network) and `scripts/e2e-term.py` (33 checks: the agent on a pseudo-terminal
-  of its own, Chromium tabs on the real relays) run in `e2e.sh`; the control path was also
+  (43 checks, no network, including two builds of the download compared byte for byte) and
+  `scripts/e2e-term.py` (42 checks: the download fetched through the card, run on a
+  pseudo-terminal of its own, Chromium tabs on the real relays) run in `e2e.sh`; the control path was also
   checked in Firefox 159 and on a phone-sized touch context.
 
 ---

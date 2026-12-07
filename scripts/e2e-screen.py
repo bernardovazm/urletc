@@ -12,7 +12,9 @@ click lands on the same desktop pixel, the wheel scrolls, and keys arrive by phy
 Shift; a change on the desktop reaches the canvas; pausing from the console stops input; a
 watch link sees the desktop and its input reaches nothing; a key still held when the
 controller's tab goes away is released on the host; `stop` ends it; the view loads under the
-production CSP; and a Wayland session or a missing display is refused with the reason.
+production CSP; with no command the console offers a menu whose screen share is approved,
+paused, copied and ended with single keys; and a Wayland session or a missing display is
+refused with the reason.
 """
 import fcntl
 import os
@@ -125,17 +127,25 @@ def clicks():
 
 
 class Agent:
-    def __init__(self, *args, env=None):
+    """The agent on a console of its own: `screen` with these options, or with menu=KEY no
+    command at all, so it shows the menu, and KEY picks the share."""
+
+    def __init__(self, *args, env=None, menu=None):
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
-        argv = ['node', AGENT, 'screen', '--lan', *args]
+        argv = ['node', AGENT, *([] if menu else ['screen']), '--lan', *args]
         self.proc = subprocess.Popen(argv, cwd=WORK, env=env or ENV, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
         os.close(slave)
         self.buf = b''
         self.lock = threading.Lock()
         threading.Thread(target=self._read, daemon=True).start()
         self.links = {}
-        self.want = ('watch', 'control') if '--control' in args else ('watch',)
+        self.want = ('watch', 'control') if '--control' in args or menu == '2' else ('watch',)
+        if menu:
+            if not wait_for(lambda: 'Press 1 to 4' in self.text(), 20):
+                raise RuntimeError(f'agent showed no menu: {self.text()[-800:]}')
+            self.menu = self.text()
+            self.key(menu.encode())
         if not wait_for(self._links, 20):
             raise RuntimeError(f'agent printed no link: {self.text()[-800:]}')
 
@@ -288,7 +298,47 @@ try:
         check('stop: stop ends the screen share and the viewer is told', 'Stopped 1 share' in r.stdout + r.stderr and bool(wait_for(lambda: status(v) == 'Ended', 15)), f'{r.stdout}{r.stderr} | {status(v)}')
         a.stop()
         v.context.close()
+
+        # ---------- the menu, and keys without the prefix ----------
+        # What a double-click on the exe opens: no command, a menu, and a screen share whose
+        # console takes single keys, since it has no shell to pass them to.
+        a = Agent('--allow-root', menu='2')
+        check('menu: no command on a console offers the four shares', all(f'  {i}  ' in a.menu for i in '1234') and 'Options: --lan --allow-root' in a.menu, a.menu[-600:])
+        check('menu: 2 starts a screen share with a control link', 'urletc screen share' in a.text() and 'control' in a.links, a.text()[-400:])
+        c = open_link(browser, a.links['control'])
+        asked = wait_for(lambda: status(c) == 'Waiting for the host' and 'asks to USE THE MOUSE AND KEYBOARD' in a.text(), CONNECT_TIMEOUT)
+        check('menu: the host is asked, and told to press Y or N alone', bool(asked) and 'Press Y to allow, N to refuse' in a.text(), f'{status(c)} | {a.text()[-500:]}')
+        a.key(b'y')
+        check('menu: Y alone lets the device in', bool(wait_for(lambda: status(c) == 'Controlling' and canvas_size(c) == (W, H), 15)), status(c))
+        c.mouse.click(*client_point(c, 120, 520))
+        got = wait_for(lambda: [k for k in clicks() if k[0] == 1 and near(k[1:], (120, 520), 2)], 10)
+        check('menu: and its click lands', bool(got), str(clicks()[-3:]))
+        said = len(a.text())
+        a.key(b'https://urletc.vercel.app/#/watch/qyvnkc')
+        time.sleep(1.5)
+        check('menu: text pasted on the console is not read as keys', a.proc.poll() is None and status(c) == 'Controlling' and a.text()[said:].strip() == '', a.text()[said:][-300:])
+        a.key(b'c')
+        check('menu: C answers with the control link on the clipboard, or how to copy it by hand', bool(wait_for(lambda: 'control link is on the clipboard' in a.text() or 'select the control link above' in a.text(), 10)), a.text()[-300:])
+        a.key(b'v')
+        check('menu: V alone pauses control', bool(wait_for(lambda: 'paused' in status(c), 10)) and 'V resumes it' in a.text(), status(c))
+        a.key(b'q')
+        ended = wait_for(lambda: a.proc.poll() is not None, 20)
+        check('menu: Q alone ends the session, the tab is told, and on Linux the program exits', ended and a.proc.returncode == 0 and bool(wait_for(lambda: status(c) == 'Ended', 15)), f'{a.proc.poll()} | {status(c)} | {a.text()[-300:]}')
+        c.context.close()
         browser.close()
+
+    m = Agent.__new__(Agent)
+    m.master, slave = pty.openpty()
+    m.proc = subprocess.Popen(['node', AGENT], cwd=WORK, env=ENV, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    os.close(slave)
+    m.buf, m.lock = b'', threading.Lock()
+    threading.Thread(target=m._read, daemon=True).start()
+    wait_for(lambda: 'Press 1 to 4' in m.text(), 20)
+    m.key(b'9')
+    time.sleep(0.5)
+    m.key(b'q')
+    quit_ok = wait_for(lambda: m.proc.poll() is not None, 10)
+    check('menu: a key that is no choice starts nothing, and Q closes the menu', quit_ok and m.proc.returncode == 0 and 'Starting' not in m.text(), f'{m.proc.poll()} | {m.text()[-300:]}')
 
     # ---------- refusals ----------
     r = subprocess.run(['node', AGENT, 'screen'], cwd=WORK, env={**ENV, 'WAYLAND_DISPLAY': 'wayland-0', 'XDG_SESSION_TYPE': 'wayland'}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)

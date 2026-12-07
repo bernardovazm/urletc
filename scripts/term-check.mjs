@@ -14,7 +14,8 @@ import { bundleTermAgent } from './term-bundle.mjs'
 import { crc32, HeldInput, pngTile, TileScreen } from './term-screen.mjs'
 import { cleanWinEnv, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
 import { findCookie, parseDisplay } from './term-x11.mjs'
-import { cleanEnv, oscFilter, parseArgs, parseDuration, rootEquivalence, stripHostCandidates } from './urletc-term.mjs'
+import { peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
+import { cleanEnv, MENU, menuChoice, oscFilter, parseArgs, parseDuration, rootEquivalence, runCommand, stripHostCandidates } from './urletc-term.mjs'
 
 let pass = 0
 let fail = 0
@@ -470,12 +471,87 @@ check('bundle: no path of the machine that built it is inside', ![process.cwd(),
 const lone = mkdtempSync(path.join(os.tmpdir(), 'urletc-term-bundle-'))
 writeFileSync(path.join(lone, 'urletc-term.mjs'), b1.code)
 const ran = spawnSync(process.execPath, ['urletc-term.mjs', '--help'], { cwd: lone, encoding: 'utf8', env: { PATH: process.env.PATH } })
+const bare = spawnSync(process.execPath, ['urletc-term.mjs'], { cwd: lone, encoding: 'utf8', env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'] })
 rmSync(lone, { recursive: true, force: true })
 check(
   'bundle: it runs alone in an empty folder and names its commit',
-  b1.code.startsWith('#!/usr/bin/env node\n') && ran.stderr.includes('usage: node urletc-term.mjs share') && ran.stderr.includes(`/commit/${C1}`),
-  ran.stderr || ran.error,
+  b1.code.startsWith('#!/usr/bin/env node\n') && ran.status === 0 && ran.stdout.includes('usage: node urletc-term.mjs share') && ran.stdout.includes(`/commit/${C1}`),
+  ran.stdout + ran.stderr || ran.error,
 )
+check(
+  'bundle: with no command and no console it prints the usage instead of a menu',
+  bare.status === 2 && bare.stderr.includes('usage:') && !bare.stdout.includes('Press 1'),
+  bare.stdout + bare.stderr,
+)
+
+// ---------- urletc-term.exe ----------
+check(
+  'run: hints name how the program was started',
+  runCommand({ sea: false, build: C1 }) === 'node urletc-term.mjs' &&
+    runCommand({ sea: false, build: '' }) === 'node scripts/urletc-term.mjs' &&
+    runCommand({ sea: true, win: true, execPath: 'C:\\Users\\a\\Downloads\\urletc-term.exe' }) === '.\\urletc-term.exe' &&
+    runCommand({ sea: true, win: false, execPath: '/home/a/urletc-term' }) === './urletc-term',
+)
+check(
+  "run: a second download's name is quoted the way PowerShell runs it",
+  runCommand({ sea: true, win: true, execPath: 'C:\\Downloads\\urletc-term (1).exe' }) === "& '.\\urletc-term (1).exe'" &&
+    runCommand({ sea: true, win: true, execPath: "C:\\Downloads\\it's.exe" }) === "& '.\\it''s.exe'",
+)
+check(
+  'menu: each key starts its share, with the options from the command line',
+  eq(menuChoice('1'), ['screen']) && eq(menuChoice('2', ['--lan']), ['screen', '--control', '--lan']) && eq(menuChoice('4'), ['share', '--control']),
+)
+check(
+  'menu: any other key starts nothing',
+  ['0', '5', '9', 'a', '', '12', '\r'].every((k) => menuChoice(k) === null),
+)
+check(
+  'menu: every choice parses, and only the ones that say so give control',
+  MENU.every(([label, argv]) => !parseArgs(argv).error && parseArgs(argv).control === /let one person/.test(label)),
+)
+// A minimal PE32+ image: headers, one byte of section data, and an 8-byte "certificate".
+const pe = Buffer.alloc(0x200 + 16)
+pe.write('MZ', 0, 'latin1')
+pe.writeUInt32LE(0x40, 0x3c)
+pe.write('PE\0\0', 0x40, 'latin1')
+pe.writeUInt16LE(0x20b, 0x40 + 24)
+pe.writeUInt32LE(16, 0x40 + 24 + 108)
+pe.writeUInt32LE(0x200 + 8, 0x40 + 24 + 112 + 32)
+pe.writeUInt32LE(8, 0x40 + 24 + 112 + 36)
+pe.write(`${SEA_FUSE}:1`, 0x100, 'latin1')
+pe.fill(0x5a, 0x200 + 8)
+const bare8 = unsignedPe(pe)
+check(
+  'exe: the certificate table is cut off and its directory entry cleared',
+  peFacts(pe).signed && !peFacts(bare8).signed && bare8.length === 0x200 + 8 && pe.length === 0x200 + 16,
+)
+let threw = false
+try {
+  unsignedPe(Buffer.concat([pe, Buffer.alloc(8)]))
+} catch {
+  threw = true
+}
+check('exe: a certificate table that is not at the end of the file is refused, not guessed at', threw)
+bare8.writeUInt32LE(peChecksum(bare8), 0x40 + 24 + 64)
+const flipped = Buffer.from(bare8)
+flipped[0x1f0] ^= 1
+check('exe: the header checksum covers the file and misses one changed bit', peFacts(bare8).checksumOk && !peFacts(flipped).checksumOk && peFacts(bare8).injected)
+// ustar: a 512-byte header (name, octal size, type '0'), then the data in 512-byte blocks.
+const tarHead = (name, size) => {
+  const h = Buffer.alloc(512)
+  h.write(name, 0, 'latin1')
+  h.write(size.toString(8).padStart(11, '0'), 124, 'latin1')
+  h.write('0', 156, 'latin1')
+  return h
+}
+const tar = Buffer.concat([tarHead('a/x', 3), Buffer.alloc(512, 0x41), tarHead('a/bin/node', 5), Buffer.from('hello'.padEnd(512, '\0')), Buffer.alloc(1024)])
+let missing = false
+try {
+  tarEntry(tar, 'a/bin/none')
+} catch {
+  missing = true
+}
+check('exe: the builder is read out of the Node archive by its path', tarEntry(tar, 'a/bin/node').toString() === 'hello' && missing)
 
 console.log(`\n=== term: ${pass} passed, ${fail} failed ===`)
 process.exit(fail ? 1 : 0)

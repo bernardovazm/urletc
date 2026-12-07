@@ -1,7 +1,7 @@
 // The terminal share agent (scripts/urletc-term.mjs) as one file with werift, Trystero and
 // term-core inlined. vite.config.ts serves it at /urletc-term.mjs from the same deploy as the
 // page that opens its links, so a computer to share needs Node 22+ and this file, not git
-// and npm. Left unminified so whoever runs it with their shell can read it; it compresses to
+// and npm. scripts/term-exe.mjs puts the same bytes inside Node for Windows as urletc-term.exe. Left unminified so whoever runs it with their shell can read it; it compresses to
 // about 0.5 MB on the wire.
 //
 // The output depends only on the commit's tree and the commit id written into it: no
@@ -48,6 +48,7 @@ export async function bundleTermAgent(commit = buildCommit()) {
       '//   node urletc-term.mjs share              terminal, watch link (read-only)',
       '//   node urletc-term.mjs share --control    also a control link for one device, after you approve it',
       '//   node urletc-term.mjs screen [--control] the desktop instead of a terminal',
+      '//   node urletc-term.mjs                    a menu of these, on a console',
       `// Built from ${commit ? `${SOURCE}/blob/${commit}/scripts/urletc-term.mjs` : `scripts/urletc-term.mjs in ${SOURCE}`}, with its dependencies inlined.`,
     ].join('\n')
     const { output } = await bundle.generate({ format: 'esm', codeSplitting: false, banner })

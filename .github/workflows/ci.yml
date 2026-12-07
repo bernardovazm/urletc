@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-# Read-only token: nothing in this workflow writes to the repository.
+# Read-only token, except in the release job, which publishes urletc-term.exe.
 permissions:
   contents: read
 
@@ -86,9 +86,55 @@ jobs:
         if: failure()
         run: cat /tmp/urletc-e2e-preview.log || true
 
-  # Terminal and screen share on Windows: the served single file on a real Windows desktop,
-  # with the helper it compiles through Windows PowerShell, ConPTY, GDI capture and SendInput.
+  # urletc-term.exe, the card's Windows download (scripts/term-exe.mjs): built here, tested by
+  # the windows job, published by the release job. --check builds it twice and compares, since
+  # a release can be checked against its source only while the bytes depend on nothing else,
+  # and also works out the content id the release is tagged with.
+  exe:
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+      content: ${{ steps.build.outputs.content }}
+      node: ${{ steps.build.outputs.node }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # The pinned Node downloads; the script checks their SHA-256 on every use.
+      - uses: actions/cache@v6
+        with:
+          path: node_modules/.cache/urletc-term-exe
+          key: term-exe-${{ hashFiles('scripts/term-exe.mjs') }}
+
+      - name: Build urletc-term.exe
+        id: build
+        run: |
+          node scripts/term-exe.mjs --check
+          info=dist-exe/urletc-term.exe.json
+          echo "sha256=$(jq -r .sha256 "$info")" >> "$GITHUB_OUTPUT"
+          echo "content=$(jq -r .contentId "$info")" >> "$GITHUB_OUTPUT"
+          echo "node=$(jq -r .node "$info")" >> "$GITHUB_OUTPUT"
+          echo "::notice title=urletc-term.exe SHA-256::$(jq -r .sha256 "$info")"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: urletc-term-exe
+          path: dist-exe/urletc-term.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  # Terminal and screen share on Windows: the served single file and urletc-term.exe on a real
+  # Windows desktop, with the helper they compile through Windows PowerShell, ConPTY, GDI
+  # capture and SendInput.
   windows:
+    needs: exe
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -110,17 +156,95 @@ jobs:
         with:
           python-version: '3.12'
 
+      # pywinpty gives the exe a pseudo console of its own, as a double-click does.
       - name: Playwright
         run: |
-          python -m pip install --quiet -r requirements.txt
+          python -m pip install --quiet -r requirements.txt pywinpty==3.1.2
           python -m playwright install chromium
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: urletc-term-exe
+          path: dist-exe
 
       - name: Terminal and screen share on Windows
         shell: bash
         env:
           E2E_NS: e2ew${{ github.run_id }}
           E2E_BASE: http://localhost:5199
+          E2E_EXE: dist-exe/urletc-term.exe
         run: |
           npm run preview -- --port 5199 --strictPort < /dev/null > preview.log 2>&1 &
           for i in $(seq 1 60); do curl -sf -o /dev/null "$E2E_BASE/" && break; sleep 0.5; done
           python scripts/e2e-windows.py
+
+  # A release per change in what the exe contains, once both suites passed on this commit, so
+  # the card's link to the latest release always reaches an exe that ran on a Windows runner.
+  # The tag is the content id, a digest of the exe built with no commit written in, so a push
+  # that leaves the agent alone publishes nothing. Only the run for the commit at the head of
+  # main publishes or moves `latest`: runs finish out of order and can be re-run, and an older
+  # one must not put its build back. A revert to content already released marks that release
+  # latest again. No concurrency group, since a group cancels its pending jobs, which leaves
+  # those runs with no verdict. The attestation lets anyone check with `gh attestation verify`
+  # that this workflow built the file from this repository.
+  release:
+    needs: [verify, windows, exe]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: term-${{ needs.exe.outputs.content }}
+      SHA256: ${{ needs.exe.outputs.sha256 }}
+      NODE_BUILT: ${{ needs.exe.outputs.node }}
+    steps:
+      - name: What to publish
+        id: seen
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=urletc-term.exe::main is at ${head:0:7} now; the run for that commit publishes"
+          elif gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --latest
+            echo "::notice title=urletc-term.exe::$TAG already holds this content and is the latest release"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v8
+        if: steps.seen.outputs.new == 'true'
+        with:
+          name: urletc-term-exe
+          path: dist-exe
+
+      - name: The file the windows job tested
+        if: steps.seen.outputs.new == 'true'
+        run: echo "$SHA256  dist-exe/urletc-term.exe" | sha256sum -c -
+
+      - uses: actions/attest@v4
+        if: steps.seen.outputs.new == 'true'
+        with:
+          subject-path: dist-exe/urletc-term.exe
+
+      - name: Publish
+        if: steps.seen.outputs.new == 'true'
+        run: |
+          cat > notes.md <<EOF
+          Terminal and screen share for Windows 10 and 11, 64-bit: scripts/urletc-term.mjs at $GITHUB_SHA inside Node.js $NODE_BUILT, built by scripts/term-exe.mjs and tested on a Windows runner.
+
+          SHA-256 \`$SHA256\`
+
+          The file is unsigned, so a copy downloaded in a browser meets the "Windows protected your PC" prompt: More info, then Run anyway. One downloaded with \`curl.exe -fsSLo urletc-term.exe <link>\` in PowerShell opens without it.
+
+          To check it:
+          - \`gh attestation verify urletc-term.exe -R $GITHUB_REPOSITORY\` shows this repository's CI built it, from this commit.
+          - \`git checkout $GITHUB_SHA && npm ci --ignore-scripts && node scripts/term-exe.mjs\` rebuilds the same bytes into dist-exe/.
+          EOF
+          gh release create "$TAG" dist-exe/urletc-term.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "urletc-term.exe ${GITHUB_SHA:0:7}" --notes-file notes.md
+          echo "::notice title=urletc-term.exe released::$TAG"

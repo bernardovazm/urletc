@@ -1,19 +1,24 @@
 """E2E: terminal and screen share on Windows (ARCHITECTURE 5.8), run by the windows job in CI.
 
 The agent is dist/urletc-term.mjs, the single file the build serves, so the C# helper it
-compiles with Add-Type comes from the copy carried inside it. It runs without a console of
-its own (no Ctrl+] keys here; scripts/e2e-term.py covers those on Linux), with LOCALAPPDATA
-pointed at a scratch folder so `stop` reaches only this run's agents. The screen half shows
-a borderless full-screen WinForms window that paints known colours and writes every mouse
-and key event it receives to a file, so what the browser shows and what a controller's
-input does are both read back from outside the agent.
+compiles with Add-Type comes from the copy carried inside it, run without a console of its
+own, with LOCALAPPDATA pointed at a scratch folder so `stop` reaches only this run's agents.
+Then urletc-term.exe (E2E_EXE, scripts/term-exe.mjs) runs on a pseudo console through
+pywinpty, the way a double-click starts it: no command, so its menu, approval with a single
+key, and the window held open until Enter. The screen half shows a borderless full-screen
+WinForms window that paints known colours and writes every mouse and key event it receives
+to a file, so what the browser shows and what a controller's input does are both read back
+from outside the agent.
 
 Asserted: a control link runs PowerShell on a pseudo console and gets its output; the shell
 gets the allow-listed environment; `stop` ends the share through its named pipe, takes down
 what the shell started (its job object) and reports a changed Startup folder; an elevated
 window refuses --control without --allow-root; and for the screen, the canvas has the
 desktop's size and pixels, a click lands on the same pixel, the wheel scrolls, keys arrive
-by physical key with Shift, a watch link's input reaches nothing, and `stop` ends it.
+by physical key with Shift, a watch link's input reaches nothing, and `stop` ends it. The exe
+runs with nothing but itself, opens on the menu, shares the screen once Y is pressed and the
+terminal in the home folder, holds its window after the session until Enter, and in the
+menu refuses control on an administrator account and offers the menu again.
 """
 import os
 import re
@@ -32,6 +37,7 @@ sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 AGENT = os.path.join(REPO, 'dist', 'urletc-term.mjs')
+EXE = os.path.abspath(os.environ['E2E_EXE']) if os.environ.get('E2E_EXE') else ''
 NS = os.environ.get('E2E_NS', '')
 CONNECT_TIMEOUT = 120
 RED, BLUE, GREEN = (0xC0, 0x30, 0x30), (0x20, 0x60, 0xC0), (0x20, 0xC0, 0x40)
@@ -112,6 +118,55 @@ class Agent:
 
 def stop_all():
     return subprocess.run(['node', AGENT, 'stop'], cwd=WORK, env=ENV, capture_output=True, text=True, timeout=60)
+
+
+def plain(t):
+    """Pseudo console output as text: ConPTY draws runs of spaces as cursor moves."""
+    t = re.sub(r'\x1b\[(\d*)C', lambda m: ' ' * int(m.group(1) or 1), t)
+    t = re.sub(r'\x1b\][^\x07\x1b]*(\x07|\x1b\\)', '', t)
+    return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]|\x1b[=>()][0-9A-Za-z]?', '', t)
+
+
+class Console:
+    """urletc-term.exe on a pseudo console of its own, as a double-click opens it."""
+
+    def __init__(self, *args):
+        from winpty import PtyProcess
+        self.buf = ''
+        self.lock = threading.Lock()
+        self.links = {}
+        self.proc = PtyProcess.spawn([EXE, *args], cwd=WORK, env=ENV, dimensions=(50, 200))
+        AGENTS.append(self)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        while True:
+            try:
+                t = self.proc.read(65536)
+            except Exception:
+                return
+            with self.lock:
+                self.buf += t
+
+    def text(self):
+        with self.lock:
+            return plain(self.buf)
+
+    def key(self, s):
+        self.proc.write(s)
+
+    def wait_links(self, want, timeout=90):
+        def found():
+            t = self.text()
+            for kind in want:
+                m = re.search(r'(https?://\S+#/' + kind + r'/[A-Za-z0-9_-]{43})', t)
+                if m:
+                    self.links[kind] = m.group(1)
+            return all(k in self.links for k in want)
+        return wait_for(found, timeout)
+
+    def gone(self):
+        return not self.proc.isalive()
 
 
 def open_link(browser, url):
@@ -283,6 +338,56 @@ try:
         r = stop_all()
         a.end()
         check('screen: stop ends it and the viewer is told', 'Stopped 1 share' in r.stdout + r.stderr and bool(wait_for(lambda: status(v) == 'Ended', 15)), f'{r.stdout}{r.stderr} | {status(v)}')
+        v.context.close()
+        c.context.close()
+
+        # ---------- urletc-term.exe ----------
+        if EXE:
+            r = subprocess.run([EXE, '--help'], cwd=WORK, env={'SystemRoot': os.environ['SystemRoot']}, capture_output=True, text=True, timeout=60)
+            check('exe: it runs with nothing installed and names itself and its commit', r.returncode == 0 and '.\\urletc-term.exe share' in r.stdout and re.search(r'built from https://github\.com/\S+/commit/[0-9a-f]{40}', r.stdout) is not None, (r.stdout + r.stderr)[-300:])
+            t0 = time.time()
+            x = Console('--lan', '--allow-root')
+            check('exe: with no command it opens on the menu', bool(wait_for(lambda: 'Press 1 to 4' in x.text(), 60)), x.text()[-600:])
+            x.key('2')
+            check('exe: 2 starts a screen share with a control link', bool(x.wait_links(('watch', 'control'))), x.text()[-800:])
+            print(f'  links {time.time() - t0:.1f} s after the exe started', flush=True)
+            c = open_link(browser, x.links['control'])
+            asked = wait_for(lambda: status(c) == 'Waiting for the host' and 'asks to USE THE MOUSE AND KEYBOARD' in x.text(), CONNECT_TIMEOUT)
+            check('exe: the host is asked, and told to press Y or N', bool(asked) and 'Press Y to allow, N to refuse' in x.text(), f'{status(c)} | {x.text()[-500:]}')
+            x.key('y')
+            check('exe: Y lets the device in and it draws the desktop', bool(wait_for(lambda: status(c) == 'Controlling' and size(c) == (W, H) and near(pixel(c, W // 4, H // 2), RED), 60)), f'{status(c)} {size(c)}')
+            n = len([l for l in events() if l.startswith('click Left')])
+            c.mouse.click(*at(c, W // 4, 2 * H // 3))
+            check('exe: its click lands on the desktop', bool(wait_for(lambda: len([l for l in events() if l.startswith('click Left')]) > n, 15)), str(events()[-3:]))
+            x.key('q')
+            check('exe: Q ends the session and the tab is told', bool(wait_for(lambda: 'Session ended' in x.text(), 30)) and bool(wait_for(lambda: status(c) == 'Ended', 15)), f'{status(c)} | {x.text()[-300:]}')
+            held = wait_for(lambda: 'Press Enter to close this window' in x.text(), 15)
+            time.sleep(1)
+            check('exe: the window stays open after the session until Enter', bool(held) and not x.gone(), x.text()[-300:])
+            x.key('\r')
+            check('exe: Enter closes it', bool(wait_for(x.gone, 15)) and x.proc.exitstatus == 0, str(x.proc.exitstatus))
+            c.context.close()
+
+            x = Console('--lan', '--allow-root')
+            wait_for(lambda: 'Press 1 to 4' in x.text(), 60)
+            x.key('4')
+            x.wait_links(('watch', 'control'))
+            c = open_link(browser, x.links.get('control', BASE))
+            wait_for(lambda: 'asks to TYPE' in x.text(), CONNECT_TIMEOUT)
+            x.key('\x1dy')
+            check('exe: 4 shares a terminal with control, approved with Ctrl+] y', bool(wait_for(lambda: status(c) == 'Controlling' and 'PS ' in screen_text(c), 60)), f'{status(c)} | {x.text()[-500:]}')
+            type_in(c, 'echo "AT-$((Get-Location).Path)"')
+            home = os.environ['USERPROFILE']
+            # The whole path: the scratch folder the exe ran from is under the home folder too.
+            at_home = re.compile(r'AT-' + re.escape(home) + r'\s*$', re.M)
+            check('exe: the terminal opens in the home folder, not where the exe was', bool(wait_for(lambda: at_home.search(screen_text(c)), 60)), screen_text(c)[-300:])
+            x.key('\x1dq')
+            wait_for(lambda: 'Press Enter to close this window' in x.text(), 30)
+            x.key('\r')
+            check('exe: the terminal share ends, reports, and closes on Enter', bool(wait_for(x.gone, 20)) and 'No change found' in x.text(), x.text()[-400:])
+            c.context.close()
+        else:
+            check('exe: E2E_EXE names the exe to test', False)
         form.kill()
         browser.close()
 
@@ -316,6 +421,14 @@ try:
         refused == admin_like,
         f'expected refusal {admin_like}, got {refused}: {(err or out)[-300:]}',
     )
+    if EXE and admin_like:
+        x = Console('--lan')
+        wait_for(lambda: 'Press 1 to 4' in x.text(), 60)
+        x.key('2')
+        again = wait_for(lambda: 'Not sharing control' in x.text() and x.text().count('Press 1 to 4') >= 2, 60)
+        check('exe: the menu refuses control on an administrator account and asks again', bool(again) and 'Choose a share without control' in x.text() and not x.gone(), x.text()[-600:])
+        x.key('q')
+        check('exe: Q at the menu closes it without holding the window', bool(wait_for(x.gone, 15)), x.text()[-200:])
 except Exception:
     # The job log needs a signed-in account to read, so a crash goes out as an annotation
     # with what the agents printed.

@@ -5,10 +5,10 @@
 //
 // The helper is compiled on this computer by Add-Type each time, from source carried inside
 // this program (__URLETC_WIN_HELPER__ in the single file, scripts/term-win.cs in a checkout).
-// So there is no executable or DLL to download, sign or trust: node.exe and powershell.exe
-// are the only binaries, and both are already signed by their publishers. A computer whose
-// policy puts PowerShell in Constrained Language Mode refuses Add-Type, and then the share
-// says so instead of starting.
+// So there is no DLL to download, sign or trust: run with Node, node.exe and powershell.exe
+// are the only binaries, both signed by their publishers, and urletc-term.exe is node.exe
+// with this program inside (scripts/term-exe.mjs). A computer whose policy puts PowerShell in
+// Constrained Language Mode refuses Add-Type, and then the share says so instead of starting.
 
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -23,7 +23,7 @@ const SOURCE = typeof __URLETC_WIN_HELPER__ === 'string' ? __URLETC_WIN_HELPER__
 // System tools by full path: PATH search finds Git for Windows' coreutils first in a Git Bash
 // window, and its whoami prints a user name and ignores /groups, which read as no
 // administrator group at all.
-const sys32 = (exe) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', exe)
+export const sys32 = (exe) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', exe)
 
 const T = { START: 1, IN: 2, RESIZE: 3, CAPTURE: 4, MOVE: 5, BUTTON: 6, WHEEL: 7, KEY: 8, QUIT: 9, READY: 0x10, OUT: 0x11, EXIT: 0x12, FRAME: 0x13, ERROR: 0x14 }
 const MAGIC = Buffer.from('URLETC1\n')
@@ -276,6 +276,19 @@ const strings = (...list) =>
     }),
   )
 
+/** READY's payload, or the helper's error. A helper whose START failed is told to quit, so a
+ *  share that could not start leaves no PowerShell behind (the menu offers another choice). */
+async function started(h, ready) {
+  const failed = h.next(T.ERROR).then((p) => Promise.reject(new Error(p.toString('utf8'))))
+  const gone = h.exited.then(() => Promise.reject(new Error(`The Windows helper stopped: ${h.error().slice(-300) || 'no output'}`)))
+  try {
+    return await Promise.race([ready, failed, gone])
+  } catch (e) {
+    h.quit()
+    throw e
+  }
+}
+
 /** A shell on a Windows pseudo console: the same shape as the Linux PTY in urletc-term.mjs. */
 export async function winPty({ dir, argv, cwd, env, cols, rows }) {
   const h = await startHelper(dir)
@@ -289,8 +302,7 @@ export async function winPty({ dir, argv, cwd, env, cols, rows }) {
     .sort(([x], [y]) => (x.toUpperCase() < y.toUpperCase() ? -1 : x.toUpperCase() > y.toUpperCase() ? 1 : 0))
     .map(([k, v]) => `${k}=${v}`)
   h.send(T.START, Buffer.concat([head, strings(windowsCommandLine(argv), cwd, ...block)]))
-  const failed = h.next(T.ERROR)
-  const info = await Promise.race([ready.then((p) => JSON.parse(p.toString('utf8'))), failed.then((p) => Promise.reject(new Error(p.toString('utf8'))))])
+  const info = await started(h, ready).then((p) => JSON.parse(p.toString('utf8')))
   let exitFn = () => {}
   let done = false
   const finish = (code) => {
@@ -324,7 +336,7 @@ export async function winScreen(dir) {
   const h = await startHelper(dir)
   const ready = h.next(T.READY)
   h.send(T.START, Buffer.from([2, 0, 0, 0, 0]))
-  await ready
+  await started(h, ready)
   let queue = Promise.resolve()
   const i32 = (...v) => {
     const b = Buffer.alloc(v.length * 4)

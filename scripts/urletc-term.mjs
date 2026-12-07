@@ -8,6 +8,10 @@
 //   node scripts/urletc-term.mjs share [--control] [options] [-- command args…]
 //   node scripts/urletc-term.mjs screen [--control] [options]
 //   node scripts/urletc-term.mjs stop
+//   node scripts/urletc-term.mjs [options]      on a console: a menu of the four shares
+//
+// On Windows the same file also ships inside urletc-term.exe (scripts/term-exe.mjs), which a
+// double-click opens on that menu, so a computer to share needs neither Node nor a terminal.
 //
 // share prints a watch link; anyone holding it sees this terminal, live and read-only.
 // --control also prints a control link that lets one device type. screen does the same for
@@ -48,14 +52,32 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as core from '../src/p2p/term-core.mjs'
 import { HeldInput, TileScreen, x11Source } from './term-screen.mjs'
-import { cleanWinEnv, windowsPersistence, windowsRootEquivalenceHere, winPty, winScreen } from './term-win.mjs'
+import { cleanWinEnv, sys32, windowsPersistence, windowsRootEquivalenceHere, winPty, winScreen } from './term-win.mjs'
 
 const ORIGIN = process.env.URLETC_ORIGIN || 'https://urletc.vercel.app'
 // A test build's namespace (VITE_RENDEZVOUS_NS in src/p2p/session.ts).
 const APP_ID = process.env.URLETC_NS ? `urletc-${process.env.URLETC_NS}` : 'urletc'
 // The commit the single-file build was made from; empty when running from a checkout.
 const BUILD = typeof __URLETC_BUILD__ === 'string' ? __URLETC_BUILD__ : ''
-const RUN = BUILD ? 'node urletc-term.mjs' : 'node scripts/urletc-term.mjs'
+const WIN = process.platform === 'win32'
+/** How a person runs this program again, for the usage line and the hints: the exe by the name
+ *  it was saved under (a second download is "urletc-term (1).exe"), else node and the file. */
+export function runCommand({ sea, win, execPath, build }) {
+  if (!sea) return build ? 'node urletc-term.mjs' : 'node scripts/urletc-term.mjs'
+  const name = (win ? path.win32 : path.posix).basename(execPath)
+  if (!win) return `./${name}`
+  return /^[\w.-]+$/.test(name) ? `.\\${name}` : `& '.\\${name.replace(/'/g, "''")}'`
+}
+// node:sea is looked up at run time: an import would fail on Node before 20.12 while loading,
+// before this program can say which Node it needs.
+const isSea = () => {
+  try {
+    return !!process.getBuiltinModule?.('node:sea')?.isSea()
+  } catch {
+    return false
+  }
+}
+const RUN = runCommand({ sea: isSea(), win: WIN, execPath: process.execPath, build: BUILD })
 const PREFIX = 0x1d // Ctrl+]
 const HOUR = 3_600_000
 const MIN = 60_000
@@ -67,14 +89,14 @@ const MAX_INBOUND_RATE = 1024 * 1024 // bytes per second per connection, counted
 const HANDSHAKE_MS = 15_000
 const APPROVE_MS = 60_000
 const ROOT_GROUPS = ['docker', 'lxd', 'incus', 'libvirt', 'disk']
-const WIN = process.platform === 'win32'
 const SCREEN_MS = 80 // at most this often a capture, and only while a device can take an update
 const SCREEN_BACKLOG = 64 * 1024 * 1024 // one update in flight per device bounds it; this is the floor
 const USAGE = `usage: ${RUN} share [--control] [--no-approve] [--viewers N] [--ttl 1h] [--idle 15m]
        ${' '.repeat(RUN.length)}       [--join-window 10m] [--lan] [--allow-root] [--name LABEL] [-- command args…]
        ${RUN} screen [--control] [--no-approve] [--viewers N] [--ttl 1h] [--idle 15m]
        ${' '.repeat(RUN.length)}        [--join-window 10m] [--lan] [--allow-root] [--name LABEL]
-       ${RUN} stop${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
+       ${RUN} stop
+       ${RUN} [options]   on a console, asks which of the four to start${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
 
 /** Milliseconds from "90s", "15m", "2h" or a number of seconds, or NaN. */
 export function parseDuration(s) {
@@ -378,13 +400,13 @@ function agentPeerConnection(Base, lan) {
 // ---------- PTY ----------
 
 /** A login shell, or `command`, on a pseudo-terminal of its own through util-linux script(1). */
-async function linuxPty({ command, cols, rows, marker }) {
+async function linuxPty({ command, cols, rows, marker, cwd }) {
   const shell = process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/sh'
   const inner = command.length ? command.map(shq).join(' ') : `exec ${shq(shell)} -l`
   const child = spawn('script', ['-qfec', `stty rows ${rows} cols ${cols} 2>/dev/null; ${inner}`, '/dev/null'], {
     env: cleanEnv(process.env, shell, marker),
     stdio: ['pipe', 'pipe', 'pipe'],
-    cwd: process.cwd(),
+    cwd,
   })
   let shellPid = 0
   let slave = ''
@@ -434,14 +456,17 @@ async function linuxPty({ command, cols, rows, marker }) {
 }
 
 /** Windows PowerShell, or `command`, on a pseudo console through the helper (term-win.mjs). */
-function windowsPty({ command, cols, rows, marker }) {
-  const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  return winPty({ dir: stateDir(), argv: command.length ? command : [ps, '-NoLogo'], cwd: process.cwd(), env: cleanWinEnv(process.env, marker), cols, rows })
+function windowsPty({ command, cols, rows, marker, cwd }) {
+  const ps = sys32('WindowsPowerShell\\v1.0\\powershell.exe')
+  return winPty({ dir: stateDir(), argv: command.length ? command : [ps, '-NoLogo'], cwd, env: cleanWinEnv(process.env, marker), cols, rows })
 }
 
 // ---------- share ----------
 
-async function share(o) {
+/** Starts a share. Resolves to an exit code if it could not start, else to undefined while it
+ *  runs; teardown() ends the process. From the menu, a terminal opens in the home folder rather
+ *  than wherever the exe was double-clicked from, usually Downloads. */
+async function share(o, fromMenu = false) {
   const screenMode = o.cmd === 'screen'
   if (process.platform !== 'linux' && !WIN) return fail(`${screenMode ? 'Screen' : 'Terminal'} share runs on Linux and Windows for now.`)
   if (Number(process.versions.node.split('.')[0]) < 22) return fail(`Terminal share needs Node 22 or newer; this is ${process.version}.`)
@@ -462,8 +487,16 @@ async function share(o) {
     if (why)
       return fail(
         `Not sharing control: ${why}, so whoever ${screenMode ? 'controls this screen' : 'types here'} could take over this whole computer, not just this account. ` +
-          'Add --allow-root to share control anyway, or share without --control so the other side only watches.',
+          (fromMenu
+            ? 'Choose a share without control so the other side only watches, or start this program from a terminal with --allow-root to share control anyway.'
+            : 'Add --allow-root to share control anyway, or share without --control so the other side only watches.'),
       )
+  }
+  if (fromMenu) {
+    // On Windows this is the console window's title; on Linux it would rename the process,
+    // which `stop` finds by name.
+    if (WIN) process.title = `urletc ${screenMode ? 'screen' : 'terminal'} share`
+    process.stdout.write('Starting…\r\n')
   }
   let source = null
   if (screenMode) {
@@ -521,6 +554,8 @@ async function share(o) {
   // ----- host console -----
   const tty = process.stdin.isTTY && process.stdout.isTTY
   const say = (text) => process.stdout.write(`\r\n\x1b[1;7m urletc \x1b[0m ${text}\r\n`)
+  // How a session key is pressed on this console (see host keys below).
+  const keyName = (k) => (screenMode ? k.toUpperCase() : `Ctrl+] ${k}`)
   const hostSize = () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 })
 
   // ----- what is shared: a shell on a PTY, or the screen -----
@@ -528,8 +563,9 @@ async function share(o) {
   let pty = null
   if (!screenMode) {
     try {
-      pty = await (WIN ? windowsPty : linuxPty)({ command: o.command, cols: size.cols, rows: size.rows, marker })
+      pty = await (WIN ? windowsPty : linuxPty)({ command: o.command, cols: size.cols, rows: size.rows, marker, cwd: fromMenu ? os.homedir() : process.cwd() })
     } catch (e) {
+      journal?.stdin.end()
       return fail(String(e?.message ?? e))
     }
   }
@@ -716,8 +752,8 @@ async function share(o) {
       pendingApproval = { p, timer: setTimeout(() => answer(false, 'no answer'), APPROVE_MS) }
       audit('ask', { device: p.dev.slice(0, 16) })
       say(
-        `\x07Device ${p.dev.slice(0, 8)} asks to TYPE into this shell. Its tab shows the same session code, ${code}. ` +
-          'Did someone call or message you asking for this? Scammers do. Press Ctrl+] y to allow, Ctrl+] n to refuse (60 s).',
+        `\x07Device ${p.dev.slice(0, 8)} asks to ${screenMode ? 'USE THE MOUSE AND KEYBOARD of this computer' : 'TYPE into this shell'}. Its tab shows the same session code, ${code}. ` +
+          `Did someone call or message you asking for this? Scammers do. Press ${keyName('y')} to allow, ${keyName('n')} to refuse (60 s).`,
       )
     }
 
@@ -878,34 +914,51 @@ async function share(o) {
   })
 
   // ----- host keys -----
+  // A terminal share passes keys to its shell, so session keys follow Ctrl+]. A screen share
+  // has no shell on this console, so there they also work alone, which is what someone who
+  // double-clicked the exe can be told to press.
   let prefix = false
-  let hinted = false
-  const help = () => say('Ctrl+] then: q end the session · k stop sharing (the shell stays here) · v pause or resume remote typing · y/n answer a request · Ctrl+] send Ctrl+]')
+  const help = () =>
+    say(
+      screenMode
+        ? `Keys: y / n answer a request · v pause or resume control · ${links.control ? 'c copy the control link · ' : ''}w copy the watch link · q end the session`
+        : `Ctrl+] then: q end the session · k stop sharing (the shell stays here) · v pause or resume remote typing · y/n answer a request · ${links.control ? 'c/w copy the control/watch link' : 'w copy the watch link'} · Ctrl+] send Ctrl+]`,
+    )
+  const copyLink = (kind) => {
+    if (!links[kind]) return help()
+    say(copyText(links[kind].url) ? `The ${kind} link is on the clipboard.` : `Nothing here takes text to the clipboard: select the ${kind} link above and copy it.`)
+  }
+  const command = (k) => {
+    if (k === 'q') void teardown('ended by the host')
+    else if (k === 'k') stopSharing('stopped by the host')
+    else if (k === 'v') {
+      frozen = !frozen
+      if (frozen) held?.release()
+      audit(frozen ? 'freeze' : 'unfreeze')
+      say(frozen ? `Remote ${screenMode ? 'control' : 'typing'} paused. ${keyName('v')} resumes it.` : `Remote ${screenMode ? 'control' : 'typing'} resumed.`)
+      broadcastState()
+    } else if (k === 'y') answer(true)
+    else if (k === 'n') answer(false)
+    else if (k === 'c') copyLink('control')
+    else if (k === 'w') copyLink('watch')
+    else help()
+  }
   const onHostKey = (buf) => {
+    // With no shell, a key alone is a command, so only a read that is one key counts: a paste,
+    // typed-ahead text or an arrow key's escape sequence arrives as several bytes at once, and
+    // a link pasted here would otherwise copy, pause, approve and end by its letters.
+    if (!pty && !(buf.length === 1 || (buf.length === 2 && buf[0] === PREFIX && !prefix))) return
     for (const byte of buf) {
       if (prefix) {
         prefix = false
-        const k = String.fromCharCode(byte).toLowerCase()
         if (byte === PREFIX) pty?.write(Buffer.from([PREFIX]))
-        else if (k === 'q') void teardown('ended by the host')
-        else if (k === 'k') stopSharing('stopped by the host')
-        else if (k === 'v') {
-          frozen = !frozen
-          if (frozen) held?.release()
-          audit(frozen ? 'freeze' : 'unfreeze')
-          say(frozen ? `Remote ${screenMode ? 'control' : 'typing'} paused. Ctrl+] v resumes it.` : `Remote ${screenMode ? 'control' : 'typing'} resumed.`)
-          broadcastState()
-        } else if (k === 'y') answer(true)
-        else if (k === 'n') answer(false)
-        else help()
+        else command(String.fromCharCode(byte).toLowerCase())
         continue
       }
       if (byte === PREFIX) prefix = true
       else if (pty) pty.write(Buffer.from([byte]))
-      else if (!hinted) {
-        hinted = true
-        help()
-      }
+      else if (byte === 0x03) void teardown('ended by the host')
+      else if (byte > 0x20 && byte < 0x7f) command(String.fromCharCode(byte).toLowerCase())
     }
   }
 
@@ -922,9 +975,10 @@ async function share(o) {
   // ----- teardown -----
   let ending = false
   const pidFile = path.join(runDir(), `${process.pid}.pid`)
-  async function teardown(reason, code = 0) {
+  async function teardown(reason, code = 0, hold = true) {
     if (ending) return
     ending = true
+    process.stdin.off('data', onHostKey)
     audit('end', { reason })
     for (const p of [...peers.values()]) drop(p, reason, `The session ended: ${reason}.`)
     await sleep(300)
@@ -953,7 +1007,7 @@ async function share(o) {
       /* already gone */
     }
     journal?.stdin.end()
-    process.exit(code)
+    await exit(code, hold)
   }
 
   // ----- go -----
@@ -979,7 +1033,7 @@ async function share(o) {
     stopServer.listen(pipe)
     writeFileSync(pidFile, JSON.stringify({ pid: process.pid, pipe, token }), { mode: 0o600 })
   } else writeFileSync(pidFile, String(process.pid), { mode: 0o600 })
-  process.on('SIGHUP', () => void teardown('the terminal window closed'))
+  process.on('SIGHUP', () => void teardown('the terminal window closed', 0, false))
   process.on('SIGTERM', () => void teardown('stopped'))
   process.on('SIGINT', () => void teardown('interrupted'))
   process.on('uncaughtException', (e) => {
@@ -1023,7 +1077,7 @@ async function share(o) {
       'the link in a private window (browser history keeps the full address).',
       tty
         ? screenMode
-          ? 'Keep this window open: it runs the share. Ctrl+] ? lists the session keys; closing this window ends the session.'
+          ? `Keep this window open: it runs the share, and closing it ends the session. ${links.control ? 'C copies the control link, W the watch link' : 'W copies the watch link'}, Q ends, ? lists the keys.`
           : 'Keep working here as usual. Ctrl+] ? lists the session keys; closing this window ends the session.'
         : `No console attached: end the session with \`${RUN} stop\`.`,
       '',
@@ -1041,6 +1095,7 @@ async function share(o) {
   if (tty) {
     process.stdin.setRawMode(true)
     process.stdin.on('data', onHostKey)
+    process.stdin.resume()
   }
   attachRoom('watch')
   if (links.control) attachRoom('control')
@@ -1048,6 +1103,7 @@ async function share(o) {
 
   let warned = false
   setInterval(() => {
+    if (ending) return
     const now = Date.now()
     if (now >= ttlEnd) return void teardown('time limit reached')
     if (sharing && !ready().length && now - idleSince >= o.idle) return void teardown('nobody connected for a while')
@@ -1127,22 +1183,113 @@ function fail(msg) {
   return 2
 }
 
+/** Puts text on this computer's clipboard; false when no clipboard program takes it. */
+function copyText(text) {
+  const tools = WIN ? [[sys32('clip.exe')]] : [['wl-copy'], ['xclip', '-selection', 'clipboard'], ['xsel', '--clipboard', '--input']]
+  return tools.some(([bin, ...args]) => {
+    const r = spawnSync(bin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'], timeout: 3000, windowsHide: true })
+    return !r.error && r.status === 0
+  })
+}
+
+// ---------- menu ----------
+
+// What a console with no command is offered, which is what double-clicking the exe opens.
+export const MENU = [
+  ['Show this screen. Whoever has the link can watch.', ['screen']],
+  ['Show this screen and let one person use its mouse and keyboard, once you allow it.', ['screen', '--control']],
+  ['Show a terminal. Whoever has the link can watch.', ['share']],
+  ['Show a terminal and let one person type in it, once you allow it.', ['share', '--control']],
+]
+
+/** The command line behind a menu key, with the options given on the real one, or null. */
+export function menuChoice(key, preset = []) {
+  return /^[1-9]$/.test(key) && MENU[Number(key) - 1] ? [...MENU[Number(key) - 1][1], ...preset] : null
+}
+
+function readKey() {
+  return new Promise((resolve) => {
+    process.stdin.setRawMode(true)
+    process.stdin.resume()
+    process.stdin.once('data', (b) => {
+      process.stdin.setRawMode(false)
+      process.stdin.pause()
+      resolve(b.toString('utf8'))
+    })
+  })
+}
+
+// Set when the menu started this run on Windows: a double-clicked console window closes the
+// moment its program exits, and with it why the share ended and what changed while it ran.
+let holdOpen = false
+
+async function exit(code, hold = true) {
+  if (hold && holdOpen && process.stdin.isTTY) {
+    process.stdout.write('\r\nPress Enter to close this window.\r\n')
+    process.stdin.setRawMode(false)
+    process.stdin.resume()
+    await new Promise((resolve) => process.stdin.once('data', resolve))
+  }
+  process.exit(code)
+}
+
+/** Asks which share to start, then starts it; a choice that cannot start says why and asks
+ *  again. Options given on the command line (--lan, --ttl…) apply to every choice. */
+async function menu(preset) {
+  holdOpen = WIN
+  const checked = parseArgs(['share', ...preset])
+  if (checked.error) return fail(`${checked.error}\n${USAGE}`)
+  for (;;) {
+    process.stdout.write(
+      [
+        '',
+        'urletc · share this computer through a link',
+        ...(preset.length ? [`Options: ${preset.join(' ')}`] : []),
+        '',
+        ...MENU.map(([label], i) => `  ${i + 1}  ${label}`),
+        '',
+        `Press 1 to ${MENU.length}, or Q to close.`,
+        '',
+      ].join('\r\n'),
+    )
+    let argv = null
+    let key = ''
+    while (!argv) {
+      // A key, or a line when something pastes or types ahead.
+      key = (await readKey()).toLowerCase().replace(/^(.)[\r\n]+$/s, '$1')
+      // Explicitly: a share that could not start may have left a child holding the loop open.
+      if (key === 'q' || key === '\x03' || key === '\x1b') return exit(0, false)
+      argv = menuChoice(key, preset)
+    }
+    process.stdout.write(`\r\n${key}  ${MENU[Number(key) - 1][0]}\r\n`)
+    const o = parseArgs(argv)
+    const code = o.error ? fail(o.error) : await share(o, true)
+    if (code === undefined) return undefined
+  }
+}
+
 export async function main(argv) {
+  if (['-h', '--help', 'help'].includes(argv[0])) {
+    process.stdout.write(`${USAGE}\n`)
+    return 0
+  }
+  if ((!argv.length || argv[0].startsWith('-')) && process.stdin.isTTY && process.stdout.isTTY) return menu(argv)
   const o = parseArgs(argv)
   if (o.error) return fail(`${o.error}\n${USAGE}`)
   if (o.cmd === 'stop') return stop()
-  if (o.cmd === 'share' || o.cmd === 'screen') return (await share(o)) ?? 0
+  if (o.cmd === 'share' || o.cmd === 'screen') return share(o)
   return fail(USAGE)
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+// Inside urletc-term.exe this file is the entry point, whatever path form started the exe.
+if (isSea() || import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   main(process.argv.slice(2)).then(
     (code) => {
-      if (code) process.exit(code)
+      if (code) void exit(code)
     },
     (e) => {
       process.stderr.write(`urletc-term: ${e?.message ?? e}\n`)
-      process.exit(1)
+      void exit(1)
     },
   )
 }

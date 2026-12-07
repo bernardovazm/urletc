@@ -9,3 +9,4 @@ dev-dist
 .venv-e2e
 __pycache__
 *.log
+dist-exe

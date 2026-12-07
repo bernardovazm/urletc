@@ -828,6 +828,87 @@ stateless Vercel Function, `api/page.mjs`; vercel.json rewrites `/s/:token` to i
   the real relays; a stop took effect on the next read. `scripts/page-check.mjs` runs in
   `e2e.sh`, and the browser suite opens a page made in the app through the function.
 
+### 5.8 Terminal share
+
+A web page cannot open a shell, so sharing a terminal takes a program on the host:
+`scripts/urletc-term.mjs`, plain Node 22+ on Linux, run from a checkout after
+`npm ci --ignore-scripts`. It runs a shell under util-linux `script(1)` and joins Trystero
+rooms on the app's rendezvous relays with werift as its RTCPeerConnection; the other side is
+the app at `#/watch/<link>` or `#/control/<link>` (`src/term/view.ts`, xterm 6). Nothing in
+between sees the terminal: signalling is SDP sealed with the room password, and frames are
+sealed again inside the data channel. `src/p2p/term-core.mjs` holds what both ends share.
+
+- **Links.** Each link is K‖A, 32 bytes as 43 base64url characters: K is 16 fresh random
+  bytes per link and A is the first 16 bytes of SHA-256 of the agent's Ed25519 key, made in
+  memory at start and never stored. Room id, SDP password and channel pre-shared key are HKDF
+  of K‖A per kind, so the watch and control links are separate rooms (a watch-link holder
+  never sees a controller's SDP or addresses), a link with A swapped names another room, and
+  every link dies with the process. The address bar is rewritten to `#/watch` or `#/control`
+  once read; the tab keeps the link in sessionStorage so a reload reconnects. Browser history
+  still holds the address as first opened, which is why the agent says to open links in a
+  private window. Terminal links count as key links (5.6): kept out of the shortener, history
+  replay and Copy as text, and a message holding one is not saved to a persistent room's log.
+- **Handshake.** The agent speaks first on each connection: a hello with its key, an
+  ephemeral X25519 key and a signature over the kind, room and both DTLS fingerprints. The
+  tab answers only a peer whose key hashes to A, so a viewer cannot pose as the host and
+  collect a controller's keystrokes. Its answer is signed by a per-tab Ed25519 key,
+  non-extractable, in IndexedDB under an id only that tab's sessionStorage holds. One
+  AES-256-GCM key per direction comes from X25519 of the two ephemeral keys, salted with the
+  link's pre-shared key and bound to both transcripts. Frames carry a 64-bit counter and must
+  arrive in order; a gap, repeat, reflected frame or failed tag closes the channel.
+  Plaintext is padded to 64, 1,024 or 16,384 bytes, so frame size shows a size class and not
+  a keystroke count or a password's length (timing still shows).
+- **Who may type.** `share` alone prints a watch link: read-only, first 3 devices
+  (`--viewers`). `--control` also prints a control link for one device, approved on the
+  host's console (Ctrl+] y or n, 60 s, with a scam warning) unless `--no-approve`. The device
+  admitted is pinned by its key: its tab reconnects after a reload, the same link opened
+  anywhere else is refused, and an unused control link expires after 10 minutes. The agent
+  drops input and resize frames from anyone not pinned before reading them, and drops a
+  viewer that sends more than a goodbye.
+- **The host's side.** The host keeps typing in the same window; Ctrl+] is the prefix for q
+  (end), k (stop sharing, keep the shell), v (pause remote typing) and the approval keys, and
+  closing the window ends the session. `stop` ends it from another terminal. Sessions end
+  after `--ttl` (1 h default, 24 h at most) or 15 minutes with nobody connected, on the wall
+  clock so suspend counts. The shell gets an allow-listed environment (HOME, USER, PATH,
+  locale, its own TERM; no ssh-agent, display, D-Bus or token variables). `--control` refuses
+  an account that can become root without a password (uid 0, `sudo -n true`, or the docker,
+  lxd, incus, libvirt or disk groups) unless `--allow-root`. Ending sends HUP, CONT and then
+  KILL to every process in the shell's session or carrying its environment marker, which
+  covers setsid and nohup jobs, and with `--control` lists which shell rc files,
+  authorized_keys, crontab entries, user units or checkout files changed. An audit log
+  (mode 0600, `$XDG_STATE_HOME/urletc/term/audit.jsonl`, and journald when present) records
+  start, joins, refusals and the end, never a link or input.
+- **Network.** Host candidates are dropped from the agent's descriptions and IPv6 is off, so
+  only server-reflexive (and relay) addresses reach the other side; `--lan` sends host
+  candidates, which two devices behind one NAT without hairpinning need. Inbound bytes are
+  counted per connection before Trystero reassembles anything (its reassembly is uncapped),
+  and a connection past 1 MiB/s is closed. The tab follows the device's relay-only and Rooms
+  off settings. Systemd's shell integration prints OSC 3008 on every prompt with the machine
+  id, boot id and hostname; the agent removes it from what it sends.
+- **CSP.** xterm 6 writes one style attribute and three `<style>` elements, which
+  `style-src 'self'` refuses (rows rendered invisible in a fallback font). The `xterm-csp`
+  transform in vite.config.ts turns the attribute write into a CSSOM write and the elements
+  into `src/term/xterm-style.ts`, which adopts a constructed stylesheet; it counts the exact
+  minified matches and fails the build when an upgrade moves them. The view chunk (xterm,
+  344 KB, 88 KB gzip) loads only on a terminal route.
+- **Limits.** Write access is everything the account can do, including after the session
+  ends; the persistence list catches common footholds, not a controller who hides them, and
+  once a controller is in, lines on the host console can be forged. Viewers in one watch room
+  connect to each other (Trystero's mesh) and see each other's addresses; the tab ignores
+  them. Linux only; macOS and Windows need their own PTY paths. There is no packaged
+  download: a single CI-built file with a published hash comes before anything is offered
+  beyond a checkout.
+- **Screen control** is not built. No page can move another computer's pointer or type into
+  its desktop, so it needs input injection in this agent (XTest on X11, the RemoteDesktop
+  portal on Wayland, SendInput on Windows, CGEvent with Accessibility on macOS), bound to a
+  monitor share from the host's own tab and approved on the host's console.
+- **Measured.** A watch tab showed the shell 2.1 s after opening the link (Chrome 159,
+  same host, real relays). Without `--lan` the browser received 8 server-reflexive and no
+  host candidates; with it, 9 host (4 IPv6) and 4 server-reflexive. `scripts/term-check.mjs`
+  (39 checks, no network) and `scripts/e2e-term.py` (33 checks: the agent on a pseudo-terminal
+  of its own, Chromium tabs on the real relays) run in `e2e.sh`; the control path was also
+  checked in Firefox 159 and on a phone-sized touch context.
+
 ---
 
 ## 6. Messenger: Chat, File, VoIP, Screen-share
@@ -1307,6 +1388,9 @@ short list to check a change against.
 - **Room log records are accepted only with a valid AES-GCM tag and a valid room write
   signature.** Anything else under the tag is dropped before it reaches a renderer, and every
   field shown is length-checked and set as text.
+- **A terminal link carries a shell.** The tab answers only the peer whose key hashes to the
+  A in its link, input reaches the shell only from the pinned controller, and terminal links
+  are key links: never shortened, replayed, copied out or saved to a room log (5.8).
 - **A session joined by code never touches the room log.** The log module loads only for
   `#/r/` and `#/v/` links, so a `#/join/<code>` session has no code that could open a
   socket to a log relay, and a code is never a log secret (5.6).

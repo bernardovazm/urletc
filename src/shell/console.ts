@@ -21,7 +21,7 @@
 import type { CryptoCaps } from '../core/crypto'
 import { detectItems, detectText, kindLabel, type Detected } from '../core/clipboard'
 import { CryptoUnsupportedError, loadOrCreateIdentity } from '../core/identity'
-import { carriesKeyLink, maskKeyLinks } from '../core/key-links'
+import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../core/key-links'
 import { randomNickname } from '../core/nickname'
 import { getOcrMode } from '../core/prefs'
 import { getItem, removeItem, setItem } from '../core/store'
@@ -3056,9 +3056,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const node = chatCard({ id, peerId: 'self', deviceId: ownDeviceId(), name: `${displayName} (you)`, text, ts, mine: true })
     remember({ id, deviceId: selfDeviceId(), name: displayName, text, ts, kind: 'chat', tier: 'me', rooms: openRooms() })
     shownIds.add(msgKey(ownDeviceId(), id))
-    // In a persistent room every message also goes to the log, whoever is connected.
+    // In a persistent room every message also goes to the log, whoever is connected, except
+    // one holding a terminal share link: the log keeps it for 90 days with no way to take it
+    // back, and the shell it opens is live for as long as the host's session runs.
     const logged = !!roomLog?.canWrite && !!memberRoom && codeLabel === memberRoom.code
-    if (logged) void appendToLog(node, id, text)
+    if (logged && carriesTermLink(text)) node.append(el('div', { class: 'log-meta' }, [el('span', { class: 'log-saved', text: 'not saved: holds a terminal link' })]))
+    else if (logged) void appendToLog(node, id, text)
     const found = p2pReady ? chatCodeCandidate(text) : null
     const c = found && found.code !== codeLabel ? found : null
     // Never switch rooms under people who are in the current one: they would lose you

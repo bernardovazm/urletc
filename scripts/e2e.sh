@@ -10,6 +10,7 @@
 #   E2E_SKIP_BUILD =1 to reuse the existing dist/ instead of rebuilding
 #   E2E_WITH_DEPS  =1 to `playwright install --with-deps` (CI; needs root)
 #   E2E_NO_HISTORY =1 to skip the slow two-context history replay harness
+#   E2E_NO_TERM    =1 to skip the terminal share harness (host agent plus browsers)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -43,7 +44,9 @@ if [ "${E2E_NO_SERVER:-0}" != "1" ]; then
   else
     # A namespace of this run's own, so its contexts never meet real tabs or another run
     # behind the same public IP (see APP_ID in src/p2p/session.ts).
-    VITE_RENDEZVOUS_NS="${VITE_RENDEZVOUS_NS:-e2e$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')}" npm run build
+    # The terminal share harness hands the same namespace to its host agent (E2E_NS).
+    export E2E_NS="${VITE_RENDEZVOUS_NS:-e2e$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')}"
+    VITE_RENDEZVOUS_NS="$E2E_NS" npm run build
   fi
   echo "> starting preview on :$PORT"
   npm run preview -- --port "$PORT" --strictPort >/tmp/urletc-e2e-preview.log 2>&1 &
@@ -84,6 +87,9 @@ node scripts/page-check.mjs
 # 4c. Page view counting: the counted path never carries a fragment or token.
 node scripts/metrics-check.mjs
 
+# 4d. Terminal share core and agent rules: links, rooms, the sealed channel, no network.
+node scripts/term-check.mjs
+
 # 5. Run the suite.
 run_suite scripts/e2e-console.py
 
@@ -92,4 +98,10 @@ run_suite scripts/e2e-console.py
 #    shaped for. Slower than everything else here, hence the opt-out.
 if [ "${E2E_NO_HISTORY:-0}" != "1" ]; then
   run_suite scripts/e2e-history.py
+fi
+
+# 7. Terminal share: the host agent on a pseudo-terminal of its own and browser contexts
+#    meeting it over the real relays, under the build's namespace.
+if [ "${E2E_NO_TERM:-0}" != "1" ]; then
+  run_suite scripts/e2e-term.py
 fi

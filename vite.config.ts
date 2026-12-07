@@ -75,11 +75,31 @@ const previewPathHeaders: Plugin = {
   },
 }
 
+// xterm 6 (the terminal view, src/term/view.ts) writes one style attribute and three <style>
+// elements, all refused by style-src 'self'. The attribute write becomes a CSSOM write and
+// the elements become src/term/xterm-style.ts's, which adopts a constructed stylesheet. The
+// exact minified text is matched and counted, so an xterm upgrade that moves any of them
+// fails the build instead of shipping a terminal with invisible rows.
+const XTERM_ATTR = 't.setAttribute("style",`${t.getAttribute("style")||""}${e};`)'
+const XTERM_STYLE_EL = 'createElement("style")'
+const xtermCsp: Plugin = {
+  name: 'xterm-csp',
+  enforce: 'pre',
+  transform(code, id) {
+    if (!/[\\/]@xterm[\\/]xterm[\\/]lib[\\/]xterm\.mjs$/.test(id.split('?')[0])) return null
+    const attrs = code.split(XTERM_ATTR).length - 1
+    const els = code.split(XTERM_STYLE_EL).length - 1
+    if (attrs !== 1 || els !== 3) throw new Error(`xterm-csp: expected 1 style attribute write and 3 <style> elements in xterm.mjs, found ${attrs} and ${els}`)
+    return { code: code.replace(XTERM_ATTR, 't.style.cssText+=`;${e};`').replaceAll(XTERM_STYLE_EL, 'createElement("urletc-xterm-style")'), map: null }
+  },
+}
+
 export default defineConfig({
   server: { headers: isolation },
   preview: { headers: { ...isolation, ...hardening } },
   build: { target: 'es2022', sourcemap: true },
   plugins: [
+    xtermCsp,
     previewPathHeaders,
     VitePWA({
       strategies: 'injectManifest',

@@ -220,6 +220,21 @@ export function hasTurnRelay(): boolean {
 export function relaySource(): 'device' | 'deployment' | null {
   return turnSource
 }
+
+/**
+ * A room for the terminal view (src/term/view.ts, ARCHITECTURE 5.8), which speaks its own
+ * protocol (src/p2p/term-core.mjs) instead of this file's. It shares what every room here
+ * shares: the namespace, the rendezvous relays, the page-wide ICE policy and the connection
+ * class that keeps the data channel through an ICE-restarted pooled offer.
+ */
+export function joinTermRoom(roomId: string, password: string, relayOnly: boolean): Room {
+  if (relayOnly && !turnServers.length) throw new Error('Relay only is on, but no relay server is set. Set one, or turn relay only off, in Settings.')
+  const policy: RTCIceTransportPolicy = relayOnly ? 'relay' : 'all'
+  if (policyFixed && RTC_CONFIG.iceTransportPolicy !== policy) throw new Error('Relay-only changed after rooms were joined; reload to apply it.')
+  RTC_CONFIG.iceTransportPolicy = policy
+  policyFixed = true
+  return joinRoom({ appId: `${APP_ID}/${roomId}`, password, relayConfig: { urls: NOSTR_RELAYS }, rtcConfig: RTC_CONFIG, rtcPolyfill: trackedPeerConnection() }, roomId)
+}
 let relayHealthReported = false
 
 /** Surface degraded rendezvous once, quietly. Silent while every relay is up. */

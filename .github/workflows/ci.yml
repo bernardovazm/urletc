@@ -23,9 +23,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # 24: Node 20 left support in April 2026, and the terminal share agent and its checks
+      # need 22+ (werift, TypeScript imports in scripts/term-check.mjs).
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       # --ignore-scripts: onnxruntime-node, a transitive dependency of the transformers

@@ -3066,3 +3066,59 @@ input.log-link-input {
 .translation-out {
   margin-top: 0.3rem;
 }
+
+/* Terminal share (src/term/view.ts): a bar over a full-height xterm. Watching keeps the
+   host's columns, so a narrow screen scrolls sideways instead of rewrapping the output. */
+.term-view {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--bg);
+}
+.term-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.9rem;
+  padding: 0.55rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+}
+.term-status {
+  font-weight: 600;
+}
+.term-meta {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  margin-right: auto;
+}
+.term-note:empty {
+  display: none;
+}
+.term-note {
+  padding: 0.45rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+.term-screen {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.3rem 0.4rem;
+  background: #060707;
+}
+.term-keys {
+  display: flex;
+  gap: 0.35rem;
+  padding: 0.4rem 0.5rem calc(0.4rem + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+}
+.term-key {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  font-family: var(--mono);
+}
+.term-key.on {
+  background: var(--fg);
+  color: var(--bg);
+}

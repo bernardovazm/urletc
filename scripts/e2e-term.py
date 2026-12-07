@@ -14,7 +14,8 @@ refusal; pausing remote typing and stopping the share from the console; the shel
 allow-listed environment; that ending kills setsid and nohup jobs, writes no typescript
 file and reports a changed ~/.bashrc; and that the view loads under the production CSP with
 no violation; and that the console card downloads the program the build serves, which is
-what every run here uses, and shows only commands it accepts.
+what every run here uses, and shows only commands it accepts; and that Windows is offered
+urletc-term.exe from the latest release first, with the Node way behind it.
 """
 import fcntl
 import glob
@@ -220,6 +221,7 @@ with sync_playwright() as p:
     check('card: the SHA-256 it shows is the served file\'s', shown == hashlib.sha256(served).hexdigest(), shown)
     check('card: the terminal alternative fetches that same URL', f'curl -fsSLO {BASE}/urletc-term.mjs' in cmds, str(cmds[:1]))
     check('card: on Linux it asks for nothing else', not card.locator('.term-elsewhere').count())
+    check('card: Linux is not offered the Windows program', not card.locator('a.term-exe').count())
     check('card: it renders under the production CSP with no error', not pg.evaluate('window.__csp') and not pg.errors, str(pg.evaluate('window.__csp'))[:120] + ' ' + str(pg.errors[:2])[:200])
     pg.context.close()
     if path and got == served:
@@ -230,9 +232,14 @@ with sync_playwright() as p:
     accepted = set(re.findall(r'--[a-z][a-z-]*|\b(?:share|screen|stop)\b', help_text))
     words = [w for c in cmds if c.startswith('node urletc-term.mjs ') for w in c.split()[2:]]
     check('card: it lists the commands that share a terminal or the screen, give control and stop', {'share', 'screen', 'stop', '--control'} <= set(words), str(cmds))
+    check('card: and the bare command that opens the menu', 'node urletc-term.mjs' in cmds, str(cmds))
     check('card: every subcommand and flag it shows is one the program accepts', bool(words) and set(words) <= accepted, str(sorted(set(words) - accepted)))
-    # Windows gets the download command its PowerShell runs; another system is told where the
-    # steps belong instead of being offered a file it cannot run.
+    # Windows gets the exe first, from the latest release, and the Node way behind it with the
+    # download command its PowerShell runs; another system is told where the steps belong
+    # instead of being offered a file it cannot run. Commands behind a closed <details> have
+    # no rendered text, so they are read as text content.
+    EXE_URL = 'https://github.com/bernardovazm/urletc/releases/latest/download/urletc-term.exe'
+
     def card_as(platform):
         ctx = browser.new_context()
         ctx.add_init_script("Object.defineProperty(Navigator.prototype,'platform',{get:()=>'%s'});Object.defineProperty(Navigator.prototype,'userAgentData',{get:()=>undefined})" % platform)
@@ -240,13 +247,24 @@ with sync_playwright() as p:
         pg.goto(BASE + '/#/t/term-share')
         card = pg.locator('details.card[data-tool="term-share"]')
         wait_for(lambda: card.locator('pre').count() >= 4, 20)
-        out = ([t.strip() for t in card.locator('pre').all_inner_texts()], card.locator('.term-elsewhere').all_inner_texts())
+        out = {
+            'cmds': [t.strip() for t in card.locator('pre').all_text_contents()],
+            'note': card.locator('.term-elsewhere').all_inner_texts(),
+            'exe': card.locator('a.term-exe').get_attribute('href') if card.locator('a.term-exe').count() == 1 else None,
+            'exe_first': card.locator('a.term-download').first.get_attribute('href') if card.locator('a.term-download').count() else None,
+            'mjs': card.locator(f'a.term-download[href="{BASE}/urletc-term.mjs"]').count(),
+            'text': card.inner_text(),
+        }
         ctx.close()
         return out
-    win_cmds, win_note = card_as('Win32')
-    check('card: on Windows it fetches with curl.exe, which PowerShell does not alias', f'curl.exe -fsSLO {BASE}/urletc-term.mjs' in win_cmds and not win_note and not any(c.startswith('curl -') for c in win_cmds), str(win_cmds[:2]))
-    mac_cmds, mac_note = card_as('MacIntel')
-    check('card: a device that is neither is told to run the steps on the computer to share', len(mac_note) == 1 and 'neither Linux nor Windows' in mac_note[0], str(mac_note))
+    win = card_as('Win32')
+    check('card: on Windows the first download is the exe from the latest release', win['exe'] == EXE_URL and win['exe_first'] == EXE_URL and not win['note'], str(win['exe']))
+    check('card: and it names the SmartScreen prompt and the buttons that get past it', all(w in win['text'] for w in ('Windows protected your PC', 'More info', 'Run anyway')), win['text'][:300])
+    check('card: the prompt-free way downloads the same exe with curl.exe and runs it', f'curl.exe -fsSLo urletc-term.exe {EXE_URL}' in win['cmds'] and '.\\urletc-term.exe' in win['cmds'], str(win['cmds']))
+    check('card: the Node way on Windows fetches with curl.exe, which PowerShell does not alias', f'curl.exe -fsSLO {BASE}/urletc-term.mjs' in win['cmds'] and win['mjs'] == 1 and not any(c.startswith('curl -') for c in win['cmds']), str(win['cmds']))
+    mac = card_as('MacIntel')
+    check('card: a device that is neither is told to run the steps on the computer to share', len(mac['note']) == 1 and 'neither Windows nor Linux' in mac['note'][0], str(mac['note']))
+    check('card: and it shows both ways, the exe and the single file', mac['exe'] == EXE_URL and mac['mjs'] == 1, f"{mac['exe']} {mac['mjs']}")
 
     # ---------- watch ----------
     a = Agent('--viewers', '1', '--name', 'e2e-host')

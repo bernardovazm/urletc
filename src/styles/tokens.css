@@ -3160,6 +3160,26 @@ input.log-link-input {
   outline: none;
   box-shadow: var(--ring);
 }
+/* Beside the Windows download, what it is: wraps under the button on a narrow card. */
+.term-get > .muted {
+  flex: 1 1 14rem;
+}
+/* The other ways in (no SmartScreen prompt, Node) stay one line until opened. */
+.term-more {
+  margin: 0.5rem 0;
+}
+.term-more .term-steps {
+  margin: 0;
+}
+/* Windows' own button and dialog names, kept whole so they read as the labels to look for. */
+.term-ui {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.term-for {
+  margin: 0.9rem 0 0.2rem;
+  font-weight: 600;
+}
 .term-elsewhere {
   padding: 0.45rem 0.6rem;
   border: 1px solid var(--warn);

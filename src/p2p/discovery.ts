@@ -21,8 +21,11 @@ async function derivedRoom(tag: string, seed: string): Promise<{ roomId: string;
 
 /**
  * Our own public (server-reflexive) IP via a STUN binding request. Resolves null when
- * WebRTC/UDP is blocked; nearby discovery is then skipped. Prefers IPv4 (both
- * devices on one NAT share it); falls back to IPv6 at end of gathering.
+ * WebRTC/UDP is blocked; nearby discovery is then skipped. Prefers IPv4, which every device
+ * behind one NAT shares, and asks again with a fresh connection when the first gathering ends
+ * without one: a network that drops some STUN answers otherwise gives two devices on it
+ * different rooms, one from IPv4 and one from its own IPv6 address, which no other device
+ * shares. Only after the second miss does IPv6 stand in.
  */
 // Probes in flight, so Rooms off can end one instead of letting it run to its timeout.
 const probes = new Set<() => void>()
@@ -31,8 +34,9 @@ export function abortProbes(): void {
   for (const end of [...probes]) end()
 }
 
-export function publicIp(timeoutMs = 4000): Promise<string | null> {
-  if (typeof RTCPeerConnection === 'undefined') return Promise.resolve(null)
+type Probe = { v4: string | null; v6: string | null; aborted: boolean }
+
+function probeOnce(timeoutMs: number): Promise<Probe> {
   return new Promise((resolve) => {
     let pc: RTCPeerConnection
     try {
@@ -40,24 +44,24 @@ export function publicIp(timeoutMs = 4000): Promise<string | null> {
         iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }],
       })
     } catch {
-      resolve(null)
+      resolve({ v4: null, v6: null, aborted: false })
       return
     }
     let v6: string | null = null
     let done = false
-    const finish = (ip: string | null) => {
+    const finish = (v4: string | null, aborted = false) => {
       if (done) return
       done = true
       probes.delete(abort)
       clearTimeout(timer)
       pc.close()
-      resolve(ip)
+      resolve({ v4, v6, aborted })
     }
-    const abort = () => finish(null)
+    const abort = () => finish(null, true)
     probes.add(abort)
-    const timer = setTimeout(() => finish(v6), timeoutMs)
+    const timer = setTimeout(() => finish(null), timeoutMs)
     pc.onicecandidate = (e) => {
-      if (!e.candidate) return finish(v6) // end of gathering
+      if (!e.candidate) return finish(null) // end of gathering
       const parts = e.candidate.candidate.split(' ')
       const typ = e.candidate.type ?? parts[7]
       if (typ !== 'srflx') return
@@ -71,6 +75,18 @@ export function publicIp(timeoutMs = 4000): Promise<string | null> {
       .then((o) => pc.setLocalDescription(o))
       .catch(() => finish(null))
   })
+}
+
+export async function publicIp(timeoutMs = 4000, attempts = 2): Promise<string | null> {
+  if (typeof RTCPeerConnection === 'undefined') return null
+  let v6: string | null = null
+  for (let i = 0; i < attempts; i++) {
+    const r = await probeOnce(timeoutMs)
+    if (r.aborted) return null
+    if (r.v4) return r.v4
+    v6 ??= r.v6
+  }
+  return v6
 }
 
 export function nearbyRoom(ip: string): Promise<{ roomId: string; password: string }> {

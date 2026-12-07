@@ -591,8 +591,10 @@ tiers that all derive the room name client-side (implemented in `src/p2p/discove
    binding request reveals the device's own public server-reflexive IP; every device behind
    the same NAT derives the same room, `H(publicIP)`, and meets there. Open the app on two
    devices on one Wi-Fi and they appear to each other with no user action. Prefers the IPv4
-   srflx candidate, shared by all devices on one NAT; skipped silently when UDP or WebRTC is
-   blocked.
+   srflx candidate, shared by all devices on one NAT, and probes a second time before taking
+   the IPv6 one, which is the device's own address: on a network that drops some STUN
+   answers, a single 4 s probe put one device in its IPv6 room while the others met in the
+   IPv4 one. Skipped silently when UDP or WebRTC is blocked.
    - *Privacy cost, accepted and documented:* relays see `H(publicIP)`, so an observer who
      knows or guesses your IP can link presence. Content stays E2EE behind the authenticated
      handshake.

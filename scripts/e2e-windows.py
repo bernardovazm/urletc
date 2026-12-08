@@ -345,6 +345,11 @@ try:
         if EXE:
             r = subprocess.run([EXE, '--help'], cwd=WORK, env={'SystemRoot': os.environ['SystemRoot']}, capture_output=True, text=True, timeout=60)
             check('exe: it runs with nothing installed and names itself and its commit', r.returncode == 0 and '.\\urletc-term.exe share' in r.stdout and re.search(r'built from https://github\.com/\S+/commit/[0-9a-f]{40}', r.stdout) is not None, (r.stdout + r.stderr)[-300:])
+            # What Explorer, Task Manager and the firewall's prompt call it, as Windows reads it.
+            ps = os.path.join(os.environ['SystemRoot'], 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+            vi = subprocess.run([ps, '-NoProfile', '-Command', '$v = (Get-Item -LiteralPath $env:E2E_EXE_PATH).VersionInfo; "$($v.FileDescription)|$($v.ProductName)"'],
+                                env={**os.environ, 'E2E_EXE_PATH': os.path.abspath(EXE)}, capture_output=True, text=True, timeout=60)
+            check('exe: Windows names it urletc share, not Node.js', vi.stdout.strip() == 'urletc share|urletc', (vi.stdout + vi.stderr)[-200:])
             t0 = time.time()
             x = Console('--lan', '--allow-root')
             check('exe: with no command it opens on the menu', bool(wait_for(lambda: 'Press 1 to 4' in x.text(), 60)), x.text()[-600:])
@@ -352,7 +357,7 @@ try:
             check('exe: 2 starts a screen share with a control link', bool(x.wait_links(('watch', 'control'))), x.text()[-800:])
             print(f'  links {time.time() - t0:.1f} s after the exe started', flush=True)
             c = open_link(browser, x.links['control'])
-            asked = wait_for(lambda: status(c) == 'Waiting for the host' and 'asks to USE THE MOUSE AND KEYBOARD' in x.text(), CONNECT_TIMEOUT)
+            asked = wait_for(lambda: status(c) == 'Waiting for the host' and 'wants to control this computer' in x.text(), CONNECT_TIMEOUT)
             check('exe: the host is asked, and told to press Y or N', bool(asked) and 'Press Y to allow, N to refuse' in x.text(), f'{status(c)} | {x.text()[-500:]}')
             x.key('y')
             check('exe: Y lets the device in and it draws the desktop', bool(wait_for(lambda: status(c) == 'Controlling' and size(c) == (W, H) and near(pixel(c, W // 4, H // 2), RED), 60)), f'{status(c)} {size(c)}')
@@ -373,7 +378,7 @@ try:
             x.key('4')
             x.wait_links(('watch', 'control'))
             c = open_link(browser, x.links.get('control', BASE))
-            wait_for(lambda: 'asks to TYPE' in x.text(), CONNECT_TIMEOUT)
+            wait_for(lambda: 'wants to type in this terminal' in x.text(), CONNECT_TIMEOUT)
             x.key('\x1dy')
             check('exe: 4 shares a terminal with control, approved with Ctrl+] y', bool(wait_for(lambda: status(c) == 'Controlling' and 'PS ' in screen_text(c), 60)), f'{status(c)} | {x.text()[-500:]}')
             type_in(c, 'echo "AT-$((Get-Location).Path)"')

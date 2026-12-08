@@ -204,7 +204,9 @@ with sync_playwright() as p:
     # it, so every run below uses that download and not the checkout's script.
     pg = open_link(browser, BASE + '/#/t/term-share')
     card = pg.locator('details.card[data-tool="term-share"]')
-    cmds = [t.strip() for t in card.locator('pre').all_inner_texts()] if wait_for(lambda: card.locator('pre').count() >= 4, 30) else []
+    # Commands behind the card's closed More options have no rendered text, so every command
+    # is read as text content.
+    cmds = [t.strip() for t in card.locator('pre').all_text_contents()] if wait_for(lambda: card.locator('pre').count() >= 4, 30) else []
     served = urllib.request.urlopen(BASE + '/urletc-term.mjs', timeout=30).read()
     got = b''
     try:
@@ -223,6 +225,7 @@ with sync_playwright() as p:
     check('card: on Linux it asks for nothing else', not card.locator('.term-elsewhere').count())
     check('card: Linux is not offered the Windows program', not card.locator('a.term-exe').count())
     check('card: it renders under the production CSP with no error', not pg.evaluate('window.__csp') and not pg.errors, str(pg.evaluate('window.__csp'))[:120] + ' ' + str(pg.errors[:2])[:200])
+    shown_cmds = [t.strip() for t in card.locator('pre').all_inner_texts()]
     pg.context.close()
     if path and got == served:
         AGENT = path
@@ -232,7 +235,7 @@ with sync_playwright() as p:
     accepted = set(re.findall(r'--[a-z][a-z-]*|\b(?:share|screen|stop)\b', help_text))
     words = [w for c in cmds if c.startswith('node urletc-term.mjs ') for w in c.split()[2:]]
     check('card: it lists the commands that share a terminal or the screen, give control and stop', {'share', 'screen', 'stop', '--control'} <= set(words), str(cmds))
-    check('card: and the bare command that opens the menu', 'node urletc-term.mjs' in cmds, str(cmds))
+    check('card: and the bare command that opens the menu, shown without opening anything', 'node urletc-term.mjs' in shown_cmds, str(shown_cmds))
     check('card: every subcommand and flag it shows is one the program accepts', bool(words) and set(words) <= accepted, str(sorted(set(words) - accepted)))
     # Windows gets the exe first, from the latest release, and the Node way behind it with the
     # download command its PowerShell runs; another system is told where the steps belong
@@ -342,7 +345,9 @@ with sync_playwright() as p:
     a = Agent('--control', '--allow-root')
     c = open_link(browser, a.links['control'])
     check('approve: the device waits for the host', bool(wait_for(lambda: status(c) == 'Waiting for the host', CONNECT_TIMEOUT)), f'{status(c)} | {note(c)}')
-    check('approve: the host console asks, with a scam warning', bool(wait_for(lambda: a.has('asks to TYPE') and a.has('Scammers'), 5)))
+    check('approve: the host console asks, and says to allow only someone known', bool(wait_for(lambda: a.has('wants to type in this terminal') and a.has('Only allow someone you know'), 5)))
+    asked_dev = re.search(r'Device ([0-9a-f]{8}) wants to type', a.text())
+    check('approve: the tab shows the same device code the host is asked about', bool(asked_dev) and asked_dev.group(1) in note(c), f'{asked_dev and asked_dev.group(1)} | {note(c)}')
     a.key(PREFIX + b'y')
     check('approve: Ctrl+] y lets it type', bool(wait_for(lambda: status(c) == 'Controlling', 10)), status(c))
     a.stop()

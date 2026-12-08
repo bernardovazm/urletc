@@ -6,8 +6,9 @@
 //
 // The capability leaves the address bar as soon as it is read and lives on only in this
 // tab's sessionStorage, with the tab's device key, so a reload reconnects the same device and
-// closing the tab forgets both. Browser history still holds the address as first opened,
-// which is why the agent tells the host to have it opened in a private window.
+// closing the tab forgets both. Browser history still holds the address as first opened; what
+// that copy can do is bounded by the session's time limit, the watch link's viewer cap and the
+// control link's pinning to the first device let in.
 
 import '@xterm/xterm/css/xterm.css'
 import './xterm-style'
@@ -112,7 +113,7 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
   const link = takeLink()
   if (!link) {
     status.textContent = 'No terminal link'
-    note.textContent = 'This tab has no terminal link to open. Terminal links work once per tab: open the link you were sent again, in a new private window.'
+    note.textContent = 'This tab has no link to open. Open the link you were sent again.'
     return
   }
   const code = core.sessionCode(link.A)
@@ -139,6 +140,7 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
   engine.setTurnServers((await getItem<RTCIceServer[]>('turn-servers')) ?? null)
   const derived = await core.deriveTermRoom(link.kind, link.K, link.A)
   const dev = await deviceKey()
+  const deviceCode = core.toHex(dev.pub).slice(0, 8)
   let room: Room
   try {
     room = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
@@ -235,7 +237,8 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
     state = s
     const left = Math.max(0, Math.round((s.ttlEnd - Date.now()) / 60_000))
     meta.textContent = `${s.label} · session ${code} · ends in ${left} min`
-    if (s.role === 'pending') return setStatus('Waiting for the host', `The host is asked to let this device type. Their screen shows session ${code}.`)
+    // The host's prompt names this device by the same code, so the two can be compared aloud.
+    if (s.role === 'pending') return setStatus('Waiting for the host', `Asking to ${screenView ? 'take control' : 'type'}. This device shows on the host as ${deviceCode}.`)
     if (s.role === 'refused') return
     const others = s.viewers ? `${s.viewers} other device${s.viewers > 1 ? 's' : ''} watching.` : ''
     const locked = s.locked ? 'The host screen is locked or showing a secure prompt; the picture comes back with it.' : ''
@@ -383,13 +386,12 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
       'ghost small',
     ),
   )
-  setStatus('Looking for the host', `Session ${code}. Waiting for the computer that shared this link.`)
+  setStatus('Looking for the host', 'Waiting for the computer that shared this link.')
   setTimeout(() => {
     if (!channel && !ended)
       setStatus(
         'Looking for the host',
-        'Still looking. The host must keep urletc-term running. On the same network the host may need --lan; ' +
-          'across strict NAT, a relay set in Settings on this device is needed.',
+        'Still looking. urletc-term has to stay open on that computer. On the same network it may need --lan; on a strict network, a relay set in Settings here.',
       )
   }, HINT_MS)
   window.addEventListener('pagehide', () => {

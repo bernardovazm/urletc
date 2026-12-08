@@ -526,7 +526,7 @@ check(
 )
 check(
   'menu: every choice parses, and only the ones that say so give control',
-  MENU.every(([label, argv]) => !parseArgs(argv).error && parseArgs(argv).control === /let one person/.test(label)),
+  MENU.every(([label, argv]) => !parseArgs(argv).error && parseArgs(argv).control === / and allow /.test(label)),
 )
 // A minimal PE32+ image: headers, one byte of section data, and an 8-byte "certificate".
 const pe = Buffer.alloc(0x200 + 16)

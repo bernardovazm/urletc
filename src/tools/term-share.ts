@@ -18,12 +18,13 @@ const REPO = 'https://github.com/bernardovazm/urletc'
 const EXE_URL = `${REPO}/releases/latest/download/${EXE}`
 const RELEASE = `${REPO}/releases/latest`
 
-const STEPS: [string, string][] = [
-  ['Start it from the folder it was saved in, and choose what to share from its menu:', `node ${AGENT}`],
-  ['Or name the share. This one shows a terminal through a watch link, read-only:', `node ${AGENT} share`],
-  ['To let one device type, or use the mouse and keyboard, add --control to share or screen. You approve that device first:', `node ${AGENT} screen --control`],
+// Naming a share instead of choosing it from the menu, for whoever runs it from a terminal.
+const COMMANDS: [string, string][] = [
+  ['Show a terminal through a watch link, read-only:', `node ${AGENT} share`],
+  ['Add --control to share or screen to let one device type, or use the mouse and keyboard, once you allow it:', `node ${AGENT} screen --control`],
   ['End it from another terminal, or press Ctrl+] then q in the one that shares:', `node ${AGENT} stop`],
 ]
+const SEND = "Send the link it shows. You'll be asked before anyone takes control."
 
 // Flags and key names in the prose stay on one line: "add --" ending a line reads as a
 // different flag. Commands wrap only between words, and a word wider than the card (the
@@ -65,43 +66,44 @@ function provenance(): HTMLElement {
   ])
 }
 
-/** The exe: one download, a SmartScreen prompt it cannot avoid without a paid certificate, and
- *  a menu. The prompt is named exactly, so its buttons are the ones a person looks for. */
-function windowsSteps(ctx: ToolContext): HTMLElement[] {
+const heading = (text: string): HTMLElement => el('p', { class: 'term-for', text })
+
+/** The exe: one download, the browser's and Windows' prompts named by the buttons that get
+ *  past them, and the menu. */
+function windowsSteps(): HTMLElement[] {
   return [
     el('div', { class: 'row term-get' }, [
       el('a', { class: 'term-download term-exe', href: EXE_URL, text: 'Download for Windows' }),
-      el('span', { class: 'muted small', text: `${EXE}, about 100 MB. Windows 10 or 11, 64-bit. Nothing to install, Node.js included.` }),
+      el('span', { class: 'muted small', text: 'Windows 10 or 11 · 100 MB · nothing to install' }),
     ]),
     el('ol', { class: 'term-steps' }, [
       el('li', {}, [
         el('span', {}, [
-          'Open it. Windows has not seen this app before, so it says ',
+          'Open it. If the browser asks, choose ',
+          ui('Keep'),
+          '. If Windows says ',
           ui('Windows protected your PC'),
-          ': choose ',
+          ', choose ',
           ui('More info'),
           ', then ',
           ui('Run anyway'),
-          '. If the browser calls the file uncommon, choose ',
-          ui('Keep'),
-          ' first. If it says Smart App Control blocked it, use Node.js instead, below.',
+          '.',
         ]),
       ]),
-      el('li', {}, [el('span', { text: 'Press a number to choose: this screen or a terminal, to watch only or with control. Control waits until you allow it in that window.' })]),
-      el('li', {}, [el('span', { text: 'Send the link it shows to the person who should see it, and keep the window open. Closing it ends the share.' })]),
+      el('li', {}, [el('span', { text: 'Press the number of what to share.' })]),
+      el('li', {}, [el('span', { text: SEND })]),
     ]),
-    el('details', { class: 'note term-more' }, [
-      el('summary', {}, [el('span', { class: 'chev', text: '>' }), el('span', { text: 'Without the Windows prompt' })]),
-      el('div', { class: 'note-body' }, [
-        el('span', {
-          class: 'muted small',
-          text: 'A file PowerShell downloads is not marked as coming from the internet, so Windows opens it without that prompt. In PowerShell:',
-        }),
-        commandRow(`curl.exe -fsSLo ${EXE} ${EXE_URL}`, ctx),
-        commandRow(`.\\${EXE}`, ctx),
-        el('span', { class: 'muted small' }, ['The SHA-256 of each build, and how to check it against its source, are on its ', external(RELEASE, 'release page'), '.']),
-      ]),
-    ]),
+  ]
+}
+
+/** The exe fetched by PowerShell: no mark of the web, so no SmartScreen prompt. */
+function windowsQuiet(ctx: ToolContext): HTMLElement[] {
+  return [
+    heading('Without the Windows prompt'),
+    el('span', { class: 'muted small', text: 'A file PowerShell downloads opens without that prompt. In PowerShell:' }),
+    commandRow(`curl.exe -fsSLo ${EXE} ${EXE_URL}`, ctx),
+    commandRow(`.\\${EXE}`, ctx),
+    el('span', { class: 'muted small' }, ["Each build's SHA-256, and how to check it against its source, are on its ", external(RELEASE, 'release page'), '.']),
   ]
 }
 
@@ -119,62 +121,58 @@ function nodeSteps(ctx: ToolContext, system: 'linux' | 'windows' | 'other'): HTM
   return [
     el('ol', { class: 'term-steps' }, [
       el('li', {}, [
-        el('span', {}, prose('On the computer to share, download the program. It needs Node.js 22 or later; node --version shows yours.')),
+        el('span', {}, prose('Download the program. It needs Node.js 22 or later.')),
         el('div', { class: 'row term-get' }, [
           el('a', { class: 'term-download', href: url, download: AGENT, text: `Download ${AGENT}` }),
-          el('a', { href: 'https://nodejs.org/en/download', target: '_blank', rel: 'noopener noreferrer', class: 'small', text: 'Get Node.js' }),
+          external('https://nodejs.org/en/download', 'Get Node.js'),
         ]),
-        el('span', { class: 'muted small', text: 'Or download it in a terminal:' }),
+        el('span', { class: 'muted small', text: 'Or in a terminal:' }),
         ...shown.flatMap(([name, cmd]) => [...(shown.length > 1 ? [el('span', { class: 'muted small', text: `${name}:` })] : []), commandRow(cmd, ctx)]),
         provenance(),
       ]),
-      ...STEPS.map(([label, cmd]) => el('li', {}, [el('span', {}, prose(label)), commandRow(cmd, ctx)])),
+      el('li', {}, [el('span', { text: 'Run it from the folder it was saved in and choose what to share:' }), commandRow(`node ${AGENT}`, ctx)]),
+      el('li', {}, [el('span', { text: SEND })]),
     ]),
-    el('p', { class: 'muted small' }, prose('Links end after 1 hour (--ttl) or 15 minutes without activity (--idle). Ctrl+] then ? lists the keys.')),
   ]
 }
 
+/** The same program by name, and its limits: for whoever runs it from a terminal. */
+function nodeCommands(ctx: ToolContext): HTMLElement[] {
+  return [
+    ...COMMANDS.flatMap(([label, cmd]) => [el('span', { class: 'small' }, prose(label)), commandRow(cmd, ctx)]),
+    el('span', { class: 'muted small' }, prose('Links end after 1 hour (--ttl), or 15 minutes with nobody connected (--idle). Ctrl+] then ? lists the keys.')),
+  ]
+}
+
+const WINDOWS_NOTE = 'Nothing shows while the screen is locked or a UAC prompt is up, and a window run as administrator ignores remote control.'
+const LINUX_NOTE = 'Screen share on Linux needs an Xorg session, not Wayland.'
+
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
-    const steps = `${location.origin}/#/t/term-share`
     const system = hostSystem()
-    const heading = (text: string) => el('p', { class: 'term-for', text })
+    const steps = `${location.origin}/#/t/term-share`
+    // Everything past the one way that fits this device waits behind a single disclosure.
+    const more: HTMLElement[] =
+      system === 'linux'
+        ? [...nodeCommands(ctx), el('span', { class: 'muted small', text: LINUX_NOTE })]
+        : [
+            ...windowsQuiet(ctx),
+            heading(system === 'windows' ? 'With Node.js, if Windows blocks the app' : 'On Linux, or with Node.js'),
+            ...nodeSteps(ctx, system),
+            ...nodeCommands(ctx),
+            el('span', { class: 'muted small', text: system === 'windows' ? WINDOWS_NOTE : `${WINDOWS_NOTE} ${LINUX_NOTE}` }),
+          ]
     container.append(
       el('p', {
-        text: 'Show the screen or a terminal of a Windows or Linux computer to someone through a link. Watching it, or controlling it, works in any browser.',
+        text: `Let someone see the screen or a terminal of ${system === 'other' ? 'a Windows or Linux' : 'this'} computer through a link, and control it if you allow. They only need a browser.`,
       }),
-      ...(system === 'other'
-        ? [
-            el('p', {
-              class: 'term-elsewhere small',
-              text: 'This device runs neither Windows nor Linux. Do the steps below on the computer you want to share; this one can still open the links it prints.',
-            }),
-            heading('On Windows'),
-            ...windowsSteps(ctx),
-            heading('On Linux, or on Windows with Node.js'),
-            ...nodeSteps(ctx, system),
-          ]
-        : system === 'windows'
-          ? [
-              ...windowsSteps(ctx),
-              el('details', { class: 'note term-more' }, [
-                el('summary', {}, [el('span', { class: 'chev', text: '>' }), el('span', { text: 'With Node.js instead: one 2 MB file' })]),
-                el('div', { class: 'note-body' }, nodeSteps(ctx, system)),
-              ]),
-            ]
-          : nodeSteps(ctx, system)),
-      el(
-        'p',
-        { class: 'muted small' },
-        prose(
-          'On Windows a share shows nothing while the screen is locked or a UAC prompt is up, and a window run as administrator ignores the remote mouse and keyboard. Screen share on Linux needs an Xorg session, not Wayland.',
-        ),
-      ),
-      el('div', { class: 'row' }, [copyButton(() => steps, ctx.clipboard.write, 'Copy link to these steps')]),
-      el('p', {
-        class: 'term-warn small',
-        text: 'A control link types into your shell, or uses your mouse and keyboard, as you. Never start one because someone asked you to by phone, chat or email.',
-      }),
+      ...(system === 'other' ? [el('p', { class: 'term-elsewhere small', text: 'This device runs neither Windows nor Linux: do these steps on the computer to share.' })] : []),
+      ...(system === 'linux' ? nodeSteps(ctx, system) : windowsSteps()),
+      el('details', { class: 'note term-more' }, [
+        el('summary', {}, [el('span', { class: 'chev', text: '>' }), el('span', { text: 'More options' })]),
+        el('div', { class: 'note-body' }, [...more, el('div', { class: 'row' }, [copyButton(() => steps, ctx.clipboard.write, 'Copy link to these steps')])]),
+      ]),
+      el('p', { class: 'term-warn small', text: 'Only share with people you know, never because someone called or messaged you.' }),
     )
   },
 }

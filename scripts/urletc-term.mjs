@@ -663,7 +663,7 @@ async function share(o, fromMenu = false) {
     setTimeout(() => p.room.room.getPeers()[p.peerId]?.close(), bye ? 500 : 0)
     if (p.role === 'viewer' || p.role === 'controller') {
       audit('leave', { kind: p.kind, device: p.dev.slice(0, 16), why })
-      say(`${p.role === 'controller' ? 'Controller' : 'Viewer'} ${p.dev.slice(0, 8)} left (${why}).`)
+      say(`Device ${p.dev.slice(0, 8)} left (${why}).`)
       if (!ready().length) idleSince = Date.now()
       if (p.role === 'controller') {
         if (held) held.release()
@@ -673,7 +673,7 @@ async function share(o, fromMenu = false) {
     }
     if (pendingApproval?.p === p) {
       pendingApproval = null
-      say('The device asking to type went away.')
+      say('The device that asked left.')
     }
   }
 
@@ -682,9 +682,7 @@ async function share(o, fromMenu = false) {
     if (role === 'controller') pinned.controller = p.dev
     if (role === 'viewer') pinned.viewers.add(p.dev)
     audit('join', { kind: p.kind, role, device: p.dev.slice(0, 16) })
-    say(
-      `${role === 'controller' ? 'Controller' : 'Viewer'} ${p.dev.slice(0, 8)} joined.${role === 'controller' ? (screenMode ? ' It can use the mouse and keyboard of this computer.' : ' It can type into this shell.') : ''}`,
-    )
+    say(`Device ${p.dev.slice(0, 8)} ${role === 'viewer' ? 'is watching' : screenMode ? 'now controls this computer' : 'can now type here'}.`)
     sendState(p)
     if (screenMode) {
       // Its first update carries every tile, after the size.
@@ -703,7 +701,7 @@ async function share(o, fromMenu = false) {
   }
   function refuse(p, why, text) {
     audit('refuse', { kind: p.kind, device: p.dev ? p.dev.slice(0, 16) : '', why })
-    if (p.dev) say(`Refused device ${p.dev.slice(0, 8)}: ${why}.`)
+    if (p.dev) say(`Device ${p.dev.slice(0, 8)} refused: ${why}.`)
     p.role = 'refused'
     if (p.channel) sendState(p)
     drop(p, why, text)
@@ -776,9 +774,11 @@ async function share(o, fromMenu = false) {
       sendState(p)
       pendingApproval = { p, timer: setTimeout(() => answer(false, 'no answer'), APPROVE_MS) }
       audit('ask', { device: p.dev.slice(0, 16) })
+      // The device code is the one its tab shows while it waits, so the host can ask the person
+      // which code they see before letting them in.
       say(
-        `\x07Device ${p.dev.slice(0, 8)} asks to ${screenMode ? 'USE THE MOUSE AND KEYBOARD of this computer' : 'TYPE into this shell'}. Its tab shows the same session code, ${code}. ` +
-          `Did someone call or message you asking for this? Scammers do. Press ${keyName('y')} to allow, ${keyName('n')} to refuse (60 s).`,
+        `\x07Device ${p.dev.slice(0, 8)} wants to ${screenMode ? 'control this computer' : 'type in this terminal'}. Only allow someone you know. ` +
+          `Press ${keyName('y')} to allow, ${keyName('n')} to refuse.`,
       )
     }
 
@@ -831,7 +831,7 @@ async function share(o, fromMenu = false) {
     clearTimeout(a.timer)
     if (a.p.gone) return
     if (yes) admit(a.p, 'controller')
-    else refuse(a.p, why || 'host refused', 'The host did not let this device type.')
+    else refuse(a.p, why || 'host refused', `The host did not let this device ${screenMode ? 'take control' : 'type'}.`)
   }
 
   // ----- screen -----
@@ -952,7 +952,7 @@ async function share(o, fromMenu = false) {
     )
   const copyLink = (kind) => {
     if (!links[kind]) return help()
-    say(copyText(links[kind].url) ? `The ${kind} link is on the clipboard.` : `Nothing here takes text to the clipboard: select the ${kind} link above and copy it.`)
+    say(copyText(links[kind].url) ? `${kind === 'control' ? 'Control' : 'Watch'} link copied.` : `Copying does not work here: select the ${kind} link above instead.`)
   }
   const command = (k) => {
     if (k === 'q') void teardown('ended by the host')
@@ -995,7 +995,7 @@ async function share(o, fromMenu = false) {
     audit('stop', { why })
     for (const p of [...peers.values()]) drop(p, why, 'The host stopped sharing this terminal.')
     setTimeout(() => Object.values(rooms).forEach((r) => void r.room.leave()), 600)
-    say('Sharing stopped. Nobody else sees or types into this shell now; it stays open here. Ctrl+] q ends it.')
+    say('Sharing stopped. The shell stays open here; Ctrl+] q closes it.')
   }
 
   // ----- teardown -----
@@ -1078,34 +1078,26 @@ async function share(o, fromMenu = false) {
   }
 
   const ttlText = `${Math.round(o.ttl / MIN)} min`
+  const acts = screenMode ? 'takes control' : 'types'
   process.stdout.write(
     [
       '',
-      `urletc ${screenMode ? 'screen' : 'terminal'} share · session ${code} · ends in ${ttlText} or after ${Math.round(o.idle / MIN)} min with nobody connected`,
-      ...(screenMode ? [`Sharing the whole ${source.kind} desktop, every monitor.`] : []),
+      `urletc · sharing ${screenMode ? 'the whole desktop' : 'this terminal'} · session ${code} · ends in ${ttlText}`,
       '',
-      `Watch link (${screenMode ? 'sees this screen, ' : ''}read-only, first ${o.viewers} device${o.viewers === 1 ? '' : 's'}):`,
-      `  ${links.watch.url}`,
-      ...(links.control
-        ? [
-            '',
-            `Control link (${screenMode ? 'USES THE MOUSE AND KEYBOARD OF THIS COMPUTER' : 'TYPES INTO THIS SHELL'}, one device, unused it expires in ${Math.round(o.joinWindow / MIN)} min):`,
-            `  ${links.control.url}`,
-            o.approve
-              ? `  You approve the device here before it can ${screenMode ? 'control anything' : 'type'}.`
-              : `  --no-approve: the first device to open it can ${screenMode ? 'control this computer' : 'type'} at once.`,
-            `  Whoever ${screenMode ? 'controls this screen' : 'types here'} can do anything this account can, even after the session ends.`,
-            '  Never send this link because someone called or messaged asking for it.',
-          ]
-        : []),
+      `Watch    ${links.watch.url}`,
+      ...(links.control ? [`Control  ${links.control.url}`] : []),
       '',
-      `Links hold the key: send them only to the person who should see this ${screenMode ? 'screen' : 'terminal'}, and tell them to open`,
-      'the link in a private window (browser history keeps the full address).',
+      // One line of caution where the links are, and the approval itself when it matters.
+      !links.control
+        ? 'Anyone with the link can watch. Send it only to people you know.'
+        : o.approve
+          ? `Send links only to people you know. You'll be asked before anyone ${acts}.`
+          : `Send links only to people you know. With --no-approve, the first device to open the control link ${acts} at once.`,
       tty
         ? screenMode
-          ? `Keep this window open: it runs the share, and closing it ends the session. ${links.control ? 'C copies the control link, W the watch link' : 'W copies the watch link'}, Q ends, ? lists the keys.`
-          : 'Keep working here as usual. Ctrl+] ? lists the session keys; closing this window ends the session.'
-        : `No console attached: end the session with \`${RUN} stop\`.`,
+          ? `Press ${links.control ? 'C to copy the control link, W the watch link' : 'W to copy the link'}, Q to stop. Closing this window stops sharing too.`
+          : 'Keep working here. Ctrl+] then ? lists the keys; closing this window stops sharing.'
+        : `No console here: stop it with \`${RUN} stop\`.`,
       '',
     ].join('\r\n') + '\r\n',
   )
@@ -1222,10 +1214,10 @@ function copyText(text) {
 
 // What a console with no command is offered, which is what double-clicking the exe opens.
 export const MENU = [
-  ['Show this screen. Whoever has the link can watch.', ['screen']],
-  ['Show this screen and let one person use its mouse and keyboard, once you allow it.', ['screen', '--control']],
-  ['Show a terminal. Whoever has the link can watch.', ['share']],
-  ['Show a terminal and let one person type in it, once you allow it.', ['share', '--control']],
+  ['Share this screen', ['screen']],
+  ['Share this screen and allow control', ['screen', '--control']],
+  ['Share a terminal', ['share']],
+  ['Share a terminal and allow typing', ['share', '--control']],
 ]
 
 /** The command line behind a menu key, with the options given on the real one, or null. */
@@ -1274,7 +1266,7 @@ async function menu(preset) {
         '',
         ...MENU.map(([label], i) => `  ${i + 1}  ${label}`),
         '',
-        `Press 1 to ${MENU.length}, or Q to close.`,
+        `Press 1 to ${MENU.length}, or Q to quit.`,
         '',
       ].join('\r\n'),
     )

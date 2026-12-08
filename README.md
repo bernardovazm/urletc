@@ -49,7 +49,10 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   for what it refuses and why.
 - The stage has multi source grid, spotlight and solo layouts, per source fullscreen and
   recording, plus a link usable as an OBS browser source. A screen share takes the stage
-  over the feed on its own and gives it back when it ends.
+  over the feed on its own and gives it back when it ends. Video from outside your own
+  devices arrives covered until you press Show, since a room link seen on a stream lets
+  anyone join; a room link with `?private` (`#/join/<code>?private`) opens that room
+  uncovered.
 - A peer joining later can be sent what was already in the feed. Paired devices sync by
   default; a code room shares only when you turn it on, because a code travels to whoever
   it is forwarded to.

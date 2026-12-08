@@ -874,7 +874,11 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
   application), so a browser download carries the mark of the web and meets SmartScreen's
   unknown-publisher prompt (More info, then Run anyway); one fetched with `curl.exe` carries no
   mark and opens without it. Smart App Control blocks an unsigned exe outright; the Node way,
-  whose only binaries are signed, remains for those computers.
+  whose only binaries are signed, remains for those computers. Before the build, `resedit`
+  replaces node.exe's icon with the app's (`scripts/urletc-term.ico`, `public/icon.svg` drawn
+  by Chromium at six sizes) and its version strings with urletc's, so Explorer, Task Manager
+  and the firewall's prompt, which names a program by its FileDescription, say "urletc share"
+  rather than "Node.js JavaScript Runtime"; the fixed version numbers stay Node's.
 - **Menu.** Started with no command on a console, the agent shows the four shares (screen or
   terminal, watch only or with control) and starts the one whose number is pressed; options
   on the command line (`--lan`, `--ttl`) apply to each. A choice that cannot start says why
@@ -890,8 +894,9 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
   never sees a controller's SDP or addresses), a link with A swapped names another room, and
   every link dies with the process. The address bar is rewritten to `#/watch` or `#/control`
   once read; the tab keeps the link in sessionStorage so a reload reconnects. Browser history
-  still holds the address as first opened, which is why the agent says to open links in a
-  private window. Terminal links count as key links (5.6): kept out of the shortener, history
+  still holds the address as first opened; what that copy can do is bounded by the session's
+  time limit, the watch link's viewer cap and the control link's pinning to the first device
+  let in. Terminal links count as key links (5.6): kept out of the shortener, history
   replay and Copy as text, and a message holding one is not saved to a persistent room's log.
 - **Handshake.** The agent speaks first on each connection: a hello with its key, an
   ephemeral X25519 key and a signature over the kind, room and both DTLS fingerprints. The
@@ -905,7 +910,9 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
   a keystroke count or a password's length (timing still shows).
 - **Who may type.** `share` alone prints a watch link: read-only, first 3 devices
   (`--viewers`). `--control` also prints a control link for one device, approved on the
-  host's console (Ctrl+] y or n, 60 s, with a scam warning) unless `--no-approve`. The device
+  host's console (Ctrl+] y or n, 60 s) unless `--no-approve`. The prompt names the device by
+  the first 8 hex of its key, which its tab shows while it waits, so host and guest can compare
+  them aloud, and it says to allow only someone known. The device
   admitted is pinned by its key: its tab reconnects after a reload, the same link opened
   anywhere else is refused, and an unused control link expires after 10 minutes. The agent
   drops input and resize frames from anyone not pinned before reading them, and drops a
@@ -1012,7 +1019,7 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
   (72 checks, no network: two builds of the download compared byte for byte, the screen
   frames and their refusals, a tile PNG decoded back to its pixels, the X authority parser,
   Windows command-line quoting, environment and administrator rules, the menu's choices, the
-  exe's signature removal and checksum, the input-mode request kept off the host console) and `scripts/e2e-term.py` (49 checks: the download
+  exe's signature removal and checksum, the input-mode request kept off the host console) and `scripts/e2e-term.py` (50 checks: the download
   fetched through the card, the card as Windows and macOS see it, run on a pseudo-terminal of
   its own, Chromium tabs on the real relays) and `scripts/e2e-screen.py` (30 checks on an Xvfb
   desktop whose Tk window records the input it gets: pixels, a click on the same pixel, wheel,
@@ -1075,6 +1082,17 @@ channel. `src/p2p/term-core.mjs` holds what both ends share.
   media still honours section 5.4: trusted tiers only, never nearby. Deferred and not built:
   virtual-camera output, per-source bitrate and codec control, and directed one-way push/pull
   tokens, since all peers here authenticate and view-only is a role rather than a token.
+- **Covered video:** a room link shown on a stream lets anyone watching join and share onto the
+  stage being broadcast, so video from a device that is neither one of your paired devices
+  nor verified by safety number arrives blurred and muted, with its name and a Show button
+  (`cover-video`, on by default in Settings). Showing it shows every source from that device
+  for the rest of the page, keyed by identity key. A covered screen takes the stage only once
+  shown, and Studio will not record it. A `#/join/<code>` link carrying `private` (`?private`,
+  beside `p=1` when both are set) opens that room uncovered on the device that opened it: the
+  flag names one room, applies to its code tier only, lives in the address bar written from
+  this device's state (so a reload keeps it and the room link copied there passes it on), and
+  is never stored. It is applied rather than asked, unlike `p=1`, because it only decides how
+  video already sent to this device is drawn; whoever streams opens their own room without it.
 - **E2EE and forward secrecy:** WebRTC DTLS is transport-only and a relay sees metadata, so
   the app adds app-layer AES-256-GCM keyed by ephemeral-X25519 ECDH into HKDF per connection.
   Because the app does talk to public-room strangers over untrusted relays, the

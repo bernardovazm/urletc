@@ -275,7 +275,7 @@ const tool: ToolModule = {
         el('label', { class: 'row small' }, [
           cvChk,
           el('span', {
-            text: 'Cover video from people outside my own devices until I press Show twice. A room link visible on a stream lets anyone join and share, and the cover keeps what they share off your stage until you choose to see it.',
+            text: 'Hide video from people outside my own devices until I press Show, so a stranger who joins from a room link seen on a stream stays off my stage. Add ?private to a room link to skip this in that room.',
           }),
         ]),
         el('div', { class: 'group-label', text: 'Relay server (TURN)' }),
@@ -343,7 +343,7 @@ const tool: ToolModule = {
       if (sel) sel.value = (e as CustomEvent<OcrMode>).detail
     }
     window.addEventListener(OCR_MODE_EVENT, onOcrMode)
-    // Same for the online list, which the sidebar switch and an invitation also turn on.
+    // Same for the online list, which an invitation (?p=1) also turns on.
     const onPresence = (e: Event) => {
       const chk = container.querySelector<HTMLInputElement>('input.presence-chk')
       if (chk) chk.checked = !!(e as CustomEvent).detail

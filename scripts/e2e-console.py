@@ -1124,7 +1124,15 @@ with sync_playwright() as p:
     # the address bar from this device's own state and drops the flag, so the pending question
     # has to be stored: without that, a reload throws the invitation away in silence.
     def presence_box(pg):
-        return pg.locator('label', has_text='Go online').locator('input[type=checkbox]')
+        # The online list is switched in Settings. Its card opens from Tools, which leaves the
+        # address bar, and so the #/join link under test, as it is.
+        box = pg.locator('details.card[data-tool="settings"] input.presence-chk')
+        if box.count() == 0:
+            pg.locator('.topbar button', has_text='Tools').first.click()
+            pg.locator('.menu.tool-grid button.tool-open[data-tool="settings"]').click()
+            box.first.wait_for(timeout=10000)
+            pg.keyboard.press('Escape')
+        return box.last
 
     # Its own code room, so these contexts never become peers of the main page.
     PRES_CODE = 'p' + os.urandom(3).hex()
@@ -4068,8 +4076,8 @@ with sync_playwright() as p:
     check('failure: the feed says a connection could not be made', bool(said), str(sys_lines(fa)[-3:]))
     # One clause, and only the cause the code can establish: TURN_SERVERS is empty.
     check('failure: the report names the missing relay and nothing it cannot know',
-          bool(said) and 'No relay server is configured' in said[0]
-          and 'symmetric or carrier-grade NAT' in said[0], str(said[:1]))
+          bool(said) and 'only be reached through a relay' in said[0]
+          and 'none is set in Settings' in said[0], str(said[:1]))
     check('failure: the same failure is reported once however often it is retried',
           len(said) == 1, str(said))
     check('failure: a failure elsewhere does not repaint a working connection',
@@ -4426,7 +4434,7 @@ with sync_playwright() as p:
         _pg.goto(f'{BASE}/')
         _pg.wait_for_selector('.composer', timeout=30000)
         _pg.evaluate(NEARBY_OFF)
-        _pg.locator('.topbar button.roster-toggle').click()  # the sidebar, and its switch, start collapsed
+        _pg.locator('.topbar button.roster-toggle').click()  # the sidebar starts collapsed
         presence_box(_pg).check()
     name_a = rj_a.locator('input[aria-label="This device name"]').first.input_value()
     name_b = rj_b.locator('input[aria-label="This device name"]').first.input_value()
@@ -5016,7 +5024,7 @@ with sync_playwright() as p:
     check('both invite contexts drop the shared nearby tier', nearby_off(iv_a) and nearby_off(iv_b))
     for _pg in (iv_a, iv_b):
         _pg.locator('.topbar button[title*="devices & people"]').click()
-        _pg.locator('label', has_text='Go online').locator('input[type=checkbox]').check()
+        presence_box(_pg).check()
     iv_b.locator('.composer .bar button[title^="Share your camera"]').click()
     check('the invitee is sharing its camera',
           bool(poll(lambda: iv_b.locator('.tiles .stage-tile.kind-cam').count() == 1, 15)))
@@ -6673,7 +6681,7 @@ with sync_playwright() as p:
     lg_online = nearby_off(pp) and nearby_off(pq)
     for _pg in (pp, pq):
         _pg.locator('.topbar button[title*="devices & people"]').click()
-        _pg.locator('label', has_text='Go online').locator('input[type=checkbox]').check()
+        presence_box(_pg).check()
     lg_name_p = pp.locator('.sidebar input[aria-label="This device name"]').input_value()
     lg_name_q = pq.locator('.sidebar input[aria-label="This device name"]').input_value()
     lg_ctrl = poll(lambda: pq.locator('.sidebar .peer', has_text=lg_name_p).locator('button[title^="Connect to "]').count() == 1, 150)
@@ -7110,8 +7118,8 @@ with sync_playwright() as p:
 
     # --- video from outside your own devices arrives covered ---
     # A room link shown on a stream lets anyone watching join and share onto the stage being
-    # broadcast. Their video arrives blurred and silent until shown with two presses, and
-    # once shown, that device's later video is not covered again.
+    # broadcast. Their video arrives blurred and silent until Show is pressed, and once shown,
+    # that device's later video is not covered again.
     CV_CODE = 'x' + os.urandom(3).hex()
     cctx_a = browser.new_context(permissions=['microphone', 'camera'])
     cctx_a.add_init_script(FAKE_SCREEN)
@@ -7154,15 +7162,12 @@ with sync_playwright() as p:
           bool(poll(lambda: cv_rec.count() >= 1, 15)) and cv_rec.first.is_disabled(), '%d covered rec buttons' % cv_rec.count())
     cv_b.evaluate("location.hash = ''")
     cv_show = cv_b.locator(CV_TILE + ' .tile-cover button')
-    if cv_show.count():
-        cv_show.click()
-    check('cover: the first press only arms it',
-          (cv_b.evaluate(CV_STATE) or {}).get('covered') is True and cv_show.count() == 1
-          and cv_show.get_attribute('aria-pressed') == 'true', str(cv_b.evaluate(CV_STATE)))
+    check('cover: it offers one Show button', cv_show.count() == 1 and cv_show.inner_text().strip() == 'Show',
+          cv_show.inner_text() if cv_show.count() else 'absent')
     if cv_show.count():
         cv_show.click()
     cv_open = poll(lambda: (lambda st: st and not st['covered'] and not st['blur'] and not st['muted'])(cv_b.evaluate(CV_STATE)), 5)
-    check('cover: the second press shows it with its sound', bool(cv_open), str(cv_b.evaluate(CV_STATE)))
+    check('cover: one press shows it with its sound', bool(cv_open), str(cv_b.evaluate(CV_STATE)))
     check('cover: Studio offers recording once the source is shown',
           bool(poll(lambda: cv_b.locator('details.card[data-tool="studio"] button[title^="Covered:"]').count() == 0, 5)),
           '%d still covered' % cv_b.locator('details.card[data-tool="studio"] button[title^="Covered:"]').count())
@@ -7188,6 +7193,43 @@ with sync_playwright() as p:
     cv_st.close()
     cctx_a.close()
     cctx_b.close()
+
+    # --- a private room link: that room's video arrives uncovered ---
+    # "?private" on a #/join link says the room is private, so on the device that opened it,
+    # video from that room shows without a cover. The flag stays in its address bar, a device
+    # that opened the plain link keeps the cover, and dropping the flag brings the cover back.
+    PV_CODE = 'x' + os.urandom(3).hex()
+    pvctx_a = browser.new_context(permissions=['microphone', 'camera'])
+    pvctx_b = browser.new_context()
+    pvctx_b.add_init_script(FAKE_SCREEN)
+    pv_a, pv_b = pvctx_a.new_page(), pvctx_b.new_page()
+    pv_a.goto(f'{BASE}/#/join/{PV_CODE}')
+    pv_b.goto(f'{BASE}/#/join/{PV_CODE}?private')
+    for _pg in (pv_a, pv_b):
+        _pg.wait_for_selector('.composer', timeout=30000)
+    pv_reach = poll(lambda: 'connected' in (pv_a.locator('.topbar .badge').inner_text() or '')
+                    and 'connected' in (pv_b.locator('.topbar .badge').inner_text() or ''), 150)
+    check('private: the two contexts reach each other', bool(pv_reach), pv_b.locator('.feed').inner_text()[-160:])
+    check('private: the address bar keeps the flag and the code chip says the room is private',
+          bool(poll(lambda: pv_b.evaluate('location.hash') == f'#/join/{PV_CODE}?private'
+                    and pv_b.locator('.code-chip').inner_text().strip() == f'{PV_CODE.upper()} · private', 20)),
+          f"{pv_b.evaluate('location.hash')} {pv_b.locator('.code-chip').inner_text()!r}")
+    pv_a.locator('.composer .bar button[title^="Share your camera"]').click()
+    pv_cam = poll(lambda: pv_b.locator(CV_TILE).count() == 1, 90)
+    check('private: video from that room shows uncovered and with its sound',
+          bool(pv_cam) and bool(poll(lambda: (lambda st: st and not st['covered'] and not st['blur'] and not st['muted'])(pv_b.evaluate(CV_STATE)), 10)),
+          str(pv_b.evaluate(CV_STATE)))
+    pv_b.locator('.topbar button.screen-share').click()
+    PV_SCREEN = ("() => { const t = document.querySelector('.tiles .stage-tile.kind-screen'); return t ? t.classList.contains('covered') : null }")
+    check('private: the device that opened the plain link still covers what the other shares',
+          bool(poll(lambda: pv_a.evaluate(PV_SCREEN) is True, 60)), str(pv_a.evaluate(PV_SCREEN)))
+    pv_b.evaluate(f"location.hash = '#/join/{PV_CODE}'")
+    check('private: dropping the flag covers that room\'s video again',
+          bool(poll(lambda: (pv_b.evaluate(CV_STATE) or {}).get('covered') is True
+                    and pv_b.locator('.code-chip').inner_text().strip() == PV_CODE.upper(), 15)),
+          f"{pv_b.evaluate(CV_STATE)} {pv_b.locator('.code-chip').inner_text()!r}")
+    pvctx_a.close()
+    pvctx_b.close()
     # --- whiteboard: a board every connected device shares ---
     berrs_a, berrs_b = [], []
     bctx_a = browser.new_context()
@@ -7832,14 +7874,15 @@ with sync_playwright() as p:
     check('rooms on: the same code room comes back on the running page', bool(_of_code) and _of_back == _of_code,
           f'{_of_back!r} vs {_of_code!r}')
     # Going offline is one tick away, not only a checkbox inside Connect: the roster holds a
-    # Go offline switch under Go online, the status chip opens it, and Tools lists an entry.
+    # Go offline switch under the name, the status chip opens it, and Tools lists an entry.
     _of_status = ofpg.locator('.topbar button.status-chip')
     if not ofpg.locator('.sidebar input.offline-toggle').is_visible():
         ofpg.locator('.topbar button.roster-toggle').click()
     _of_side = ofpg.locator('.sidebar input.offline-toggle')
-    check('go offline: the roster has a Go offline switch under Go online',
+    check('go offline: the roster has a Go offline switch, and no online-list switch beside it',
           bool(poll(lambda: _of_side.is_visible(), 3)) and not _of_side.is_checked()
-          and 'Go offline' in ofpg.locator('.sidebar label', has=ofpg.locator('input.offline-toggle')).inner_text())
+          and ofpg.locator('.sidebar label', has=ofpg.locator('input.offline-toggle')).inner_text().strip() == 'Go offline'
+          and ofpg.locator('.sidebar .pad-x input[type=checkbox]').count() == 1)
     _of_side.check()
     check('go offline: one tick goes offline and the chip says so',
           bool(poll(lambda: _of_status.inner_text().strip() == 'Offline' and not ofpg.evaluate(_OF_LIVE_WS), 10)), _of_status.inner_text())

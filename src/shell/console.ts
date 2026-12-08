@@ -86,6 +86,13 @@ const MAX_HISTORY_PROMPTS = 8 // simultaneous "they asked for earlier messages" 
 const MAX_PENDING_STREAMS = 16
 const INVITE_TIMEOUT = 90_000 // an invite nobody answers stops claiming to be pending
 const MAX_INBOUND_INVITES = 8 // prompts on screen at once, so a peer cannot paper the feed
+// A #/join/<code> route, with the flags it may carry after "?" ("p=1", "private"). A second
+// "?" counts as "&": "?private" typed onto a link that already ends in "?p=1" still reads.
+const JOIN_PATH = /^\/join\/([A-Za-z0-9-]{2,64})(?:\?([A-Za-z0-9=&?]{0,40}))?$/
+const joinFlags = (query = '') => {
+  const q = new URLSearchParams(query.replace(/\?/g, '&'))
+  return { presence: q.get('p') === '1', private: q.has('private') }
+}
 
 export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<void> {
   app.replaceChildren()
@@ -209,10 +216,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // Chromeless stage view for OBS/scenes: #/stage/<code> renders only the video stage,
   // joins just that code room, and publishes nothing (pure viewer). Detected at mount so
   // the auto-pilot can skip the personal/nearby tiers.
-  // A shared #/join link can carry "?p=1", meaning the sender has the online list on.
-  // Read before anything rewrites the hash, which the first syncCodeUrl() does. It is only
-  // ever a question, and it is persisted rather than answered here: see offerPresence.
-  const invitedToPresence = /^#\/join\/[A-Za-z0-9-]{2,64}\?p=1$/.test(location.hash)
+  // A shared #/join link can carry flags after "?": "p=1", meaning the sender has the online
+  // list on, and "private" (see privateCode). Read before anything rewrites the hash, which
+  // the first syncCodeUrl() does. p=1 is only ever a question, and it is persisted rather
+  // than answered here: see offerPresence.
+  const mountJoin = JOIN_PATH.exec(location.hash.replace(/^#/, ''))
+  const invitedToPresence = !!mountJoin && joinFlags(mountJoin[2]).presence
+  // The code room a "private" link named. Video from that room's code tier then shows without
+  // a cover (needsCover), the way a call shows its video to whoever was invited to it. Only
+  // that tier of that one room: nearby, the online list and any other room keep the cover.
+  // It lives in the address bar, written from this state like p=1, so a reload keeps it and
+  // the room link copied here passes it on.
+  let privateCode = mountJoin && joinFlags(mountJoin[2]).private ? normalizeJoinCode(mountJoin[1]) : ''
+  const privateRoomOpen = () => !!codeLabel && codeLabel === privateCode
   const stageRoute = /^#\/stage\/([A-Za-z0-9-]{2,64})$/.exec(location.hash)
   const stageViewCode = stageRoute ? stageRoute[1] : null
   const stageView = !!stageViewCode
@@ -1013,8 +1029,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // checkbox inside Connect only. One press leaves every room and closes every connection
   // (setOffline); the same button brings them back.
   const OFFLINE_ENTRY = 'offline'
-  // "Reconnect" rather than "Go online" when offline: the roster's presence switch already
-  // reads "Go online: appear in the online list", which is a different thing.
+  // "Reconnect" rather than "Go online" when offline: joining the online list (Settings) is a
+  // different thing.
   const offlineLabel = () => (offline ? 'Reconnect' : 'Go offline')
   const offlineTitle = () =>
     offline
@@ -1022,7 +1038,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       : 'Connect to no one: leave every room and close every connection. Tools keep working.'
   const offlineBtn = button('Go offline', () => void setOffline(!offline), 'ghost tool-pin offline-toggle', '')
   offlineBtn.dataset.tool = OFFLINE_ENTRY
-  // In the roster, a checkbox under the presence one and worded like it.
+  // In the roster, the same switch as a checkbox under the name.
   const sideOffline = el('input', { type: 'checkbox', class: 'offline-toggle' }) as HTMLInputElement
   sideOffline.addEventListener('change', () => void setOffline(sideOffline.checked))
   function syncOfflineControls(): void {
@@ -2272,10 +2288,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // A room link shown on a stream is a way in for anyone watching it, and what they share
   // lands on the stage being broadcast. Video from a device that is not one of your own
   // paired devices, and whose safety number you have not verified, therefore arrives
-  // blurred and silent behind a cover, and shows only after two presses: the first arms
-  // the button, the second shows it. Showing one source shows every source from that
-  // device for the rest of the page, keyed by its identity key so a reconnect under a new
-  // peerId does not cover it again.
+  // blurred and silent behind a cover until Show is pressed, unless the room was opened from
+  // a private link (privateCode). Showing one source shows every source from that device for
+  // the rest of the page, keyed by its identity key so a reconnect under a new peerId does
+  // not cover it again.
   const shownFrom = new Set<string>()
   // This device's identity key. A #/stage tab in the same browser profile meets the main tab
   // as a code-room peer under this key, and what it shows is this device's own. Only a
@@ -2292,7 +2308,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const hit = mergedPeers().find((x) => x.peer.peerId === peerId)
     const key = hit?.peer.pubKeyHex ?? `peer:${peerId}`
     if (hit && (hit.tier === 'personal' || (ownKeyHex && hit.peer.pubKeyHex === ownKeyHex) || verified.has(hit.peer.pubKeyHex))) return null
+    // Looked up in the code tier itself: the merged roster lists a device met twice under
+    // the tier it reached first, which may be nearby.
+    if (privateRoomOpen() && (rosters.get('code') ?? []).some((p) => p.peerId === peerId)) return null
     return shownFrom.has(key) ? null : key
+  }
+  /** Cover what now needs it and show what no longer does, after the setting or a room's
+   *  private flag changed. A source shown by hand stays shown. */
+  function recover(): void {
+    for (const t of [...stageTiles]) {
+      const key = t.peerId === null ? null : needsCover(t.peerId)
+      if (key && !coveredMedia.has(t.media)) coverTile(t, key)
+      else if (!key) coveredMedia.get(t.media)?.()
+    }
+    notifyStage()
   }
   function coverTile(tile: StageTile, key: string): void {
     if (!tile.hasVideo) return // audio alone has no tile to cover; voice is what rooms are for
@@ -2303,32 +2332,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // outside the tile, so the blur does not, and the tile's PiP control is hidden.
     if (document.pictureInPictureElement === media) void document.exitPictureInPicture().catch(() => {})
     const text = el('div', { class: 'tile-cover-text' })
-    let armed = 0
     const show = button('Show', () => {
-      if (!armed) {
-        show.textContent = 'Press again to show'
-        show.classList.add('armed')
-        show.setAttribute('aria-pressed', 'true')
-        armed = window.setTimeout(disarm, 3000)
-        return
-      }
       shownFrom.add(key)
       for (const [m, reveal] of [...coveredMedia]) if (m.closest('.stage-tile')?.getAttribute('data-cover-key') === key) reveal()
     })
-    const disarm = () => {
-      window.clearTimeout(armed)
-      armed = 0
-      show.textContent = 'Show'
-      show.classList.remove('armed')
-      show.setAttribute('aria-pressed', 'false')
-    }
     const cover = el('div', { class: 'tile-cover' }, [text, show])
     tile.wrap.setAttribute('data-cover-key', key)
     tile.wrap.append(cover)
     const relabel = tile.relabel
     const sync = () => {
-      text.replaceChildren(el('strong', { text: tile.label }), el('span', { text: ' is hidden: not one of your devices, and not verified. Show reveals all of their video.' }))
-      show.title = `Show ${tile.label}. Press twice: the first press arms it`
+      text.replaceChildren(el('strong', { text: tile.label }), el('span', { text: 'Hidden: not from one of your devices.' }))
+      show.title = `Show ${tile.label}, and any other video from the same device`
       show.setAttribute('aria-label', show.title)
     }
     tile.relabel = () => {
@@ -2337,7 +2351,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     sync()
     coveredMedia.set(media, () => {
-      disarm()
       coveredMedia.delete(media)
       cover.remove()
       tile.wrap.classList.remove('covered')
@@ -3321,8 +3334,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    * Record a connection that will not come back, and say so once. Only one cause is ever
    * named, and only where the code establishes it: with no TURN relay configured a peer
    * behind symmetric or carrier-grade NAT cannot be reached at all, and that is what a
-   * connection that never authenticated looks like. With a relay configured the relay did
-   * not carry it either, which points at the relay, so the copy says where to check it.
+   * connection that never authenticated looks like, so the copy says none is set. With a
+   * relay configured the relay did not carry it either, which points at the relay, so the
+   * copy says where to check it.
    * Nothing else is guessed at.
    */
   const noteFailure = (tier: Tier, t: PeerTransport) => {
@@ -3341,9 +3355,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const relay = engine?.hasTurnRelay()
       const why =
         relay === false
-          ? ' No relay server is configured, so a device behind symmetric or carrier-grade NAT cannot be reached.'
+          ? ' Some networks can only be reached through a relay, and none is set in Settings.'
           : relay
-            ? ' The relay server did not carry it either. Check relay in Settings tells whether the relay answers from this network.'
+            ? ' The relay did not carry it either: Check relay in Settings tests it from this network.'
             : ''
       sys(`Could not connect to ${TIER_ANON[tier]}.${why}`)
     }
@@ -3411,7 +3425,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       addCard(node)
       markActivity()
     },
-    onSystem: (t) => sys(t),
+    // A device met on two tiers at once (paired, and in the same code room) completes a
+    // handshake on each. The second says nothing new, so it is left out when that same
+    // identity key is already connected on another tier; a new channel on this tier, or
+    // another key under the same name, still prints.
+    onSystem: (t, about) => {
+      const key = about?.secureWith
+      const elsewhere = (other: Tier, list: RosterPeer[]) => other !== tier && BROADCAST_TIERS.includes(other) && list.some((p) => p.ready && p.pubKeyHex === key)
+      if (key && [...rosters].some(([other, list]) => elsewhere(other, list))) return
+      sys(t)
+    },
     onFileReceived: (f) => {
       if (dropped.has(f.from)) return
       remember({ id: f.id, deviceId: f.from, name: senderLabel(f.from), text: f.name, ts: Date.now(), kind: 'file', size: f.size, tier, room: histRoom })
@@ -3569,13 +3592,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  and the view-only #/stage/<code> route are left exactly as the visitor typed them,
    *  and since nothing in the app navigates by hash, "own" is decided per write.
    *
-   *  The optional `?p=1` suffix rides along when this device is on the online list, so
-   *  copying the address bar propagates that opt-in as a question. It is written from our
-   *  own state, so declining an inbound flag sticks: the next write drops it. */
+   *  The flags ride along from our own state: `p=1` when this device is on the online list,
+   *  so copying the address bar propagates that opt-in as a question, and `private` while
+   *  the room open is the one a private link named. Declining an inbound p=1 sticks: the
+   *  next write drops it. */
   const syncCodeUrl = () => {
     if (stageView || logView) return
     const h = location.hash
-    if (h && h !== '#' && h !== '#/' && !/^#\/join\/[A-Za-z0-9-]{2,64}(\?p=1)?$/.test(h) && !/^#\/r\/[A-Za-z0-9_-]{22}$/.test(h)) return
+    if (h && h !== '#' && h !== '#/' && !JOIN_PATH.test(h.replace(/^#/, '')) && !/^#\/r\/[A-Za-z0-9_-]{22}$/.test(h)) return
     const base = `${location.pathname}${location.search}`
     // A persistent room never puts its live code in the address bar (that code opens the live
     // room without its history), and never writes its member link there either: the secret
@@ -3583,15 +3607,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // keeps #/r/<S> only when the room was opened from that very link; 'log-room' restores
     // the room on reload.
     const persistent = !!memberRoom && codeLabel === memberRoom.code
-    const next = persistent ? (h === `#/r/${memberRoom!.secret}` ? `${base}${h}` : base) : codeLabel ? `${base}#/join/${codeLabel}${presenceWanted ? '?p=1' : ''}` : base
+    const next = persistent ? (h === `#/r/${memberRoom!.secret}` ? `${base}${h}` : base) : codeLabel ? `${base}#/join/${codeLabel}${joinQuery(codeLabel)}` : base
     if (`${base}${h}` !== next) history.replaceState(null, '', next)
   }
 
+  /** The flags a #/join link to `code` carries from this device's own state. */
+  const joinQuery = (code: string) => {
+    const q = [presenceWanted ? 'p=1' : '', code === privateCode ? 'private' : ''].filter(Boolean).join('&')
+    return q ? `?${q}` : ''
+  }
   /** The link that is the invite: it opens urletc already joined to our code room. */
   const inviteLink = (code: string) =>
     memberRoom && code === memberRoom.code
       ? `${location.origin}${location.pathname}#/r/${memberRoom.secret}`
-      : `${location.origin}${location.pathname}#/join/${code}${presenceWanted ? '?p=1' : ''}`
+      : `${location.origin}${location.pathname}#/join/${code}${joinQuery(code)}`
 
   // ---------- recent rooms ----------
   // Every code room this device joined, newest first, so going back to one (the room a
@@ -4399,14 +4428,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const updateCodeChip = () => {
     const persistent = inPersistentRoom()
     const saving = persistent && logSaving
-    codeChip.textContent = persistent ? (saving ? 'saved room' : 'room, not saving') : codeLabel ? codeLabel.toUpperCase() : ''
+    codeChip.textContent = persistent ? (saving ? 'saved room' : 'room, not saving') : codeLabel ? `${codeLabel.toUpperCase()}${privateRoomOpen() ? ' · private' : ''}` : ''
     codeChip.classList.toggle('hidden', !codeLabel)
     codeChip.classList.toggle('saved-room', persistent)
     codeChip.title = saving
       ? 'Persistent room: its history is saved encrypted on 5 public relays. Click to copy the member link.'
       : persistent
         ? 'Persistent room, but its history could not be opened, so nothing sent now is saved. Click to copy the member link.'
-        : CODE_CHIP_TITLE
+        : privateRoomOpen()
+          ? `${CODE_CHIP_TITLE} Opened from a private link, so video here shows without a cover.`
+          : CODE_CHIP_TITLE
   }
   /** The room link, minted on demand. A code is created if there is not one yet, so the
    *  button always has something to hand over instead of being disabled on a fresh load. */
@@ -4442,20 +4473,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   )
   const toolsBtn = hoverTools(button('Tools', () => openTools('', toolsBtn, true), 'ghost', 'All tools. Hover to open, drag to reorder'))
 
-  // The two controls that belong next to the roster rather than three clicks away: whether
-  // you are on the online list at all, and the name the list shows for you. The switch
-  // mirrors the one in Settings through the shared wt:presence event, so whichever you
-  // touch, the console applies it and the other reads the stored value.
-  const presenceChk = el('input', { type: 'checkbox' }) as HTMLInputElement
-  presenceChk.checked = (await getItem<boolean>('presence-on')) ?? false
-  presenceChk.addEventListener('change', () => {
-    void setItem('presence-on', presenceChk.checked)
-    window.dispatchEvent(new CustomEvent('wt:presence', { detail: presenceChk.checked }))
-  })
+  // Above the roster: the name it shows for you, and the one switch that empties it. The
+  // online list is opted into in Settings, or from an invitation; a second switch here read as
+  // the opposite of Go offline.
   const sideTools = el('div', { class: 'stack pad-x' }, [
     nameField(),
-    el('label', { class: 'row small' }, [presenceChk, el('span', { text: 'Go online: appear in the online list' })]),
-    ...(p2pReady ? [el('label', { class: 'row small' }, [sideOffline, el('span', { text: 'Go offline: connect to no one, use the tools alone' })])] : []),
+    ...(p2pReady ? [el('label', { class: 'row small', title: 'Connect to no one and use the tools alone' }, [sideOffline, el('span', { text: 'Go offline' })])] : []),
   ])
 
   // Sidebar is collapsible (and an overlay drawer on small screens). Auto-share stays in
@@ -4685,13 +4708,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return
     }
     // #/join/<code> is the "Copy invite link" target: the recipient lands already
-    // connected to the sender's code room, zero typing. A trailing "?p=1" says the sender
-    // is on the online list; it is captured at mount (invitedToPresence) and asked about,
-    // never applied here.
-    const j = /^\/join\/([A-Za-z0-9-]{2,64})(?:\?p=1)?$/.exec(path)
+    // connected to the sender's code room, zero typing. A "p=1" flag says the sender is on
+    // the online list; it is captured at mount (invitedToPresence) and asked about, never
+    // applied here. "private" is applied: it only decides how that room's video is shown.
+    const j = JOIN_PATH.exec(path)
     if (j && p2pReady) {
       const code = normalizeJoinCode(j[1])
-      if (code.length >= 4) {
+      const wasPrivate = privateCode
+      if (joinFlags(j[2]).private) privateCode = code
+      else if (privateCode === code) privateCode = ''
+      if (privateCode !== wasPrivate) {
+        recover()
+        updateCodeChip()
+      }
+      // The same room with only its flags changed is not left and joined again; the address
+      // is still rewritten from this device's own state, as a join would.
+      if (code === codeLabel && sessions.has('code')) syncCodeUrl()
+      else if (code.length >= 4) {
         void setCode(code).then((ok) => {
           if (ok) sys(`Joined code ${code.toUpperCase()} from your invite link. You're in the same room as whoever sent it.`)
         })
@@ -4963,7 +4996,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const enable = button(
       'Turn it on',
       () => {
-        presenceChk.checked = true
         void setItem('presence-on', true)
         window.dispatchEvent(new CustomEvent('wt:presence', { detail: true }))
         decided('Online list on.', () => removeItem('presence-invite'))
@@ -4994,7 +5026,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   })()
   window.addEventListener('wt:presence', (e) => {
     presenceWanted = !!(e as CustomEvent).detail
-    presenceChk.checked = presenceWanted // the sidebar switch and Settings never disagree
     syncCodeUrl() // the address bar is the invite, so it carries the current opt-in
     const has = sessions.get('presence')
     if (presenceWanted && !has) void startPresence()
@@ -5012,13 +5043,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   })
   window.addEventListener('wt:cover-video', (e) => {
     coverVideo = !!(e as CustomEvent).detail
-    if (!coverVideo) for (const reveal of [...coveredMedia.values()]) reveal()
-    else
-      for (const t of [...stageTiles]) {
-        const key = t.peerId === null ? null : needsCover(t.peerId)
-        if (key && !coveredMedia.has(t.media)) coverTile(t, key)
-      }
-    notifyStage()
+    recover()
   })
   /** Join every room this device wants: its own devices, nearby and the online list as
    *  switched, and its code room. A tier already joined is left as it is, and each join

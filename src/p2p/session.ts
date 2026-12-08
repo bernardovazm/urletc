@@ -470,7 +470,9 @@ export interface PeerTransport {
 export interface SessionEvents {
   onRoster?: (peers: RosterPeer[]) => void
   onChat?: (m: ChatMessage) => void
-  onSystem?: (text: string) => void
+  /** A line for the feed. `secureWith` is set on the line that announces a completed
+   *  handshake: the identity key it was completed with. */
+  onSystem?: (text: string, about?: { secureWith?: string }) => void
   onFileProgress?: (fileId: string, name: string, done: number, total: number, outgoing: boolean) => void
   onFileReceived?: (f: ReceivedFile) => void
   onPeerStream?: (peerId: string, stream: MediaStream, meta?: unknown) => void
@@ -1150,7 +1152,7 @@ export async function joinRoomSession(opts: {
       safety: await safetyNumber(id.publicKeyHex, theirPubHex),
     }
     emitRoster()
-    ev.onSystem?.(`🔒 Secure channel established with ${st.info.name}.`)
+    ev.onSystem?.(`🔒 Secure channel established with ${st.info.name}.`, { secureWith: theirPubHex })
     // Offer active local media only now that the peer is authenticated (also avoids
     // the join-time race where a stream lands before the handshake completes).
     for (const [stream, meta] of activeStreams) void offerMedia(peerId, stream, meta)

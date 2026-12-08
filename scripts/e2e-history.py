@@ -234,9 +234,14 @@ with sync_playwright() as p:
         if not wait_for(lambda: handshaked(D), HANDSHAKE_TIMEOUT):
             check('a joiner of another room is replayed nothing from this one', False, 'D never handshaked')
         else:
-            # Same machine, so D can meet A on nearby first, which carries no history. Wait
-            # for the code-room channel as well, then for an answer that would follow it.
-            wait_for(lambda: feed(D).count(f'Secure channel established with {a_name}') >= 2, 60)
+            # Same machine, so D can meet A on nearby first, which carries no history, and the
+            # feed announces A once however many rooms it meets A in. Wait for A connected in
+            # D's code-room roster, then for an answer that would follow it.
+            code_peer = ("n => { const g = [...document.querySelectorAll('.sidebar .pgroup')]"
+                         ".find(x => x.querySelector('summary').textContent.startsWith('Code '));"
+                         " return !!g && [...g.querySelectorAll('.peer')].some(r => r.textContent.includes(n)"
+                         " && (r.querySelector('.peer-state') || {}).textContent === 'connected') }")
+            wait_for(lambda: D.evaluate(code_peer, a_name), 60)
             time.sleep(10)
             check('a joiner of another room is replayed nothing from this one', replay_card(D).count() == 0
                   and not any(m in feed(D) for m in MSGS), feed(D)[:200])

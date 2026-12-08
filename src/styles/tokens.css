@@ -1533,24 +1533,23 @@ video.tile {
 .tile-cover button:focus-visible {
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.7);
 }
-.tile-cover button.armed {
-  border-color: #d6a04a;
-  color: #d6a04a;
-}
 .tile-cover-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
   max-width: 100%;
   overflow-wrap: anywhere;
-  padding: 0.15rem 0.5rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: var(--radius-sm);
   background: var(--plate);
   font-size: 0.8rem;
+}
+.tile-cover-text span {
+  opacity: 0.8;
 }
 /* the tile's own controls (spotlight, fullscreen, remove) stay usable over the cover */
 .stage-tile.covered .tile-ctl {
   z-index: 1;
-}
-.tile-cover button.armed {
-  border-color: var(--warn);
-  color: var(--warn);
 }
 
 /* Shown over a remote tile whose sound the autoplay policy held back. Centred and solid,

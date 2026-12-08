@@ -19,6 +19,11 @@
 // pointing at the new resource section, a corrupt signature rather than none, so the table is
 // removed before the build and the header checksum recomputed after it. The file ships
 // unsigned: a downloaded copy meets SmartScreen's unknown-publisher prompt.
+//
+// Its icon (urletc-term.ico, public/icon.svg drawn by Chromium at six sizes, PNG entries) and
+// version strings are set before the build, so Explorer, Task Manager and Windows' own
+// prompts (the firewall's names a program by its FileDescription) show urletc rather than
+// "Node.js JavaScript Runtime".
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -27,6 +32,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
+import * as ResEdit from 'resedit'
 import { buildCommit, bundleTermAgent } from './term-bundle.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -42,6 +48,8 @@ const BUILDERS = {
 }
 const CACHE = path.join(REPO, 'node_modules', '.cache', 'urletc-term-exe', NODE_VERSION)
 export const SEA_FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2'
+const ICON = path.join(REPO, 'scripts', 'urletc-term.ico')
+export const FILE_DESCRIPTION = 'urletc share'
 
 const sha256 = (b) => createHash('sha256').update(b).digest('hex')
 
@@ -135,7 +143,34 @@ export function peChecksum(b) {
   return (sum + b.length) >>> 0
 }
 
-/** What a test needs to know of a built exe: signature directory, checksum, and the fuse. */
+/** The unsigned node.exe with the app's icon in place of Node's and version strings that name
+ *  it. Only the string table changes: the fixed version numbers stay Node's, which is what
+ *  the file is. */
+export function brandedPe(b, icon) {
+  const exe = ResEdit.NtExecutable.from(b)
+  const res = ResEdit.NtExecutableResource.from(exe)
+  const [group] = ResEdit.Resource.IconGroupEntry.fromEntries(res.entries)
+  const [info] = ResEdit.Resource.VersionInfo.fromEntries(res.entries)
+  if (!group || !info) throw new Error('node.exe has no icon group or version resource to replace')
+  const icons = ResEdit.Data.IconFile.from(icon).icons.map((i) => i.data)
+  ResEdit.Resource.IconGroupEntry.replaceIconsForResource(res.entries, group.id, group.lang, icons)
+  for (const lang of info.getAvailableLanguages())
+    info.setStringValues(lang, {
+      FileDescription: FILE_DESCRIPTION,
+      ProductName: 'urletc',
+      ProductVersion: `Node.js ${NODE_VERSION}`,
+      CompanyName: 'urletc',
+      InternalName: 'urletc-term',
+      OriginalFilename: 'urletc-term.exe',
+      LegalCopyright: 'urletc contributors and Node.js contributors. MIT license.',
+    })
+  info.outputToResourceEntries(res.entries)
+  res.outputResource(exe)
+  return Buffer.from(exe.generate())
+}
+
+/** What a test needs to know of a built exe: signature directory, checksum, the fuse, and
+ *  the name Windows shows for it. */
 export function peFacts(b) {
   const h = peHeaders(b)
   const entry = h.dirs + 4 * 8
@@ -143,6 +178,7 @@ export function peFacts(b) {
     signed: h.dirCount > 4 && (b.readUInt32LE(entry) !== 0 || b.readUInt32LE(entry + 4) !== 0),
     checksumOk: b.readUInt32LE(h.checksum) === peChecksum(b),
     injected: b.includes(`${SEA_FUSE}:1`) && !b.includes(`${SEA_FUSE}:0`),
+    named: b.includes(Buffer.from(FILE_DESCRIPTION, 'utf16le')) && !b.includes(Buffer.from('Node.js JavaScript Runtime', 'utf16le')),
   }
 }
 
@@ -154,7 +190,7 @@ export async function buildTermExe(commit = buildCommit()) {
   try {
     const [{ code }, node, target] = await Promise.all([bundleTermAgent(commit), builder(dir), pinned(TARGET)])
     writeFileSync(path.join(dir, 'urletc-term.mjs'), code)
-    writeFileSync(path.join(dir, 'node.exe'), unsignedPe(target))
+    writeFileSync(path.join(dir, 'node.exe'), brandedPe(unsignedPe(target), readFileSync(ICON)))
     const config = {
       main: 'urletc-term.mjs',
       mainFormat: 'module',
@@ -170,7 +206,7 @@ export async function buildTermExe(commit = buildCommit()) {
     const exe = readFileSync(path.join(dir, 'urletc-term.exe'))
     exe.writeUInt32LE(peChecksum(exe), peHeaders(exe).checksum)
     const facts = peFacts(exe)
-    if (facts.signed || !facts.checksumOk || !facts.injected) throw new Error(`the built exe is not as expected: ${JSON.stringify(facts)}`)
+    if (facts.signed || !facts.checksumOk || !facts.injected || !facts.named) throw new Error(`the built exe is not as expected: ${JSON.stringify(facts)}`)
     return { exe, sha256: sha256(exe), commit }
   } finally {
     rmSync(dir, { recursive: true, force: true })

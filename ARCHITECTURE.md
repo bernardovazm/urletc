@@ -712,7 +712,9 @@ Phase 1 carries chat records only.
   the sender's card says "saved N/5".
 - **Relays.** `LOG_RELAYS` in `src/p2p/log-core.mjs`: relay.primal.net, relay.nostr.net,
   purplerelay.com, nostr.bitcoiner.social, offchain.pub, chosen by measured acceptance and
-  retention. The signaling set in `session.ts` is separate (primal is in both).
+  retention. The signaling set in `session.ts` is separate (purplerelay.com is in both).
+  relay.primal.net left the signaling set on 2026-12-09, since it refuses Trystero's
+  ephemeral events, and stays here because it still accepts the log's stored kinds.
 - **Reading.** Every relay is paged with `until` (relay.nostr.net returns 100 per REQ),
   unioned by event id, and checked in order: Nostr id and signature, then AES-GCM, then wsig
   (any failure drops the event), then dsig (failure leaves the record unsigned). Only new
@@ -1591,8 +1593,8 @@ copy in this document drifts out of date, which is what happened to the previous
   advertise arbitrary user relays. A BitTorrent tracker fallback, not built, would need its
   tracker origins in this list too, kept curated and small.
 - The room log relays (`LOG_RELAYS`, section 5.6) are listed beside the signaling relays:
-  `wss://relay.nostr.net`, `wss://purplerelay.com`, `wss://nostr.bitcoiner.social` and
-  `wss://offchain.pub`, with relay.primal.net serving both. They receive only sealed records
+  `wss://relay.primal.net`, `wss://relay.nostr.net`, `wss://nostr.bitcoiner.social` and
+  `wss://offchain.pub`, with purplerelay.com serving both. They receive only sealed records
   under a room tag. The e2e static check fails if any entry of `LOG_RELAYS` is missing here.
 - The Markets and Weather origins (`api.coingecko.com`, `api.frankfurter.dev`,
   `api.coinbase.com`, the currency-api path on `cdn.jsdelivr.net`, `api.open-meteo.com`,

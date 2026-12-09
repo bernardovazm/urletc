@@ -14,7 +14,7 @@ export const TERM_VERSION = 1
 export const TERM_KINDS = /** @type {const} */ (['watch', 'control'])
 // The rendezvous relays of src/p2p/session.ts (NOSTR_RELAYS); scripts/term-check.mjs asserts
 // the two lists agree, since the agent cannot import session.ts.
-export const TERM_RELAYS = ['wss://relay.snort.social', 'wss://bucket.coracle.social', 'wss://relay.primal.net']
+export const TERM_RELAYS = ['wss://relay.snort.social', 'wss://bucket.coracle.social', 'wss://purplerelay.com']
 export const STUN_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }]
 
 /** Frame types. OUT, STATE and SCREEN come from the agent; IN, RESIZE, POINTER and KEY only

@@ -39,20 +39,37 @@ const APP_ID = import.meta.env.VITE_RENDEZVOUS_NS ? `urletc-${import.meta.env.VI
 // Rendezvous relays, chosen by measuring announce fan-out rather than reachability. A
 // relay can accept a subscription and answer EOSE fast while refusing every announce,
 // which leaves discovery dead: strfry.shock.network answered EOSE in 527ms and still
-// refused every announce with an empty reason (33 warnings over 35s on one page, against
-// 9 for offchain.pub and 0 for relay.primal.net), and the earlier set (relay.damus.io,
-// nos.lol, relay.nostr.band) refused with "rate-limited: you are noting too much", a
-// 28-bit proof-of-work demand and a 503. These three accepted and fanned out every event
-// of a 75-second run at the real announce cadence (5.3s per room, three rooms). One
-// reachable relay is enough to find a peer, so three is redundancy.
+// refused every announce with an empty reason (33 warnings over 35s on one page), and the
+// earlier set (relay.damus.io, nos.lol, relay.nostr.band) refused with "rate-limited: you
+// are noting too much", a 28-bit proof-of-work demand and a 503. relay.primal.net was
+// dropped on 2026-12-09: since about 2026-12-08 it answers every Trystero event with
+// "blocked: ephemeral events with only an x tag (p2p signalling) are not accepted here".
+// It still stores the room log (LOG_RELAYS), whose events are not ephemeral.
+//
+// Measured 2026-12-09, per relay: sockets with distinct keys, each subscribed to three
+// topics and announcing on all three at Trystero's cadence (warmup, then every 5.3s) for
+// 75s, plus one offer-sized signal per peer and topic.
+// - Two sockets: relay.snort.social, purplerelay.com, nos.lol and nostr.mom fanned out all
+//   96 announces with no refusal. relay.nostr.net refused 6 in one of two runs with
+//   "rate-limited: too many events from your IP (120/60s)", a cap four pages behind one
+//   address pass on announces alone (about 34 a minute each). offchain.pub and
+//   nostr.bitcoiner.social refused most with "not in our web of trust".
+// - Six and ten sockets from one address: only relay.snort.social and purplerelay.com kept
+//   full fan-out with no refusal (1440 of 1440 announces at six; 4545 and 4320 at ten).
+//   nos.lol refused 394 of 499 at ten ("rate-limited: slow down matey"); nostr.mom sent
+//   rate-limit notices and delivered 94% at six.
+// - bucket.coracle.social delivered 92-100% with two sockets but closed them up to 10 times
+//   in a run, and 71% at six.
+// One reachable relay is enough to find a peer, so three is redundancy.
 //
 // Trystero keeps one socket and one batched subscription per relay URL across every
 // room, so the tiers (personal / nearby / code / presence) share these three sockets.
 // Announce traffic is what multiplies per tier, which is why the list stays short.
 //
 // Changing this list also requires connect-src in vercel.json and vite.config.ts, or the
-// CSP blocks the socket. scripts/e2e-console.py asserts the two agree.
-const NOSTR_RELAYS = ['wss://relay.snort.social', 'wss://bucket.coracle.social', 'wss://relay.primal.net']
+// CSP blocks the socket, and TERM_RELAYS in src/p2p/term-core.mjs for the terminal agent.
+// scripts/e2e-console.py and scripts/term-check.mjs assert they agree.
+const NOSTR_RELAYS = ['wss://relay.snort.social', 'wss://bucket.coracle.social', 'wss://purplerelay.com']
 // A flapping relay is expected and tolerated, so it is reported once per page as a status
 // line instead of being left to the console. Module-scoped because the sockets are shared
 // across tiers, so three rooms must not produce three reports.

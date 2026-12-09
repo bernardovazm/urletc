@@ -5,7 +5,8 @@ NIP-01 subset: EVENT -> OK, REQ -> stored events matching ids/authors/kinds/#<ta
 until/limit (newest first) then EOSE, and the subscription stays open for live events;
 CLOSE. NIP-09: a kind 5 removes the events it names when the pubkey matches. Ephemeral
 kinds (20000-29999) are broadcast and never stored, which is enough for Trystero's
-signaling when relay.primal.net, also a signaling relay, is faked.
+signaling on a faked log relay that is also a signaling relay (purplerelay.com, in
+NOSTR_RELAYS of src/p2p/session.ts).
 
 One instance can be attached to several contexts: their sockets share the stores, so two
 browser contexts are two devices on the same relays. Per relay, the sets below make it

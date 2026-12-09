@@ -6335,7 +6335,7 @@ with sync_playwright() as p:
 
     # --- room log: persistent rooms (#/r member, #/v read) on fake relays ---
     # Every log relay is faked with route_web_socket (scripts/e2e_fake_relays.py), so no frame
-    # reaches a real one. relay.primal.net is also a signaling relay: the fake carries the
+    # reaches a real one. A log relay that is also in NOSTR_RELAYS (purplerelay.com) carries the
     # contexts' ephemeral Trystero signaling as well, next to the real signaling relays.
     LOG_URLS = log_relay_urls()
     LOG_ONLY = [u for u in LOG_URLS if u.replace('wss://', '') not in relay_hosts()]

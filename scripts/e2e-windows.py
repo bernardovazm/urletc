@@ -8,7 +8,8 @@ state folder of their own. Rendezvous goes through the real relays under E2E_NS.
 
 Asserted for each agent: agent.json is tied to this computer's MachineGuid; `run` gets stdout
 and stderr apart and in UTF-8, the exit code of `exit`, of a native program and of a failing
-cmdlet, and the allow-listed environment; what a command or a shell started dies with its job
+cmdlet, errors and progress as text and never CLIXML, quotes and backslashes over two lines as
+typed, and the allow-listed environment; what a command or a shell started dies with its job
 object; `connect` on a pseudo console of its own opens PowerShell in the home folder and leaves
 with Ctrl+] q; a new file in the Startup folder is reported, and so is the Run value urletc,
 under its own Start with Windows label, whether a device writes the agent's own command there
@@ -157,7 +158,8 @@ def drop_run_value(name='urletc'):
 
 
 def set_run_value(kind, data, name='urletc'):
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_PATH, 0, winreg.KEY_SET_VALUE) as k:
+    # A fresh runner has no Run key at all.
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_PATH, 0, winreg.KEY_SET_VALUE) as k:
         winreg.SetValueEx(k, name, 0, kind, data)
 
 
@@ -223,6 +225,7 @@ def run_key_snapshot(own):
     and never part of the rest of the key; another value is. Returns OWN_RUN_LABEL, or None when
     windowsPersistence could not run."""
     try:
+        winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_PATH, 0, winreg.KEY_READ).Close()
         drop_run_value()
         drop_run_value(OTHER_VALUE)
         base = run_key_parts()
@@ -349,7 +352,9 @@ class Console:
 
 
 # The tray's window through UI Automation: every element as a line of control type, name and
-# value, then the action asked for.
+# value, then the action asked for. WinForms on .NET Framework reaches UI Automation through
+# MSAA, so a read-only TextBox can come as a Pane named by its text, and a Button without
+# InvokePattern; 'copy' then sends BM_CLICK, which ButtonBase handles with PerformClick.
 UIA = r'''
 param([int]$procId, [string]$action)
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
@@ -365,8 +370,15 @@ foreach ($w in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Children,
     "$($e.Current.ControlType.ProgrammaticName)`t$($e.Current.Name)`t$value"
   }
   if ($action -eq 'copy') {
+    Add-Type -Namespace E2e -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l);'
     $byName = New-Object Windows.Automation.PropertyCondition($A::NameProperty, 'Copy link')
-    $w.FindFirst([Windows.Automation.TreeScope]::Descendants, $byName).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $clicked = 'no'
+    foreach ($b in $w.FindAll([Windows.Automation.TreeScope]::Descendants, $byName)) {
+      [object]$ip = $null
+      if ($b.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) { $ip.Invoke(); $clicked = 'invoke'; break }
+      if ($b.Current.NativeWindowHandle) { [void][E2e.User32]::SendMessage([IntPtr]$b.Current.NativeWindowHandle, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); $clicked = 'bm_click'; break }
+    }
+    "clicked`t$clicked"
     Start-Sleep -Milliseconds 800
     "clipboard`t$(Get-Clipboard -Raw)"
   }
@@ -376,7 +388,7 @@ foreach ($w in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Children,
 
 
 def tray_window(pid, action=''):
-    """Whether the tray's window is shown, the names and Edit values of its elements, and the
+    """Whether the tray's window is shown, the names and values of its elements, and the
     clipboard after 'copy'. 'close' closes the window through UI Automation, which posts it
     WM_SYSCOMMAND SC_CLOSE as its X button does."""
     f = os.path.join(WORK, 'uia.ps1')
@@ -387,7 +399,7 @@ def tray_window(pid, action=''):
     return {
         'visible': any(x[1] == 'urletc' and x[2] == 'False' for x in windows),
         'names': [x[1] for x in lines if len(x) == 3 and x[0] != 'window'],
-        'values': [x[2] for x in lines if len(x) == 3 and x[0] == 'ControlType.Edit'],
+        'values': [x[2] for x in lines if len(x) == 3 and x[0] != 'window' and x[2]],
         'clipboard': next((x[1] for x in lines if x[0] == 'clipboard' and len(x) > 1), ''),
         'raw': (out.stdout + out.stderr).decode('utf-8', 'replace')[-600:],
     }
@@ -425,6 +437,9 @@ def suite(label, argv, own, own_label):
     check(f"{label}: a native program's exit code comes back", rc == 3, f'{rc} {out!r} {err[-300:]!r}')
     rc, out, err = run(link, "Get-Item 'C:\\nope-urletc-e2e'")
     check(f'{label}: a failing cmdlet exits 1 with its error as text on stderr', rc == 1 and 'nope-urletc-e2e' in err and 'CLIXML' not in err, f'{rc} {out!r} {err[-300:]!r}')
+    tricky = 'q"\\" \\\\x"y %PATH% ^&|<> \\'
+    rc, out, err = run(link, "$s = 'q\"\\\" \\\\' + \"x`\"y\" + ' %PATH% ^&|<> \\'\nWrite-Output $s")
+    check(f'{label}: quotes, backslashes and cmd.exe characters reach PowerShell as typed, over two lines', rc == 0 and out.rstrip('\r\n') == tricky, f'{rc} {out!r} {err[-300:]!r}')
     n = random.randint(7000, 7999)
     rc, out, err = run(link, f"Start-Process -WindowStyle Hidden ping.exe -ArgumentList '-n','{n}','127.0.0.1'; Write-Output \"[$env:FAKE_API_TOKEN|$env:TERM|$($env:URLETC_TERM.Length)]\"")
     check(f'{label}: a command gets its own TERM and marker and no token variables', rc == 0 and out.strip() == '[|xterm-256color|24]', f'{rc} {out!r} {err[-300:]!r}')
@@ -460,6 +475,7 @@ def suite(label, argv, own, own_label):
     rc, out, err = run(link, set_run_ps('e2e'))
     line = wait_for(lambda: next((x for x in changed(a)[seen:] if own_label and own_label in reported(x)), ''), 90)
     check(f'{label}: other data written to the Run value urletc is reported as Start with Windows', rc == 0 and bool(line), f'{rc} {err[-300:]!r} | {a.text()[-500:]}')
+    check(f'{label}: a command that loads a module writes no progress records', 'CLIXML' not in err and '<Objs' not in err, err[-300:])
     drop_run_value()
 
     r = cli('stop', env=env, timeout=60)
@@ -506,7 +522,7 @@ try:
         check('tray: start opens its window', w['visible'], w['raw'])
         check(
             'tray: the window shows the room, name and password, and who is connected',
-            {v['room'], v['name'], v['shown']} <= set(w['values']) and "This computer's terminal can be used from anywhere with:" in w['names'] and 'Nobody is connected.' in w['names'],
+            {v['room'], v['name'], v['shown']} <= set(w['values']) | set(w['names']) and "This computer's terminal can be used from anywhere with:" in w['names'] and 'Nobody is connected.' in w['names'],
             f"{w['values']} {w['names']}",
         )
         check('tray: with Copy link and New password buttons', 'Copy link' in w['names'] and 'New password\u2026' in w['names'], str(w['names']))

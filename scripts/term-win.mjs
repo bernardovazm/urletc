@@ -417,16 +417,16 @@ export async function winPty({ dir, argv, cwd, env, cols, rows }) {
 
 /**
  * One PowerShell command with no console, standard output and error apart, then its exit
- * code; in a job object like the shell. -EncodedCommand (base64 of UTF-16LE) carries any text
- * without quoting rules; with it and standard error redirected, Windows PowerShell writes
- * errors as CLIXML unless -OutputFormat is given.
+ * code; in a job object like the shell. The script goes as one -Command argument, quoted by
+ * windowsCommandLine: with -EncodedCommand and standard error redirected, Windows PowerShell 5.1
+ * writes errors and progress as CLIXML whatever -OutputFormat says. Progress is off, since
+ * nobody sees it and drawing it slows downloads several times over.
  */
 export async function winExec({ dir, command, cwd, env }) {
-  const script = `[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false; $global:LASTEXITCODE=0\n${command}\n$ok=$?; if ($LASTEXITCODE) {exit $LASTEXITCODE}; if (-not $ok) {exit 1}`
-  const encoded = Buffer.from(script, 'utf16le').toString('base64')
-  const line = windowsCommandLine([powershell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', encoded])
-  // CreateProcess takes at most 32767 characters, and base64 of UTF-16 is 8/3 of the text.
-  if (line.length >= 32767) throw new Error(`The command is too long for Windows PowerShell: ${command.length} characters, at most about 12000.`)
+  const script = `$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false; $global:LASTEXITCODE=0\n${command}\n$ok=$?; if ($LASTEXITCODE) {exit $LASTEXITCODE}; if (-not $ok) {exit 1}`
+  const line = windowsCommandLine([powershell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script])
+  // CreateProcess takes at most 32767 characters.
+  if (line.length >= 32767) throw new Error(`The command is too long for Windows PowerShell: ${command.length} characters, at most about 32000.`)
   const h = await startHelper(dir)
   const early = []
   let dataFn = (stream, b) => early.push([stream, b])

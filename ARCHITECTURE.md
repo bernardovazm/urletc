@@ -1118,11 +1118,12 @@ handshake transcripts and the frame format.
   ends and nothing else (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), never the helper's pipes to the
   agent. When it exits, the helper waits up to 2 s for remaining output, then ends the job,
   which closes pipes a leftover process holds. The command runs as `powershell.exe -NoLogo
-  -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand <base64 of UTF-16>`, which
-  carries any text without quoting rules, wrapped so output is UTF-8 and the exit code is the
-  last native program's, or 1 when the last statement failed; `-OutputFormat Text` keeps errors
-  from arriving as CLIXML. A command line holds at most 32,767 characters, so a command of more
-  than about 12,000 is refused before anything starts. On the Node way the only binaries that
+  -NoProfile -NonInteractive -Command <script>`, the script one argument quoted for
+  CommandLineToArgvW, wrapped so output is UTF-8, progress is off and the exit code is the last
+  native program's, or 1 when the last statement failed. `-EncodedCommand` would need no quoting,
+  but with standard error redirected Windows PowerShell 5.1 then writes errors and progress as
+  CLIXML even under `-OutputFormat Text`. A command line holds at most 32,767 characters, so a
+  longer command is refused before anything starts. On the Node way the only binaries that
   run are node.exe and powershell.exe, both signed by their publishers, and a file fetched with
   `curl.exe` carries no mark of the web, so nothing reaches SmartScreen; the exe compiles the
   same helper the same way. A policy that puts PowerShell in Constrained Language Mode

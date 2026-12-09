@@ -1,32 +1,40 @@
-// Windows support for terminal and screen share (ARCHITECTURE section 5.8): runs the C# helper
-// in scripts/term-win.cs inside Windows PowerShell and speaks its framed protocol, and holds
-// the Windows versions of the agent's host rules (environment, administrator accounts,
-// persistence points).
+// Windows support for the terminal agent (ARCHITECTURE section 5.8): runs the C# helper in
+// scripts/term-win.cs inside Windows PowerShell and speaks its framed protocol, runs the
+// notification-area icon in scripts/term-tray.cs, and holds the Windows versions of the
+// agent's host rules (environment, administrator accounts, persistence points, start with
+// Windows).
 //
-// The helper is compiled on this computer by Add-Type each time, from source carried inside
-// this program (__URLETC_WIN_HELPER__ in the single file, scripts/term-win.cs in a checkout).
-// So there is no DLL to download, sign or trust: run with Node, node.exe and powershell.exe
-// are the only binaries, both signed by their publishers, and urletc-term.exe is node.exe
-// with this program inside (scripts/term-exe.mjs). A computer whose policy puts PowerShell in
-// Constrained Language Mode refuses Add-Type, and then the share says so instead of starting.
+// Both C# sources are compiled on this computer by Add-Type each time, from source carried
+// inside this program (__URLETC_WIN_HELPER__ and __URLETC_WIN_TRAY__ in the single file,
+// scripts/term-win.cs and scripts/term-tray.cs in a checkout). So there is no DLL to download,
+// sign or trust: run with Node, node.exe and powershell.exe are the only binaries, both signed
+// by their publishers, and urletc-term.exe is node.exe with this program inside
+// (scripts/term-exe.mjs). A computer whose policy puts PowerShell in Constrained Language Mode
+// refuses Add-Type, and then the agent says so instead of starting.
 
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import * as core from '../src/p2p/term-core.mjs'
 
-const SOURCE = typeof __URLETC_WIN_HELPER__ === 'string' ? __URLETC_WIN_HELPER__ : readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'term-win.cs'), 'utf8')
+const checkout = (name) => readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), name), 'utf8')
+const helperSource = () => (typeof __URLETC_WIN_HELPER__ === 'string' ? __URLETC_WIN_HELPER__ : checkout('term-win.cs'))
+const traySource = () => (typeof __URLETC_WIN_TRAY__ === 'string' ? __URLETC_WIN_TRAY__ : checkout('term-tray.cs'))
 
 // System tools by full path: PATH search finds Git for Windows' coreutils first in a Git Bash
 // window, and its whoami prints a user name and ignores /groups, which read as no
 // administrator group at all.
 export const sys32 = (exe) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', exe)
+const powershell = () => sys32('WindowsPowerShell\\v1.0\\powershell.exe')
 
-const T = { START: 1, IN: 2, RESIZE: 3, CAPTURE: 4, MOVE: 5, BUTTON: 6, WHEEL: 7, KEY: 8, QUIT: 9, READY: 0x10, OUT: 0x11, EXIT: 0x12, FRAME: 0x13, ERROR: 0x14 }
+const T = { START: 1, IN: 2, RESIZE: 3, QUIT: 4, READY: 0x10, OUT: 0x11, EXIT: 0x12, STDERR: 0x13, ERROR: 0x14 }
 const MAGIC = Buffer.from('URLETC1\n')
+const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
+const RUN_VALUE = 'urletc'
+/** The persistence report's label for the Run value urletc, which Start with Windows writes. */
+export const OWN_RUN_LABEL = `${RUN_KEY} value ${RUN_VALUE} (Start with Windows)`
 
 /** A Windows command line for argv, quoted the way CommandLineToArgvW and the C runtime split
  *  it again: an argument with a space, tab or quote is quoted, a quote inside is escaped, and
@@ -125,8 +133,55 @@ export function windowsRootEquivalenceHere() {
   return windowsRootEquivalence({ groupsCsv, consentPrompt: regValue(policy, 'ConsentPromptBehaviorAdmin'), luaEnabled: regValue(policy, 'EnableLUA') !== 0 })
 }
 
-/** The usual places a program makes itself start again on Windows, as label → digest. */
-export function windowsPersistence(snap, file, sha) {
+/** A System32 tool's standard output, or null when it could not run or timed out. A nonzero
+ *  exit, as reg.exe gives for a key that does not exist, still yields its output. Decoded one
+ *  character per byte: reg.exe and schtasks.exe write a legacy code page to a pipe, and as
+ *  UTF-8 every non-ASCII byte would become the same U+FFFD, so a path changed only in such a
+ *  character would digest the same. */
+const toolOutput = (exe, args, timeout) =>
+  new Promise((resolve) =>
+    execFile(sys32(exe), args, { encoding: 'latin1', windowsHide: true, timeout, maxBuffer: 64 << 20 }, (e, stdout) =>
+      resolve(e && typeof e.code !== 'number' ? null : String(stdout)),
+    ),
+  )
+
+// reg.exe prints a value as "    <name>    <type>    <data>", a REG_MULTI_SZ on one line with
+// \0 between its strings, and with /s each subkey under a header line of its own.
+const OWN_LINE = new RegExp(`^ {4}${RUN_VALUE} {4}`, 'i')
+
+/** reg.exe's listing of the Run key as [the rest, the lines of its value urletc]: that name in
+ *  any case, with any type and data. Only the key's own values count, since Windows runs none
+ *  from a subkey; a urletc in one stays in the rest. */
+export function splitOwnRun(text) {
+  const rest = []
+  const own = []
+  let headers = 0
+  for (const l of String(text).split(/\r?\n/)) {
+    if (l.startsWith('HKEY_')) headers++
+    if (headers <= 1 && OWN_LINE.test(l)) own.push(l)
+    else rest.push(l)
+  }
+  return [rest.join('\n'), own.join('\n')]
+}
+
+/** The snapshot entries for the Run key and for OWN_RUN_LABEL from reg.exe's listing. */
+const runEntries = (text, sha) => {
+  if (text === null) return ['unavailable', 'unavailable']
+  const [rest, own] = splitOwnRun(text)
+  return [sha(rest), own ? sha(own) : 'absent']
+}
+
+/** The OWN_RUN_LABEL entry a snapshot taken now would hold, for the agent to record right after
+ *  its own Start with Windows change and tell that change from a device's. */
+export async function ownRunEntry(sha) {
+  return runEntries(await toolOutput('reg.exe', ['query', RUN_KEY, '/s'], 5000), sha)[1]
+}
+
+/** The usual places a program makes itself start again on Windows, as label → digest. Async,
+ *  since the snapshot is taken while devices are connected and schtasks can take seconds. The
+ *  Run value urletc, which the agent writes and deletes whenever Start with Windows is
+ *  switched, is an entry of its own (OWN_RUN_LABEL), apart from the rest of its key. */
+export async function windowsPersistence(snap, file, sha) {
   const home = os.homedir()
   const appdata = process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
   file(path.join(appdata, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'), 'Startup folder')
@@ -134,26 +189,44 @@ export function windowsPersistence(snap, file, sha) {
     for (const d of ['WindowsPowerShell', 'PowerShell']) file(path.join(docs, d), `PowerShell profiles (${path.relative(home, path.join(docs, d))})`)
   file(path.join(home, '.ssh', 'authorized_keys'), '~/.ssh/authorized_keys')
   file(path.join(home, '.ssh', 'config'), '~/.ssh/config')
-  for (const key of [
-    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
-    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce',
-    'HKCU\\Software\\Microsoft\\Command Processor',
-    'HKCU\\Environment',
-  ]) {
-    const r = spawnSync(sys32('reg.exe'), ['query', key, '/s'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
-    snap.set(key, r.error ? 'unavailable' : sha(String(r.stdout)))
-  }
-  const tasks = spawnSync(sys32('schtasks.exe'), ['/query', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
+  const keys = [RUN_KEY, 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce', 'HKCU\\Software\\Microsoft\\Command Processor', 'HKCU\\Environment']
+  const [values, tasks] = await Promise.all([
+    Promise.all(keys.map((key) => toolOutput('reg.exe', ['query', key, '/s'], 5000))),
+    toolOutput('schtasks.exe', ['/query', '/fo', 'csv', '/nh'], 15000),
+  ])
+  keys.forEach((key, i) => {
+    if (key !== RUN_KEY) return snap.set(key, values[i] === null ? 'unavailable' : sha(values[i]))
+    const [rest, own] = runEntries(values[i], sha)
+    snap.set(key, rest).set(OWN_RUN_LABEL, own)
+  })
   const names = [
     ...new Set(
-      String(tasks.stdout ?? '')
+      String(tasks ?? '')
         .split(/\r?\n/)
         .map((l) => l.split('","')[0]),
     ),
   ]
     .sort()
     .join('\n')
-  snap.set('scheduled tasks', tasks.error ? 'unavailable' : sha(names))
+  snap.set('scheduled tasks', tasks === null ? 'unavailable' : sha(names))
+}
+
+/** This computer's MachineGuid, or null when it cannot be read. */
+export function machineGuid() {
+  const r = spawnSync(sys32('reg.exe'), ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+  return /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(r.stdout ?? '')?.[1] ?? null
+}
+
+/** Whether the agent's Run value exists, so it starts with Windows. */
+export function autostartOn() {
+  return spawnSync(sys32('reg.exe'), ['query', RUN_KEY, '/v', RUN_VALUE], { windowsHide: true, timeout: 5000, stdio: 'ignore' }).status === 0
+}
+
+/** Writes or deletes the agent's Run value; command is the whole command line it runs. */
+export function setAutostart(on, command) {
+  const args = on ? ['add', RUN_KEY, '/v', RUN_VALUE, '/t', 'REG_SZ', '/d', command, '/f'] : ['delete', RUN_KEY, '/v', RUN_VALUE, '/f']
+  const r = spawnSync(sys32('reg.exe'), args, { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+  if (autostartOn() !== on) throw new Error(`Could not ${on ? 'turn on' : 'turn off'} Start with Windows: ${(r.stderr || r.error?.message || '').trim() || 'reg.exe failed'}`)
 }
 
 /** Bytes read from the helper, split into frames without copying a large one more than once. */
@@ -189,16 +262,31 @@ class FrameReader {
   }
 }
 
+const digest = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12)
+const psQuote = (s) => `'${s.replace(/'/g, "''")}'`
+
+/** Why a PowerShell process that compiles one of the C# sources ended before it spoke. */
+function compileFailure(what, output) {
+  const why = output.trim()
+  return new Error(
+    /language mode|ConstrainedLanguage|Cannot add type/i.test(why)
+      ? 'This computer runs PowerShell in Constrained Language Mode (an AppLocker or App Control policy), which does not allow the code this program compiles. Ask whoever manages it.'
+      : `${what} did not start: ${why.slice(-600) || 'no output'}`,
+  )
+}
+
 /** Starts the helper and resolves once it compiled and speaks. */
 export async function startHelper(dir) {
-  const file = path.join(dir, `helper-${createHash('sha256').update(SOURCE).digest('hex').slice(0, 12)}.cs`)
-  writeFileSync(file, SOURCE, { mode: 0o600 })
-  const ps = sys32('WindowsPowerShell\\v1.0\\powershell.exe')
-  const command = `$ErrorActionPreference='Stop'; Add-Type -Path '${file.replace(/'/g, "''")}'; exit [UrletcHelper]::Run()`
-  const child = spawn(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], {
+  const source = helperSource()
+  const file = path.join(dir, `helper-${digest(source)}.cs`)
+  writeFileSync(file, source, { mode: 0o600 })
+  const command = `$ErrorActionPreference='Stop'; Add-Type -Path ${psQuote(file)}; exit [UrletcHelper]::Run()`
+  const child = spawn(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   })
+  // A write after the helper died fails here; its exit reports it.
+  child.stdin.on('error', () => {})
   const handlers = new Map()
   const waiting = []
   let errText = ''
@@ -225,28 +313,15 @@ export async function startHelper(dir) {
     })
     child.stderr.on('data', (b) => (errText += b.toString('utf8')))
     child.on('error', (e) => reject(new Error(`Could not start Windows PowerShell: ${e.message}`)))
-    void exited.then(() => {
-      if (started) return
-      const why = `${pre.toString('utf8')}\n${errText}`.trim()
-      reject(
-        new Error(
-          /language mode|ConstrainedLanguage|Cannot add type/i.test(why)
-            ? 'This computer runs PowerShell in Constrained Language Mode (an AppLocker or App Control policy), which does not allow the helper this program compiles. Ask whoever manages it, or share from another computer.'
-            : `The Windows helper did not start: ${why.slice(-600) || 'no output'}`,
-        ),
-      )
-    })
+    void exited.then(() => started || reject(compileFailure('The Windows helper', `${pre.toString('utf8')}\n${errText}`)))
   })
   await ready
   const send = (type, payload = Buffer.alloc(0)) => {
+    if (!child.stdin.writable) return
     const h = Buffer.alloc(5)
     h[0] = type
     h.writeUInt32LE(payload.length, 1)
-    try {
-      child.stdin.write(Buffer.concat([h, payload]))
-    } catch {
-      /* the helper is gone; its exit reports it */
-    }
+    child.stdin.write(Buffer.concat([h, payload]))
   }
   return {
     send,
@@ -255,12 +330,9 @@ export async function startHelper(dir) {
     exited,
     error: () => errText,
     quit() {
+      if (!child.stdin.writable) return
       send(T.QUIT)
-      try {
-        child.stdin.end()
-      } catch {
-        /* closed */
-      }
+      child.stdin.end()
       setTimeout(() => child.kill(), 3000).unref()
     },
   }
@@ -276,46 +348,62 @@ const strings = (...list) =>
     }),
   )
 
-/** READY's payload, or the helper's error. A helper whose START failed is told to quit, so a
- *  share that could not start leaves no PowerShell behind (the menu offers another choice). */
-async function started(h, ready) {
+/** Sends START and resolves to the child's pid, or rejects with the helper's error. A helper
+ *  whose START failed is told to quit, so nothing is left behind. */
+async function begin(h, mode, cols, rows, commandLine, cwd, env) {
+  const head = Buffer.alloc(5)
+  head[0] = mode
+  head.writeUInt16LE(cols, 1)
+  head.writeUInt16LE(rows, 3)
+  // CreateProcess wants the block sorted by name, case-insensitively.
+  const block = Object.entries(env)
+    .sort(([x], [y]) => (x.toUpperCase() < y.toUpperCase() ? -1 : x.toUpperCase() > y.toUpperCase() ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+  const ready = h.next(T.READY)
+  h.send(T.START, Buffer.concat([head, strings(commandLine, cwd, ...block)]))
   const failed = h.next(T.ERROR).then((p) => Promise.reject(new Error(p.toString('utf8'))))
   const gone = h.exited.then(() => Promise.reject(new Error(`The Windows helper stopped: ${h.error().slice(-300) || 'no output'}`)))
   try {
-    return await Promise.race([ready, failed, gone])
+    return JSON.parse((await Promise.race([ready, failed, gone])).toString('utf8')).pid
   } catch (e) {
     h.quit()
     throw e
   }
 }
 
+/** The child's exit code once, from EXIT or else from the helper's own exit, to then() and to
+ *  the listener; a listener added late still gets it. */
+function exitOf(h, then = () => {}) {
+  let code
+  let fn = () => {}
+  const finish = (c) => {
+    if (code !== undefined) return
+    code = c
+    then()
+    fn(c)
+  }
+  h.on(T.EXIT, (p) => finish(p.readInt32LE(0)))
+  void h.exited.then(finish)
+  return (f) => {
+    fn = f
+    if (code !== undefined) f(code)
+  }
+}
+
+/** Ends the child and every process in its job object. */
+async function stop(h) {
+  h.quit()
+  await Promise.race([h.exited, new Promise((r) => setTimeout(r, 4000))])
+}
+
 /** A shell on a Windows pseudo console: the same shape as the Linux PTY in urletc-term.mjs. */
 export async function winPty({ dir, argv, cwd, env, cols, rows }) {
   const h = await startHelper(dir)
-  const head = Buffer.alloc(5)
-  head[0] = 1
-  head.writeUInt16LE(cols, 1)
-  head.writeUInt16LE(rows, 3)
-  const ready = h.next(T.READY)
-  // CreateProcess wants the block sorted by name, case-insensitively.
-  const block = Object.entries(env)
-    .sort(([x], [y]) => (x.toUpperCase() < y.toUpperCase() ? -1 : x.toUpperCase() > y.toUpperCase() ? 1 : 0))
-    .map(([k, v]) => `${k}=${v}`)
-  h.send(T.START, Buffer.concat([head, strings(windowsCommandLine(argv), cwd, ...block)]))
-  const info = await started(h, ready).then((p) => JSON.parse(p.toString('utf8')))
-  let exitFn = () => {}
-  let done = false
-  const finish = (code) => {
-    if (done) return
-    done = true
-    exitFn(code)
-  }
-  h.on(T.EXIT, (p) => finish(p.readInt32LE(0)))
-  void h.exited.then((code) => finish(code))
+  const pid = await begin(h, 1, cols, rows, windowsCommandLine(argv), cwd, env)
   return {
-    pid: info.pid,
+    pid,
     onData: (fn) => h.on(T.OUT, fn),
-    onExit: (fn) => (exitFn = fn),
+    onExit: exitOf(h),
     write: (b) => h.send(T.IN, Buffer.from(b)),
     resize(c, r) {
       const b = Buffer.alloc(4)
@@ -323,49 +411,91 @@ export async function winPty({ dir, argv, cwd, env, cols, rows }) {
       b.writeUInt16LE(r, 2)
       h.send(T.RESIZE, b)
     },
-    /** Ends the shell and every process in its job object. */
-    async kill() {
-      h.quit()
-      await Promise.race([h.exited, new Promise((r) => setTimeout(r, 4000))])
-    },
+    kill: () => stop(h),
   }
 }
 
-/** The Windows desktop as a screen source, the same shape as x11Source in term-screen.mjs. */
-export async function winScreen(dir) {
+/**
+ * One PowerShell command with no console, standard output and error apart, then its exit
+ * code; in a job object like the shell. -EncodedCommand (base64 of UTF-16LE) carries any text
+ * without quoting rules; with it and standard error redirected, Windows PowerShell writes
+ * errors as CLIXML unless -OutputFormat is given.
+ */
+export async function winExec({ dir, command, cwd, env }) {
+  const script = `[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false; $global:LASTEXITCODE=0\n${command}\n$ok=$?; if ($LASTEXITCODE) {exit $LASTEXITCODE}; if (-not $ok) {exit 1}`
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  const line = windowsCommandLine([powershell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', encoded])
+  // CreateProcess takes at most 32767 characters, and base64 of UTF-16 is 8/3 of the text.
+  if (line.length >= 32767) throw new Error(`The command is too long for Windows PowerShell: ${command.length} characters, at most about 12000.`)
   const h = await startHelper(dir)
-  const ready = h.next(T.READY)
-  h.send(T.START, Buffer.from([2, 0, 0, 0, 0]))
-  await started(h, ready)
-  let queue = Promise.resolve()
-  const i32 = (...v) => {
-    const b = Buffer.alloc(v.length * 4)
-    v.forEach((x, i) => b.writeInt32LE(x, i * 4))
-    return b
-  }
+  const early = []
+  let dataFn = (stream, b) => early.push([stream, b])
+  h.on(T.OUT, (b) => dataFn('out', b))
+  h.on(T.STDERR, (b) => dataFn('err', b))
+  // Nothing comes after EXIT, and the next command gets a helper of its own.
+  const onExit = exitOf(h, () => h.quit())
+  const pid = await begin(h, 2, 0, 0, line, cwd, env)
   return {
-    kind: 'Windows',
-    capture() {
-      const r = queue.then(async () => {
-        const next = h.next(T.FRAME)
-        h.send(T.CAPTURE)
-        const f = await Promise.race([next, h.exited.then(() => Promise.reject(new Error(`the Windows helper stopped: ${h.error().slice(-300)}`)))])
-        const width = f.readInt32LE(0)
-        const height = f.readInt32LE(4)
-        return { img: f.subarray(16), width, height, pointer: { x: f.readInt32LE(8), y: f.readInt32LE(12) }, locked: width === 0 }
-      })
-      queue = r.catch(() => {})
-      return r
+    pid,
+    onData(fn) {
+      dataFn = fn
+      for (const [stream, b] of early.splice(0)) fn(stream, b)
     },
-    move: (x, y) => h.send(T.MOVE, i32(x, y)),
-    button: (b, down) => h.send(T.BUTTON, Buffer.from([b, down ? 1 : 0])),
-    wheel: (dx, dy) => h.send(T.WHEEL, i32(dx, dy)),
-    key(code, down) {
-      const b = Buffer.alloc(3)
-      b.writeUInt16LE(core.KEY_CODES[code][1], 0)
-      b[2] = down ? 1 : 0
-      h.send(T.KEY, b)
+    onExit,
+    kill: () => stop(h),
+  }
+}
+
+/**
+ * The notification-area icon (scripts/term-tray.cs) in a Windows PowerShell of its own;
+ * resolves once it is up. Lines both ways are fields joined by TAB, so send() strips TAB, CR
+ * and LF from each. Closing its input ends the tray.
+ */
+export async function startTray({ dir, icon, onLine }) {
+  const source = traySource()
+  const file = path.join(dir, `tray-${digest(source)}.cs`)
+  const iconFile = path.join(dir, 'urletc-term.ico')
+  writeFileSync(file, source, { mode: 0o600 })
+  writeFileSync(iconFile, icon, { mode: 0o600 })
+  const command = `$ErrorActionPreference='Stop'; Add-Type -Path ${psQuote(file)} -ReferencedAssemblies System.Windows.Forms,System.Drawing; exit [UrletcTray]::Run(${psQuote(iconFile)})`
+  const child = spawn(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', command], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  })
+  child.stdin.on('error', () => {})
+  const exited = new Promise((resolve) => child.on('close', (code) => resolve(code ?? 1)))
+  let ready = false
+  let before = ''
+  let partial = ''
+  await new Promise((resolve, reject) => {
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (s) => {
+      const lines = (partial + s).split('\n')
+      partial = lines.pop()
+      for (const l of lines) {
+        const line = l.replace(/\r$/, '')
+        if (!line) continue
+        if (ready) onLine(line.split('\t'))
+        else if (line === 'ready') {
+          ready = true
+          resolve()
+        } else before += `${line}\n`
+      }
+    })
+    // After it is up, what the tray writes to standard error is a crash report for the log.
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (s) => (ready ? process.stderr.write(s) : (before += s)))
+    child.on('error', (e) => reject(new Error(`Could not start Windows PowerShell: ${e.message}`)))
+    void exited.then(() => ready || reject(compileFailure('The notification area icon', before + partial)))
+  })
+  return {
+    send(fields) {
+      if (child.stdin.writable) child.stdin.write(`${fields.map((f) => String(f).replace(/[\t\r\n]/g, '')).join('\t')}\n`)
     },
-    close: () => h.quit(),
+    exited,
+    close() {
+      child.stdin.end()
+      setTimeout(() => child.kill(), 3000).unref()
+    },
   }
 }

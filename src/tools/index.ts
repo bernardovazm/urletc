@@ -68,8 +68,8 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'term-share',
-    name: 'Terminal and screen share',
-    description: 'Show a terminal or the desktop of a Linux or Windows computer through a watch or control link',
+    name: 'Terminal access',
+    description: "Use a Linux or Windows computer's terminal from anywhere with a room, name and password",
     category: 'p2p',
     version: '0.1.0',
     icon: '🖥',

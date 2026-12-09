@@ -19,6 +19,22 @@ applyTheme() // before paint
 initAttention() // listeners for the return, before anything can mark the tab
 startMetrics() // after the Trusted Types policy, which its script URL goes through
 
+const SHELL_ROUTE = /^#\/shell(?:\/|$)/
+
+// A terminal link opened or pasted in a tab already showing urletc changes only the fragment,
+// so boot() does not run again: the link's values are taken here, which also replaces its
+// history entry with #/shell, and the reload mounts the terminal alone (boot() takes them if
+// the chunk fails to load). The view's own replaceState fires no hashchange.
+window.addEventListener('hashchange', () => {
+  if (!SHELL_ROUTE.test(location.hash)) return
+  void import('./term/view')
+    .then(
+      (view) => view.takeShellLink(),
+      () => {},
+    )
+    .then(() => location.reload())
+})
+
 async function afterUnlock(app: HTMLElement, caps: CryptoCaps): Promise<void> {
   registerBuiltins()
   void initCloseGuard() // re-arm "Ask when closing tab" if it was left on; never blocks boot
@@ -45,9 +61,9 @@ async function afterUnlock(app: HTMLElement, caps: CryptoCaps): Promise<void> {
     history.replaceState(null, '', location.pathname)
   }
 
-  // A terminal share link (ARCHITECTURE 5.8) opens the terminal alone: no console, no rooms
-  // of this device's own, so the session is the only thing this tab connects to.
-  if (/^#\/(?:watch|control)(?:\/|$)/.test(location.hash)) await (await import('./term/view')).mountTerm(app)
+  // The terminal (ARCHITECTURE 5.8) opens alone: no console, no rooms of this device's own,
+  // so the agent is the only peer this tab connects to.
+  if (SHELL_ROUTE.test(location.hash)) await (await import('./term/view')).mountTerm(app)
   else await mountConsole(app, caps)
   registerSW({ immediate: true, onNeedReload: () => void bundleIsCurrent().then((current) => current || updateWhenIdle()) })
 }
@@ -139,6 +155,9 @@ function renderUnlock(app: HTMLElement, caps: CryptoCaps): void {
 async function boot(): Promise<void> {
   const app = document.getElementById('app')
   if (!app) return
+  // A terminal link's values leave the address bar before anything else shows, the unlock
+  // prompt included.
+  if (SHELL_ROUTE.test(location.hash)) (await import('./term/view')).takeShellLink()
   const caps = await probeCrypto()
   const { locked } = await initStore()
   if (locked) renderUnlock(app, caps)

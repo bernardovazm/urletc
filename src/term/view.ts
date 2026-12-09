@@ -1,14 +1,11 @@
-// Terminal share, browser end (ARCHITECTURE section 5.8). A #/watch/<K‖A> or #/control/<K‖A>
-// link joins the one Trystero room derived from it and waits for the host agent
-// (scripts/urletc-term.mjs) to speak first. Only a peer whose handshake key hashes to A is
-// answered, with this tab's device key; the agent's sealed output is drawn by xterm. With a
-// control link, keystrokes and the window size go back once the agent admits this device.
+// Terminal access, browser end (ARCHITECTURE section 5.8). #/shell/<room>/<name>/<password>
+// [/<agent id>] joins the Trystero room those values derive and waits for urletc-term
+// (scripts/urletc-term.mjs) on that computer to speak first. Its output is drawn by xterm;
+// keystrokes and the window size go back. Bare #/shell asks for the three values.
 //
-// The capability leaves the address bar as soon as it is read and lives on only in this
-// tab's sessionStorage, with the tab's device key, so a reload reconnects the same device and
-// closing the tab forgets both. Browser history still holds the address as first opened; what
-// that copy can do is bounded by the session's time limit, the watch link's viewer cap and the
-// control link's pinning to the first device let in.
+// The values leave the address bar at once and live on only in this tab's sessionStorage,
+// with the tab's device key, so a reload reattaches to the same shell and closing the tab
+// forgets both. Browser history still holds a link as first opened, until a new password.
 
 import '@xterm/xterm/css/xterm.css'
 import './xterm-style'
@@ -19,75 +16,123 @@ import type { Room } from 'trystero/nostr'
 import { getItem, setItem } from '../core/store'
 import { holdUpdateWhile } from '../core/update-hold'
 import * as core from '../p2p/term-core.mjs'
-import type { TermChannel, TermKind } from '../p2p/term-core.mjs'
+import type { ShellValues, TermChannel } from '../p2p/term-core.mjs'
 import { button, el } from '../shell/ui'
-import { createScreenView, type ScreenView } from './screen-view'
 
-const LINK_KEY = 'urletc-term-link'
+const VALUES_KEY = 'urletc-term-shell'
 const DEV_KEY = 'urletc-term-device'
+// Agent keys met on values typed without an agent id, by pinKey: a holder of the three values
+// can pose as the agent, so later connections accept only the key met first.
+const PINS_KEY = 'urletc-term-pins'
 const HINT_MS = 30_000
+const MAX_SHELLS = 3 // the agent's limit, named in its busy message
 
-interface AgentState {
-  role: 'viewer' | 'controller' | 'pending' | 'refused'
-  mode?: 'term' | 'screen'
-  label: string
-  cols?: number
-  rows?: number
-  width?: number
-  height?: number
-  locked?: boolean
-  ttlEnd: number
-  viewers: number
-  controlled: boolean
-  frozen: boolean
+/** Moves a #/shell/… link's values into this tab's sessionStorage and leaves #/shell in the
+ *  address bar. */
+export function takeShellLink(): void {
+  const fresh = core.parseShellLink(location.hash)
+  if (fresh) sessionStorage.setItem(VALUES_KEY, JSON.stringify(fresh))
+  if (location.hash !== '#/shell') history.replaceState(null, '', `${location.pathname}#/shell`)
 }
 
-interface Hello {
-  t: string
-  v: number
-  kind: string
-  ak: string
-  eph: string
-  sig: string
-}
-
-/** The link this tab opened: from the address bar the first time, from sessionStorage after
- *  a reload. The address bar is rewritten to the bare route either way. */
-function takeLink(): { kind: TermKind; K: Uint8Array<ArrayBuffer>; A: Uint8Array<ArrayBuffer> } | null {
-  const fresh = core.parseTermLink(location.hash)
-  if (fresh) {
-    sessionStorage.setItem(LINK_KEY, JSON.stringify({ kind: fresh.kind, K: core.toB64u(fresh.K), A: core.toB64u(fresh.A) }))
-    history.replaceState(null, '', `${location.pathname}#/${fresh.kind}`)
-    return fresh
-  }
+function storedValues(): ShellValues | null {
   try {
-    const s = JSON.parse(sessionStorage.getItem(LINK_KEY) ?? 'null') as { kind: TermKind; K: string; A: string } | null
-    if (!s || !location.hash.startsWith(`#/${s.kind}`)) return null
-    return { kind: s.kind, K: core.fromB64u(s.K), A: core.fromB64u(s.A) }
+    return JSON.parse(sessionStorage.getItem(VALUES_KEY) ?? 'null') as ShellValues | null
   } catch {
     return null
   }
 }
 
-/** This tab's device key: the credential the agent pins, so a reload is the same device and
- *  another tab, or a copy of the link, is not. Non-extractable, in IndexedDB under a random id
- *  that only this tab's sessionStorage holds; keys older than the longest session (24 h) are
- *  deleted as the next terminal tab opens. */
+function readPins(): Record<string, string> {
+  try {
+    return (JSON.parse(localStorage.getItem(PINS_KEY) ?? '{}') as Record<string, string> | null) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** This tab's device key, which the agent keeps a shell under: a reload is the same device,
+ *  another tab is not. Non-extractable, in IndexedDB under a random id that only this tab's
+ *  sessionStorage holds. A key is marked in use as it loads, as a STATE opens and every hour
+ *  while its page is open; one unmarked for a day and claimed by no open page is deleted as
+ *  a terminal tab opens. */
 const keyStore = createStore('wt-term', 'keys')
 const KEY_LIFE = 24 * 3_600_000
-async function deviceKey(): Promise<{ privateKey: CryptoKey; pub: Uint8Array<ArrayBuffer> }> {
-  type Held = { pair: CryptoKeyPair; pub: Uint8Array<ArrayBuffer>; ts: number }
-  for (const [k, v] of await entries<string, Held>(keyStore)) if (!(Date.now() - v.ts < KEY_LIFE)) await del(k, keyStore)
-  let id = sessionStorage.getItem(DEV_KEY)
-  const held = id ? await get<Held>(id, keyStore) : undefined
-  if (held) return { privateKey: held.pair.privateKey, pub: held.pub }
-  const pair = (await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify'])) as CryptoKeyPair
-  const pub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))
-  id = core.toB64u(core.newTermSecret())
-  await set(id, { pair, pub, ts: Date.now() } satisfies Held, keyStore)
-  sessionStorage.setItem(DEV_KEY, id)
-  return { privateKey: pair.privateKey, pub }
+type Held = { pair: CryptoKeyPair; pub: Uint8Array<ArrayBuffer>; ts: number }
+type Device = { id: string; privateKey: CryptoKey; pub: Uint8Array<ArrayBuffer> }
+
+// Duplicate tab copies sessionStorage, device id included, and the agent hands a device's
+// shell to its newest connection, so two pages on one id would take it from each other every
+// few seconds. Each page holds a Web Lock on its id for its whole life; a reloaded page waits
+// a moment for the lock the old document releases as it unloads.
+const DEV_LOCK = 'urletc-term-dev:'
+const CLAIM_WAIT = 1_500
+const lockManager = () => (navigator as { locks?: LockManager }).locks
+
+/** Holds the lock on device id `id` until this page goes away; false if another open page
+ *  holds it. Without Web Locks every claim succeeds, as before them. */
+async function claim(id: string): Promise<boolean> {
+  const locks = lockManager()
+  if (!locks) return true
+  const stop = new AbortController()
+  const timer = setTimeout(() => stop.abort(), CLAIM_WAIT)
+  try {
+    await new Promise<void>((granted, refused) => {
+      locks
+        .request(DEV_LOCK + id, { signal: stop.signal }, () => {
+          granted()
+          return new Promise<never>(() => {})
+        })
+        .catch(refused)
+    })
+    return true
+  } catch {
+    return !stop.signal.aborted
+  } finally {
+    clearTimeout(timer)
+  }
 }
+
+/** Device ids an open page holds or is waiting for. */
+async function claimedIds(): Promise<Set<string>> {
+  const snap = await lockManager()
+    ?.query()
+    .catch(() => undefined)
+  return new Set([...(snap?.held ?? []), ...(snap?.pending ?? [])].flatMap((l) => (l.name?.startsWith(DEV_LOCK) ? [l.name.slice(DEV_LOCK.length)] : [])))
+}
+
+async function touch(id: string): Promise<void> {
+  const held = await get<Held>(id, keyStore)
+  if (held) await set(id, { ...held, ts: Date.now() } satisfies Held, keyStore)
+}
+
+async function loadDevice(): Promise<Device> {
+  let id = sessionStorage.getItem(DEV_KEY)
+  if (id && !(await claim(id))) id = null
+  const claimed = await claimedIds()
+  for (const [k, v] of await entries<string, Held>(keyStore)) if (k !== id && !claimed.has(k) && !(Date.now() - (v?.ts ?? 0) < KEY_LIFE)) await del(k, keyStore)
+  let held = id ? await get<Held>(id, keyStore) : undefined
+  if (held && id) await set(id, (held = { ...held, ts: Date.now() }), keyStore)
+  else {
+    const pair = (await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify'])) as CryptoKeyPair
+    held = { pair, pub: new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)), ts: Date.now() }
+    id = crypto.randomUUID()
+    await claim(id)
+    await set(id, held, keyStore)
+    sessionStorage.setItem(DEV_KEY, id)
+  }
+  const mine = id
+  setInterval(() => void touch(mine).catch(() => {}), 3_600_000)
+  return { id, privateKey: held.pair.privateKey, pub: held.pub }
+}
+
+// Once per page: a second claim would wait on this page's own lock and take a new id.
+let device: Promise<Device> | undefined
+const deviceKey = (): Promise<Device> =>
+  (device ??= loadDevice().catch((e: unknown) => {
+    device = undefined
+    throw e
+  }))
 
 const bytes = (s: unknown, n: number): Uint8Array<ArrayBuffer> | null => {
   try {
@@ -97,31 +142,69 @@ const bytes = (s: unknown, n: number): Uint8Array<ArrayBuffer> | null => {
     return null
   }
 }
-const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i])
+
+/** The page's frame: a bar with a status line, a note under it, and the body. */
+function frame(app: HTMLElement, body: HTMLElement) {
+  const status = el('span', { class: 'term-status' })
+  const note = el('div', { class: 'term-note muted' })
+  const bar = el('div', { class: 'term-bar' }, [el('strong', { text: 'Terminal' }), status])
+  app.replaceChildren(el('div', { class: 'term-view' }, [bar, note, body]))
+  const say = (text: string, hint = '') => {
+    status.textContent = text
+    note.textContent = hint
+  }
+  return { bar, note, say }
+}
 
 export async function mountTerm(app: HTMLElement): Promise<void> {
+  takeShellLink()
   document.title = 'Terminal · urletc'
-  app.replaceChildren()
-  const status = el('span', { class: 'term-status', text: 'Opening…' })
-  const meta = el('span', { class: 'term-meta muted' })
-  const heading = el('strong', { text: 'Terminal' })
-  const bar = el('div', { class: 'term-bar' }, [heading, status, meta])
-  const screen = el('div', { class: 'term-screen' })
-  const note = el('div', { class: 'term-note muted' })
-  app.append(el('div', { class: 'term-view' }, [bar, note, screen]))
+  const values = storedValues()
+  if (values) await connect(app, values)
+  else showForm(app)
+}
 
-  const link = takeLink()
-  if (!link) {
-    status.textContent = 'No terminal link'
-    note.textContent = 'This tab has no link to open. Open the link you were sent again.'
-    return
+function showForm(app: HTMLElement): void {
+  const field = (label: string, name: string): [HTMLInputElement, HTMLElement] => {
+    const input = el('input', { name, class: 'full', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }) as HTMLInputElement
+    return [input, el('label', { class: 'stack' }, [el('span', { text: label }), input])]
   }
-  const code = core.sessionCode(link.A)
-  const watching = link.kind === 'watch'
-  meta.textContent = `session ${code}`
+  const [room, roomField] = field('Room', 'room')
+  const [name, nameField] = field('Name', 'name')
+  const [password, passwordField] = field('Password', 'password')
+  const error = el('p', { class: 'term-error small', role: 'alert' })
+  const form = el('form', { class: 'term-form stack' }, [
+    el('p', { class: 'muted', text: 'The room, name and password urletc-term shows on that computer.' }),
+    roomField,
+    nameField,
+    passwordField,
+    error,
+    el('div', { class: 'row' }, [el('button', { type: 'submit', class: 'primary', text: 'Connect' })]),
+  ])
+  form.addEventListener('submit', (e) => {
+    e.preventDefault()
+    const v = { room: core.normRoom(room.value), name: core.normName(name.value), password: core.normPassword(password.value), agent: '' }
+    const bad = !v.room ? room : !v.name ? name : !v.password ? password : null
+    if (bad) {
+      error.textContent = bad === password ? 'The password is 12 letters and digits.' : `Check the ${bad.name}: letters, digits and dashes.`
+      bad.focus()
+      return
+    }
+    sessionStorage.setItem(VALUES_KEY, JSON.stringify(v))
+    void mountTerm(app)
+  })
+  frame(app, form).say('Connect to a computer')
+  room.focus()
+}
+
+async function connect(app: HTMLElement, v: ShellValues): Promise<void> {
+  const screen = el('div', { class: 'term-screen' })
+  const { bar, note, say } = frame(app, screen)
+  const looking = `Looking for ${v.name}…`
+  say(looking)
 
   if ((await getItem<boolean>('p2p-off')) ?? false) {
-    status.textContent = 'Rooms are off'
+    say('Rooms are off')
     note.replaceChildren(
       el('span', { text: 'Rooms are off on this device, so it contacts no one. Turn them on to open this terminal. ' }),
       button(
@@ -138,25 +221,25 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
   const relayOnly = (await getItem<boolean>('relay-only')) ?? false
   const engine = await import('../p2p/session')
   engine.setTurnServers((await getItem<RTCIceServer[]>('turn-servers')) ?? null)
-  const derived = await core.deriveTermRoom(link.kind, link.K, link.A)
+  const derived = await core.deriveShellRoom(v.room, v.name, v.password)
   const dev = await deviceKey()
-  const deviceCode = core.toHex(dev.pub).slice(0, 8)
+  const code = await core.deviceCode(dev.pub)
+  const pin = await core.pinKey(derived)
+  const pinned = v.agent ? '' : (readPins()[pin] ?? '')
   let room: Room
   try {
     room = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
   } catch (e) {
-    status.textContent = 'Not connected'
-    note.textContent = (e as Error).message
+    say('Not connected', (e as Error).message)
     return
   }
 
   const term = new Terminal({
-    disableStdin: watching,
-    cursorBlink: !watching,
+    cursorBlink: true,
     scrollback: 5000,
     fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono').trim() || 'monospace',
     fontSize: 14,
-    theme: { background: '#060707', foreground: '#e8e8e8', cursor: watching ? '#060707' : '#ffffff' },
+    theme: { background: '#060707', foreground: '#e8e8e8', cursor: '#ffffff' },
     linkHandler: {
       allowNonHttpProtocols: false,
       activate: (_e, uri) => openLink(uri),
@@ -165,55 +248,44 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
   const fit = new FitAddon()
   term.loadAddon(fit)
   term.open(screen)
-  if (!watching) fit.fit()
+  fit.fit()
 
+  // Every agent that answers is heard until a STATE from one opens; that one is kept and the
+  // other peers are closed.
+  const peers = new Map<string, { channel: TermChannel; ak: string; opened: boolean }>()
   let agentPeer = ''
-  let channel: TermChannel | null = null
-  let state: AgentState | null = null
+  let agentKey = ''
+  let otherKey = false
   let ended = false
   let sendQ: Promise<unknown> = Promise.resolve()
-  // A screen session replaces the terminal with the screen view once the agent says so.
-  let screenView: ScreenView | null = null
-  let keysRow: HTMLElement | null = null
-  let copyButton: HTMLElement | null = null
   const tf = room.makeAction<Uint8Array<ArrayBuffer>>('tf')
   const th = room.makeAction<{ [k: string]: string | number }>('th')
-  holdUpdateWhile(() => !!channel && !ended)
+  holdUpdateWhile(() => !!agentPeer && !ended)
 
   const send = (type: number, payload?: Uint8Array) => {
-    const ch = channel
-    const peer = agentPeer
-    if (!ch || !peer || ended) return
-    sendQ = sendQ.then(async () => tf.send(await ch.seal(type, payload), { target: peer })).catch(() => {})
+    const target = agentPeer
+    const ch = peers.get(target)?.channel
+    if (!ch || ended) return
+    sendQ = sendQ.then(async () => tf.send(await ch.seal(type, payload), { target })).catch(() => {})
   }
-  const setStatus = (text: string, hint = '') => {
-    status.textContent = text
-    note.textContent = hint
+  const close = (id: string) => {
+    peers.delete(id)
+    room.getPeers()[id]?.close()
   }
-  const end = (why: string) => {
+  const end = (text: string, hint = '') => {
     if (ended) return
     ended = true
-    setStatus('Ended', why)
+    say(text, hint)
     term.options.disableStdin = true
-    screenView?.destroy()
     void room.leave()
   }
-  const enterScreen = (): ScreenView => {
-    if (screenView) return screenView
-    const v = createScreenView({ send })
-    screenView = v
-    heading.textContent = 'Screen'
-    document.title = 'Screen · urletc'
-    screen.hidden = true
-    keysRow?.remove()
-    copyButton?.remove()
-    screen.after(v.element)
-    return v
-  }
+  const refused = () =>
+    v.agent
+      ? say('A computer answered, but not the one this link names.')
+      : say('This is not the computer these values reached before: its key changed.', 'If it was set up again, open the link it shows there: a link names the computer it reaches.')
   const sendSize = () => {
-    if (watching || screenView || state?.role !== 'controller') return
     fit.fit()
-    send(core.F.RESIZE, core.encodeSize(term.cols, term.rows))
+    if (agentPeer) send(core.F.RESIZE, core.encodeSize(term.cols, term.rows))
   }
 
   function openLink(uri: string): void {
@@ -233,169 +305,160 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
       window.open(u.href, '_blank', 'noopener,noreferrer')
   }
 
-  function showState(s: AgentState): void {
-    state = s
-    const left = Math.max(0, Math.round((s.ttlEnd - Date.now()) / 60_000))
-    meta.textContent = `${s.label} · session ${code} · ends in ${left} min`
-    // The host's prompt names this device by the same code, so the two can be compared aloud.
-    if (s.role === 'pending') return setStatus('Waiting for the host', `Asking to ${screenView ? 'take control' : 'type'}. This device shows on the host as ${deviceCode}.`)
-    if (s.role === 'refused') return
-    const others = s.viewers ? `${s.viewers} other device${s.viewers > 1 ? 's' : ''} watching.` : ''
-    const locked = s.locked ? 'The host screen is locked or showing a secure prompt; the picture comes back with it.' : ''
-    if (s.role === 'controller') {
-      setStatus(s.frozen ? (screenView ? 'Control paused by the host' : 'Typing paused by the host') : 'Controlling', locked || others)
-      term.options.disableStdin = s.frozen
-      return
-    }
-    setStatus('Watching', locked || (s.controlled ? `Someone else is ${screenView ? 'in control' : 'typing'}.` : 'Read-only: you see what the host does.'))
-    if (!screenView && s.cols && s.rows && (term.cols !== s.cols || term.rows !== s.rows)) term.resize(s.cols, s.rows)
+  // A hello whose key exchange WebCrypto refuses (deriveBits throws on a small-order X25519
+  // point) cannot come from a working agent: that peer is closed and the others still heard.
+  th.onMessage = (data, ctx) => {
+    void answerHello(data, ctx.peerId).catch(() => {
+      if (ctx.peerId !== agentPeer) close(ctx.peerId)
+    })
   }
-
-  th.onMessage = async (data, ctx) => {
-    if (ended || channel) return
-    const h = data as unknown as Hello
+  const answerHello = async (data: unknown, id: string) => {
+    if (ended || agentPeer || peers.has(id)) return
+    const h = data as { [k: string]: unknown }
     const ak = bytes(h?.ak, 32)
     const eph = bytes(h?.eph, 32)
     const sig = bytes(h?.sig, 64)
-    if (h?.t !== 'hello' || h.v !== core.TERM_VERSION || h.kind !== link.kind || !ak || !eph || !sig) return
-    // Anyone holding the link can join the room; only the agent holds the key A names.
-    if (!same(await core.agentId(ak), link.A)) return
-    const fps = core.dtlsFingerprints(room.getPeers()[ctx.peerId])
+    if (h?.t !== 'hello' || h.v !== core.TERM_VERSION || h.kind !== core.TERM_KIND || !ak || !eph || !sig) return
+    const akText = core.toB64u(ak)
+    const want = agentKey || pinned
+    if ((v.agent && (await core.agentId(ak)) !== v.agent) || (want && akText !== want)) {
+      otherKey = true
+      if (!agentPeer && !ended) refused()
+      return
+    }
+    const fps = core.dtlsFingerprints(room.getPeers()[id])
     if (!fps) return
-    const hello = core.helloTranscript(link.kind, derived.roomId, eph, fps[1], fps[0])
+    const hello = core.helloTranscript(core.TERM_KIND, derived.roomId, eph, fps[1], fps[0])
     if (!(await core.verifyWith(ak, sig, hello))) return
     const mine = await core.newEphemeral()
     const mineRaw = await core.rawPublic(mine)
-    const join = core.joinTranscript(link.kind, derived.roomId, mineRaw, eph, fps[0], fps[1])
+    const join = core.joinTranscript(core.TERM_KIND, derived.roomId, mineRaw, eph, fps[0], fps[1])
     const joinSig = await core.signWith(dev.privateKey, join)
-    if (channel) return
-    channel = await core.openTermChannel({ ephPair: mine, theirEph: eph, psk: derived.psk, hello, join, agent: false })
-    agentPeer = ctx.peerId
-    setStatus('Connecting', '')
-    await th.send({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(dev.pub), sig: core.toB64u(joinSig) }, { target: ctx.peerId })
+    const channel = await core.openTermChannel({ ephPair: mine, theirEph: eph, psk: derived.psk, hello, join, agent: false })
+    if (ended || agentPeer || peers.has(id)) return
+    peers.set(id, { channel, ak: akText, opened: false })
+    await th.send({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(dev.pub), sig: core.toB64u(joinSig) }, { target: id }).catch(() => {})
   }
 
   tf.onMessage = async (data, ctx) => {
-    const ch = channel
-    if (!ch || ctx.peerId !== agentPeer || ended) return
+    const id = ctx.peerId
+    const p = peers.get(id)
+    if (ended || !p || (p.opened && id !== agentPeer)) return
+    // Only bytes: new Uint8Array() of an array-like object walks it element by element.
+    if (!((data as unknown) instanceof Uint8Array || (data as unknown) instanceof ArrayBuffer)) return close(id)
     let f: { type: number; payload: Uint8Array<ArrayBuffer> }
     try {
-      f = await ch.open(data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer))
+      f = await p.channel.open(data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer))
     } catch {
-      return end('The connection to the host failed a security check and was closed.')
+      if (id === agentPeer) return end('Ended', 'The connection failed a security check and was closed.')
+      return close(id)
+    }
+    if (!p.opened) {
+      p.opened = true
+      if (f.type !== core.F.STATE) return close(id)
+      if (agentKey && p.ak !== agentKey) return end('Two computers answer to these values, so neither is trusted.', 'Ask for a new password on the right one.')
+      if (agentPeer) return close(id)
+      agentPeer = id
+      agentKey = p.ak
+      void touch(dev.id).catch(() => {})
+      if (!v.agent && !pinned) localStorage.setItem(PINS_KEY, JSON.stringify({ ...readPins(), [pin]: p.ak }))
+      for (const other of Object.keys(room.getPeers())) if (other !== id) close(other)
+      // The agent names this device by the same code, so the two can be compared.
+      say(`${v.name} · this device shows there as ${code}`)
+      // The first frame asks for a shell; the agent replays its output on a reattach.
+      sendSize()
+      term.focus()
+      return
     }
     if (f.type === core.F.OUT) term.write(f.payload)
-    else if (f.type === core.F.SCREEN) enterScreen().handle(f.payload)
-    else if (f.type === core.F.STATE) {
-      const s = core.decodeJson(f.payload) as AgentState
-      const wasController = state?.role === 'controller'
-      if (s.mode === 'screen') enterScreen()
-      showState(s)
-      // A watch link never controls, whatever the agent says.
-      screenView?.setControl(!watching && s.role === 'controller' && !s.frozen)
-      if (s.role === 'controller' && !wasController && !screenView) {
-        sendSize()
-        term.focus()
+    else if (f.type === core.F.BYE) {
+      let reason = ''
+      try {
+        reason = String((core.decodeJson(f.payload) as { reason?: unknown })?.reason ?? '').slice(0, 300)
+      } catch {
+        // shown without one
       }
-    } else if (f.type === core.F.BYE) {
-      const why = String((core.decodeJson(f.payload) as { reason?: unknown })?.reason ?? 'The host ended the session.').slice(0, 300)
-      end(why)
+      if (reason === 'busy') end(`${v.name} already has ${MAX_SHELLS} devices connected.`)
+      else end('Ended', reason || 'The other side ended the session.')
     }
   }
 
-  room.onPeerLeave = (peerId) => {
-    if (peerId !== agentPeer || ended) return
-    channel = null
+  room.onPeerLeave = (id) => {
+    peers.delete(id)
+    if (id !== agentPeer || ended) return
     agentPeer = ''
-    state = null
-    screenView?.setControl(false)
-    setStatus('Reconnecting', 'The connection to the host dropped. This tab rejoins if the host is still sharing.')
+    say(looking, 'The connection dropped. The shell there waits 2 minutes for this tab to come back.')
   }
 
-  if (!watching) {
-    const input = (b: Uint8Array) => {
-      if (state?.role !== 'controller' || state.frozen) return
-      for (let i = 0; i < b.length; i += core.MAX_IN) send(core.F.IN, b.subarray(i, i + core.MAX_IN))
-    }
-    // A phone keyboard has no Esc, Tab, Ctrl or arrows, which a shell cannot do without, so a
-    // touch screen gets a row of them. Ctrl applies to the next key typed.
-    let ctrl = false
-    const ctrlKey = button('Ctrl', () => setCtrl(!ctrl), 'ghost small term-key')
-    const setCtrl = (on: boolean) => {
-      ctrl = on
-      ctrlKey.classList.toggle('on', on)
-      ctrlKey.setAttribute('aria-pressed', String(on))
-    }
-    term.onData((d) => {
-      if (ctrl && d.length === 1) {
-        const c = d.toUpperCase().charCodeAt(0)
-        setCtrl(false)
-        if (c >= 0x40 && c <= 0x5f) return input(Uint8Array.of(c & 0x1f))
-      }
-      input(new TextEncoder().encode(d))
-    })
-    term.onBinary((d) => input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)))
-    if (matchMedia('(pointer: coarse)').matches) {
-      const arrow = (k: string) => () => input(new TextEncoder().encode(`\x1b${term.modes.applicationCursorKeysMode ? 'O' : '['}${k}`))
-      const keys: Array<[string, () => void, string]> = [
-        ['Esc', () => input(Uint8Array.of(0x1b)), 'Escape'],
-        ['Tab', () => input(Uint8Array.of(0x09)), 'Tab'],
-        ['←', arrow('D'), 'Left'],
-        ['↓', arrow('B'), 'Down'],
-        ['↑', arrow('A'), 'Up'],
-        ['→', arrow('C'), 'Right'],
-      ]
-      const row = (keysRow = el('div', { class: 'term-keys' }, [ctrlKey, ...keys.map(([label, fn, title]) => button(label, fn, 'ghost small term-key', title))]))
-      // Keep focus in the terminal, so the on-screen keyboard stays up between keys.
-      row.addEventListener('pointerdown', (e) => e.preventDefault())
-      row.addEventListener('click', () => term.focus())
-      screen.after(row)
-    }
-    let t = 0
-    window.addEventListener('resize', () => {
-      clearTimeout(t)
-      t = window.setTimeout(sendSize, 150)
-    })
+  const input = (b: Uint8Array) => {
+    for (let i = 0; i < b.length; i += core.MAX_IN) send(core.F.IN, b.subarray(i, i + core.MAX_IN))
   }
+  // A phone keyboard has no Esc, Tab, Ctrl or arrows, which a shell cannot do without, so a
+  // touch screen gets a row of them. Ctrl applies to the next key typed.
+  let ctrl = false
+  const ctrlKey = button('Ctrl', () => setCtrl(!ctrl), 'ghost small term-key')
+  const setCtrl = (on: boolean) => {
+    ctrl = on
+    ctrlKey.classList.toggle('on', on)
+    ctrlKey.setAttribute('aria-pressed', String(on))
+  }
+  term.onData((d) => {
+    if (ctrl && d.length === 1) {
+      const c = d.toUpperCase().charCodeAt(0)
+      setCtrl(false)
+      if (c >= 0x40 && c <= 0x5f) return input(Uint8Array.of(c & 0x1f))
+    }
+    input(new TextEncoder().encode(d))
+  })
+  term.onBinary((d) => input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)))
+  if (matchMedia('(pointer: coarse)').matches) {
+    const arrow = (k: string) => () => input(new TextEncoder().encode(`\x1b${term.modes.applicationCursorKeysMode ? 'O' : '['}${k}`))
+    const keys: Array<[string, () => void, string]> = [
+      ['Esc', () => input(Uint8Array.of(0x1b)), 'Escape'],
+      ['Tab', () => input(Uint8Array.of(0x09)), 'Tab'],
+      ['←', arrow('D'), 'Left'],
+      ['↓', arrow('B'), 'Down'],
+      ['↑', arrow('A'), 'Up'],
+      ['→', arrow('C'), 'Right'],
+    ]
+    const row = el('div', { class: 'term-keys' }, [ctrlKey, ...keys.map(([label, fn, title]) => button(label, fn, 'ghost small term-key', title))])
+    // Keep focus in the terminal, so the on-screen keyboard stays up between keys.
+    row.addEventListener('pointerdown', (e) => e.preventDefault())
+    row.addEventListener('click', () => term.focus())
+    screen.after(row)
+  }
+  let t = 0
+  window.addEventListener('resize', () => {
+    clearTimeout(t)
+    t = window.setTimeout(sendSize, 150)
+  })
   // Ctrl+Shift+C copies the selection; plain Ctrl+C stays the terminal's interrupt.
+  const copySelection = () => {
+    const sel = term.getSelection()
+    if (sel) void navigator.clipboard.writeText(sel).catch(() => {})
+  }
   term.attachCustomKeyEventHandler((e) => {
     if (e.type === 'keydown' && e.ctrlKey && e.shiftKey && e.code === 'KeyC') {
-      const sel = term.getSelection()
-      if (sel) void navigator.clipboard.writeText(sel).catch(() => {})
+      copySelection()
       return false
     }
     return true
   })
 
-  copyButton = button(
-    'Copy selection',
-    () => {
-      const sel = term.getSelection()
-      if (sel) void navigator.clipboard.writeText(sel).catch(() => {})
-    },
-    'ghost small',
-  )
-  bar.append(
-    copyButton,
-    button(
-      'Leave',
-      () => {
-        send(core.F.BYE, core.encodeJson({ reason: 'left' }))
-        setTimeout(() => end('You left the session.'), 200)
-      },
-      'ghost small',
-    ),
-  )
-  setStatus('Looking for the host', 'Waiting for the computer that shared this link.')
+  // Leaving ends the shell there; closing or reloading the tab does not, so a reload
+  // reattaches. The room is left a moment after the BYE is handed over, which leaving at once
+  // would drop with the connection.
+  const leave = () => {
+    sessionStorage.removeItem(VALUES_KEY)
+    // Ended already (shell exited, busy, password changed): nothing is left to tell the agent,
+    // and the reload shows the empty form.
+    if (ended) return location.reload()
+    const hint = agentPeer ? 'You left. The shell there has ended.' : 'You left.'
+    send(core.F.BYE, core.encodeJson({ reason: 'left' }))
+    void sendQ.then(() => setTimeout(() => end('Ended', hint), 200))
+  }
+  bar.append(el('span', { class: 'spacer' }), button('Copy selection', copySelection, 'ghost small'), button('Leave', leave, 'ghost small'))
   setTimeout(() => {
-    if (!channel && !ended)
-      setStatus(
-        'Looking for the host',
-        'Still looking. urletc-term has to stay open on that computer. On the same network it may need --lan; on a strict network, a relay set in Settings here.',
-      )
+    if (!agentPeer && !ended && !otherKey) say('Still looking. urletc-term has to be running on that computer, and the room, name and password have to match.')
   }, HINT_MS)
-  window.addEventListener('pagehide', () => {
-    if (channel && !ended) send(core.F.BYE, core.encodeJson({ reason: 'left' }))
-    screenView?.destroy()
-  })
 }

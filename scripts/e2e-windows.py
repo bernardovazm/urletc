@@ -1,26 +1,31 @@
-"""E2E: terminal and screen share on Windows (ARCHITECTURE 5.8), run by the windows job in CI.
+"""E2E: terminal access on Windows (ARCHITECTURE 5.8), run by the windows job in CI.
 
-The agent is dist/urletc-term.mjs, the single file the build serves, so the C# helper it
-compiles with Add-Type comes from the copy carried inside it, run without a console of its
-own, with LOCALAPPDATA pointed at a scratch folder so `stop` reaches only this run's agents.
-Then urletc-term.exe (E2E_EXE, scripts/term-exe.mjs) runs on a pseudo console through
-pywinpty, the way a double-click starts it: no command, so its menu, approval with a single
-key, and the window held open until Enter. The screen half shows a borderless full-screen
-WinForms window that paints known colours and writes every mouse and key event it receives
-to a file, so what the browser shows and what a controller's input does are both read back
-from outside the agent.
+Two agents in turn: dist/urletc-term.mjs, the single file the build serves, under Node, and
+urletc-term.exe (E2E_EXE, scripts/term-exe.mjs). Both compile the C# helper and tray they
+carry with Add-Type. Each runs as `agent --no-tray` with URLETC_TERM_HOME pointing at a
+scratch folder, and the clients are the single file under Node on the same runner, with a
+state folder of their own. Rendezvous goes through the real relays under E2E_NS.
 
-Asserted: a control link runs PowerShell on a pseudo console and gets its output; the shell
-gets the allow-listed environment; `stop` ends the share through its named pipe, takes down
-what the shell started (its job object) and reports a changed Startup folder; an elevated
-window refuses --control without --allow-root; and for the screen, the canvas has the
-desktop's size and pixels, a click lands on the same pixel, the wheel scrolls, keys arrive
-by physical key with Shift, a watch link's input reaches nothing, and `stop` ends it. The exe
-runs with nothing but itself, opens on the menu, shares the screen once Y is pressed and the
-terminal in the home folder, holds its window after the session until Enter, and in the
-menu refuses control on an administrator account and offers the menu again.
+Asserted for each agent: agent.json is tied to this computer's MachineGuid; `run` gets stdout
+and stderr apart and in UTF-8, the exit code of `exit`, of a native program and of a failing
+cmdlet, and the allow-listed environment; what a command or a shell started dies with its job
+object; `connect` on a pseudo console of its own opens PowerShell in the home folder and leaves
+with Ctrl+] q; a new file in the Startup folder is reported, and so is the Run value urletc,
+under its own Start with Windows label, whether a device writes the agent's own command there
+or other data; `stop`. Before them, the persistence snapshot of the Run key on reg.exe's output
+on this computer: a value named urletc in any case, of any type, with empty or non-ASCII data,
+is in the Start with Windows entry and never in the rest of the key, and another value is in
+the rest. Then the exe started the way a double-click starts it, with the tray: status answers
+once the tray is up, the window shows the values and its Copy link button copies the link,
+closing the window through UI Automation hides it and keeps the agent, and a second start shows
+it again; a WM_CLOSE from another program to the icon's hidden window, and taskkill without /F,
+end the tray, and the agent ends with it. Also the refusal on an administrator account, and the
+name Windows shows for the exe.
 """
+import ctypes
+import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -29,18 +34,22 @@ import tempfile
 import threading
 import time
 import traceback
-from playwright.sync_api import sync_playwright
+import winreg
+from ctypes import wintypes
 
 # Actions pipes stdout with the ANSI code page on Windows; the agent's text is UTF-8.
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 AGENT = os.path.join(REPO, 'dist', 'urletc-term.mjs')
 EXE = os.path.abspath(os.environ['E2E_EXE']) if os.environ.get('E2E_EXE') else ''
 NS = os.environ.get('E2E_NS', '')
+NODE = shutil.which('node') or 'node'
+SYS32 = os.path.join(os.environ['SystemRoot'], 'System32')
+POWERSHELL = os.path.join(SYS32, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+RUN_KEY = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
+RUN_PATH = r'Software\Microsoft\Windows\CurrentVersion\Run'
 CONNECT_TIMEOUT = 120
-RED, BLUE, GREEN = (0xC0, 0x30, 0x30), (0x20, 0x60, 0xC0), (0x20, 0xC0, 0x40)
 passed, failed = [], []
 
 
@@ -49,7 +58,7 @@ def check(name, cond, extra=''):
     print(('PASS' if cond else 'FAIL'), name, extra if not cond else '', flush=True)
 
 
-def wait_for(fn, timeout, step=0.3):
+def wait_for(fn, timeout, step=0.5):
     deadline = time.time() + timeout
     val = None
     while time.time() < deadline:
@@ -60,64 +69,225 @@ def wait_for(fn, timeout, step=0.3):
     return val
 
 
+user32 = ctypes.WinDLL('user32', use_last_error=True)
+kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.PostMessageW.restype = wintypes.BOOL
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+kernel32.WaitForSingleObject.restype = wintypes.DWORD
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+WM_CLOSE = 0x0010
+
+
+def top_windows(pid):
+    """The top-level windows of process `pid` as EnumWindows lists them, which is how taskkill
+    finds them: (hwnd, class, title)."""
+    found = []
+
+    def each(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if pid and owner.value == pid:
+            cls, title = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, cls, 256)
+            user32.GetWindowTextW(hwnd, title, 256)
+            found.append((hwnd, cls.value, title.value))
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(each), 0)
+    return found
+
+
+def process(pid):
+    """A handle to wait for process `pid` with, opened before whatever should end it: once it
+    has ended and its parent let go of it, the pid no longer opens."""
+    return kernel32.OpenProcess(0x00100000, False, pid) if pid else None  # SYNCHRONIZE
+
+
+def exits(h, timeout):
+    """Whether the process behind handle `h` ends within `timeout` seconds; closes `h`."""
+    if not h:
+        return False
+    try:
+        return kernel32.WaitForSingleObject(h, int(timeout * 1000)) == 0
+    finally:
+        kernel32.CloseHandle(h)
+
+
 WORK = tempfile.mkdtemp(prefix='urletc-win-e2e-')
-ENV = {
-    **os.environ,
-    'LOCALAPPDATA': os.path.join(WORK, 'local'),
-    'URLETC_ORIGIN': BASE,
-    'URLETC_NS': NS,
-    # Must not reach the shared shell.
-    'FAKE_API_TOKEN': 'tok-must-not-leak',
-}
-os.makedirs(ENV['LOCALAPPDATA'])
-STARTUP = os.path.join(os.environ['APPDATA'], 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'urletc-e2e.txt')
-
-
+BASE_ENV = {**os.environ, 'URLETC_NS': NS, 'FAKE_API_TOKEN': 'tok-must-not-leak'}
+CLIENT = {**BASE_ENV, 'URLETC_TERM_HOME': os.path.join(WORK, 'client')}
+STARTUP = os.path.join(os.environ['APPDATA'], 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
 AGENTS = []
 
 
-class Agent:
-    def __init__(self, cmd, *args):
-        AGENTS.append(self)
-        self.proc = subprocess.Popen(['node', AGENT, cmd, '--lan', *args], cwd=WORK, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.buf = b''
-        self.lock = threading.Lock()
-        threading.Thread(target=self._read, daemon=True).start()
-        self.links = {}
-        self.want = ('watch', 'control') if '--control' in args else ('watch',)
-        if not wait_for(self._links, 60):
-            raise RuntimeError(f'agent printed no link: {self.text()[-1500:]}')
-
-    def _read(self):
-        while True:
-            b = self.proc.stdout.read1(65536)
-            if not b:
-                return
-            with self.lock:
-                self.buf += b
-
-    def text(self):
-        with self.lock:
-            return self.buf.decode('utf-8', 'replace')
-
-    def _links(self):
-        t = self.text()
-        for kind in self.want:
-            m = re.search(r'(https?://\S+#/' + kind + r'/[A-Za-z0-9_-]{43})', t)
-            if m:
-                self.links[kind] = m.group(1)
-        return all(k in self.links for k in self.want) or self.proc.poll() is not None
-
-    def end(self, timeout=20):
-        try:
-            self.proc.wait(timeout)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-        return self.text()
+def home_env(name):
+    return {**BASE_ENV, 'URLETC_TERM_HOME': os.path.join(WORK, name)}
 
 
-def stop_all():
-    return subprocess.run(['node', AGENT, 'stop'], cwd=WORK, env=ENV, capture_output=True, text=True, timeout=60)
+def ps(command):
+    return subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', command], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60).stdout
+
+
+def pings():
+    return ps("Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | ForEach-Object CommandLine")
+
+
+def tray_pids():
+    # The query runs in a powershell.exe whose own command line holds the pattern.
+    out = ps("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*UrletcTray*' } | ForEach-Object ProcessId")
+    return [int(x) for x in out.split()]
+
+
+def machine_guid():
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Cryptography', 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+        return winreg.QueryValueEx(k, 'MachineGuid')[0]
+
+
+def drop_run_value(name='urletc'):
+    subprocess.run([os.path.join(SYS32, 'reg.exe'), 'delete', RUN_KEY, '/v', name, '/f'], capture_output=True)
+
+
+def set_run_value(kind, data, name='urletc'):
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_PATH, 0, winreg.KEY_SET_VALUE) as k:
+        winreg.SetValueEx(k, name, 0, kind, data)
+
+
+def run_value():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_PATH, 0, winreg.KEY_READ) as k:
+            return winreg.QueryValueEx(k, 'urletc')[0]
+    except OSError:
+        return None
+
+
+def ps_quote(s):
+    return "'" + s.replace("'", "''") + "'"
+
+
+def set_run_ps(data):
+    """PowerShell that sets the Run value urletc to `data` as REG_SZ. The registry provider takes
+    the text as it is, where reg.exe /d would get it through Windows PowerShell's quoting of
+    native arguments, which drops the double quotes inside."""
+    return f"New-ItemProperty -Force -Path 'HKCU:\\{RUN_PATH}' -Name urletc -PropertyType String -Value {ps_quote(data)} | Out-Null"
+
+
+def own_run(argv):
+    """The agent's own Start with Windows command (autostartCommand in scripts/urletc-term.mjs):
+    every argument in double quotes, joined by spaces, then start --hidden."""
+    return ' '.join(f'"{a}"' for a in argv) + ' start --hidden'
+
+
+def node_self():
+    """process.execPath and the script path an agent under Node started as [NODE, AGENT] holds:
+    Node takes the main module's real path."""
+    js = 'console.log(JSON.stringify([process.execPath, require("fs").realpathSync(require("path").resolve(process.argv[1]))]))'
+    return json.loads(subprocess.run([NODE, '-e', js, AGENT], capture_output=True, text=True, timeout=60).stdout)
+
+
+# windowsPersistence (scripts/term-win.mjs) on this computer with the digest left out, so each
+# entry is the text it digests: the Run key without its value urletc, and that value alone.
+RUN_PARTS = r'''
+import { pathToFileURL } from 'node:url'
+const [file, key] = process.argv.slice(2)
+const win = await import(pathToFileURL(file).href)
+const snap = new Map()
+await win.windowsPersistence(snap, () => {}, (s) => s)
+process.stdout.write(JSON.stringify({ label: win.OWN_RUN_LABEL, rest: snap.get(key), own: snap.get(win.OWN_RUN_LABEL) }))
+'''
+OWN_LINE = re.compile(r'^ {4}urletc {4}', re.I | re.M)
+OTHER_VALUE = 'urletc-e2e'
+
+
+def run_key_parts():
+    f = os.path.join(WORK, 'run-parts.mjs')
+    open(f, 'w', encoding='utf-8').write(RUN_PARTS)
+    r = subprocess.run([NODE, f, os.path.join(REPO, 'scripts', 'term-win.mjs'), RUN_KEY], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise RuntimeError(f'windowsPersistence did not run: {(r.stdout + r.stderr)[-500:]}')
+
+
+def run_key_snapshot(own):
+    """The persistence snapshot of the Run key on what reg.exe prints here: a value named urletc,
+    in any case, of any type, with any data, empty or not ASCII, is the Start with Windows entry
+    and never part of the rest of the key; another value is. Returns OWN_RUN_LABEL, or None when
+    windowsPersistence could not run."""
+    try:
+        drop_run_value()
+        drop_run_value(OTHER_VALUE)
+        base = run_key_parts()
+        check('run key: with no value urletc the Start with Windows entry is absent', base['own'] == 'absent' and not OWN_LINE.search(base['rest']), json.dumps(base)[-400:])
+        away = 'C:\\Users\\Jo\u00e3o\\x.exe'
+        for name, write, expect in [
+            ("the agent's own command as REG_SZ", lambda: set_run_value(winreg.REG_SZ, own), own),
+            ('the own command as REG_EXPAND_SZ', lambda: set_run_value(winreg.REG_EXPAND_SZ, own), own),
+            ('a REG_MULTI_SZ', lambda: set_run_value(winreg.REG_MULTI_SZ, [own, 'x']), [own, 'x']),
+            ('an empty REG_SZ', lambda: set_run_value(winreg.REG_SZ, ''), ''),
+            ('a REG_DWORD', lambda: set_run_value(winreg.REG_DWORD, 1), 1),
+            ('the name in capitals', lambda: set_run_value(winreg.REG_SZ, 'x', 'URLETC'), 'x'),
+            ('a non-ASCII path written by New-ItemProperty', lambda: ps(set_run_ps(away)), away),
+        ]:
+            drop_run_value()
+            write()
+            p = run_key_parts()
+            check(
+                f'run key: {name} is in the Start with Windows entry and not in the rest of the key',
+                run_value() == expect and p['rest'] == base['rest'] and len(OWN_LINE.findall(p['own'])) == 1,
+                f"{run_value()!r} | {p['own'][-300:]!r} | rest changed: {p['rest'] != base['rest']}",
+            )
+        drop_run_value()
+        set_run_value(winreg.REG_SZ, 'C:\\e2e.exe', OTHER_VALUE)
+        p = run_key_parts()
+        check(
+            f'run key: another value, {OTHER_VALUE}, is in the rest of the key',
+            p['rest'] != base['rest'] and OTHER_VALUE in p['rest'] and p['own'] == 'absent',
+            json.dumps(p)[-400:],
+        )
+        return base['label']
+    except Exception:
+        check('run key: windowsPersistence runs here', False, traceback.format_exc()[-800:])
+        return None
+    finally:
+        drop_run_value()
+        drop_run_value(OTHER_VALUE)
+
+
+def cli(*args, env, stdin=b'', timeout=150):
+    """The single file under Node, as bytes: the clients and the commands that talk to an agent."""
+    return subprocess.run([NODE, AGENT, *args], cwd=WORK, env=env, input=stdin, capture_output=True, timeout=timeout)
+
+
+def run(link, command, timeout=150):
+    """`run` against `link`, which it reads from standard input: (code, stdout, stderr) as text."""
+    r = cli('run', '-', '--lan', '--', command, env=CLIENT, stdin=(link + '\n').encode(), timeout=timeout)
+    return r.returncode, r.stdout.decode('utf-8', 'replace'), r.stderr.decode('utf-8', 'replace')
+
+
+def start(*args, env):
+    """`start` of the exe: (code, output). Its output goes through a file, since the agent it
+    starts in the background inherits the inheritable handles start holds, and a pipe would stay
+    open as long as the agent runs."""
+    out = os.path.join(WORK, f'start-{time.time_ns()}.txt')
+    with open(out, 'wb') as f:
+        r = subprocess.run([EXE, *args], cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=120)
+    return r.returncode, open(out, encoding='utf-8', errors='replace').read()
+
+
+def info(text):
+    def field(label, pattern=r'\S+'):
+        m = re.search(r'^' + label + r'\s+(' + pattern + r')\s*$', text, re.M)
+        return m.group(1) if m else ''
+    return {'room': field('Room'), 'name': field('Name'), 'shown': field('Password'), 'link': field('Link'), 'agent': field('Agent id', '[0-9a-f]{16}')}
 
 
 def plain(t):
@@ -127,15 +297,37 @@ def plain(t):
     return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]|\x1b[=>()][0-9A-Za-z]?', '', t)
 
 
-class Console:
-    """urletc-term.exe on a pseudo console of its own, as a double-click opens it."""
+class Agent:
+    """`agent --no-tray` in the foreground."""
 
-    def __init__(self, *args):
+    def __init__(self, argv, env):
+        AGENTS.append(self)
+        self.env = env
+        self.proc = subprocess.Popen([*argv, 'agent', '--no-tray', '--lan', '--allow-root'], cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.buf = b''
+        self.lock = threading.Lock()
+        threading.Thread(target=self._read, daemon=True).start()
+        if not wait_for(lambda: 'is running as' in self.text() or self.proc.poll() is not None, 90) or self.proc.poll() is not None:
+            raise RuntimeError(f'the agent did not start: {self.text()[-1500:]}')
+
+    def _read(self):
+        for b in iter(lambda: self.proc.stdout.read1(65536), b''):
+            with self.lock:
+                self.buf += b
+
+    def text(self):
+        with self.lock:
+            return self.buf.decode('utf-8', 'replace')
+
+
+class Console:
+    """A program on a pseudo console of its own, as in a console window."""
+
+    def __init__(self, argv, env):
         from winpty import PtyProcess
         self.buf = ''
         self.lock = threading.Lock()
-        self.links = {}
-        self.proc = PtyProcess.spawn([EXE, *args], cwd=WORK, env=ENV, dimensions=(50, 200))
+        self.proc = PtyProcess.spawn(argv, cwd=WORK, env=env, dimensions=(50, 200))
         AGENTS.append(self)
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -155,254 +347,227 @@ class Console:
     def key(self, s):
         self.proc.write(s)
 
-    def wait_links(self, want, timeout=90):
-        def found():
-            t = self.text()
-            for kind in want:
-                m = re.search(r'(https?://\S+#/' + kind + r'/[A-Za-z0-9_-]{43})', t)
-                if m:
-                    self.links[kind] = m.group(1)
-            return all(k in self.links for k in want)
-        return wait_for(found, timeout)
 
-    def gone(self):
-        return not self.proc.isalive()
-
-
-def open_link(browser, url):
-    ctx = browser.new_context(viewport={'width': 1280, 'height': 900})
-    ctx.add_init_script("window.__csp=[];document.addEventListener('securitypolicyviolation',e=>window.__csp.push(e.violatedDirective))")
-    pg = ctx.new_page()
-    pg.errors = []
-    pg.on('console', lambda m: pg.errors.append(m.text) if m.type == 'error' else None)
-    pg.on('pageerror', lambda e: pg.errors.append(str(e)))
-    pg.goto(url)
-    return pg
-
-
-def status(pg):
-    try:
-        return pg.locator('.term-status').inner_text(timeout=2000)
-    except Exception:
-        return ''
-
-
-def note(pg):
-    try:
-        return pg.locator('.term-note').inner_text(timeout=2000)
-    except Exception:
-        return ''
-
-
-def screen_text(pg):
-    try:
-        return pg.evaluate("[...document.querySelectorAll('.xterm-rows > div')].map(d => d.textContent).join('\\n')")
-    except Exception:
-        return ''
-
-
-def type_in(pg, text):
-    pg.locator('.xterm-helper-textarea').focus()
-    pg.keyboard.type(text)
-    pg.keyboard.press('Enter')
-
-
-def ps(command):
-    return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command], capture_output=True, text=True, timeout=60).stdout
-
-
-def pings():
-    return ps("Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | ForEach-Object CommandLine")
-
-
-FORM = r'''
-param([string]$log)
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-$w = New-Object IO.StreamWriter($log, $true); $w.AutoFlush = $true
-$red = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(0xC0, 0x30, 0x30))
-$green = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(0x20, 0xC0, 0x40))
-$clicks = New-Object Collections.ArrayList
-$f = New-Object Windows.Forms.Form
-$f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.TopMost = $true; $f.KeyPreview = $true
-$f.Bounds = [Windows.Forms.SystemInformation]::VirtualScreen
-$f.BackColor = [Drawing.Color]::FromArgb(0x20, 0x60, 0xC0)
-$f.add_Paint({ param($s, $e)
-  $e.Graphics.FillRectangle($red, 0, 0, [int]($s.ClientSize.Width / 2), $s.ClientSize.Height)
-  foreach ($c in $clicks) { $e.Graphics.FillRectangle($green, $c.X - 24, $c.Y - 24, 48, 48) } })
-$f.add_MouseDown({ param($s, $e)
-  $p = [Windows.Forms.Cursor]::Position
-  $w.WriteLine("click $($e.Button) $($p.X) $($p.Y)")
-  if ($e.Button -eq 'Left') { [void]$clicks.Add($e.Location); $s.Invalidate() } })
-$f.add_MouseWheel({ param($s, $e) $w.WriteLine("wheel $($e.Delta)") })
-$f.add_KeyDown({ param($s, $e) $w.WriteLine("down $($e.KeyCode)") })
-$f.add_KeyUp({ param($s, $e) $w.WriteLine("up $($e.KeyCode)") })
-$f.add_Shown({ $v = [Windows.Forms.SystemInformation]::VirtualScreen; $f.Activate(); $w.WriteLine("ready $($v.Width) $($v.Height)") })
-[Windows.Forms.Application]::Run($f)
+# The tray's window through UI Automation: every element as a line of control type, name and
+# value, then the action asked for.
+UIA = r'''
+param([int]$procId, [string]$action)
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$A = [Windows.Automation.AutomationElement]
+$byPid = New-Object Windows.Automation.PropertyCondition($A::ProcessIdProperty, $procId)
+foreach ($w in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $byPid)) {
+  "window`t$($w.Current.Name)`t$($w.Current.IsOffscreen)"
+  foreach ($e in $w.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
+    [object]$vp = $null
+    $value = ''
+    if ($e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $value = $vp.Current.Value }
+    "$($e.Current.ControlType.ProgrammaticName)`t$($e.Current.Name)`t$value"
+  }
+  if ($action -eq 'copy') {
+    $byName = New-Object Windows.Automation.PropertyCondition($A::NameProperty, 'Copy link')
+    $w.FindFirst([Windows.Automation.TreeScope]::Descendants, $byName).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 800
+    "clipboard`t$(Get-Clipboard -Raw)"
+  }
+  if ($action -eq 'close') { $w.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close() }
+}
 '''
 
-print(f'> Windows terminal and screen share against {BASE}, namespace {NS or "(release)"}', flush=True)
-check('setup: the served build has a test namespace', bool(NS))
-check('setup: the agent is the single file the build serves, carrying the helper', os.path.exists(AGENT) and 'UrletcHelper' in open(AGENT, encoding='utf-8').read())
+
+def tray_window(pid, action=''):
+    """Whether the tray's window is shown, the names and Edit values of its elements, and the
+    clipboard after 'copy'. 'close' closes the window through UI Automation, which posts it
+    WM_SYSCOMMAND SC_CLOSE as its X button does."""
+    f = os.path.join(WORK, 'uia.ps1')
+    open(f, 'w', encoding='utf-8-sig').write(UIA)
+    out = subprocess.run([POWERSHELL, '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', f, str(pid), action], capture_output=True, timeout=60)
+    lines = [line.split('\t') for line in out.stdout.decode('utf-8', 'replace').splitlines()]
+    windows = [x for x in lines if x[0] == 'window' and len(x) == 3]
+    return {
+        'visible': any(x[1] == 'urletc' and x[2] == 'False' for x in windows),
+        'names': [x[1] for x in lines if len(x) == 3 and x[0] != 'window'],
+        'values': [x[2] for x in lines if len(x) == 3 and x[0] == 'ControlType.Edit'],
+        'clipboard': next((x[1] for x in lines if x[0] == 'clipboard' and len(x) > 1), ''),
+        'raw': (out.stdout + out.stderr).decode('utf-8', 'replace')[-600:],
+    }
+
+
+def changed(a):
+    return re.findall(r'^Changed while .*$', a.text(), re.M)
+
+
+def reported(line):
+    """The labels a 'Changed while ... connected: ...' line names."""
+    return line.split(' connected: ', 1)[1].split(', ') if ' connected: ' in line else []
+
+
+def suite(label, argv, own, own_label):
+    """The agent `argv` as `agent --no-tray`, reached from Node on this runner; `own` is its
+    Start with Windows command and `own_label` the report's label for it (OWN_RUN_LABEL)."""
+    env = home_env(label)
+    t0 = time.time()
+    a = Agent(argv, env)
+    print(f'  [{label}] agent up in {time.time() - t0:.1f} s', flush=True)
+    st = cli('status', env=env)
+    v = info(st.stdout.decode('utf-8', 'replace'))
+    check(f'{label}: status prints the room, name, password, link and agent id', st.returncode == 0 and v['link'].endswith(f"/{v['agent']}") and v['room'] and v['shown'], (st.stdout + st.stderr).decode('utf-8', 'replace'))
+    saved = json.load(open(os.path.join(env['URLETC_TERM_HOME'], 'agent.json')))
+    check(f"{label}: agent.json is tied to this computer's MachineGuid", saved.get('machine') == machine_guid(), str(saved.get('machine')))
+    link = v['link']
+
+    t1 = time.time()
+    text = 'héllo ✓ 日本'
+    rc, out, err = run(link, f"[Console]::Error.WriteLine('err-{text}'); Write-Output 'out-{text}'; exit 7")
+    print(f'  [{label}] first command answered in {time.time() - t1:.1f} s', flush=True)
+    check(f'{label}: run gets stdout and stderr apart, in UTF-8, and the code of exit', rc == 7 and out.strip() == f'out-{text}' and f'err-{text}' in err and 'out-' not in err, f'{rc} {out!r} {err[-300:]!r}')
+    rc, out, err = run(link, 'cmd.exe /c exit 3')
+    check(f"{label}: a native program's exit code comes back", rc == 3, f'{rc} {out!r} {err[-300:]!r}')
+    rc, out, err = run(link, "Get-Item 'C:\\nope-urletc-e2e'")
+    check(f'{label}: a failing cmdlet exits 1 with its error as text on stderr', rc == 1 and 'nope-urletc-e2e' in err and 'CLIXML' not in err, f'{rc} {out!r} {err[-300:]!r}')
+    n = random.randint(7000, 7999)
+    rc, out, err = run(link, f"Start-Process -WindowStyle Hidden ping.exe -ArgumentList '-n','{n}','127.0.0.1'; Write-Output \"[$env:FAKE_API_TOKEN|$env:TERM|$($env:URLETC_TERM.Length)]\"")
+    check(f'{label}: a command gets its own TERM and marker and no token variables', rc == 0 and out.strip() == '[|xterm-256color|24]', f'{rc} {out!r} {err[-300:]!r}')
+    check(f'{label}: what a command started is gone with its job object', bool(wait_for(lambda: f' {n} ' not in f' {pings()} ', 15)), pings())
+
+    x = Console([NODE, AGENT, 'connect', '--lan'], {**CLIENT, 'URLETC_TERM_LINK': link})
+    shown = wait_for(lambda: 'Connected to' in x.text() and 'PS ' in x.text(), CONNECT_TIMEOUT)
+    check(f'{label}: connect opens Windows PowerShell on a pseudo console', bool(shown), x.text()[-500:])
+    x.key('echo "AT-$((Get-Location).Path)"\r')
+    home = os.environ['USERPROFILE']
+    at_home = re.compile(r'AT-' + re.escape(home) + r'\s*$', re.M)
+    check(f'{label}: the shell starts in the home folder', bool(wait_for(lambda: at_home.search(x.text()), 60)), x.text()[-300:])
+    n = random.randint(8000, 8999)
+    marker = os.path.join(STARTUP, f'urletc-e2e-{label}.txt')
+    x.key(
+        f"New-Item -ItemType File -Force '{marker}' | Out-Null; {set_run_ps(own)}; "
+        f"Start-Process -WindowStyle Hidden ping.exe -ArgumentList '-n','{n}','127.0.0.1'; echo \"JOBS-$(40+2)\"\r"
+    )
+    wait_for(lambda: 'JOBS-42' in x.text(), 30)
+    check(f'{label}: a process the shell started is running', bool(wait_for(lambda: f' {n} ' in f' {pings()} ', 15)), pings())
+    x.key('\x1dq')
+    check(f'{label}: Ctrl+] q leaves and connect exits 0', bool(wait_for(lambda: not x.proc.isalive(), 30)) and x.proc.exitstatus == 0, f'{x.proc.exitstatus} {x.text()[-300:]}')
+    check(f'{label}: what the shell started is gone with its job object', bool(wait_for(lambda: f' {n} ' not in f' {pings()} ', 15)), pings())
+    # A command before may have had a report of its own, so the shell's is the one naming the file.
+    line = wait_for(lambda: next((x for x in changed(a) if 'Startup folder' in x), ''), 90)
+    check(f'{label}: the new Startup file is reported', bool(line), a.text()[-500:])
+    check(f"{label}: and so is the agent's own command written to the Run value urletc, as Start with Windows", bool(own_label) and own_label in reported(line), f'{own_label} | {line}')
+    try:
+        os.remove(marker)
+    except OSError:
+        pass
+    seen = len(changed(a))
+    rc, out, err = run(link, set_run_ps('e2e'))
+    line = wait_for(lambda: next((x for x in changed(a)[seen:] if own_label and own_label in reported(x)), ''), 90)
+    check(f'{label}: other data written to the Run value urletc is reported as Start with Windows', rc == 0 and bool(line), f'{rc} {err[-300:]!r} | {a.text()[-500:]}')
+    drop_run_value()
+
+    r = cli('stop', env=env, timeout=60)
+    try:
+        code = a.proc.wait(30)
+    except subprocess.TimeoutExpired:
+        code = None
+    check(f'{label}: stop reaches the agent through its pipe and it exits 0', r.returncode == 0 and b'Stopped.' in r.stdout and code == 0, f'{r.stdout} {r.stderr} {code} | {a.text()[-300:]}')
+    out_a = a.text()
+    check(f'{label}: the agent never printed the password or the link', v['shown'] not in out_a and link not in out_a, out_a[-300:])
+
+
+print(f'> Windows terminal access, namespace {NS or "(release)"}', flush=True)
+check('setup: a test namespace', bool(NS))
+carried = open(AGENT, encoding='utf-8').read() if os.path.exists(AGENT) else ''
+check('setup: the agent is the single file the build serves, carrying the helper and the tray', 'UrletcHelper' in carried and 'UrletcTray' in carried)
 
 try:
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
+    own_node = own_run(node_self())
+    own_label = run_key_snapshot(own_node)
+    suite('node', [NODE, AGENT], own_node, own_label)
 
-        # ---------- terminal ----------
+    if EXE:
+        r = subprocess.run([EXE, '--help'], cwd=WORK, env={'SystemRoot': os.environ['SystemRoot']}, capture_output=True, text=True, timeout=60)
+        check('exe: it runs with nothing installed and names itself and its commit', r.returncode == 0 and '.\\urletc-term.exe [start]' in r.stdout and re.search(r'built from https://github\.com/\S+/commit/[0-9a-f]{40}', r.stdout) is not None, (r.stdout + r.stderr)[-300:])
+        # What Explorer, Task Manager and the firewall's prompt call it, as Windows reads it.
+        vi = subprocess.run([POWERSHELL, '-NoProfile', '-Command', '$v = (Get-Item -LiteralPath $env:E2E_EXE_PATH).VersionInfo; "$($v.FileDescription)|$($v.ProductName)"'],
+                            env={**os.environ, 'E2E_EXE_PATH': EXE}, capture_output=True, text=True, timeout=60)
+        check('exe: Windows names it urletc terminal, not Node.js', vi.stdout.strip() == 'urletc terminal|urletc', (vi.stdout + vi.stderr)[-200:])
+        suite('exe', [EXE], own_run([EXE]), own_label)
+
+        # ---------- the exe with its tray ----------
+        env = home_env('tray')
         t0 = time.time()
-        a = Agent('share', '--control', '--no-approve', '--allow-root')
-        check('term: the agent starts its shell and prints both links', 'control' in a.links and a.proc.poll() is None, a.text()[-800:])
-        c = open_link(browser, a.links['control'])
-        shown = wait_for(lambda: status(c) == 'Controlling' and 'PS ' in screen_text(c), CONNECT_TIMEOUT)
-        check('term: the control link shows Windows PowerShell on a pseudo console', bool(shown), f'{status(c)} | {note(c)} | {screen_text(c)[-300:]}')
-        print(f'  prompt in the tab {time.time() - t0:.1f} s after the agent started', flush=True)
-        type_in(c, 'echo "SUM-$(6*7)"')
-        # The first command of a session is slow on a fresh runner (module loading, the
-        # antivirus scanning PowerShell), so it gets a minute.
-        t1 = time.time()
-        ran = wait_for(lambda: 'SUM-42' in screen_text(c), 60)
-        check('term: typed input runs and its output comes back', bool(ran), screen_text(c)[-300:])
-        print(f'  first command answered in {time.time() - t1:.1f} s', flush=True)
-        check('term: the view loads under the production CSP with no violation or error', c.evaluate('window.__csp.length') == 0 and not c.errors, f'{c.evaluate("window.__csp")} {c.errors[:3]}')
-        type_in(c, 'echo "[$env:FAKE_API_TOKEN|$env:TERM|$($env:URLETC_TERM.Length)]"')
-        check('term: the shell gets its own TERM and marker and no token variables', bool(wait_for(lambda: '[|xterm-256color|24]' in screen_text(c), 20)), screen_text(c)[-300:])
-        type_in(c, "Start-Process -WindowStyle Hidden ping.exe -ArgumentList '-n','7341','127.0.0.1'; New-Item -ItemType File -Force '" + STARTUP + "' | Out-Null; echo JOB-STARTED")
-        wait_for(lambda: 'JOB-STARTED' in screen_text(c), 20)
-        check('term: a process the shell started is running before the end', bool(wait_for(lambda: '7341' in pings(), 15)), pings())
-        r = stop_all()
-        out = a.end()
-        check('stop: stop reaches the share through its pipe and it ends', 'Stopped 1 share' in r.stdout + r.stderr and a.proc.returncode == 0, f'{r.stdout}{r.stderr} | {out[-300:]}')
-        check('stop: the tab is told the session ended', bool(wait_for(lambda: status(c) == 'Ended', 15)), f'{status(c)} | {note(c)}')
-        check('stop: what the shell started is gone with its job object', bool(wait_for(lambda: '7341' not in pings(), 15)), pings())
-        check('stop: the changed Startup folder is reported', 'Changed while control was shared' in out and 'Startup folder' in out, out[-500:])
-        c.context.close()
-        try:
-            os.remove(STARTUP)
-        except OSError:
-            pass
+        code, out = start('--lan', '--allow-root', env=env)
+        print(f'  [tray] start returned in {time.time() - t0:.1f} s', flush=True)
+        st = cli('status', env=env)
+        v = info(st.stdout.decode('utf-8', 'replace'))
+        check('tray: start returns 0 once the agent and its tray are up, and status answers', code == 0 and st.returncode == 0 and bool(v['link']), f'{code} {out[-600:]} | {st.stdout[-300:]}')
+        pids = wait_for(tray_pids, 15) or []
+        check('tray: one Windows PowerShell runs the tray', len(pids) == 1, str(pids))
+        pid = pids[0] if pids else 0
+        w = wait_for(lambda: (lambda s: s if s['visible'] else None)(tray_window(pid)), 20) or tray_window(pid)
+        check('tray: start opens its window', w['visible'], w['raw'])
+        check(
+            'tray: the window shows the room, name and password, and who is connected',
+            {v['room'], v['name'], v['shown']} <= set(w['values']) and "This computer's terminal can be used from anywhere with:" in w['names'] and 'Nobody is connected.' in w['names'],
+            f"{w['values']} {w['names']}",
+        )
+        check('tray: with Copy link and New password buttons', 'Copy link' in w['names'] and 'New password\u2026' in w['names'], str(w['names']))
+        w = tray_window(pid, 'copy')
+        check('tray: Copy link puts the link on the clipboard', w['clipboard'].strip() == v['link'], w['raw'])
+        tray_window(pid, 'close')
+        hidden = wait_for(lambda: not tray_window(pid)['visible'], 10)
+        st = cli('status', env=env)
+        check('tray: closing the window through UI Automation hides it and the agent keeps running', bool(hidden) and st.returncode == 0 and tray_pids() == [pid], f'{st.returncode} {tray_pids()}')
+        code, out = start(env=env)
+        check('tray: starting it again opens the window of the running agent', code == 0 and bool(wait_for(lambda: tray_window(pid)['visible'], 15)), f'{code} {out[-300:]}')
+        audit_file = os.path.join(env['URLETC_TERM_HOME'], 'audit.jsonl')
 
-        # ---------- screen ----------
-        log = os.path.join(WORK, 'events.log')
-        open(log, 'w').close()
-        form_file = os.path.join(WORK, 'form.ps1')
-        open(form_file, 'w', encoding='utf-8').write(FORM)
-        form = subprocess.Popen(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', form_file, log])
-        events = lambda: open(log, encoding='utf-8', errors='replace').read().splitlines()
-        ready = wait_for(lambda: [l for l in events() if l.startswith('ready ')], 30)
-        check('screen: the test window is up', bool(ready), str(form.poll()))
-        W, H = (int(x) for x in ready[0].split()[1:]) if ready else (1024, 768)
-        a = Agent('screen', '--control', '--no-approve', '--allow-root')
-        c = open_link(browser, a.links['control'])
-        check('screen: the device is admitted and the page turns into a screen view', bool(wait_for(lambda: status(c) == 'Controlling' and c.locator('.screen-canvas').count() == 1, CONNECT_TIMEOUT)), f'{status(c)} | {note(c)}')
-
-        def pixel(pg, x, y):
+        def tray_closed():
+            """How often the agent recorded that it stopped because its tray ended."""
             try:
-                return tuple(pg.evaluate(f"[...document.querySelector('.screen-canvas').getContext('2d').getImageData({x},{y},1,1).data].slice(0,3)"))
-            except Exception:
-                return None
+                return open(audit_file, encoding='utf-8').read().count('"why":"the tray closed"')
+            except OSError:
+                return 0
 
-        def size(pg):
-            try:
-                return tuple(pg.evaluate("(c => [c.width, c.height])(document.querySelector('.screen-canvas'))"))
-            except Exception:
-                return None
+        def agent_ends(name, before):
+            check(
+                f'tray: {name}, the agent ends with it and records why',
+                bool(wait_for(lambda: cli('status', env=env).returncode == 3, 30)) and tray_closed() > before,
+                f'{tray_closed()} after {before}',
+            )
 
-        def at(pg, x, y):
-            r = pg.evaluate("(r => [r.left, r.top, r.width, r.height])(document.querySelector('.screen-canvas').getBoundingClientRect())")
-            return r[0] + (x + 0.5) * r[2] / W, r[1] + (y + 0.5) * r[3] / H
+        # The icon's hidden window is NotifyIcon's NativeWindow, the only top-level WinForms
+        # window of class style 0 (the form's is CS_DBLCLKS, 8). Without the tray watching it,
+        # DefWindowProc destroys it and the icon is gone while the tray and agent keep running.
+        before = tray_closed()
+        h = process(pid)
+        icons = [x for x in top_windows(pid) if x[1].startswith('WindowsForms10.Window.0.')]
+        for hwnd, _, _ in icons:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        ended = exits(h, 15 if icons else 0) and bool(icons)
+        check("tray: a WM_CLOSE from another program to the icon's window ends the tray", len(icons) == 1 and ended, f'{icons} of {top_windows(pid)}')
+        if ended:
+            agent_ends("after the icon's window closed", before)
+            code, out = start('--lan', '--allow-root', env=env)
+            pids = wait_for(lambda: [p for p in tray_pids() if p != pid], 15) or []
+            check('tray: a new start brings up a new agent and tray', code == 0 and len(pids) == 1 and cli('status', env=env).returncode == 0, f'{code} {pids} {out[-300:]}')
+            pid = pids[0] if pids else 0
+        # taskkill without /F posts WM_CLOSE to every top-level window of the process, as found
+        # above; Task Manager's End task sends one to the window.
+        before = tray_closed()
+        h = process(pid)
+        windows = top_windows(pid)
+        r = subprocess.run([os.path.join(SYS32, 'taskkill.exe'), '/PID', str(pid)], capture_output=True, text=True, errors='replace', timeout=60)
+        gone = exits(h, 15)
+        check('tray: taskkill without /F ends the tray', r.returncode == 0 and gone, f'{r.returncode} {(r.stdout + r.stderr).strip()} | {windows}')
+        agent_ends('after taskkill', before)
+    else:
+        check('exe: E2E_EXE names the exe to test', False)
 
-        near = lambda a_, b_, tol=6: a_ is not None and all(abs(x - y) <= tol for x, y in zip(a_, b_))
-        drawn = wait_for(lambda: size(c) == (W, H) and near(pixel(c, W // 4, H // 2), RED) and near(pixel(c, 3 * W // 4, H // 2), BLUE), 60)
-        check('screen: the canvas has the desktop size and its pixels', bool(drawn), f'{size(c)} vs {(W, H)}, {pixel(c, W // 4, H // 2)} {pixel(c, 3 * W // 4, H // 2)}')
-        cx, cy = 3 * W // 4, H // 3
-        c.mouse.click(*at(c, cx, cy))
-        got = wait_for(lambda: [l for l in events() if l.startswith('click Left')], 15)
-        pos = tuple(int(x) for x in got[-1].split()[2:]) if got else None
-        check('screen: a click lands on the same desktop pixel', near(pos, (cx, cy), 2), str(got))
-        check('screen: what the click drew reaches the canvas', bool(wait_for(lambda: near(pixel(c, cx, cy), GREEN), 15)), str(pixel(c, cx, cy)))
-        c.mouse.move(*at(c, W // 4, H // 4))
-        c.mouse.wheel(0, 300)
-        check('screen: the wheel scrolls in notches', bool(wait_for(lambda: sum(int(l.split()[1]) for l in events() if l.startswith('wheel ')) == -360, 15)), str([l for l in events() if l.startswith('wheel')]))
-        n = len(events())
-        c.keyboard.type('hi')
-        c.keyboard.press('Shift+KeyA')
-        want = ['down H', 'up H', 'down I', 'up I', 'down ShiftKey', 'down A', 'up A', 'up ShiftKey']
-        check('screen: keys arrive by physical key, with Shift', bool(wait_for(lambda: events()[n:] == want, 15)), str(events()[n:]))
-        v = open_link(browser, a.links['watch'])
-        check('screen: a watch link sees the same desktop', bool(wait_for(lambda: status(v) == 'Watching' and near(pixel(v, cx, cy), GREEN), CONNECT_TIMEOUT)), f'{status(v)} | {note(v)}')
-        n = len(events())
-        v.mouse.click(*at(v, W // 4, 2 * H // 3))
-        v.keyboard.type('zz')
-        time.sleep(2)
-        check('screen: its clicks and keys reach nothing', events()[n:] == [], str(events()[n:]))
-        r = stop_all()
-        a.end()
-        check('screen: stop ends it and the viewer is told', 'Stopped 1 share' in r.stdout + r.stderr and bool(wait_for(lambda: status(v) == 'Ended', 15)), f'{r.stdout}{r.stderr} | {status(v)}')
-        v.context.close()
-        c.context.close()
-
-        # ---------- urletc-term.exe ----------
-        if EXE:
-            r = subprocess.run([EXE, '--help'], cwd=WORK, env={'SystemRoot': os.environ['SystemRoot']}, capture_output=True, text=True, timeout=60)
-            check('exe: it runs with nothing installed and names itself and its commit', r.returncode == 0 and '.\\urletc-term.exe share' in r.stdout and re.search(r'built from https://github\.com/\S+/commit/[0-9a-f]{40}', r.stdout) is not None, (r.stdout + r.stderr)[-300:])
-            # What Explorer, Task Manager and the firewall's prompt call it, as Windows reads it.
-            ps = os.path.join(os.environ['SystemRoot'], 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-            vi = subprocess.run([ps, '-NoProfile', '-Command', '$v = (Get-Item -LiteralPath $env:E2E_EXE_PATH).VersionInfo; "$($v.FileDescription)|$($v.ProductName)"'],
-                                env={**os.environ, 'E2E_EXE_PATH': os.path.abspath(EXE)}, capture_output=True, text=True, timeout=60)
-            check('exe: Windows names it urletc share, not Node.js', vi.stdout.strip() == 'urletc share|urletc', (vi.stdout + vi.stderr)[-200:])
-            t0 = time.time()
-            x = Console('--lan', '--allow-root')
-            check('exe: with no command it opens on the menu', bool(wait_for(lambda: 'Press 1 to 4' in x.text(), 60)), x.text()[-600:])
-            x.key('2')
-            check('exe: 2 starts a screen share with a control link', bool(x.wait_links(('watch', 'control'))), x.text()[-800:])
-            print(f'  links {time.time() - t0:.1f} s after the exe started', flush=True)
-            c = open_link(browser, x.links['control'])
-            asked = wait_for(lambda: status(c) == 'Waiting for the host' and 'wants to control this computer' in x.text(), CONNECT_TIMEOUT)
-            check('exe: the host is asked, and told to press Y or N', bool(asked) and 'Press Y to allow, N to refuse' in x.text(), f'{status(c)} | {x.text()[-500:]}')
-            x.key('y')
-            check('exe: Y lets the device in and it draws the desktop', bool(wait_for(lambda: status(c) == 'Controlling' and size(c) == (W, H) and near(pixel(c, W // 4, H // 2), RED), 60)), f'{status(c)} {size(c)}')
-            n = len([l for l in events() if l.startswith('click Left')])
-            c.mouse.click(*at(c, W // 4, 2 * H // 3))
-            check('exe: its click lands on the desktop', bool(wait_for(lambda: len([l for l in events() if l.startswith('click Left')]) > n, 15)), str(events()[-3:]))
-            x.key('q')
-            check('exe: Q ends the session and the tab is told', bool(wait_for(lambda: 'Session ended' in x.text(), 30)) and bool(wait_for(lambda: status(c) == 'Ended', 15)), f'{status(c)} | {x.text()[-300:]}')
-            held = wait_for(lambda: 'Press Enter to close this window' in x.text(), 15)
-            time.sleep(1)
-            check('exe: the window stays open after the session until Enter', bool(held) and not x.gone(), x.text()[-300:])
-            x.key('\r')
-            check('exe: Enter closes it', bool(wait_for(x.gone, 15)) and x.proc.exitstatus == 0, str(x.proc.exitstatus))
-            c.context.close()
-
-            x = Console('--lan', '--allow-root')
-            wait_for(lambda: 'Press 1 to 4' in x.text(), 60)
-            x.key('4')
-            x.wait_links(('watch', 'control'))
-            c = open_link(browser, x.links.get('control', BASE))
-            wait_for(lambda: 'wants to type in this terminal' in x.text(), CONNECT_TIMEOUT)
-            x.key('\x1dy')
-            check('exe: 4 shares a terminal with control, approved with Ctrl+] y', bool(wait_for(lambda: status(c) == 'Controlling' and 'PS ' in screen_text(c), 60)), f'{status(c)} | {x.text()[-500:]}')
-            type_in(c, 'echo "AT-$((Get-Location).Path)"')
-            home = os.environ['USERPROFILE']
-            # The whole path: the scratch folder the exe ran from is under the home folder too.
-            at_home = re.compile(r'AT-' + re.escape(home) + r'\s*$', re.M)
-            check('exe: the terminal opens in the home folder, not where the exe was', bool(wait_for(lambda: at_home.search(screen_text(c)), 60)), screen_text(c)[-300:])
-            x.key('\x1dq')
-            wait_for(lambda: 'Press Enter to close this window' in x.text(), 30)
-            x.key('\r')
-            check('exe: the terminal share ends, reports, and closes on Enter', bool(wait_for(x.gone, 20)) and 'No change found' in x.text(), x.text()[-400:])
-            c.context.close()
-        else:
-            check('exe: E2E_EXE names the exe to test', False)
-        form.kill()
-        browser.close()
-
-    # ---------- refusals ----------
+    # ---------- refusal ----------
     # Whether this runner's account counts as administrator, read here independently of the
     # agent: an elevated token, or an administrator that UAC elevates without asking (GitHub's
     # runners have UAC off). The agent must reach the same verdict, also when Git for
     # Windows' whoami comes first on PATH, as it does under `shell: bash`.
-    import winreg
-    groups = subprocess.run([os.path.join(os.environ['SystemRoot'], 'System32', 'whoami.exe'), '/groups', '/fo', 'csv', '/nh'], capture_output=True, text=True).stdout
+    groups = subprocess.run([os.path.join(SYS32, 'whoami.exe'), '/groups', '/fo', 'csv', '/nh'], capture_output=True, text=True).stdout
 
     def policy(name):
         try:
@@ -412,35 +577,43 @@ try:
             return None
     admin_like = '"S-1-16-12288"' in groups or ('"S-1-5-32-544"' in groups and (policy('EnableLUA') == 0 or policy('ConsentPromptBehaviorAdmin') == 0))
     print(f'  runner account counts as administrator: {admin_like}', flush=True)
-    proc = subprocess.Popen(['node', AGENT, 'share', '--control'], cwd=WORK, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
+    env = home_env('refuse')
+    proc = subprocess.Popen([NODE, AGENT, 'agent', '--no-tray'], cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
     try:
         out, err = proc.communicate(timeout=60)
-        refused = proc.returncode == 2 and 'Not sharing control' in err
+        refused = proc.returncode == 1 and 'did not start' in err
     except subprocess.TimeoutExpired:
-        stop_all()
+        cli('stop', env=env)
         proc.kill()
         out, err = proc.communicate()
         refused = False
     check(
-        'refuse: --control without --allow-root is refused exactly when the account counts as administrator',
+        'refuse: without --allow-root the agent does not start exactly when the account counts as administrator',
         refused == admin_like,
         f'expected refusal {admin_like}, got {refused}: {(err or out)[-300:]}',
     )
-    if EXE and admin_like:
-        x = Console('--lan')
-        wait_for(lambda: 'Press 1 to 4' in x.text(), 60)
-        x.key('2')
-        again = wait_for(lambda: 'Not sharing control' in x.text() and x.text().count('Press 1 to 4') >= 2, 60)
-        check('exe: the menu refuses control on an administrator account and asks again', bool(again) and 'Choose a share without control' in x.text() and not x.gone(), x.text()[-600:])
-        x.key('q')
-        check('exe: Q at the menu closes it without holding the window', bool(wait_for(x.gone, 15)), x.text()[-200:])
 except Exception:
     # The job log needs a signed-in account to read, so a crash goes out as an annotation
     # with what the agents printed.
     tails = ' || '.join(f'agent {i}: ' + a_.text()[-1200:] for i, a_ in enumerate(AGENTS))
     check('the run itself completes', False, traceback.format_exc()[-1500:] + ' || ' + tails)
 finally:
-    stop_all()
+    for name in ('node', 'exe', 'tray', 'refuse'):
+        if os.path.isdir(os.path.join(WORK, name)):
+            cli('stop', env=home_env(name), timeout=60)
+    for a_ in AGENTS:
+        try:
+            if isinstance(a_, Agent) and a_.proc.poll() is None:
+                a_.proc.kill()
+            elif isinstance(a_, Console) and a_.proc.isalive():
+                a_.proc.terminate(force=True)
+        except Exception:
+            pass
+    drop_run_value()
+    drop_run_value(OTHER_VALUE)
+    for f in os.listdir(STARTUP) if os.path.isdir(STARTUP) else []:
+        if f.startswith('urletc-e2e-'):
+            os.remove(os.path.join(STARTUP, f))
     shutil.rmtree(WORK, ignore_errors=True)
 
 print(f'\n=== windows: {len(passed)} passed, {len(failed)} failed ===')

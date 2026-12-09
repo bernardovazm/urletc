@@ -10,7 +10,7 @@
 #   E2E_SKIP_BUILD =1 to reuse the existing dist/ instead of rebuilding
 #   E2E_WITH_DEPS  =1 to `playwright install --with-deps` (CI; needs root)
 #   E2E_NO_HISTORY =1 to skip the slow two-context history replay harness
-#   E2E_NO_TERM    =1 to skip the terminal share harness (host agent plus browsers)
+#   E2E_NO_TERM    =1 to skip the terminal harness (agent, browsers and command-line clients)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -44,7 +44,7 @@ if [ "${E2E_NO_SERVER:-0}" != "1" ]; then
   else
     # A namespace of this run's own, so its contexts never meet real tabs or another run
     # behind the same public IP (see APP_ID in src/p2p/session.ts).
-    # The terminal share harness hands the same namespace to its host agent (E2E_NS).
+    # The terminal harness hands the same namespace to its agent (E2E_NS).
     export E2E_NS="${VITE_RENDEZVOUS_NS:-e2e$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')}"
     VITE_RENDEZVOUS_NS="$E2E_NS" npm run build
   fi
@@ -88,7 +88,7 @@ run_suite node scripts/page-check.mjs
 # 4c. Page view counting: the counted path never carries a fragment or token.
 run_suite node scripts/metrics-check.mjs
 
-# 4d. Terminal share core and agent rules: links, rooms, the sealed channel, no network.
+# 4d. Terminal core and agent rules: values, links, rooms, the sealed channel, no network.
 run_suite node scripts/term-check.mjs
 
 # 5. Run the suite.
@@ -101,21 +101,8 @@ if [ "${E2E_NO_HISTORY:-0}" != "1" ]; then
   run_suite "$PY" scripts/e2e-history.py
 fi
 
-# 7. Terminal share: the host agent on a pseudo-terminal of its own and browser contexts
-#    meeting it over the real relays, under the build's namespace.
+# 7. Terminal access: the agent, browser contexts and command-line clients meeting it over
+#    the real relays, under the build's namespace.
 if [ "${E2E_NO_TERM:-0}" != "1" ]; then
   run_suite "$PY" scripts/e2e-term.py
-fi
-
-# 8. Screen share: the agent on a private Xvfb display whose one window records the input it
-#    gets. Needs Xvfb and Tk (CI installs both); elsewhere a missing one is a skip, said once.
-if [ "${E2E_NO_TERM:-0}" != "1" ]; then
-  if command -v Xvfb >/dev/null && /usr/bin/python3 -c 'import tkinter' 2>/dev/null; then
-    run_suite "$PY" scripts/e2e-screen.py
-  elif [ -n "${GITHUB_ACTIONS:-}" ]; then
-    echo "::error title=e2e-screen::Xvfb or python3-tk missing on the runner"
-    exit 1
-  else
-    echo "> skipping screen share: needs Xvfb and python3-tk"
-  fi
 fi

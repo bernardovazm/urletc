@@ -3066,8 +3066,8 @@ input.log-link-input {
   margin-top: 0.3rem;
 }
 
-/* Terminal share (src/term/view.ts): a bar over a full-height xterm. Watching keeps the
-   host's columns, so a narrow screen scrolls sideways instead of rewrapping the output. */
+/* Terminal (src/term/view.ts): a bar over a full-height xterm that fits the window, or over
+   the form that asks for a room, name and password. */
 .term-view {
   display: flex;
   flex-direction: column;
@@ -3084,11 +3084,6 @@ input.log-link-input {
 }
 .term-status {
   font-weight: 600;
-}
-.term-meta {
-  font-family: var(--mono);
-  font-size: 0.8rem;
-  margin-right: auto;
 }
 .term-note:empty {
   display: none;
@@ -3121,20 +3116,25 @@ input.log-link-input {
   background: var(--fg);
   color: var(--bg);
 }
-/* Terminal share card in the console: the commands to run on the computer being shared. */
-.term-steps {
-  margin: 0.4rem 0;
-  padding-left: 1.3rem;
+.term-form {
+  width: 100%;
+  max-width: 24rem;
+  margin: 0 auto;
+  padding: 1.1rem;
 }
-.term-steps li + li {
-  margin-top: 0.6rem;
+.term-form p {
+  margin: 0;
 }
-.term-steps li > span {
-  display: block;
+.term-form input {
+  font-family: var(--mono);
 }
-.term-steps li > span + span {
-  margin-top: 0.45rem;
+.term-error {
+  color: var(--danger);
 }
+.term-error:empty {
+  display: none;
+}
+/* Terminal card in the console: the program to run on the computer to reach. */
 .term-sha {
   font-size: 0.9em;
   overflow-wrap: anywhere;
@@ -3142,20 +3142,35 @@ input.log-link-input {
 .term-get {
   margin: 0.35rem 0 0.15rem;
 }
-/* The download is the step's one action, so it reads as the primary button beside it. */
-.term-download {
+.term-step {
+  margin: 0.5rem 0;
+}
+/* The download is the card's one primary action; Connect sits beside it as a secondary one. */
+.term-download,
+.term-connect {
   display: inline-flex;
   align-items: center;
   padding: 0.45rem 0.7rem;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
+  text-decoration: none;
+}
+.term-download {
   background: var(--primary);
   color: var(--primary-fg);
-  text-decoration: none;
 }
 .term-download:hover {
   opacity: 0.9;
 }
-.term-download:focus-visible {
+.term-connect {
+  border-color: var(--border);
+}
+.term-connect:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+.term-download:focus-visible,
+.term-connect:focus-visible {
   outline: none;
   box-shadow: var(--ring);
 }
@@ -3163,12 +3178,9 @@ input.log-link-input {
 .term-get > .muted {
   flex: 1 1 14rem;
 }
-/* The other ways in (no SmartScreen prompt, Node) stay one line until opened. */
+/* The other ways in (no SmartScreen prompt, Node, commands) stay one line until opened. */
 .term-more {
   margin: 0.5rem 0;
-}
-.term-more .term-steps {
-  margin: 0;
 }
 /* Windows' own button and dialog names, kept whole so they read as the labels to look for. */
 .term-ui {
@@ -3196,10 +3208,6 @@ input.log-link-input {
 .term-word {
   display: inline-block;
   max-width: 100%;
-}
-.term-flag {
-  white-space: nowrap;
-  font-size: 0.9em;
 }
 .term-warn {
   color: var(--danger);

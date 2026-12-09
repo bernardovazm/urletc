@@ -49,7 +49,7 @@ const BUILDERS = {
 const CACHE = path.join(REPO, 'node_modules', '.cache', 'urletc-term-exe', NODE_VERSION)
 export const SEA_FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2'
 const ICON = path.join(REPO, 'scripts', 'urletc-term.ico')
-export const FILE_DESCRIPTION = 'urletc share'
+export const FILE_DESCRIPTION = 'urletc terminal'
 
 const sha256 = (b) => createHash('sha256').update(b).digest('hex')
 

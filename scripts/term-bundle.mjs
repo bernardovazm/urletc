@@ -1,8 +1,11 @@
-// The terminal share agent (scripts/urletc-term.mjs) as one file with werift, Trystero and
-// term-core inlined. vite.config.ts serves it at /urletc-term.mjs from the same deploy as the
-// page that opens its links, so a computer to share needs Node 22+ and this file, not git
-// and npm. scripts/term-exe.mjs puts the same bytes inside Node for Windows as urletc-term.exe. Left unminified so whoever runs it with their shell can read it; it compresses to
-// about 0.5 MB on the wire.
+// The terminal agent (scripts/urletc-term.mjs) as one file with werift, Trystero and term-core
+// inlined, plus the Windows helper and tray sources and the tray icon. vite.config.ts serves it
+// at /urletc-term.mjs from the same deploy as the page that opens its links, so a computer
+// needs Node 22+ and this file, not git and npm. scripts/term-exe.mjs puts the same bytes
+// inside Node for Windows as urletc-term.exe. Left unminified so whoever runs it with their
+// shell can read it; it compresses to about 0.5 MB on the wire.
+//
+//   node scripts/term-bundle.mjs <out.mjs>     writes it and prints its SHA-256
 //
 // The output depends only on the commit's tree and the commit id written into it: no
 // machine path, time or environment. So the SHA-256 the card shows can be checked against
@@ -10,10 +13,10 @@
 // && npm run build` of it; scripts/term-check.mjs builds it twice and compares.
 
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rolldown } from 'rolldown'
 
 export const TERM_AGENT = 'urletc-term.mjs'
@@ -36,19 +39,22 @@ export async function bundleTermAgent(commit = buildCommit()) {
     transform: {
       define: {
         __URLETC_BUILD__: JSON.stringify(commit || 'unknown'),
-        // The Windows helper's C# source travels inside the file; CRLF from a Windows checkout
-        // is folded so the bytes match a Linux build of the same commit.
+        // The Windows C# sources travel inside the file; CRLF from a Windows checkout is folded
+        // so the bytes match a Linux build of the same commit.
         __URLETC_WIN_HELPER__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-win.cs'), 'utf8').replace(/\r\n/g, '\n')),
+        __URLETC_WIN_TRAY__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-tray.cs'), 'utf8').replace(/\r\n/g, '\n')),
+        __URLETC_TERM_ICON__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'urletc-term.ico')).toString('base64')),
       },
     },
   })
   try {
     const banner = [
-      "// urletc terminal share: shows this computer's terminal or screen in a browser through a link.",
-      '//   node urletc-term.mjs share              terminal, watch link (read-only)',
-      '//   node urletc-term.mjs share --control    also a control link for one device, after you approve it',
-      '//   node urletc-term.mjs screen [--control] the desktop instead of a terminal',
-      '//   node urletc-term.mjs                    a menu of these, on a console',
+      "// urletc-term: this computer's terminal, usable from anywhere with a room, a name and a password.",
+      '//   node urletc-term.mjs                  runs in the background and prints the room, name and password',
+      '//   node urletc-term.mjs status           those values, and who is connected',
+      '//   node urletc-term.mjs new-password     cuts everyone off with a new password',
+      '//   node urletc-term.mjs stop',
+      "//   node urletc-term.mjs connect | run    another computer's terminal, or one command there",
       `// Built from ${commit ? `${SOURCE}/blob/${commit}/scripts/urletc-term.mjs` : `scripts/urletc-term.mjs in ${SOURCE}`}, with its dependencies inlined.`,
     ].join('\n')
     const { output } = await bundle.generate({ format: 'esm', codeSplitting: false, banner })
@@ -57,4 +63,16 @@ export async function bundleTermAgent(commit = buildCommit()) {
   } finally {
     await bundle.close()
   }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const out = process.argv[2]
+  if (!out) {
+    process.stderr.write('usage: node scripts/term-bundle.mjs <out.mjs>\n')
+    process.exit(2)
+  }
+  bundleTermAgent().then(({ code, sha256 }) => {
+    writeFileSync(out, code)
+    process.stdout.write(`${out} ${sha256}\n`)
+  })
 }

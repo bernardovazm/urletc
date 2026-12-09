@@ -1,11 +1,10 @@
 // Types for term-core.mjs, which stays plain JavaScript so the Node agent can import it.
 
-export type TermKind = 'watch' | 'control'
 export const TERM_VERSION: number
-export const TERM_KINDS: readonly TermKind[]
+export const TERM_KIND: 'shell'
 export const TERM_RELAYS: string[]
 export const STUN_SERVERS: RTCIceServer[]
-export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; SCREEN: number; POINTER: number; KEY: number; ACK: number }
+export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; EXEC: number; ERR: number; EXIT: number }
 export const MAX_IN: number
 export const MAX_PAYLOAD: number
 
@@ -14,16 +13,34 @@ export function fromB64u(s: string): Uint8Array<ArrayBuffer>
 export function toHex(b: Uint8Array): string
 export function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer>
 
-export function newTermSecret(): Uint8Array<ArrayBuffer>
-export function agentId(pubRaw: Uint8Array): Promise<Uint8Array<ArrayBuffer>>
-export function termLink(origin: string, kind: TermKind, K: Uint8Array, A: Uint8Array): string
-export function parseTermLink(input: string): { kind: TermKind; K: Uint8Array<ArrayBuffer>; A: Uint8Array<ArrayBuffer> } | null
-export function deriveTermRoom(kind: TermKind, K: Uint8Array, A: Uint8Array): Promise<{ roomId: string; password: string; psk: Uint8Array<ArrayBuffer> }>
-export function sessionCode(A: Uint8Array): string
+export const ALPHABET: string
+export const ROOM_LENGTH: number
+export const PASSWORD_LENGTH: number
+export function newRoom(): string
+export function newPassword(): string
+export function normRoom(raw: unknown): string | null
+export function normName(raw: unknown): string | null
+export function defaultName(hostname: unknown): string
+export function normPassword(raw: unknown): string | null
+export function showPassword(p: string): string
+
+/** agent is '' when the link names none. */
+export interface ShellValues {
+  room: string
+  name: string
+  password: string
+  agent: string
+}
+export function shellLink(origin: string, room: string, name: string, password: string, agent?: string): string
+export function parseShellLink(input: unknown): ShellValues | null
+export function deriveShellRoom(room: string, name: string, password: string): Promise<{ roomId: string; password: string; psk: Uint8Array<ArrayBuffer> }>
+export function deviceCode(pubRaw: Uint8Array): Promise<string>
+export function agentId(pubRaw: Uint8Array): Promise<string>
+export function pinKey(derived: { roomId: string }): Promise<string>
 
 export function dtlsFingerprints(pc: RTCPeerConnection | undefined): [string, string] | null
-export function helloTranscript(kind: TermKind, roomId: string, eph: Uint8Array, signerFp: string, otherFp: string): Uint8Array<ArrayBuffer>
-export function joinTranscript(kind: TermKind, roomId: string, eph: Uint8Array, agentEph: Uint8Array, signerFp: string, otherFp: string): Uint8Array<ArrayBuffer>
+export function helloTranscript(kind: string, roomId: string, eph: Uint8Array, signerFp: string, otherFp: string): Uint8Array<ArrayBuffer>
+export function joinTranscript(kind: string, roomId: string, eph: Uint8Array, agentEph: Uint8Array, signerFp: string, otherFp: string): Uint8Array<ArrayBuffer>
 export function signWith(privateKey: CryptoKey, data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>>
 export function verifyWith(pubRaw: Uint8Array<ArrayBuffer>, sig: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Promise<boolean>
 export function newEphemeral(): Promise<CryptoKeyPair>
@@ -48,28 +65,3 @@ export function encodeJson(v: unknown): Uint8Array<ArrayBuffer>
 export function decodeJson(b: Uint8Array): unknown
 export function encodeSize(cols: number, rows: number): Uint8Array<ArrayBuffer>
 export function decodeSize(b: Uint8Array): { cols: number; rows: number } | null
-
-export const TILE: number
-export const SCREEN_OP: { SIZE: number; TILES: number; END: number }
-export const POINTER_KIND: { MOVE: number; DOWN: number; UP: number; WHEEL: number }
-export const BUTTONS: number
-export const KEY_CODES: Record<string, [number, number]>
-export interface ScreenTile {
-  x: number
-  y: number
-  w: number
-  h: number
-  png: Uint8Array<ArrayBuffer>
-}
-export type ScreenPayload =
-  | { op: 1; width: number; height: number }
-  | { op: 2; tiles: ScreenTile[] }
-  | { op: 3; seq: number; x: number; y: number }
-export function encodePointer(kind: number, x: number, y: number, button?: number, dx?: number, dy?: number): Uint8Array<ArrayBuffer>
-export function decodePointer(b: Uint8Array): { kind: number; x: number; y: number; button: number; dx: number; dy: number } | null
-export function encodeKey(code: string, down: boolean): Uint8Array<ArrayBuffer>
-export function decodeKey(b: Uint8Array): { code: string; down: boolean } | null
-export function encodeAck(seq: number): Uint8Array<ArrayBuffer>
-export function decodeAck(b: Uint8Array): number | null
-export function encodeScreen(op: number, fields: { width?: number; height?: number; seq?: number; x?: number; y?: number; tiles?: ScreenTile[] }): Uint8Array<ArrayBuffer>
-export function decodeScreen(b: Uint8Array<ArrayBuffer>): ScreenPayload | null

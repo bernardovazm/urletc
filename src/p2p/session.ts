@@ -239,10 +239,11 @@ export function relaySource(): 'device' | 'deployment' | null {
 }
 
 /**
- * A room for the terminal view (src/term/view.ts, ARCHITECTURE 5.8), which speaks its own
- * protocol (src/p2p/term-core.mjs) instead of this file's. It shares what every room here
- * shares: the namespace, the rendezvous relays, the page-wide ICE policy and the connection
- * class that keeps the data channel through an ICE-restarted pooled offer.
+ * The room deriveShellRoom (src/p2p/term-core.mjs) names for a terminal agent's room, name
+ * and password, for the terminal view (src/term/view.ts, ARCHITECTURE 5.8), which speaks
+ * term-core's protocol instead of this file's. It shares what every room here shares: the
+ * namespace, the rendezvous relays, the page-wide ICE policy and the connection class that
+ * keeps the data channel through an ICE-restarted pooled offer.
  */
 export function joinTermRoom(roomId: string, password: string, relayOnly: boolean): Room {
   if (relayOnly && !turnServers.length) throw new Error('Relay only is on, but no relay server is set. Set one, or turn relay only off, in Settings.')

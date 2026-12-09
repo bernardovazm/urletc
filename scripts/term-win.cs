@@ -1,4 +1,4 @@
-// The Windows side of terminal and screen share (ARCHITECTURE section 5.8), loaded by
+// The Windows side of the terminal agent (ARCHITECTURE section 5.8), loaded by
 // scripts/term-win.mjs into a Windows PowerShell process with Add-Type. Windows PowerShell 5.1
 // ships with every Windows 10 and 11 and compiles C# at run time, so the download stays one
 // JavaScript file run by the signed node.exe, with no executable or native module of its own to
@@ -9,11 +9,12 @@
 // first bytes it writes are the magic "URLETC1\n", so anything PowerShell printed before (a
 // compile error, a policy refusal) reads as text and not as frames.
 //
-//   pty mode     a shell on a pseudo console (ConPTY, Windows 10 1809+) inside a job object
-//                that kills every process the shell started when the session ends or this
-//                process dies
-//   screen mode  captures of the whole virtual desktop (GDI BitBlt) and input (SetCursorPos,
-//                SendInput), per-monitor DPI aware so coordinates are physical pixels
+//   pty mode   a shell on a pseudo console (ConPTY, Windows 10 1809+)
+//   pipe mode  one command with no console window, its standard output and error on separate
+//              frames and its standard input at end of file
+//
+// Either way the child runs in a job object that kills every process it started when the
+// session ends or this process dies.
 
 using System;
 using System.Collections.Generic;
@@ -26,9 +27,9 @@ using Microsoft.Win32.SafeHandles;
 public static class UrletcHelper
 {
     // host -> helper
-    const byte START = 1, IN = 2, RESIZE = 3, CAPTURE = 4, MOVE = 5, BUTTON = 6, WHEEL = 7, KEY = 8, QUIT = 9;
-    // helper -> host
-    const byte READY = 0x10, OUT = 0x11, EXIT = 0x12, FRAME = 0x13, ERROR = 0x14;
+    const byte START = 1, IN = 2, RESIZE = 3, QUIT = 4;
+    // helper -> host; OUT is the pseudo console's output or the command's standard output
+    const byte READY = 0x10, OUT = 0x11, EXIT = 0x12, STDERR = 0x13, ERROR = 0x14;
 
     static Stream stdout;
     static readonly object outLock = new object();
@@ -66,9 +67,8 @@ public static class UrletcHelper
 
     static int I32(byte[] b, int o) { return b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24); }
     static int U16(byte[] b, int o) { return b[o] | (b[o + 1] << 8); }
-    static void Put32(byte[] b, int o, int v) { b[o] = (byte)v; b[o + 1] = (byte)(v >> 8); b[o + 2] = (byte)(v >> 16); b[o + 3] = (byte)(v >> 24); }
 
-    // START: mode u8 (1 pty, 2 screen), cols u16, rows u16, then strings as length u32 + UTF-8:
+    // START: mode u8 (1 pty, 2 pipe), cols u16, rows u16, then strings as length u32 + UTF-8:
     // the command line, the working directory, then one "NAME=value" per environment variable.
     static List<string> Strings(byte[] b, int o)
     {
@@ -90,8 +90,7 @@ public static class UrletcHelper
         stdout = Console.OpenStandardOutput();
         byte[] magic = Encoding.ASCII.GetBytes("URLETC1\n");
         lock (outLock) { stdout.Write(magic, 0, magic.Length); stdout.Flush(); }
-        Pty pty = null;
-        Screen screen = null;
+        Child child = null;
         byte[] head = new byte[5];
         try
         {
@@ -103,41 +102,26 @@ public static class UrletcHelper
                 if (!ReadExact(stdin, b, len)) break;
                 byte t = head[0];
                 if (t == QUIT) break;
-                if (t == START && pty == null && screen == null)
+                if (t == START && child == null)
                 {
-                    if (b[0] == 1)
-                    {
-                        List<string> s = Strings(b, 5);
-                        pty = new Pty();
-                        pty.Start(s[0], s[1], s.GetRange(2, s.Count - 2), (short)U16(b, 1), (short)U16(b, 3));
-                    }
-                    else
-                    {
-                        screen = new Screen();
-                        SendText(READY, "{}");
-                    }
+                    List<string> s = Strings(b, 5);
+                    List<string> env = s.GetRange(2, s.Count - 2);
+                    if (b[0] == 1) child = new Pty(s[0], s[1], env, (short)U16(b, 1), (short)U16(b, 3));
+                    else child = new Pipe(s[0], s[1], env);
                 }
-                else if (t == IN && pty != null) pty.Write(b);
-                else if (t == RESIZE && pty != null) pty.Resize((short)U16(b, 0), (short)U16(b, 2));
-                else if (screen != null)
-                {
-                    if (t == CAPTURE) screen.Capture();
-                    else if (t == MOVE) screen.Move(I32(b, 0), I32(b, 4));
-                    else if (t == BUTTON) screen.Button(b[0], b[1] == 1);
-                    else if (t == WHEEL) screen.Wheel(I32(b, 0), I32(b, 4));
-                    else if (t == KEY) screen.Key(U16(b, 0), b[2] == 1);
-                }
+                else if (t == IN && child != null) child.Write(b);
+                else if (t == RESIZE && child != null) child.Resize((short)U16(b, 0), (short)U16(b, 2));
             }
         }
         catch (Exception e)
         {
             try { SendText(ERROR, e.ToString()); } catch { }
         }
-        if (pty != null) pty.Kill();
+        if (child != null) child.Kill();
         return 0;
     }
 
-    // ---------------- pseudo console ----------------
+    // ---------------- processes ----------------
 
     [StructLayout(LayoutKind.Sequential)]
     struct COORD { public short X; public short Y; }
@@ -188,6 +172,8 @@ public static class UrletcHelper
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool CreatePipe(out SafeFileHandle hReadPipe, out SafeFileHandle hWritePipe, IntPtr lpPipeAttributes, int nSize);
     [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetHandleInformation(SafeFileHandle hObject, uint dwMask, uint dwFlags);
+    [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool InitializeProcThreadAttributeList(IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, ref IntPtr lpSize);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool UpdateProcThreadAttribute(IntPtr lpAttributeList, uint dwFlags, IntPtr attribute, IntPtr lpValue, IntPtr cbSize, IntPtr lpPreviousValue, IntPtr lpReturnSize);
@@ -213,14 +199,131 @@ public static class UrletcHelper
     [DllImport("kernel32.dll")]
     static extern bool CloseHandle(IntPtr h);
 
-    class Pty
+    // A STARTUPINFOEX attribute list holding one attribute. value must stay valid until
+    // Spawn has deleted the list.
+    static IntPtr Attributes(int attribute, IntPtr value, int size)
     {
-        IntPtr hpc = IntPtr.Zero, job = IntPtr.Zero, process = IntPtr.Zero;
-        FileStream input;
-        readonly object inLock = new object();
+        IntPtr n = IntPtr.Zero;
+        InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref n);
+        IntPtr list = Marshal.AllocHGlobal(n);
+        if (!InitializeProcThreadAttributeList(list, 1, 0, ref n)) throw new Exception("InitializeProcThreadAttributeList failed: " + Marshal.GetLastWin32Error());
+        if (!UpdateProcThreadAttribute(list, 0, (IntPtr)attribute, value, (IntPtr)size, IntPtr.Zero, IntPtr.Zero))
+            throw new Exception("UpdateProcThreadAttribute failed: " + Marshal.GetLastWin32Error());
+        return list;
+    }
+
+    // The program a command line starts, for messages: a pipe-mode line ends in a long encoded
+    // command.
+    static string Program(string commandLine)
+    {
+        if (commandLine.StartsWith("\""))
+        {
+            int q = commandLine.IndexOf('"', 1);
+            return q > 0 ? commandLine.Substring(1, q - 1) : commandLine;
+        }
+        int sp = commandLine.IndexOf(' ');
+        return sp > 0 ? commandLine.Substring(0, sp) : commandLine;
+    }
+
+    abstract class Child
+    {
+        IntPtr job = IntPtr.Zero;
         int killed;
 
-        public void Start(string commandLine, string cwd, List<string> env, short cols, short rows)
+        // Starts the child suspended, puts it in a new job object and only then lets it run, so
+        // nothing it starts is outside the job. Frees si's attribute list; returns the process.
+        protected IntPtr Spawn(string commandLine, string cwd, List<string> env, uint flags, bool inherit, ref STARTUPINFOEX si, out int pid)
+        {
+            job = CreateJobObjectW(IntPtr.Zero, null);
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            info.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if (job == IntPtr.Zero || !SetInformationJobObject(job, 9, ref info, Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION))))
+                throw new Exception("Could not create the job object: " + Marshal.GetLastWin32Error());
+
+            StringBuilder block = new StringBuilder();
+            foreach (string kv in env) { block.Append(kv); block.Append('\0'); }
+            block.Append('\0');
+            IntPtr envPtr = Marshal.StringToHGlobalUni(block.ToString());
+
+            si.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+            PROCESS_INFORMATION pi;
+            // CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT
+            bool ok = CreateProcessW(null, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, inherit, flags | 0x4 | 0x400 | 0x80000, envPtr, cwd, ref si, out pi);
+            int err = Marshal.GetLastWin32Error();
+            Marshal.FreeHGlobal(envPtr);
+            DeleteProcThreadAttributeList(si.lpAttributeList);
+            Marshal.FreeHGlobal(si.lpAttributeList);
+            if (!ok) throw new Exception("Could not start " + Program(commandLine) + ": error " + err);
+            if (!AssignProcessToJobObject(job, pi.hProcess))
+            {
+                int e = Marshal.GetLastWin32Error();
+                try { System.Diagnostics.Process.GetProcessById(pi.dwProcessId).Kill(); } catch { }
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                throw new Exception("Could not put the process in a job object: " + e);
+            }
+            ResumeThread(pi.hThread);
+            CloseHandle(pi.hThread);
+            pid = pi.dwProcessId;
+            return pi.hProcess;
+        }
+
+        protected static uint Wait(IntPtr process)
+        {
+            WaitForSingleObject(process, 0xFFFFFFFF);
+            uint code;
+            GetExitCodeProcess(process, out code);
+            return code;
+        }
+
+        protected static void SendExit(uint code)
+        {
+            byte[] c = new byte[4];
+            c[0] = (byte)code; c[1] = (byte)(code >> 8); c[2] = (byte)(code >> 16); c[3] = (byte)(code >> 24);
+            Send(EXIT, c, 0, 4);
+        }
+
+        protected static Thread Background(ThreadStart run)
+        {
+            Thread t = new Thread(run);
+            t.IsBackground = true;
+            t.Start();
+            return t;
+        }
+
+        // Copies a pipe to frames of one type until the pipe closes.
+        protected static Thread Pump(SafeFileHandle pipe, byte type)
+        {
+            FileStream s = new FileStream(pipe, FileAccess.Read, 1, false);
+            return Background(delegate ()
+            {
+                byte[] buf = new byte[16384];
+                try
+                {
+                    int n;
+                    while ((n = s.Read(buf, 0, buf.Length)) > 0) Send(type, buf, 0, n);
+                }
+                catch { }
+            });
+        }
+
+        public virtual void Write(byte[] b) { }
+        public virtual void Resize(short cols, short rows) { }
+
+        public void Kill()
+        {
+            if (Interlocked.Exchange(ref killed, 1) == 1) return;
+            if (job != IntPtr.Zero) TerminateJobObject(job, 1);
+        }
+    }
+
+    class Pty : Child
+    {
+        IntPtr hpc = IntPtr.Zero;
+        FileStream input;
+        readonly object inLock = new object();
+
+        public Pty(string commandLine, string cwd, List<string> env, short cols, short rows)
         {
             SafeFileHandle inRead, inWrite, outRead, outWrite;
             if (!CreatePipe(out inRead, out inWrite, IntPtr.Zero, 0) || !CreatePipe(out outRead, out outWrite, IntPtr.Zero, 0))
@@ -233,90 +336,29 @@ public static class UrletcHelper
             inRead.Dispose();
             outWrite.Dispose();
 
-            job = CreateJobObjectW(IntPtr.Zero, null);
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-            info.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if (job == IntPtr.Zero || !SetInformationJobObject(job, 9, ref info, Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION))))
-                throw new Exception("Could not create the job object: " + Marshal.GetLastWin32Error());
-
-            IntPtr attrSize = IntPtr.Zero;
-            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
-            IntPtr attrs = Marshal.AllocHGlobal(attrSize);
-            if (!InitializeProcThreadAttributeList(attrs, 1, 0, ref attrSize)) throw new Exception("InitializeProcThreadAttributeList failed");
-            // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
-            if (!UpdateProcThreadAttribute(attrs, 0, (IntPtr)0x00020016, hpc, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
-                throw new Exception("UpdateProcThreadAttribute failed: " + Marshal.GetLastWin32Error());
-
             STARTUPINFOEX si = new STARTUPINFOEX();
-            si.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
             // STARTF_USESTDHANDLES with no handles: this process's own standard handles are the
             // pipes to the agent, and the shell must not inherit those instead of the console.
             si.StartupInfo.dwFlags = 0x100;
-            si.lpAttributeList = attrs;
-
-            StringBuilder block = new StringBuilder();
-            foreach (string kv in env) { block.Append(kv); block.Append('\0'); }
-            block.Append('\0');
-            IntPtr envPtr = Marshal.StringToHGlobalUni(block.ToString());
-
-            PROCESS_INFORMATION pi;
-            // CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT
-            bool ok = CreateProcessW(null, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, false, 0x4 | 0x400 | 0x80000, envPtr, cwd, ref si, out pi);
-            int err = Marshal.GetLastWin32Error();
-            Marshal.FreeHGlobal(envPtr);
-            DeleteProcThreadAttributeList(attrs);
-            Marshal.FreeHGlobal(attrs);
-            if (!ok) throw new Exception("Could not start " + commandLine + ": error " + err);
-            if (!AssignProcessToJobObject(job, pi.hProcess))
-            {
-                int e = Marshal.GetLastWin32Error();
-                TerminateProcessTree(pi);
-                throw new Exception("Could not put the shell in a job object: " + e);
-            }
-            ResumeThread(pi.hThread);
-            CloseHandle(pi.hThread);
-            process = pi.hProcess;
+            si.lpAttributeList = Attributes(0x00020016, hpc, IntPtr.Size); // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
+            int pid;
+            IntPtr process = Spawn(commandLine, cwd, env, 0, false, ref si, out pid);
             input = new FileStream(inWrite, FileAccess.Write, 1, false);
 
-            SendText(READY, "{\"pid\":" + pi.dwProcessId + "}");
-            FileStream output = new FileStream(outRead, FileAccess.Read, 1, false);
-            Thread reader = new Thread(delegate ()
+            SendText(READY, "{\"pid\":" + pid + "}");
+            Thread reader = Pump(outRead, OUT);
+            Background(delegate ()
             {
-                byte[] buf = new byte[16384];
-                try
-                {
-                    int n;
-                    while ((n = output.Read(buf, 0, buf.Length)) > 0) Send(OUT, buf, 0, n);
-                }
-                catch { }
-            });
-            reader.IsBackground = true;
-            reader.Start();
-            Thread waiter = new Thread(delegate ()
-            {
-                WaitForSingleObject(process, 0xFFFFFFFF);
-                uint code;
-                GetExitCodeProcess(process, out code);
+                uint code = Wait(process);
                 // Let the last output through, then close the console, which ends the reader.
                 Thread.Sleep(200);
                 ClosePseudoConsole(hpc);
                 reader.Join(2000);
-                byte[] c = new byte[4];
-                Put32(c, 0, (int)code);
-                Send(EXIT, c, 0, 4);
+                SendExit(code);
             });
-            waiter.IsBackground = true;
-            waiter.Start();
         }
 
-        static void TerminateProcessTree(PROCESS_INFORMATION pi)
-        {
-            try { System.Diagnostics.Process.GetProcessById(pi.dwProcessId).Kill(); } catch { }
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-        }
-
-        public void Write(byte[] b)
+        public override void Write(byte[] b)
         {
             lock (inLock)
             {
@@ -324,181 +366,66 @@ public static class UrletcHelper
             }
         }
 
-        public void Resize(short cols, short rows)
+        public override void Resize(short cols, short rows)
         {
             COORD size = new COORD();
             size.X = cols; size.Y = rows;
             ResizePseudoConsole(hpc, size);
         }
-
-        public void Kill()
-        {
-            if (Interlocked.Exchange(ref killed, 1) == 1) return;
-            if (job != IntPtr.Zero) TerminateJobObject(job, 1);
-        }
     }
 
-    // ---------------- screen ----------------
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct BITMAPINFOHEADER
+    class Pipe : Child
     {
-        public uint biSize; public int biWidth; public int biHeight; public ushort biPlanes; public ushort biBitCount;
-        public uint biCompression; public uint biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter; public uint biClrUsed; public uint biClrImportant;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct POINT { public int X; public int Y; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
-
-    [StructLayout(LayoutKind.Explicit)]
-    struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct INPUT { public uint type; public INPUTUNION u; }
-
-    [DllImport("user32.dll")]
-    static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
-    [DllImport("user32.dll")]
-    static extern int GetSystemMetrics(int index);
-    [DllImport("user32.dll")]
-    static extern IntPtr GetDC(IntPtr hwnd);
-    [DllImport("user32.dll")]
-    static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
-    [DllImport("gdi32.dll")]
-    static extern IntPtr CreateCompatibleDC(IntPtr hdc);
-    [DllImport("gdi32.dll")]
-    static extern bool DeleteDC(IntPtr hdc);
-    [DllImport("gdi32.dll")]
-    static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
-    [DllImport("gdi32.dll")]
-    static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
-    [DllImport("gdi32.dll")]
-    static extern bool DeleteObject(IntPtr obj);
-    [DllImport("gdi32.dll")]
-    static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
-    [DllImport("user32.dll")]
-    static extern bool GetCursorPos(out POINT p);
-    [DllImport("user32.dll")]
-    static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll", SetLastError = true)]
-    static extern uint SendInput(uint n, INPUT[] inputs, int size);
-
-    class Screen
-    {
-        int vx, vy, w, h;
-        IntPtr mem = IntPtr.Zero, dib = IntPtr.Zero, old = IntPtr.Zero, bits = IntPtr.Zero;
-
-        public Screen()
+        public Pipe(string commandLine, string cwd, List<string> env)
         {
-            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, for this thread, which makes every
-            // call below: coordinates and sizes are physical pixels on every monitor.
-            try { SetThreadDpiAwarenessContext((IntPtr)(-4)); } catch { }
-        }
-
-        void Prepare()
-        {
-            int nx = GetSystemMetrics(76), ny = GetSystemMetrics(77), nw = GetSystemMetrics(78), nh = GetSystemMetrics(79);
-            if (dib != IntPtr.Zero && nx == vx && ny == vy && nw == w && nh == h) return;
-            Release();
-            vx = nx; vy = ny; w = nw; h = nh;
-            IntPtr screen = GetDC(IntPtr.Zero);
-            mem = CreateCompatibleDC(screen);
-            BITMAPINFOHEADER bmi = new BITMAPINFOHEADER();
-            bmi.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
-            bmi.biWidth = w;
-            bmi.biHeight = -h; // top-down rows
-            bmi.biPlanes = 1;
-            bmi.biBitCount = 32;
-            dib = CreateDIBSection(screen, ref bmi, 0, out bits, IntPtr.Zero, 0);
-            old = SelectObject(mem, dib);
-            ReleaseDC(IntPtr.Zero, screen);
-        }
-
-        void Release()
-        {
-            if (mem != IntPtr.Zero) { SelectObject(mem, old); DeleteDC(mem); mem = IntPtr.Zero; }
-            if (dib != IntPtr.Zero) { DeleteObject(dib); dib = IntPtr.Zero; }
-        }
-
-        // FRAME: width i32, height i32, pointer x i32, pointer y i32, then BGRA rows, top first.
-        // A width of 0 means the desktop could not be read: the lock screen, a UAC prompt or
-        // another secure desktop is showing.
-        public void Capture()
-        {
-            Prepare();
-            IntPtr screen = GetDC(IntPtr.Zero);
-            bool ok = BitBlt(mem, 0, 0, w, h, screen, vx, vy, 0x00CC0020 | 0x40000000); // SRCCOPY | CAPTUREBLT
-            ReleaseDC(IntPtr.Zero, screen);
-            POINT p;
-            GetCursorPos(out p);
-            int n = ok ? w * h * 4 : 0;
-            byte[] frame = new byte[16 + n];
-            Put32(frame, 0, ok ? w : 0);
-            Put32(frame, 4, ok ? h : 0);
-            Put32(frame, 8, p.X - vx);
-            Put32(frame, 12, p.Y - vy);
-            if (ok) Marshal.Copy(bits, frame, 16, n);
-            Send(FRAME, frame, 0, frame.Length);
-        }
-
-        public void Move(int x, int y)
-        {
-            SetCursorPos(vx + x, vy + y);
-        }
-
-        static void Input(INPUT i)
-        {
-            SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT)));
-        }
-
-        // MouseEvent.button numbering: 0 main, 1 middle, 2 secondary, 3 back, 4 forward.
-        public void Button(int b, bool down)
-        {
-            INPUT i = new INPUT();
-            i.type = 0;
-            uint[] downFlags = { 0x2, 0x20, 0x8, 0x80, 0x80 };
-            uint[] upFlags = { 0x4, 0x40, 0x10, 0x100, 0x100 };
-            if (b < 0 || b > 4) return;
-            i.u.mi.dwFlags = down ? downFlags[b] : upFlags[b];
-            if (b >= 3) i.u.mi.mouseData = (uint)(b == 3 ? 1 : 2); // XBUTTON1, XBUTTON2
-            Input(i);
-        }
-
-        // Notches, positive meaning down or right as WheelEvent counts them.
-        public void Wheel(int dx, int dy)
-        {
-            if (dy != 0)
+            SafeFileHandle inRead, inWrite, outRead, outWrite, errRead, errWrite;
+            if (!CreatePipe(out inRead, out inWrite, IntPtr.Zero, 0) || !CreatePipe(out outRead, out outWrite, IntPtr.Zero, 0) || !CreatePipe(out errRead, out errWrite, IntPtr.Zero, 0))
+                throw new Exception("CreatePipe failed: " + Marshal.GetLastWin32Error());
+            inWrite.Dispose();
+            SafeFileHandle[] ends = { inRead, outWrite, errWrite };
+            IntPtr list = Marshal.AllocHGlobal(IntPtr.Size * ends.Length);
+            for (int i = 0; i < ends.Length; i++)
             {
-                INPUT i = new INPUT();
-                i.type = 0;
-                i.u.mi.dwFlags = 0x800; // MOUSEEVENTF_WHEEL: positive scrolls up
-                i.u.mi.mouseData = (uint)(-dy * 120);
-                Input(i);
+                if (!SetHandleInformation(ends[i], 1, 1)) // HANDLE_FLAG_INHERIT
+                    throw new Exception("SetHandleInformation failed: " + Marshal.GetLastWin32Error());
+                Marshal.WriteIntPtr(list, i * IntPtr.Size, ends[i].DangerousGetHandle());
             }
-            if (dx != 0)
-            {
-                INPUT i = new INPUT();
-                i.type = 0;
-                i.u.mi.dwFlags = 0x1000; // MOUSEEVENTF_HWHEEL: positive scrolls right
-                i.u.mi.mouseData = (uint)(dx * 120);
-                Input(i);
-            }
-        }
 
-        // A set-1 scan code, with 0xE000 for keys behind the E0 prefix.
-        public void Key(int scan, bool down)
-        {
-            INPUT i = new INPUT();
-            i.type = 1;
-            i.u.ki.wScan = (ushort)(scan & 0xFF);
-            i.u.ki.dwFlags = 0x8 | ((scan & 0xE000) == 0xE000 ? 0x1u : 0u) | (down ? 0u : 0x2u); // SCANCODE, EXTENDEDKEY, KEYUP
-            Input(i);
+            STARTUPINFOEX si = new STARTUPINFOEX();
+            si.StartupInfo.dwFlags = 0x100; // STARTF_USESTDHANDLES
+            si.StartupInfo.hStdInput = inRead.DangerousGetHandle();
+            si.StartupInfo.hStdOutput = outWrite.DangerousGetHandle();
+            si.StartupInfo.hStdError = errWrite.DangerousGetHandle();
+            // PROC_THREAD_ATTRIBUTE_HANDLE_LIST: the child inherits these three and none of this
+            // process's own handles, which include its pipes to the agent.
+            si.lpAttributeList = Attributes(0x00020002, list, IntPtr.Size * ends.Length);
+            int pid;
+            IntPtr process;
+            try
+            {
+                process = Spawn(commandLine, cwd, env, 0x08000000, true, ref si, out pid); // CREATE_NO_WINDOW
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(list);
+                // Only the child holds these now, so the pumps see end of file once it and
+                // whatever inherited them have exited.
+                foreach (SafeFileHandle h in ends) h.Dispose();
+            }
+
+            SendText(READY, "{\"pid\":" + pid + "}");
+            Thread outPump = Pump(outRead, OUT);
+            Thread errPump = Pump(errRead, STDERR);
+            Background(delegate ()
+            {
+                uint code = Wait(process);
+                // A process the command left running may hold the pipes open: give the output two
+                // seconds, then end the job, which closes them.
+                if (!outPump.Join(2000) || !errPump.Join(200)) Kill();
+                outPump.Join(2000);
+                errPump.Join(2000);
+                SendExit(code);
+            });
         }
     }
 }

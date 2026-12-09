@@ -1,58 +1,61 @@
 #!/usr/bin/env node
-// Terminal and screen share (ARCHITECTURE section 5.8): runs a shell on this computer, or reads
-// its screen, and shows it in a browser through a link, end-to-end encrypted over WebRTC, with
-// no server in between. Linux and Windows, Node 22+. The app serves it as one file at
-// /urletc-term.mjs (scripts/term-bundle.mjs inlines its dependencies); from a checkout it runs
-// after `npm ci`.
+// Terminal access (ARCHITECTURE section 5.8): while this program runs, this computer's terminal
+// can be used from anywhere with a room, a name and a password, or one link holding them,
+// end-to-end encrypted over WebRTC with no server in between. Linux and Windows, Node 22+. The
+// app serves it as one file at /urletc-term.mjs (scripts/term-bundle.mjs inlines its
+// dependencies) and inside urletc-term.exe for Windows (scripts/term-exe.mjs); from a checkout
+// it runs after `npm ci`.
 //
-//   node scripts/urletc-term.mjs share [--control] [options] [-- command args…]
-//   node scripts/urletc-term.mjs screen [--control] [options]
-//   node scripts/urletc-term.mjs stop
-//   node scripts/urletc-term.mjs [options]      on a console: a menu of the four shares
+//   urletc-term [start] [--room R] [--name N] [--lan] [--allow-root]
+//   urletc-term status | new-password | stop
+//   urletc-term agent [--no-tray] [options]           the agent in the foreground
+//   urletc-term connect [<link> | -]                   another computer's terminal, here
+//   urletc-term run [<link> | -] -- <command…>         one command there
 //
-// On Windows the same file also ships inside urletc-term.exe (scripts/term-exe.mjs), which a
-// double-click opens on that menu, so a computer to share needs neither Node nor a terminal.
+// `start` runs `agent` in the background. On Windows the agent shows an icon in the
+// notification area (scripts/term-tray.cs); on Linux `start` prints the values. Whoever holds
+// them gets a shell as this account with nobody approving, so:
+//   - The password is always generated (term-core says why), and new-password ends every shell
+//     and command at once, then makes the old values stop working.
+//   - Shells and commands get an allow-listed environment: no ssh-agent, display, D-Bus or
+//     tokens.
+//   - Ending a shell or command kills everything it started, setsid and nohup jobs included (on
+//     Windows, everything in its job object).
+//   - From the first shell or command until the last one ends, the usual persistence points
+//     (shell rc files, authorized_keys, crontab, user units, this program's own files; on
+//     Windows the Run keys, the Startup folder, scheduled tasks, PowerShell profiles) are
+//     compared, and what changed goes to the audit log and the tray.
+//   - No local network addresses reach the other side (host ICE candidates are dropped and IPv6
+//     is off) unless --lan.
+//   - An account that can become root without a password is refused unless --allow-root.
 //
-// share prints a watch link; anyone holding it sees this terminal, live and read-only.
-// --control also prints a control link that lets one device type. screen does the same for
-// the whole desktop, and its control link moves the mouse and types. The host keeps working
-// in this window the whole time; closing it ends the session.
-//
-// Defaults, and why (each from a measured failure in the design review):
-//   - Watching only. Typing needs --control, and then each device asks first: the host
-//     answers on this console (Ctrl+] y / n), unless --no-approve.
-//   - The control link works once: the first device that is let in is pinned by its key, a
-//     reload of that tab reconnects, and the same link opened anywhere else is refused.
-//   - A watch link admits the first --viewers devices (default 3) and no others.
-//   - The session ends after --ttl (default 1 h, at most 24 h, on the wall clock, so a night
-//     in suspend counts) or --idle (default 15 min) with nobody connected.
-//   - No local network addresses reach the other side (host ICE candidates are dropped and
-//     IPv6 is off) unless --lan, which is also what two devices on one network may need.
-//   - --control refuses an account that can become root without a password (uid 0,
-//     passwordless sudo right now, or the docker, lxd, incus, libvirt or disk group; on
-//     Windows, an elevated window or an administrator that UAC elevates without asking)
-//     unless --allow-root.
-//   - The shell gets an allow-listed environment: no ssh-agent, display, D-Bus or tokens.
-//   - Ending kills everything the shell started, including setsid and nohup jobs (on Windows,
-//     everything in the shell's job object), and with --control lists the usual persistence
-//     points (shell rc files, authorized_keys, crontab, user units, this program's own files;
-//     on Windows the Run keys, the Startup folder, scheduled tasks and PowerShell profiles)
-//     that changed during the session. A screen session cannot end what a controller started
-//     from the desktop; the list is what it reports.
-//
-// Write access is everything this account can do, and a controller can hide its tracks from
+// Write access is everything this account can do, and whoever has it can hide their tracks from
 // this process; the checks above catch the common cases, not a determined one.
 
-import { spawn, spawnSync } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { execFile, spawn, spawnSync } from 'node:child_process'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import {
+  appendFileSync,
+  chmodSync,
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as core from '../src/p2p/term-core.mjs'
-import { HeldInput, TileScreen, x11Source } from './term-screen.mjs'
-import { cleanWinEnv, sys32, windowsPersistence, windowsRootEquivalenceHere, winPty, winScreen } from './term-win.mjs'
+// A namespace import: on Linux none of it is called.
+import * as win from './term-win.mjs'
 
 const ORIGIN = process.env.URLETC_ORIGIN || 'https://urletc.vercel.app'
 // A test build's namespace (VITE_RENDEZVOUS_NS in src/p2p/session.ts).
@@ -77,58 +80,75 @@ const isSea = () => {
     return false
   }
 }
-const RUN = runCommand({ sea: isSea(), win: WIN, execPath: process.execPath, build: BUILD })
+const SEA = isSea()
+const RUN = runCommand({ sea: SEA, win: WIN, execPath: process.execPath, build: BUILD })
+// This program as a file, and how to start it again: process.execPath plus SELF_ARGV.
+const SELF = SEA ? process.execPath : fileURLToPath(import.meta.url)
+const SELF_ARGV = SEA ? [] : [SELF]
+const SNAPSHOT = '__snapshot' // internal: prints the persistence points as JSON
 const PREFIX = 0x1d // Ctrl+]
-const HOUR = 3_600_000
-const MIN = 60_000
-const RING = 256 * 1024 // output replayed to a device that joins late
+const RING = 256 * 1024 // a shell's output replayed when its device comes back
 const FLUSH_MS = 8
 const FLUSH_BYTES = 8192
 const MAX_BACKLOG = 2 * 1024 * 1024 // a device this far behind is dropped
+const RUN_PAUSE = 512 * 1024 // a command's output waits while this much is unsent
+const EARLY_INPUT = 64 * 1024 // input held for a shell still starting
+const STALL_MS = 30_000 // a data channel that takes nothing for this long is given up
 const MAX_INBOUND_RATE = 1024 * 1024 // bytes per second per connection, counted before Trystero
 const HANDSHAKE_MS = 15_000
-const APPROVE_MS = 60_000
+const LINGER_MS = 2 * 60_000
+const MAX_SHELLS = 3
+const CHECK_MS = 30_000
+const CLOCK_JUMP_MS = 60_000
+const START_WAIT_MS = 20_000
+const TRAY_WAIT_MS = 60_000 // Windows PowerShell compiles the tray before it shows
 const ROOT_GROUPS = ['docker', 'lxd', 'incus', 'libvirt', 'disk']
-const SCREEN_MS = 80 // at most this often a capture, and only while a device can take an update
-const SCREEN_BACKLOG = 64 * 1024 * 1024 // one update in flight per device bounds it; this is the floor
-const USAGE = `usage: ${RUN} share [--control] [--no-approve] [--viewers N] [--ttl 1h] [--idle 15m]
-       ${' '.repeat(RUN.length)}       [--join-window 10m] [--lan] [--allow-root] [--name LABEL] [-- command args…]
-       ${RUN} screen [--control] [--no-approve] [--viewers N] [--ttl 1h] [--idle 15m]
-       ${' '.repeat(RUN.length)}        [--join-window 10m] [--lan] [--allow-root] [--name LABEL]
-       ${RUN} stop
-       ${RUN} [options]   on a console, asks which of the four to start${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
+const USAGE = `usage: ${RUN} [start] [--room R] [--name N] [--lan] [--allow-root]${WIN ? ' [--hidden]' : ''}
+       ${RUN} status | new-password | stop
+       ${RUN} agent [--no-tray] [--room R] [--name N] [--lan] [--allow-root]
+       ${RUN} connect [<link> | -] [--lan] [--timeout S]
+       ${RUN} run [<link> | -] [--lan] [--timeout S] -- <command…>
 
-/** Milliseconds from "90s", "15m", "2h" or a number of seconds, or NaN. */
-export function parseDuration(s) {
-  const m = /^(\d+(?:\.\d+)?)(s|m|h)?$/.exec(String(s ?? '').trim())
-  if (!m) return NaN
-  return Math.round(Number(m[1]) * { s: 1000, m: MIN, h: HOUR }[m[2] ?? 's'])
-}
+start keeps this computer's terminal reachable in the background${WIN ? ', with an icon in the notification area' : ' and prints its room, name, password and link'}.
+Whoever has them can run commands here as this account; new-password cuts everyone off.
+Options given to start are saved; agent's apply to that run only.${WIN ? ' --hidden starts it without opening its window, as Windows does at sign-in.' : ''}
+
+connect opens another computer's terminal here (Ctrl+] then q leaves); run runs one command
+there and exits with its exit code, or 255 when no agent answered within --timeout (60 s),
+which is also what a wrong password looks like. A link on the command line is visible to other
+users of this computer and stays in shell history: put it in URLETC_TERM_LINK or give "-" and
+paste it on standard input. URLETC_TERM_ROOM, _NAME and _PASSWORD work as well.${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
+
+const COMMANDS = ['start', 'agent', 'status', 'new-password', 'stop', 'connect', 'run']
 
 export function parseArgs(argv) {
-  const o = { cmd: argv[0], control: false, approve: true, viewers: 3, ttl: HOUR, idle: 15 * MIN, joinWindow: 10 * MIN, lan: false, allowRoot: false, name: '', command: [] }
-  for (let i = 1; i < argv.length; i++) {
+  const cmd = !argv.length || argv[0].startsWith('-') ? 'start' : argv[0]
+  if (!COMMANDS.includes(cmd)) return { error: `unknown command ${cmd}` }
+  const o = { cmd, room: '', name: '', lan: false, allowRoot: false, tray: true, hidden: false, link: '', timeout: 60_000, command: [] }
+  const client = cmd === 'connect' || cmd === 'run'
+  const configures = cmd === 'start' || cmd === 'agent'
+  for (let i = cmd === argv[0] ? 1 : 0; i < argv.length; i++) {
     const a = argv[i]
-    const val = () => argv[++i]
-    if (a === '--') {
-      if (o.cmd === 'screen') return { error: 'a command after -- is for share; screen shows the whole desktop' }
+    if (cmd === 'run' && a === '--') {
       o.command = argv.slice(i + 1)
       break
-    } else if (a === '--control') o.control = true
-    else if (a === '--no-approve') o.approve = false
-    else if (a === '--lan') o.lan = true
-    else if (a === '--allow-root') o.allowRoot = true
-    else if (a === '--viewers') o.viewers = Number(val())
-    else if (a === '--ttl') o.ttl = parseDuration(val())
-    else if (a === '--idle') o.idle = parseDuration(val())
-    else if (a === '--join-window') o.joinWindow = parseDuration(val())
-    else if (a === '--name') o.name = String(val() ?? '').slice(0, 64)
+    }
+    if (a === '--lan' && (client || configures)) o.lan = true
+    else if (configures && a === '--allow-root') o.allowRoot = true
+    else if (configures && (a === '--room' || a === '--name')) {
+      const v = a === '--room' ? core.normRoom(argv[++i]) : core.normName(argv[++i])
+      if (!v) return { error: `${a} takes ${a === '--room' ? 4 : 1} to 32 letters, digits and dashes` }
+      o[a.slice(2)] = v
+    } else if (cmd === 'agent' && a === '--no-tray') o.tray = false
+    else if (cmd === 'start' && a === '--hidden') o.hidden = true
+    else if (client && a === '--timeout') {
+      const s = Number(argv[++i])
+      if (!(s >= 1 && s <= 3600)) return { error: '--timeout takes 1 to 3600 seconds' }
+      o.timeout = s * 1000
+    } else if (client && !o.link && (a === '-' || !a.startsWith('-'))) o.link = a
     else return { error: `unknown option ${a}` }
   }
-  if (!Number.isInteger(o.viewers) || o.viewers < 0 || o.viewers > 8) return { error: '--viewers takes 0 to 8' }
-  if (!(o.ttl >= MIN && o.ttl <= 24 * HOUR)) return { error: '--ttl takes 1m to 24h' }
-  if (!(o.idle >= MIN && o.idle <= o.ttl)) return { error: '--idle takes 1m up to the --ttl' }
-  if (!(o.joinWindow >= MIN && o.joinWindow <= o.ttl)) return { error: '--join-window takes 1m up to the --ttl' }
+  if (cmd === 'run' && !o.command.join(' ').trim()) return { error: 'run takes a command after --' }
   return o
 }
 
@@ -153,7 +173,7 @@ export const stripHostCandidates = (sdp) =>
     .filter((l) => !/^a=candidate:\S+ \d+ \S+ \d+ \S+ \d+ typ host\b/.test(l))
     .join('\r\n')
 
-/** Why --control may not run on this account, or null. */
+/** Why the agent may not run on this account, or null. */
 export function rootEquivalence({ uid, groups, sudoOk }) {
   if (uid === 0) return 'this account is root'
   if (sudoOk) return 'sudo works without a password right now'
@@ -180,17 +200,17 @@ export function dropSequences(seqs) {
 }
 
 // Windows' pseudo console asks its terminal for win32-input-mode (CSI ? 9001 h) when it starts.
-// That request is for the agent, which writes plain bytes to it; passed on to the host's own
-// console it switches that console's input to one escape sequence per key event, after which
-// Ctrl+] no longer arrives as a byte and the host cannot approve, pause or end. A program in
-// the shared shell could print it too, so it is removed from everything the host's console gets.
+// That request is for the agent, which writes plain bytes to it; passed on to the console that
+// `connect` runs in, it switches that console's input to one escape sequence per key event,
+// after which Ctrl+] no longer arrives as a byte and the console cannot leave. A program in the
+// remote shell could print it too, so `connect` removes it from everything it writes.
 export const HOST_DROPPED = ['\x1b[?9001h', '\x1b[?9001l']
 
 /**
  * A streaming filter that drops the OSC sequences numbered in `dropped` from terminal output,
  * across chunk boundaries. systemd's shell integration (/etc/profile.d, systemd 257+) prints
  * OSC 3008 context on every prompt, carrying the machine id, boot id and hostname: invisible
- * on screen, so nothing a host expects to be sharing. An unterminated sequence is let go
+ * on screen, so nothing a person expects to be handing out. An unterminated sequence is let go
  * after 4 KiB, so a stray one cannot swallow the session.
  */
 export function oscFilter(dropped = ['3008']) {
@@ -244,24 +264,97 @@ export function oscFilter(dropped = ['3008']) {
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const sha = (b) => createHash('sha256').update(b).digest('hex')
+const hhmm = (t) => new Date(t).toTimeString().slice(0, 5)
+const b64 = (s, n) => {
+  try {
+    const x = core.fromB64u(String(s ?? ''))
+    return x.length === n ? x : null
+  } catch {
+    return null
+  }
+}
+const readJson = (file) => {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
 
-// On Windows both live under %LOCALAPPDATA%, which only this account can read.
+// ---------- files ----------
+
+// On Windows under %LOCALAPPDATA%, which only this account can read.
 function stateDir() {
   const base = WIN ? process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local') : process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state')
-  const d = path.join(base, 'urletc', 'term')
-  mkdirSync(d, { recursive: true, mode: 0o700 })
+  const d = process.env.URLETC_TERM_HOME || path.join(base, 'urletc', 'term')
+  mkdirSync(path.join(d, 'run'), { recursive: true, mode: 0o700 })
+  chmodSync(d, 0o700)
   return d
 }
+const statePath = (...f) => path.join(stateDir(), ...f)
+function writePrivate(file, text) {
+  writeFileSync(file, text, { mode: 0o600 })
+  chmodSync(file, 0o600)
+}
+
+/** Where the Linux control socket lives: XDG_RUNTIME_DIR, or a directory in /tmp, which another
+ *  account could have made first, so it is used only when it is this account's alone. */
 function runDir() {
-  if (WIN) {
-    const d = path.join(stateDir(), 'run')
-    mkdirSync(d, { recursive: true })
-    return d
-  }
+  if (WIN || process.env.URLETC_TERM_HOME) return statePath('run')
   const base = process.env.XDG_RUNTIME_DIR && existsSync(process.env.XDG_RUNTIME_DIR) ? process.env.XDG_RUNTIME_DIR : os.tmpdir()
   const d = path.join(base, `urletc-term-${process.getuid()}`)
   mkdirSync(d, { recursive: true, mode: 0o700 })
+  const st = lstatSync(d)
+  if (!st.isDirectory() || st.uid !== process.getuid() || st.mode & 0o077) throw new Error(`${d} has to be a directory of this account that no one else can open.`)
   return d
+}
+
+function machineId() {
+  if (WIN) return win.machineGuid() ?? ''
+  for (const f of ['/etc/machine-id', '/var/lib/dbus/machine-id'])
+    try {
+      const s = readFileSync(f, 'utf8').trim()
+      if (s) return s
+    } catch {
+      /* the next one */
+    }
+  return ''
+}
+
+function saveConfig(c) {
+  const { v, machine, room, name, password, lan, allowRoot, key } = c
+  writePrivate(statePath('agent.json'), `${JSON.stringify({ v, machine, room, name, password, lan, allowRoot, key }, null, 2)}\n`)
+}
+
+/** agent.json, made again when it is missing, broken or was written on another computer: a home
+ *  folder shared between computers must not make two agents answer to one password. */
+async function loadConfig() {
+  const c = readJson(statePath('agent.json'))
+  const machine = machineId()
+  const same = c?.v === 1 && c.machine === machine
+  if (same && core.normRoom(c.room) === c.room && core.normName(c.name) === c.name && core.normPassword(c.password) === c.password && typeof c.key === 'string') return c
+  const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])
+  const key = Buffer.from(await crypto.subtle.exportKey('pkcs8', pair.privateKey)).toString('base64')
+  const fresh = {
+    v: 1,
+    machine,
+    room: core.newRoom(),
+    name: (same && core.normName(c.name)) || core.defaultName(os.hostname()),
+    password: core.newPassword(),
+    lan: same && !!c.lan,
+    allowRoot: same && !!c.allowRoot,
+    key,
+  }
+  saveConfig(fresh)
+  return fresh
+}
+
+/** The agent's signing key and its public half, from agent.json's pkcs8. */
+async function agentKeys(pkcs8) {
+  const der = Buffer.from(pkcs8, 'base64')
+  const jwk = await crypto.subtle.exportKey('jwk', await crypto.subtle.importKey('pkcs8', der, 'Ed25519', true, ['sign']))
+  const pub = core.fromB64u(jwk.x)
+  return { privateKey: await crypto.subtle.importKey('pkcs8', der, 'Ed25519', false, ['sign']), pub, id: await core.agentId(pub) }
 }
 
 // ---------- processes ----------
@@ -270,14 +363,14 @@ function procStat(pid) {
   try {
     const s = readFileSync(`/proc/${pid}/stat`, 'utf8')
     const f = s.slice(s.lastIndexOf(')') + 2).split(' ')
-    return { ppid: Number(f[1]), pgrp: Number(f[2]), sid: Number(f[3]) }
+    return { state: f[0], ppid: Number(f[1]), pgrp: Number(f[2]), sid: Number(f[3]) }
   } catch {
     return null
   }
 }
 
-/** Every process this account can see that belongs to the shared session: in the shell's
- *  session, or carrying the session's environment marker (setsid and nohup jobs keep it). */
+/** Every process this account can see that belongs to one shell or command: in its session, or
+ *  carrying its environment marker (setsid and nohup jobs keep it). */
 export function sessionProcesses(sid, marker, self = process.pid) {
   const out = []
   for (const name of readdirSync('/proc')) {
@@ -309,9 +402,136 @@ function signalAll(pids, sig) {
   }
 }
 
+/** Hangs up a session, then kills what is left of it. */
+async function killSession(sid, marker) {
+  const members = () => sessionProcesses(sid, marker)
+  signalAll(members(), 'SIGHUP')
+  signalAll(members(), 'SIGCONT')
+  for (let i = 0; i < 20 && members().length; i++) await sleep(100)
+  signalAll(members(), 'SIGKILL')
+}
+
+const loginShell = () => (process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/sh')
+// Shells that read `eval " $VAR"` the POSIX way; any other login shell (nushell, xonsh,
+// pwsh, …) runs commands through /bin/sh.
+const EVAL_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'yash', 'fish', 'busybox'])
+
+/** A login shell in the home folder, on a pseudo-terminal of its own through util-linux
+ *  script(1), in a session of its own. */
+async function linuxPty({ cols, rows, marker }) {
+  const shell = loginShell()
+  const child = spawn('script', ['-qfec', `stty rows ${rows} cols ${cols} 2>/dev/null; exec ${shq(shell)} -l`, '/dev/null'], {
+    env: cleanEnv(process.env, shell, marker),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    cwd: os.homedir(),
+    detached: true,
+  })
+  let shellPid = 0
+  let slave = ''
+  for (let i = 0; i < 100 && !slave; i++) {
+    await sleep(20)
+    try {
+      shellPid = Number(readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, 'utf8').trim().split(/\s+/)[0]) || 0
+      if (shellPid) slave = readlinkSync(`/proc/${shellPid}/fd/0`)
+    } catch {
+      /* not forked yet */
+    }
+  }
+  if (!slave.startsWith('/dev/pts/')) {
+    child.kill('SIGKILL')
+    throw new Error('Could not start a terminal for the shell.')
+  }
+  const shellSid = procStat(shellPid)?.sid ?? shellPid
+  let resizeTimer = null
+  child.stderr.on('data', () => {})
+  // Input that arrives after script(1) is gone fails with EPIPE; 'exit' ends the shell.
+  child.stdin.on('error', () => {})
+  return {
+    write: (b) => child.stdin.write(b),
+    onData: (fn) => child.stdout.on('data', fn),
+    pause: () => child.stdout.pause(),
+    resume: () => child.stdout.resume(),
+    onExit: (fn) => child.on('exit', fn),
+    resize(c, r) {
+      clearTimeout(resizeTimer)
+      resizeTimer = setTimeout(() => spawn('stty', ['-F', slave, 'rows', String(r), 'cols', String(c)], { stdio: 'ignore' }).on('error', () => {}), 100)
+    },
+    async kill() {
+      try {
+        child.stdin.end()
+      } catch {
+        /* closed */
+      }
+      await killSession(shellSid, marker)
+      child.kill('SIGKILL')
+    },
+  }
+}
+
+/** One command through the login shell, with no terminal and no input, in a session of its own. */
+// The command goes through the environment, which only this account can read, rather than
+// argv, which every account sees in ps.
+function linuxRun({ command, marker }) {
+  const login = loginShell()
+  const shell = EVAL_SHELLS.has(path.basename(login)) ? login : '/bin/sh'
+  let child
+  try {
+    // The space keeps a command that starts with "-" from being read as an option to eval.
+    child = spawn(shell, ['-c', 'eval " $URLETC_TERM_COMMAND"'], {
+      env: { ...cleanEnv(process.env, shell, marker), URLETC_TERM_COMMAND: command },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: os.homedir(),
+      detached: true,
+    })
+  } catch (e) {
+    return Promise.reject(e)
+  }
+  return new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('spawn', () =>
+      resolve({
+        onData(fn) {
+          child.stdout.on('data', (b) => fn('out', b))
+          child.stderr.on('data', (b) => fn('err', b))
+        },
+        // Its output is complete when the pipes close; a job it left running can hold them open,
+        // so exit counts half a second after the process is gone.
+        onExit(fn) {
+          let code = null
+          const fire = () => {
+            if (code === null) return
+            fn(code)
+            code = null
+          }
+          child.on('exit', (c, sig) => {
+            code = c ?? 128 + (os.constants.signals[sig] ?? 0)
+            setTimeout(fire, 500)
+          })
+          child.on('close', fire)
+        },
+        pause() {
+          child.stdout.pause()
+          child.stderr.pause()
+        },
+        resume() {
+          child.stdout.resume()
+          child.stderr.resume()
+        },
+        kill: () => killSession(child.pid, marker),
+      }),
+    )
+  })
+}
+
+const windowsPty = ({ cols, rows, marker }) =>
+  win.winPty({ dir: stateDir(), argv: [win.sys32('WindowsPowerShell\\v1.0\\powershell.exe'), '-NoLogo'], cwd: os.homedir(), env: win.cleanWinEnv(process.env, marker), cols, rows })
+const windowsRun = ({ command, marker }) => win.winExec({ dir: stateDir(), command, cwd: os.homedir(), env: win.cleanWinEnv(process.env, marker) })
+
 // ---------- persistence points ----------
 
-function persistenceSnapshot(self) {
+/** Label → digest of the places a program makes itself start again. Spawns and reads
+ *  synchronously, so the agent runs it in a child (snapshot below). */
+async function persistenceSnapshot() {
   const home = os.homedir()
   const snap = new Map()
   const file = (p, label = p) => {
@@ -324,7 +544,7 @@ function persistenceSnapshot(self) {
       snap.set(label, 'absent')
     }
   }
-  if (WIN) windowsPersistence(snap, file, sha)
+  if (WIN) await win.windowsPersistence(snap, file, sha)
   else
     for (const f of [
       '.bashrc',
@@ -341,34 +561,53 @@ function persistenceSnapshot(self) {
       '.config/systemd/user',
     ])
       file(path.join(home, f), `~/${f}`)
-  // A controller who edits this program owns the next session too. The single file is all of
+  // Whoever edits this program owns the next session too. The single file or the exe is all of
   // it; a checkout runs scripts/ plus the shared core and whatever npm installs.
-  if (BUILD) file(self, 'this program')
+  if (BUILD) file(SELF, 'this program')
   else {
-    const root = path.resolve(path.dirname(self), '..')
+    const root = path.resolve(path.dirname(SELF), '..')
     for (const f of ['scripts', 'src/p2p/term-core.mjs', 'package.json', 'package-lock.json']) file(path.join(root, f), `checkout/${f}`)
   }
   if (WIN) return snap
-  const cmd = (label, bin, args) => {
+  const cmd = (label, bin, args, pick = (s) => s) => {
     const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 5000 })
-    snap.set(label, r.error ? 'unavailable' : sha(String(r.stdout)))
+    snap.set(label, r.error ? 'unavailable' : sha(pick(String(r.stdout))))
   }
   cmd('crontab', 'crontab', ['-l'])
   cmd('systemd user unit files', 'systemctl', ['--user', 'list-unit-files', '--no-legend', '--no-pager'])
-  cmd('systemd user units', 'systemctl', ['--user', 'list-units', '--all', '--no-legend', '--no-pager', '--plain'])
+  // Names only, of the kinds that start something: a transient `systemd-run --user` service
+  // shows up, while the states of devices, mounts, app scopes and timer runs, which change on
+  // their own over hours, do not.
+  cmd('systemd user units', 'systemctl', ['--user', 'list-units', '--all', '--no-legend', '--no-pager', '--plain', '--type=service,timer,path,socket'], (s) =>
+    s
+      .split('\n')
+      .map((l) => l.split(/\s+/)[0])
+      .join('\n'),
+  )
   return snap
 }
 
-function persistenceDiff(before, after) {
-  return [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k))
+/** persistenceSnapshot from a child process, or null when it failed. */
+function snapshot() {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [...SELF_ARGV, SNAPSHOT], { encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, out) => {
+      try {
+        resolve(err ? null : new Map(Object.entries(JSON.parse(out))))
+      } catch {
+        resolve(null)
+      }
+    })
+  })
 }
+
+const persistenceDiff = (before, after) => [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k))
 
 // ---------- WebRTC ----------
 
-/** werift's RTCPeerConnection with the agent's two transport rules: inbound bytes are
- *  counted per connection before Trystero buffers anything (its reassembly has no cap), and
- *  host candidates stay off the wire unless --lan. */
-function agentPeerConnection(Base, lan) {
+/** werift's RTCPeerConnection with this program's transport rules: host candidates stay off the
+ *  wire unless --lan, and on the agent inbound bytes are counted per connection before Trystero
+ *  buffers anything (its reassembly has no cap). */
+function peerConnection(Base, lan, metered) {
   const meter = (channel, pc) => {
     let inner = null
     let windowStart = Date.now()
@@ -387,7 +626,13 @@ function agentPeerConnection(Base, lan) {
       }
       inner?.(e)
     }
-    Object.defineProperty(channel, 'onmessage', { configurable: true, get: () => (inner ? wrapped : null), set: (fn) => (inner = fn) })
+    Object.defineProperty(channel, 'onmessage', {
+      configurable: true,
+      get: () => (inner ? wrapped : null),
+      set: (fn) => {
+        inner = fn
+      },
+    })
   }
   return class extends Base {
     constructor(config = {}) {
@@ -409,881 +654,1318 @@ function agentPeerConnection(Base, lan) {
     set ondatachannel(fn) {
       super.ondatachannel = fn
         ? (ev) => {
-            meter(ev.channel, this)
+            this.urletcChannel = ev.channel
+            if (metered) meter(ev.channel, this)
             fn(ev)
           }
         : fn
     }
     createDataChannel(label, opts) {
       const ch = super.createDataChannel(label, opts)
-      meter(ch, this)
+      this.urletcChannel = ch
+      if (metered) meter(ch, this)
       return ch
     }
   }
 }
 
-// ---------- PTY ----------
+/**
+ * Resolves true once the peer's data channel can take `n` more bytes without Trystero waiting
+ * on it, false when it closed or took nothing for STALL_MS. Trystero waits at most 10 s for a
+ * full channel and then drops the rest of the message while its send still resolves; the next
+ * sealed frame would then arrive out of order. Each frame is held here instead, before it is
+ * handed over.
+ */
+async function channelRoom(pc, n) {
+  if (!pc) return false
+  const ch = pc.urletcChannel
+  if (!ch) return true
+  const limit = Math.max(0, ch.bufferedAmountLowThreshold - n)
+  const deadline = Date.now() + STALL_MS
+  while (ch.readyState === 'open' && ch.bufferedAmount > limit) {
+    if (Date.now() > deadline) return false
+    await sleep(10)
+  }
+  return ch.readyState === 'open'
+}
 
-/** A login shell, or `command`, on a pseudo-terminal of its own through util-linux script(1). */
-async function linuxPty({ command, cols, rows, marker, cwd }) {
-  const shell = process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/sh'
-  const inner = command.length ? command.map(shq).join(' ') : `exec ${shq(shell)} -l`
-  const child = spawn('script', ['-qfec', `stty rows ${rows} cols ${cols} 2>/dev/null; ${inner}`, '/dev/null'], {
-    env: cleanEnv(process.env, shell, marker),
-    stdio: ['pipe', 'pipe', 'pipe'],
-    cwd,
-  })
-  let shellPid = 0
-  let slave = ''
-  for (let i = 0; i < 100 && !slave; i++) {
-    await sleep(20)
-    try {
-      shellPid = Number(readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, 'utf8').trim().split(/\s+/)[0]) || 0
-      if (shellPid) slave = readlinkSync(`/proc/${shellPid}/fd/0`)
-    } catch {
-      /* not forked yet */
+function joinShellRoom(joinRoom, PC, d) {
+  const room = joinRoom(
+    { appId: `${APP_ID}/${d.roomId}`, password: d.password, relayConfig: { urls: core.TERM_RELAYS }, rtcConfig: { iceServers: core.STUN_SERVERS }, rtcPolyfill: PC },
+    d.roomId,
+  )
+  return { room, roomId: d.roomId, psk: d.psk, th: room.makeAction('th'), tf: room.makeAction('tf') }
+}
+
+// ---------- control channel ----------
+
+const controlFile = () => statePath('run', 'control.json')
+
+/** The running agent's answer to one request, or null when none answers. */
+function control(op, timeoutMs = 5000) {
+  const info = readJson(controlFile())
+  if (typeof info?.pipe !== 'string' || typeof info?.token !== 'string') return Promise.resolve(null)
+  return new Promise((resolve) => {
+    let got = ''
+    const c = net.connect(info.pipe, () => c.write(`${JSON.stringify({ token: info.token, op })}\n`))
+    const done = (v) => {
+      c.destroy()
+      resolve(v)
     }
-  }
-  if (!slave.startsWith('/dev/pts/')) {
-    child.kill('SIGKILL')
-    throw new Error('Could not start a terminal for the shell.')
-  }
-  const shellSid = procStat(shellPid)?.sid ?? shellPid
-  let resizeTimer = null
-  child.stderr.on('data', () => {})
-  return {
-    write: (b) => child.stdin.write(b),
-    onData: (fn) => child.stdout.on('data', fn),
-    onExit: (fn) => child.on('exit', fn),
-    resize(cols, rows) {
-      clearTimeout(resizeTimer)
-      resizeTimer = setTimeout(() => spawnSync('stty', ['-F', slave, 'rows', String(rows), 'cols', String(cols)], { stdio: 'ignore' }), 100)
-    },
-    /** Hangs up the session, then kills what is left of it, setsid and nohup jobs included. */
-    async kill() {
+    c.setTimeout(timeoutMs, () => done(null))
+    c.on('error', () => done(null))
+    c.on('end', () => done(null))
+    c.on('data', (d) => {
+      got += d.toString('utf8')
+      const i = got.indexOf('\n')
+      if (i < 0) return
       try {
-        child.stdin.end()
+        done(JSON.parse(got.slice(0, i)))
       } catch {
-        /* closed */
+        done(null)
       }
-      const members = () => sessionProcesses(shellSid, marker)
-      signalAll(members(), 'SIGHUP')
-      signalAll(members(), 'SIGCONT')
-      for (let i = 0; i < 20 && members().length; i++) await sleep(100)
-      signalAll(members(), 'SIGKILL')
+    })
+  })
+}
+
+const listen = (server, where) =>
+  new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(where, () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
+
+/** Serves `handle(op)` to whoever presents the token in control.json; returns the close. The
+ *  Windows pipe is named from the agent key, which only this account can read: a second agent of
+ *  the account fails to create it, and another account cannot create it first. */
+async function serveControl(handle, secret) {
+  const token = randomBytes(16).toString('hex')
+  const server = net.createServer((c) => {
+    let got = ''
+    c.setTimeout(5000, () => c.destroy())
+    c.on('error', () => {})
+    const onData = (d) => {
+      got += d.toString('utf8')
+      if (got.length > 4096) return c.destroy()
+      const i = got.indexOf('\n')
+      if (i < 0) return
+      c.off('data', onData)
+      let req = null
       try {
-        child.kill('SIGKILL')
+        req = JSON.parse(got.slice(0, i))
+      } catch {
+        /* dropped below */
+      }
+      const t = Buffer.from(String(req?.token ?? ''))
+      if (t.length !== token.length || !timingSafeEqual(t, Buffer.from(token))) return c.destroy()
+      c.setTimeout(0)
+      Promise.resolve()
+        .then(() => handle(String(req.op)))
+        .then(
+          (ans) => c.end(`${JSON.stringify(ans)}\n`),
+          (e) => c.end(`${JSON.stringify({ error: String(e?.message ?? e) })}\n`),
+        )
+    }
+    c.on('data', onData)
+  })
+  let where
+  if (WIN) {
+    where = `\\\\.\\pipe\\urletc-term-${sha(`urletc/term/pipe|${secret}`).slice(0, 32)}`
+    try {
+      await listen(server, where)
+    } catch (e) {
+      if (e?.code === 'EADDRINUSE') throw new Error('urletc-term is already running for this account.', { cause: e })
+      throw e
+    }
+  } else {
+    where = path.join(runDir(), 'control.sock')
+    if (Buffer.byteLength(where) > 107) throw new Error(`${where} is too long for a Unix socket: give URLETC_TERM_HOME a shorter path.`)
+    try {
+      await listen(server, where)
+    } catch (e) {
+      if (e?.code !== 'EADDRINUSE') throw e
+      const alive = await new Promise((resolve, reject) => {
+        const c = net.connect(where, () => {
+          c.destroy()
+          resolve(true)
+        })
+        c.on('error', (err) => (err.code === 'ECONNREFUSED' ? resolve(false) : reject(err)))
+      })
+      if (alive) throw new Error('urletc-term is already running for this account.', { cause: e })
+      unlinkSync(where)
+      await listen(server, where)
+    }
+    chmodSync(where, 0o600)
+  }
+  writePrivate(controlFile(), JSON.stringify({ pid: process.pid, pipe: where, token }))
+  return () => {
+    server.close()
+    if (readJson(controlFile())?.pid === process.pid)
+      try {
+        unlinkSync(controlFile())
       } catch {
         /* gone */
       }
-    },
+    if (!WIN)
+      try {
+        unlinkSync(where)
+      } catch {
+        /* gone */
+      }
   }
 }
 
-/** Windows PowerShell, or `command`, on a pseudo console through the helper (term-win.mjs). */
-function windowsPty({ command, cols, rows, marker, cwd }) {
-  const ps = sys32('WindowsPowerShell\\v1.0\\powershell.exe')
-  return winPty({ dir: stateDir(), argv: command.length ? command : [ps, '-NoLogo'], cwd, env: cleanWinEnv(process.env, marker), cols, rows })
-}
+// ---------- audit ----------
 
-// ---------- share ----------
-
-/** Starts a share. Resolves to an exit code if it could not start, else to undefined while it
- *  runs; teardown() ends the process. From the menu, a terminal opens in the home folder rather
- *  than wherever the exe was double-clicked from, usually Downloads. */
-async function share(o, fromMenu = false) {
-  const screenMode = o.cmd === 'screen'
-  if (process.platform !== 'linux' && !WIN) return fail(`${screenMode ? 'Screen' : 'Terminal'} share runs on Linux and Windows for now.`)
-  if (Number(process.versions.node.split('.')[0]) < 22) return fail(`Terminal share needs Node 22 or newer; this is ${process.version}.`)
-  if (!WIN && !screenMode) {
-    const sv = spawnSync('script', ['--version'], { encoding: 'utf8' })
-    if (sv.error || !/util-linux/.test(sv.stdout)) return fail('Terminal share needs util-linux script(1).')
-  }
-  if (o.control && !o.allowRoot) {
-    let why = null
-    if (WIN) why = windowsRootEquivalenceHere()
-    else {
-      const groups = String(spawnSync('id', ['-Gn'], { encoding: 'utf8' }).stdout ?? '')
-        .trim()
-        .split(/\s+/)
-      const sudo = spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore', timeout: 3000 })
-      why = rootEquivalence({ uid: process.getuid(), groups, sudoOk: !sudo.error && sudo.status === 0 })
-    }
-    if (why)
-      return fail(
-        `Not sharing control: ${why}, so whoever ${screenMode ? 'controls this screen' : 'types here'} could take over this whole computer, not just this account. ` +
-          (fromMenu
-            ? 'Choose a share without control so the other side only watches, or start this program from a terminal with --allow-root to share control anyway.'
-            : 'Add --allow-root to share control anyway, or share without --control so the other side only watches.'),
-      )
-  }
-  if (fromMenu) {
-    // On Windows this is the console window's title; on Linux it would rename the process,
-    // which `stop` finds by name.
-    if (WIN) process.title = `urletc ${screenMode ? 'screen' : 'terminal'} share`
-    process.stdout.write('Starting…\r\n')
-  }
-  let source = null
-  if (screenMode) {
-    try {
-      source = WIN ? await winScreen(stateDir()) : await x11Source()
-    } catch (e) {
-      return fail(String(e?.message ?? e))
-    }
-  }
-
-  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
-  const AgentPC = agentPeerConnection(RTCPeerConnection, o.lan)
-  const self = fileURLToPath(import.meta.url)
-  const marker = randomBytes(12).toString('hex')
-  const label = o.name || `${os.userInfo().username}@${os.hostname()}`
-
-  const agentKey = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify'])
-  const akPub = new Uint8Array(await crypto.subtle.exportKey('raw', agentKey.publicKey))
-  const A = await core.agentId(akPub)
-  const code = core.sessionCode(A)
-  const links = { watch: { K: core.newTermSecret() } }
-  if (o.control) links.control = { K: core.newTermSecret() }
-  for (const [kind, l] of Object.entries(links)) Object.assign(l, await core.deriveTermRoom(kind, l.K, A), { url: core.termLink(ORIGIN, kind, l.K, A) })
-
-  const start = Date.now()
-  const ttlEnd = start + o.ttl
-  const controlDeadline = start + o.joinWindow
-  const before = o.control ? persistenceSnapshot(self) : null
-
-  // ----- audit -----
-  const auditPath = path.join(stateDir(), 'audit.jsonl')
+/** audit(ev, fields): one line in audit.jsonl (0600), and in journald when there is one. Never
+ *  input, a command, the password or the link. */
+function auditLog() {
+  const file = statePath('audit.jsonl')
   let journal = null
   if (!WIN)
     try {
       journal = spawn('systemd-cat', ['-t', 'urletc-term'], { stdio: ['pipe', 'ignore', 'ignore'] })
       journal.on('error', () => (journal = null))
+      journal.stdin.on('error', () => (journal = null))
     } catch {
       journal = null
     }
   const audit = (ev, extra = {}) => {
-    const line = JSON.stringify({ ts: new Date().toISOString(), ev, session: code, ...extra })
+    const line = JSON.stringify({ ts: new Date().toISOString(), ev, ...extra })
     try {
-      appendFileSync(auditPath, `${line}\n`, { mode: 0o600 })
-      chmodSync(auditPath, 0o600)
+      appendFileSync(file, `${line}\n`, { mode: 0o600 })
+      chmodSync(file, 0o600)
     } catch {
       /* the audit file is a record, not a gate */
     }
-    try {
-      journal?.stdin.write(`${line}\n`)
-    } catch {
-      /* journald gone */
+    journal?.stdin.write(`${line}\n`)
+  }
+  audit.close = () => journal?.stdin.end()
+  return audit
+}
+
+// ---------- agent ----------
+
+function platformProblem() {
+  if (process.platform !== 'linux' && !WIN) return 'urletc-term runs on Linux and Windows for now.'
+  if (Number(process.versions.node.split('.')[0]) < 22) return `urletc-term needs Node 22 or newer; this is ${process.version}.`
+  if (!WIN) {
+    const sv = spawnSync('script', ['--version'], { encoding: 'utf8' })
+    if (sv.error || !/util-linux/.test(sv.stdout)) return 'urletc-term needs util-linux script(1).'
+  }
+  return null
+}
+
+function rootRefusal() {
+  if (WIN) return win.windowsRootEquivalenceHere()
+  const groups = String(spawnSync('id', ['-Gn'], { encoding: 'utf8' }).stdout ?? '')
+    .trim()
+    .split(/\s+/)
+  const sudo = spawnSync('sudo', ['-n', 'true'], { stdio: 'ignore', timeout: 3000 })
+  return rootEquivalence({ uid: process.getuid(), groups, sudoOk: !sudo.error && sudo.status === 0 })
+}
+
+const trayIcon = () => (typeof __URLETC_TERM_ICON__ === 'string' ? Buffer.from(__URLETC_TERM_ICON__, 'base64') : readFileSync(path.join(path.dirname(SELF), 'urletc-term.ico')))
+const autostartCommand = () => `${[process.execPath, ...SELF_ARGV].map((a) => `"${a}"`).join(' ')} start --hidden`
+
+/** The agent in the foreground. Resolves to an exit code if it could not start, else to
+ *  undefined while it runs. */
+async function agent(o) {
+  const problem = platformProblem()
+  if (problem) return fail(problem, 1)
+  let saved = await loadConfig()
+  const cfg = { ...saved, room: o.room || saved.room, name: o.name || saved.name, lan: o.lan || saved.lan, allowRoot: o.allowRoot || saved.allowRoot }
+  const useTray = WIN && o.tray
+  if (!cfg.allowRoot) {
+    const why = rootRefusal()
+    if (why) {
+      const text = `urletc-term did not start: ${why}, so whoever has the room, name and password could take over this whole computer, not just this account. \`${RUN} start --allow-root\` starts it anyway.`
+      process.stderr.write(`${text}\n`)
+      if (useTray)
+        await win
+          .startTray({ dir: stateDir(), icon: trayIcon(), onLine: () => {} })
+          .then((t) => {
+            t.send(['alert', text])
+            return t.exited
+          })
+          .catch(() => {})
+      return 1
     }
   }
+  if (await control('status')) return fail('urletc-term is already running for this account.', 1)
 
-  // ----- host console -----
-  const tty = process.stdin.isTTY && process.stdout.isTTY
-  const say = (text) => process.stdout.write(`\r\n\x1b[1;7m urletc \x1b[0m ${text}\r\n`)
-  // How a session key is pressed on this console (see host keys below).
-  const keyName = (k) => (screenMode ? k.toUpperCase() : `Ctrl+] ${k}`)
-  const hostSize = () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 })
-
-  // ----- what is shared: a shell on a PTY, or the screen -----
-  let size = hostSize()
-  let pty = null
-  if (!screenMode) {
-    try {
-      pty = await (WIN ? windowsPty : linuxPty)({ command: o.command, cols: size.cols, rows: size.rows, marker, cwd: fromMenu ? os.homedir() : process.cwd() })
-    } catch (e) {
-      journal?.stdin.end()
-      return fail(String(e?.message ?? e))
-    }
-  }
-  const resizePty = (s) => {
-    size = s
-    pty?.resize(s.cols, s.rows)
-  }
-  const tiles = new TileScreen()
-  const held = source ? new HeldInput(source) : null
-  let screenPointer = { x: 0, y: 0 }
-  let locked = false
-  let updateSeq = 0
-
-  // ----- peers -----
-  /** @type {Map<string, any>} */
+  const keys = await agentKeys(cfg.key)
+  const audit = auditLog()
+  const OS = WIN ? 'windows' : 'linux'
+  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
+  const PC = peerConnection(RTCPeerConnection, cfg.lan, true)
+  /** @type {Map<string, any>} connections by Trystero peer id */
   const peers = new Map()
-  const pinned = { controller: '', viewers: new Set() }
-  let frozen = false
-  let sharing = true
-  let pendingApproval = null
-  let idleSince = start
-  const ring = []
-  let ringBytes = 0
-  let pending = []
-  let pendingBytes = 0
-  let flushTimer = null
-  const rooms = {}
+  /** @type {Map<string, any>} shells by device key */
+  const shells = new Map()
+  /** @type {Set<any>} commands running */
+  const runs = new Set()
+  const work = new Set() // kills and persistence reports in flight
+  let current = null // the joined room
+  let roomQ = Promise.resolve()
+  let ending = false
+  let tray = null
+  let autostart = WIN && win.autostartOn()
+  let stopControl = () => {}
+  let checkTimer = null
 
-  const ready = () => [...peers.values()].filter((p) => p.role === 'viewer' || p.role === 'controller')
-  const state = (p) => ({
-    v: core.TERM_VERSION,
-    mode: screenMode ? 'screen' : 'term',
-    role: p.role,
-    label,
-    ...(screenMode ? { width: tiles.width, height: tiles.height, locked } : { cols: size.cols, rows: size.rows }),
-    ttlEnd,
-    viewers: ready().filter((x) => x.role === 'viewer').length,
-    controlled: ready().some((x) => x.role === 'controller'),
-    frozen,
-  })
-  const send = (p, type, payload) => {
-    if (!p.channel || p.gone) return
-    p.backlog += payload?.length ?? 0
-    if (p.backlog > (screenMode ? SCREEN_BACKLOG : MAX_BACKLOG))
-      return drop(p, 'too far behind', `Disconnected: this connection could not keep up with the ${screenMode ? 'screen' : 'terminal'}.`)
+  const track = (pr) => {
+    const t = Promise.resolve(pr)
+      .catch((e) => process.stderr.write(`${e?.stack ?? e}\n`))
+      .finally(() => work.delete(t))
+    work.add(t)
+    return t
+  }
+  const link = () => core.shellLink(ORIGIN, cfg.room, cfg.name, cfg.password, keys.id)
+  const devices = () => [
+    ...[...peers.values()].filter((p) => p.mode).map((p) => ({ code: p.code, kind: p.mode, since: p.since, connected: true })),
+    ...[...shells.values()].filter((s) => !s.peer).map((s) => ({ code: s.code, kind: 'shell', since: s.since, connected: false })),
+  ]
+  const info = () => ({ pid: process.pid, room: cfg.room, name: cfg.name, password: core.showPassword(cfg.password), link: link(), agent: keys.id, os: OS, devices: devices() })
+  const showState = () =>
+    tray?.send([
+      'state',
+      cfg.room,
+      cfg.name,
+      core.showPassword(cfg.password),
+      link(),
+      keys.id,
+      autostart ? '1' : '0',
+      devices()
+        .filter((d) => d.connected)
+        .map((d) => `${d.code} since ${hhmm(d.since)}`)
+        .join('\x1f'),
+    ])
+
+  // ----- persistence: one baseline from the first shell or command until the last one ends -----
+  let watch = null
+  function watchStart(code) {
+    watch ??= { n: 0, devices: new Set(), base: snapshot() }
+    watch.n++
+    watch.devices.add(code)
+    return watch
+  }
+  function watchEnd(w) {
+    if (--w.n > 0) return
+    if (watch === w) watch = null
+    track(report(w))
+  }
+  async function report(w) {
+    const before = await w.base
+    const after = await snapshot()
+    if (!before || !after) return audit('changed', { error: 'the persistence points could not be read' })
+    // The Start with Windows value is left out only when the tray changed it in this interval and
+    // it still holds what that change left; a device that writes it, even with the agent's own
+    // command, is reported.
+    const own = after.get(win.OWN_RUN_LABEL)
+    const items = persistenceDiff(before, after).filter((k) => !(k === win.OWN_RUN_LABEL && w.ownEntry !== undefined && own === w.ownEntry))
+    if (WIN && tray && own && own !== 'unavailable') {
+      autostart = own !== 'absent'
+      showState()
+    }
+    if (!items.length) return
+    const codes = [...w.devices]
+    audit('changed', { items, devices: codes })
+    const text = `Changed while ${codes.join(', ')} ${codes.length > 1 ? 'were' : 'was'} connected: ${items.join(', ')}`
+    process.stdout.write(`${text}\n`)
+    tray?.send(['notify', 'urletc: check these changes', text])
+  }
+
+  // ----- sending -----
+  /** Queues one sealed frame; `last` still goes out after the connection was dropped (BYE). */
+  function send(p, type, payload = new Uint8Array(0), last = false) {
+    if (!p.channel || (p.gone && !last)) return
+    const n = payload.length
+    if (p.backlog + n > MAX_BACKLOG && !last) return drop(p, 'too far behind', 'This connection could not keep up.')
+    p.backlog += n
     p.q = p.q
       .then(async () => {
-        if (p.gone) return
+        if (p.gone && !last) return
         const frame = await p.channel.seal(type, payload)
+        if (!(await channelRoom(p.room.room.getPeers()[p.peerId], frame.length))) {
+          // Gone quiet: the device reconnects, and a shell replays its output from the ring.
+          if (!p.gone) drop(p, 'stalled')
+          return
+        }
         await p.room.tf.send(frame, { target: p.peerId })
       })
       .catch(() => drop(p, 'send failed'))
-      .finally(() => (p.backlog -= payload?.length ?? 0))
+      .finally(() => {
+        p.backlog -= n
+        p.run?.drained()
+        p.shell?.drained()
+      })
   }
-  const sendState = (p) => send(p, core.F.STATE, core.encodeJson(state(p)))
-  const broadcastState = () => ready().forEach(sendState)
-  const sendOutput = (p, bytes) => {
-    for (let i = 0; i < bytes.length; i += core.MAX_PAYLOAD) send(p, core.F.OUT, bytes.subarray(i, i + core.MAX_PAYLOAD))
+  const sendBytes = (p, type, bytes) => {
+    for (let i = 0; i < bytes.length; i += core.MAX_PAYLOAD) send(p, type, bytes.subarray(i, i + core.MAX_PAYLOAD))
   }
-  function drop(p, why, bye) {
+
+  function drop(p, why, bye = '') {
     if (p.gone) return
+    if (bye) send(p, core.F.BYE, core.encodeJson({ reason: bye }), true)
     p.gone = true
     clearTimeout(p.timer)
-    if (bye && p.channel)
-      void p.channel
-        .seal(core.F.BYE, core.encodeJson({ reason: bye }))
-        .then((f) => p.room.tf.send(f, { target: p.peerId }))
-        .catch(() => {})
-    peers.delete(p.peerId)
-    setTimeout(() => p.room.room.getPeers()[p.peerId]?.close(), bye ? 500 : 0)
-    if (p.role === 'viewer' || p.role === 'controller') {
-      audit('leave', { kind: p.kind, device: p.dev.slice(0, 16), why })
-      say(`Device ${p.dev.slice(0, 8)} left (${why}).`)
-      if (!ready().length) idleSince = Date.now()
-      if (p.role === 'controller') {
-        if (held) held.release()
-        else resizePty(hostSize())
+    if (peers.get(p.peerId) === p) peers.delete(p.peerId)
+    const pc = p.room.room.getPeers()[p.peerId]
+    // What is queued for the device leaves first.
+    void p.q.then(() => setTimeout(() => pc?.close(), p.channel ? 500 : 0))
+    const s = p.shell
+    if (s?.peer === p) {
+      s.peer = null
+      s.drained()
+      if (!s.ended) {
+        s.lingerSince = Date.now()
+        s.linger = setTimeout(() => endShell(s, 'not back in time'), LINGER_MS)
+        audit('leave', { device: p.code, why })
       }
-      broadcastState()
     }
-    if (pendingApproval?.p === p) {
-      pendingApproval = null
-      say('The device that asked left.')
-    }
+    if (p.run) endRun(p.run, why)
+    showState()
   }
 
-  function admit(p, role) {
-    p.role = role
-    if (role === 'controller') pinned.controller = p.dev
-    if (role === 'viewer') pinned.viewers.add(p.dev)
-    audit('join', { kind: p.kind, role, device: p.dev.slice(0, 16) })
-    say(`Device ${p.dev.slice(0, 8)} ${role === 'viewer' ? 'is watching' : screenMode ? 'now controls this computer' : 'can now type here'}.`)
-    sendState(p)
-    if (screenMode) {
-      // Its first update carries every tile, after the size.
-      p.inflight = 0
-      p.dirty = null
-      setImmediate(tick)
-    } else {
-      send(p, core.F.OUT, new TextEncoder().encode('\x1bc'))
-      for (const chunk of ring) sendOutput(p, chunk)
-      if (role === 'controller') {
-        const s = p.size ?? hostSize()
-        resizePty(s)
-      }
+  // ----- shells -----
+  /** Makes room for one more shell or command: the oldest shell waiting for its device goes when
+   *  all are taken; with every one in use, this device hears it is busy. */
+  function roomFor(p) {
+    if (shells.size + runs.size < MAX_SHELLS) return true
+    const idle = [...shells.values()].filter((s) => !s.peer).sort((a, b) => a.lingerSince - b.lingerSince)[0]
+    if (idle) {
+      audit('evict', { device: idle.code })
+      endShell(idle, 'evicted')
+      return true
     }
-    broadcastState()
-  }
-  function refuse(p, why, text) {
-    audit('refuse', { kind: p.kind, device: p.dev ? p.dev.slice(0, 16) : '', why })
-    if (p.dev) say(`Device ${p.dev.slice(0, 8)} refused: ${why}.`)
-    p.role = 'refused'
-    if (p.channel) sendState(p)
-    drop(p, why, text)
+    audit('busy', { device: p.code })
+    drop(p, 'busy', 'busy')
+    return false
   }
 
-  function attachRoom(kind) {
-    const l = links[kind]
-    const room = joinRoom(
-      { appId: `${APP_ID}/${l.roomId}`, password: l.password, relayConfig: { urls: core.TERM_RELAYS }, rtcConfig: { iceServers: core.STUN_SERVERS }, rtcPolyfill: AgentPC },
-      l.roomId,
-    )
-    const r = { room, kind, th: room.makeAction('th'), tf: room.makeAction('tf') }
-    rooms[kind] = r
-
-    room.onPeerJoin = async (peerId) => {
-      if (!sharing || peers.has(peerId)) return
-      const pc = room.getPeers()[peerId]
-      const fps = core.dtlsFingerprints(pc)
-      const p = { peerId, kind, room: r, role: 'handshake', dev: '', q: Promise.resolve(), backlog: 0, gone: false, frames: 0 }
-      peers.set(peerId, p)
-      p.timer = setTimeout(() => drop(p, 'no handshake'), HANDSHAKE_MS)
-      if (!fps) return drop(p, 'no certificates')
-      p.fps = fps
-      p.eph = await core.newEphemeral()
-      p.ephRaw = await core.rawPublic(p.eph)
-      p.hello = core.helloTranscript(kind, l.roomId, p.ephRaw, fps[0], fps[1])
-      const sig = await core.signWith(agentKey.privateKey, p.hello)
-      await r.th
-        .send({ t: 'hello', v: core.TERM_VERSION, kind, ak: core.toB64u(akPub), eph: core.toB64u(p.ephRaw), sig: core.toB64u(sig) }, { target: peerId })
-        .catch(() => drop(p, 'send failed'))
-    }
-    room.onPeerLeave = (peerId) => {
-      const p = peers.get(peerId)
-      if (p) drop(p, 'disconnected')
-    }
-
-    r.th.onMessage = async (data, ctx) => {
-      const p = peers.get(ctx.peerId)
-      if (!p || p.joinTaken || !p.hello) return
-      p.joinTaken = true
-      const b = (s, n) => {
-        try {
-          const x = core.fromB64u(String(s ?? ''))
-          return x.length === n ? x : null
-        } catch {
-          return null
-        }
-      }
-      const eph = b(data?.eph, 32)
-      const dev = b(data?.dev, 32)
-      const sig = b(data?.sig, 64)
-      if (data?.t !== 'join' || data?.v !== core.TERM_VERSION || !eph || !dev || !sig) return drop(p, 'bad handshake')
-      const join = core.joinTranscript(kind, l.roomId, eph, p.ephRaw, p.fps[1], p.fps[0])
-      if (!(await core.verifyWith(dev, sig, join))) return drop(p, 'bad signature')
-      p.channel = await core.openTermChannel({ ephPair: p.eph, theirEph: eph, psk: l.psk, hello: p.hello, join, agent: true })
-      p.dev = core.toHex(dev)
-      clearTimeout(p.timer)
-      if (p.gone) return
-      if (kind === 'watch') {
-        if (pinned.viewers.has(p.dev) || pinned.viewers.size < o.viewers) return admit(p, 'viewer')
-        return refuse(p, 'viewer limit reached', 'This watch link already has as many viewers as the host allowed.')
-      }
-      if (pinned.controller === p.dev) return admit(p, 'controller')
-      if (pinned.controller) return refuse(p, 'control link already used', 'This control link was already used by another device. Ask the host for a new one.')
-      if (Date.now() > controlDeadline) return refuse(p, 'control link expired', 'This control link expired before anyone used it.')
-      if (!o.approve) return admit(p, 'controller')
-      if (pendingApproval) return refuse(p, 'another device is waiting', 'Another device is already asking to type. Try again in a minute.')
-      if (!tty) return refuse(p, 'nobody at the console to approve', 'The host cannot approve from where this terminal runs.')
-      p.role = 'pending'
-      sendState(p)
-      pendingApproval = { p, timer: setTimeout(() => answer(false, 'no answer'), APPROVE_MS) }
-      audit('ask', { device: p.dev.slice(0, 16) })
-      // The device code is the one its tab shows while it waits, so the host can ask the person
-      // which code they see before letting them in.
-      say(
-        `\x07Device ${p.dev.slice(0, 8)} wants to ${screenMode ? 'control this computer' : 'type in this terminal'}. Only allow someone you know. ` +
-          `Press ${keyName('y')} to allow, ${keyName('n')} to refuse.`,
-      )
-    }
-
-    r.tf.onMessage = async (data, ctx) => {
-      const p = peers.get(ctx.peerId)
-      if (!p?.channel || p.gone) return
-      // Before decrypting: a viewer has nothing to send but a goodbye (and, on a screen, an
-      // acknowledgement per update), and a controller is capped well above typing speed.
-      p.frames++
-      const now = Date.now()
-      if (!p.rateStart || now - p.rateStart > 1000) {
-        p.rateStart = now
-        p.rateFrames = 0
-      }
-      p.rateFrames++
-      if ((p.role !== 'controller' && (screenMode ? p.rateFrames > 60 : p.frames > 8)) || p.rateFrames > 400) return drop(p, 'flooding')
-      let f
-      try {
-        f = await p.channel.open(data instanceof Uint8Array ? data : new Uint8Array(data))
-      } catch {
-        return drop(p, 'bad frame')
-      }
-      if (f.type === core.F.BYE) return drop(p, 'left')
-      if (screenMode && f.type === core.F.ACK) {
-        if (p.inflight && core.decodeAck(f.payload) === p.seq) {
-          p.inflight = 0
-          setImmediate(tick)
-        }
-        return
-      }
-      if (p.role !== 'controller') return
-      if (screenMode) return screenInput(f)
-      if (f.type === core.F.IN) {
-        if (!frozen && f.payload.length <= core.MAX_IN) pty.write(f.payload)
-      } else if (f.type === core.F.RESIZE) {
-        const s = core.decodeSize(f.payload)
-        if (s) {
-          p.size = s
-          resizePty(s)
-          broadcastState()
-        }
-      }
+  function flush(s) {
+    clearTimeout(s.flushTimer)
+    s.flushTimer = null
+    const out = Buffer.concat(s.pending, s.pendingBytes)
+    s.pending = []
+    s.pendingBytes = 0
+    if (out.length && s.peer) sendBytes(s.peer, core.F.OUT, out)
+    // The shell waits while its device is behind, as a command does; with no device it runs on
+    // into the ring.
+    if (s.peer && s.peer.backlog > RUN_PAUSE && s.pty?.pause && !s.paused) {
+      s.paused = true
+      s.pty.pause()
     }
   }
-
-  function answer(yes, why = '') {
-    const a = pendingApproval
-    if (!a) return
-    pendingApproval = null
-    clearTimeout(a.timer)
-    if (a.p.gone) return
-    if (yes) admit(a.p, 'controller')
-    else refuse(a.p, why || 'host refused', `The host did not let this device ${screenMode ? 'take control' : 'type'}.`)
-  }
-
-  // ----- screen -----
-  // A controller's pointer and keys, within the desktop's bounds, unless paused.
-  function screenInput(f) {
-    if (frozen || !tiles.width) return
-    const inX = (v) => Math.min(Math.max(v, 0), tiles.width - 1)
-    const inY = (v) => Math.min(Math.max(v, 0), tiles.height - 1)
-    if (f.type === core.F.POINTER) {
-      const e = core.decodePointer(f.payload)
-      if (!e) return
-      if (e.kind === core.POINTER_KIND.WHEEL) return source.wheel(Math.max(-10, Math.min(10, e.dx)), Math.max(-10, Math.min(10, e.dy)))
-      source.move(inX(e.x), inY(e.y))
-      if (e.kind === core.POINTER_KIND.DOWN) held.button(e.button, true)
-      else if (e.kind === core.POINTER_KIND.UP) held.button(e.button, false)
-    } else if (f.type === core.F.KEY) {
-      const k = core.decodeKey(f.payload)
-      if (k) held.key(k.code, k.down)
-    }
-  }
-
-  let capturing = false
-  async function tick() {
-    if (!screenMode || capturing || !sharing || ending) return
-    const due = ready().filter((p) => !p.inflight)
-    if (!due.length) return
-    capturing = true
-    try {
-      const c = await source.capture()
-      if (c.locked || !c.width) {
-        if (!locked) {
-          locked = true
-          say('The screen is locked, or a secure desktop such as a UAC prompt is showing: devices keep the last picture until it is back.')
-          broadcastState()
-        }
-        return
-      }
-      if (locked) {
-        locked = false
-        broadcastState()
-      }
-      const changed = tiles.update(c.img, c.width, c.height)
-      screenPointer = c.pointer
-      for (const p of ready()) {
-        if (changed === 'resized' || !p.dirty) {
-          p.dirty = new Uint8Array(tiles.count).fill(1)
-          p.sizeDue = true
-        } else for (const i of changed) p.dirty[i] = 1
-      }
-      for (const p of due) sendUpdate(p)
-      if (changed === 'resized') broadcastState()
-    } catch (e) {
-      say(`Could not read the screen: ${e?.message ?? e}`)
-      void teardown('the screen could not be read', 1)
-    } finally {
-      capturing = false
-    }
-  }
-  // Every tile changed since this device's last update, then END, which it acknowledges.
-  function sendUpdate(p) {
-    const idx = []
-    for (let i = 0; i < p.dirty.length; i++)
-      if (p.dirty[i]) {
-        idx.push(i)
-        p.dirty[i] = 0
-      }
-    const at = `${screenPointer.x},${screenPointer.y}`
-    if (!idx.length && !p.sizeDue && p.pointerAt === at) return
-    if (p.sizeDue) {
-      send(p, core.F.SCREEN, core.encodeScreen(core.SCREEN_OP.SIZE, { width: tiles.width, height: tiles.height }))
-      p.sizeDue = false
-    }
-    for (const payload of tiles.payloads(idx)) send(p, core.F.SCREEN, payload)
-    updateSeq = (updateSeq + 1) >>> 0
-    p.seq = updateSeq
-    p.inflight = 1
-    p.pointerAt = at
-    const x = Math.min(Math.max(screenPointer.x, 0), tiles.width - 1)
-    const y = Math.min(Math.max(screenPointer.y, 0), tiles.height - 1)
-    send(p, core.F.SCREEN, core.encodeScreen(core.SCREEN_OP.END, { seq: p.seq, x, y }))
-  }
-
-  // ----- output -----
-  const flush = () => {
-    flushTimer = null
-    if (!pendingBytes) return
-    const out = Buffer.concat(pending, pendingBytes)
-    pending = []
-    pendingBytes = 0
-    const bytes = new Uint8Array(out.buffer, out.byteOffset, out.length)
-    for (const p of ready()) sendOutput(p, bytes)
-  }
-  const forPeers = oscFilter()
-  const forHost = dropSequences(HOST_DROPPED)
-  pty?.onData((raw) => {
-    if (tty) process.stdout.write(forHost(raw))
-    const buf = forPeers(raw)
+  function onShellData(s, raw) {
+    const buf = s.filter(raw)
     if (!buf.length) return
-    ring.push(buf)
-    ringBytes += buf.length
-    while (ringBytes > RING && ring.length > 1) ringBytes -= ring.shift().length
-    pending.push(buf)
-    pendingBytes += buf.length
-    if (pendingBytes >= FLUSH_BYTES) flush()
-    else flushTimer ??= setTimeout(flush, FLUSH_MS)
-  })
+    s.ring.push(buf)
+    s.ringBytes += buf.length
+    while (s.ringBytes > RING && s.ring.length > 1) s.ringBytes -= s.ring.shift().length
+    if (!s.peer) return
+    s.pending.push(buf)
+    s.pendingBytes += buf.length
+    if (s.pendingBytes >= FLUSH_BYTES) flush(s)
+    else s.flushTimer ??= setTimeout(() => flush(s), FLUSH_MS)
+  }
 
-  // ----- host keys -----
-  // A terminal share passes keys to its shell, so session keys follow Ctrl+]. A screen share
-  // has no shell on this console, so there they also work alone, which is what someone who
-  // double-clicked the exe can be told to press.
-  let prefix = false
-  const help = () =>
-    say(
-      screenMode
-        ? `Keys: y / n answer a request · v pause or resume control · ${links.control ? 'c copy the control link · ' : ''}w copy the watch link · q end the session`
-        : `Ctrl+] then: q end the session · k stop sharing (the shell stays here) · v pause or resume remote typing · y/n answer a request · ${links.control ? 'c/w copy the control/watch link' : 'w copy the watch link'} · Ctrl+] send Ctrl+]`,
+  async function openShell(p, size) {
+    if (!size) return drop(p, 'bad request')
+    p.mode = 'shell'
+    p.since = Date.now()
+    const old = shells.get(p.dev)
+    if (old) {
+      const prev = old.peer
+      clearTimeout(old.linger)
+      flush(old)
+      old.peer = p
+      p.shell = old
+      if (prev) drop(prev, 'replaced')
+      old.drained()
+      old.watch?.devices.add(p.code)
+      audit('connect', { device: p.code, again: true })
+      sendBytes(p, core.F.OUT, Buffer.concat([Buffer.from('\x1bc'), ...old.ring]))
+      old.size = size
+      old.pty?.resize(size.cols, size.rows)
+      return showState()
+    }
+    if (!roomFor(p)) return
+    const s = {
+      dev: p.dev,
+      code: p.code,
+      peer: p,
+      size,
+      since: p.since,
+      marker: randomBytes(12).toString('hex'),
+      filter: oscFilter(),
+      ring: [],
+      ringBytes: 0,
+      pending: [],
+      pendingBytes: 0,
+      flushTimer: null,
+      linger: null,
+      lingerSince: 0,
+      ended: false,
+      pty: null,
+      spawning: null,
+      paused: false,
+      early: [], // input that came before the shell was up
+      earlyBytes: 0,
+      drained() {
+        if (s.paused && (!s.peer || s.peer.backlog < RUN_PAUSE / 4)) {
+          s.paused = false
+          s.pty?.resume?.()
+        }
+      },
+      watch: watchStart(p.code),
+    }
+    p.shell = s
+    shells.set(p.dev, s)
+    audit('connect', { device: p.code })
+    showState()
+    await s.watch.base
+    if (s.ended) return
+    s.spawning = (WIN ? windowsPty : linuxPty)({ cols: size.cols, rows: size.rows, marker: s.marker }).catch((e) => {
+      endShell(s, 'could not start', `The shell could not start: ${e?.message ?? e}`)
+      return null
+    })
+    const pty = await s.spawning
+    if (!pty || s.ended) return
+    s.pty = pty
+    if (s.size !== size) pty.resize(s.size.cols, s.size.rows)
+    for (const b of s.early.splice(0)) pty.write(b)
+    s.earlyBytes = 0
+    pty.onData((b) => onShellData(s, b))
+    pty.onExit(() => endShell(s, 'exited', 'The shell ended.'))
+  }
+
+  /** Ends a shell; resolves once everything it started is dead. */
+  function endShell(s, why, bye = '') {
+    if (s.ended) return s.killed
+    s.ended = true
+    clearTimeout(s.linger)
+    if (shells.get(s.dev) === s) shells.delete(s.dev)
+    if (s.peer) {
+      flush(s)
+      drop(s.peer, why, bye)
+    }
+    audit('end', { device: s.code, why })
+    showState()
+    s.killed = track(
+      Promise.resolve(s.spawning)
+        .then((pty) => pty?.kill())
+        .finally(() => watchEnd(s.watch)),
     )
-  const copyLink = (kind) => {
-    if (!links[kind]) return help()
-    say(copyText(links[kind].url) ? `${kind === 'control' ? 'Control' : 'Watch'} link copied.` : `Copying does not work here: select the ${kind} link above instead.`)
+    return s.killed
   }
-  const command = (k) => {
-    if (k === 'q') void teardown('ended by the host')
-    else if (k === 'k') stopSharing('stopped by the host')
-    else if (k === 'v') {
-      frozen = !frozen
-      if (frozen) held?.release()
-      audit(frozen ? 'freeze' : 'unfreeze')
-      say(frozen ? `Remote ${screenMode ? 'control' : 'typing'} paused. ${keyName('v')} resumes it.` : `Remote ${screenMode ? 'control' : 'typing'} resumed.`)
-      broadcastState()
-    } else if (k === 'y') answer(true)
-    else if (k === 'n') answer(false)
-    else if (k === 'c') copyLink('control')
-    else if (k === 'w') copyLink('watch')
-    else help()
-  }
-  const onHostKey = (buf) => {
-    // With no shell, a key alone is a command, so only a read that is one key counts: a paste,
-    // typed-ahead text or an arrow key's escape sequence arrives as several bytes at once, and
-    // a link pasted here would otherwise copy, pause, approve and end by its letters.
-    if (!pty && !(buf.length === 1 || (buf.length === 2 && buf[0] === PREFIX && !prefix))) return
-    for (const byte of buf) {
-      if (prefix) {
-        prefix = false
-        if (byte === PREFIX) pty?.write(Buffer.from([PREFIX]))
-        else command(String.fromCharCode(byte).toLowerCase())
-        continue
+
+  // ----- commands -----
+  async function startRun(p, payload) {
+    let command = null
+    try {
+      command = core.decodeJson(payload)?.cmd
+    } catch {
+      /* refused below */
+    }
+    if (typeof command !== 'string' || !command.trim()) return drop(p, 'bad request')
+    if (!roomFor(p)) return
+    p.mode = 'run'
+    p.since = Date.now()
+    const run = { p, paused: false, done: false, child: null, spawning: null, watch: watchStart(p.code) }
+    run.drained = () => {
+      if (run.paused && p.backlog < RUN_PAUSE / 4) {
+        run.paused = false
+        run.child?.resume?.()
       }
-      if (byte === PREFIX) prefix = true
-      else if (pty) pty.write(Buffer.from([byte]))
-      else if (byte === 0x03) void teardown('ended by the host')
-      else if (byte > 0x20 && byte < 0x7f) command(String.fromCharCode(byte).toLowerCase())
+    }
+    p.run = run
+    runs.add(run)
+    audit('run', { device: p.code })
+    showState()
+    await run.watch.base
+    if (run.done) return
+    run.spawning = (WIN ? windowsRun : linuxRun)({ command, marker: randomBytes(12).toString('hex') }).catch((e) => {
+      sendBytes(p, core.F.ERR, Buffer.from(`The command could not start: ${e?.message ?? e}\n`))
+      send(p, core.F.EXIT, core.encodeJson({ code: 127 }))
+      endRun(run, 'could not start')
+      return null
+    })
+    const child = await run.spawning
+    if (!child || run.done) return
+    run.child = child
+    child.onData((stream, b) => {
+      sendBytes(p, stream === 'err' ? core.F.ERR : core.F.OUT, b)
+      if (p.backlog > RUN_PAUSE && child.pause && !run.paused) {
+        run.paused = true
+        child.pause()
+      }
+    })
+    child.onExit((code) => {
+      if (run.done) return
+      send(p, core.F.EXIT, core.encodeJson({ code }))
+      audit('exit', { device: p.code, code })
+      endRun(run, 'finished')
+    })
+  }
+
+  /** Ends a command: whatever it left running is killed, and its device is let go once the
+   *  frames queued for it are out. Resolves once the kill is done. */
+  function endRun(run, why) {
+    if (run.done) return run.killed
+    run.done = true
+    runs.delete(run)
+    if (why !== 'finished') audit('end', { device: run.p.code, why })
+    if (!run.p.gone) void run.p.q.then(() => drop(run.p, why))
+    showState()
+    run.killed = track(
+      Promise.resolve(run.spawning)
+        .then((child) => child?.kill())
+        .finally(() => watchEnd(run.watch)),
+    )
+    return run.killed
+  }
+
+  /** Every shell and command ends; resolves once all they started is dead. */
+  function endAll(bye) {
+    const killed = [...shells.values()].map((s) => endShell(s, 'ended', bye))
+    for (const run of [...runs]) {
+      drop(run.p, 'ended', bye)
+      killed.push(endRun(run, 'ended'))
+    }
+    for (const p of [...peers.values()]) drop(p, 'ended', bye)
+    return Promise.all(killed)
+  }
+
+  // ----- room -----
+  async function hello(r, peerId) {
+    if (ending || current !== r || peers.has(peerId)) return
+    const p = { peerId, room: r, q: Promise.resolve(), backlog: 0, gone: false, frames: 0, mode: null }
+    peers.set(peerId, p)
+    p.timer = setTimeout(() => drop(p, 'no handshake'), HANDSHAKE_MS)
+    const fps = core.dtlsFingerprints(r.room.getPeers()[peerId])
+    if (!fps) return drop(p, 'no certificates')
+    p.fps = fps
+    p.eph = await core.newEphemeral()
+    p.ephRaw = await core.rawPublic(p.eph)
+    p.hello = core.helloTranscript(core.TERM_KIND, r.roomId, p.ephRaw, fps[0], fps[1])
+    const sig = await core.signWith(keys.privateKey, p.hello)
+    if (p.gone) return
+    await r.th
+      .send({ t: 'hello', v: core.TERM_VERSION, kind: core.TERM_KIND, ak: core.toB64u(keys.pub), eph: core.toB64u(p.ephRaw), sig: core.toB64u(sig) }, { target: peerId })
+      .catch(() => drop(p, 'send failed'))
+  }
+
+  async function onJoin(r, data, peerId) {
+    const p = peers.get(peerId)
+    if (!p || p.room !== r || p.joinTaken || !p.hello) return
+    p.joinTaken = true
+    const eph = b64(data?.eph, 32)
+    const dev = b64(data?.dev, 32)
+    const sig = b64(data?.sig, 64)
+    if (data?.t !== 'join' || data?.v !== core.TERM_VERSION || !eph || !dev || !sig) return drop(p, 'bad handshake')
+    const join = core.joinTranscript(core.TERM_KIND, r.roomId, eph, p.ephRaw, p.fps[1], p.fps[0])
+    if (!(await core.verifyWith(dev, sig, join))) return drop(p, 'bad signature')
+    const channel = await core.openTermChannel({ ephPair: p.eph, theirEph: eph, psk: r.psk, hello: p.hello, join, agent: true })
+    p.dev = core.toHex(dev)
+    p.code = await core.deviceCode(dev)
+    if (p.gone) return
+    p.channel = channel
+    // Its first frame says shell or command; one that never comes is dropped like a handshake.
+    clearTimeout(p.timer)
+    p.timer = setTimeout(() => drop(p, 'no request'), HANDSHAKE_MS)
+    send(p, core.F.STATE, core.encodeJson({ name: cfg.name, device: p.code, os: OS, agent: keys.id }))
+  }
+
+  async function onFrame(r, data, peerId) {
+    const p = peers.get(peerId)
+    if (!p?.channel || p.gone || p.room !== r) return
+    // Before decrypting: only a shell's device has more to send than its request and a goodbye,
+    // and a shell's is capped well above typing speed.
+    p.frames++
+    const now = Date.now()
+    if (!p.rateStart || now - p.rateStart > 1000) {
+      p.rateStart = now
+      p.rateFrames = 0
+    }
+    if ((p.mode !== 'shell' && p.frames > 8) || ++p.rateFrames > 400) return drop(p, 'flooding')
+    // Only bytes: new Uint8Array() of an array-like object walks it element by element.
+    if (!(data instanceof Uint8Array || data instanceof ArrayBuffer)) return drop(p, 'bad frame')
+    let f
+    try {
+      f = await p.channel.open(data instanceof Uint8Array ? data : new Uint8Array(data))
+    } catch {
+      return drop(p, 'bad frame')
+    }
+    if (p.gone) return
+    if (f.type === core.F.BYE) {
+      const s = shells.get(p.dev)
+      if (s) endShell(s, 'left')
+      return drop(p, 'left')
+    }
+    if (!p.mode) {
+      clearTimeout(p.timer)
+      if (f.type === core.F.RESIZE) return openShell(p, core.decodeSize(f.payload))
+      if (f.type === core.F.EXEC) return startRun(p, f.payload)
+      return drop(p, 'bad request')
+    }
+    const s = p.mode === 'shell' && p.shell
+    if (!s) return
+    if (f.type === core.F.IN) {
+      if (f.payload.length > core.MAX_IN || s.ended) return
+      if (s.pty) s.pty.write(f.payload)
+      else if (s.earlyBytes + f.payload.length <= EARLY_INPUT) {
+        s.early.push(f.payload)
+        s.earlyBytes += f.payload.length
+      }
+    } else if (f.type === core.F.RESIZE) {
+      const size = core.decodeSize(f.payload)
+      if (size) {
+        s.size = size
+        s.pty?.resize(size.cols, size.rows)
+      }
     }
   }
 
-  function stopSharing(why) {
-    if (screenMode) return void teardown(why)
-    if (!sharing) return
-    sharing = false
-    audit('stop', { why })
-    for (const p of [...peers.values()]) drop(p, why, 'The host stopped sharing this terminal.')
-    setTimeout(() => Object.values(rooms).forEach((r) => void r.room.leave()), 600)
-    say('Sharing stopped. The shell stays open here; Ctrl+] q closes it.')
+  async function join() {
+    const d = await core.deriveShellRoom(cfg.room, cfg.name, cfg.password)
+    if (ending || current) return
+    const r = joinShellRoom(joinRoom, PC, d)
+    current = r
+    // What one connection sends can fail only that connection. The error's name goes to the
+    // log, not its message, which can quote a command.
+    const guard = (pr, peerId, why) =>
+      void pr.catch((e) => {
+        process.stderr.write(`${why}: ${e?.code || e?.name || 'error'}\n`)
+        const p = peers.get(peerId)
+        if (p?.room === r) drop(p, why)
+      })
+    r.room.onPeerJoin = (peerId) => guard(hello(r, peerId), peerId, 'bad handshake')
+    r.room.onPeerLeave = (peerId) => {
+      const p = peers.get(peerId)
+      if (p?.room === r) drop(p, 'disconnected')
+    }
+    r.th.onMessage = (data, ctx) => guard(onJoin(r, data, ctx.peerId), ctx.peerId, 'bad handshake')
+    r.tf.onMessage = (data, ctx) => guard(onFrame(r, data, ctx.peerId), ctx.peerId, 'bad request')
+  }
+  /** Leaves a room; shells of devices still in it wait for them to come back. */
+  async function leaveRoom(r) {
+    for (const p of [...peers.values()]) if (p.room.room === r.room) drop(p, 'room left')
+    if (Object.keys(r.room.getPeers()).length) await sleep(600)
+    await r.room.leave().catch(() => {})
+  }
+  /** Leaves a room and joins the one for the current values, one switch at a time. `current`
+   *  is empty from here on, so no device connects to the old room meanwhile. */
+  function rejoin(old = current) {
+    current = null
+    roomQ = roomQ
+      .then(async () => {
+        if (old) await leaveRoom(old)
+        if (!ending && !current) await join()
+      })
+      .catch((e) => process.stderr.write(`${e?.stack ?? e}\n`))
+    return roomQ
   }
 
-  // ----- teardown -----
-  let ending = false
-  const pidFile = path.join(runDir(), `${process.pid}.pid`)
-  async function teardown(reason, code = 0, hold = true) {
+  // Password changes and the timer's rejoins, one at a time: a second change must not write
+  // its password while the first one's kills run, and a rejoin in that window would join the
+  // old values' room again.
+  let valuesQ = Promise.resolve()
+  const inTurn = (fn) => {
+    const next = valuesQ.then(fn)
+    valuesQ = next.catch(() => {})
+    return next
+  }
+  const newPassword = () => inTurn(changePassword)
+  async function changePassword() {
+    audit('new-password')
+    const old = current
+    current = null
+    const next = core.newPassword()
+    try {
+      // A process the shells started runs as this account and can read agent.json or ask the
+      // control channel, so the new password exists there only once they are all dead.
+      await endAll("This computer's password was changed.")
+      const onDisk = readJson(statePath('agent.json'))
+      const fresh = { ...(onDisk?.v === 1 && onDisk.machine === saved.machine ? onDisk : saved), password: next }
+      saveConfig(fresh)
+      saved = fresh
+      cfg.password = next
+    } finally {
+      // Back in a room either way: the new values', or the old ones' when they could not be saved.
+      await rejoin(old)
+      showState()
+    }
+    return info()
+  }
+
+  async function shutdown(why, code = 0) {
     if (ending) return
     ending = true
-    process.stdin.off('data', onHostKey)
-    audit('end', { reason })
-    for (const p of [...peers.values()]) drop(p, reason, `The session ended: ${reason}.`)
-    await sleep(300)
-    await Promise.allSettled(Object.values(rooms).map((r) => r.room.leave()))
-    held?.release()
-    source?.close()
-    await pty?.kill()
-    stopServer?.close()
-    if (tty) process.stdin.setRawMode(false)
-    process.stdout.write(`\r\n[urletc] Session ${code ? 'failed' : 'ended'}: ${reason}.\n`)
-    if (before) {
-      const changed = persistenceDiff(before, persistenceSnapshot(self))
-      if (changed.length) {
-        process.stdout.write(`[urletc] Changed while control was shared, check these:\n${changed.map((c) => `  ${c}`).join('\n')}\n`)
-        audit('changed', { items: changed })
-      } else
-        process.stdout.write(
-          WIN
-            ? '[urletc] No change found in the Run keys, the Startup folder, scheduled tasks, PowerShell profiles, authorized_keys or this program.\n'
-            : '[urletc] No change found in shell rc files, authorized_keys, crontab, user units or this program.\n',
-        )
-    }
-    try {
-      unlinkSync(pidFile)
-    } catch {
-      /* already gone */
-    }
-    journal?.stdin.end()
-    await exit(code, hold)
+    audit('stop', { why })
+    clearInterval(checkTimer)
+    endAll('urletc-term stopped on that computer.')
+    await sleep(600)
+    await current?.room.leave().catch(() => {})
+    for (let i = 0; i < 10 && work.size; i++) await Promise.race([Promise.allSettled([...work]), sleep(60_000)])
+    stopControl()
+    tray?.close()
+    audit.close()
+    process.exit(code)
   }
 
   // ----- go -----
-  // `stop` finds this session through its pid file. Windows has no signal another process can
-  // send for a clean end, so there the file names a pipe and a token instead.
-  let stopServer = null
-  if (WIN) {
-    const token = randomBytes(16).toString('hex')
-    const pipe = `\\\\.\\pipe\\urletc-term-${process.pid}-${randomBytes(6).toString('hex')}`
-    stopServer = net.createServer((c) => {
-      let got = ''
-      c.on('error', () => {})
-      c.on('data', (d) => {
-        got += d.toString('utf8')
-        if (got.length > 100) return c.destroy()
-        if (got.trim() === token) {
-          c.end('stopping\n')
-          void teardown('stopped')
-        }
-      })
-    })
-    stopServer.on('error', () => {})
-    stopServer.listen(pipe)
-    writeFileSync(pidFile, JSON.stringify({ pid: process.pid, pipe, token }), { mode: 0o600 })
-  } else writeFileSync(pidFile, String(process.pid), { mode: 0o600 })
-  process.on('SIGHUP', () => void teardown('the terminal window closed', 0, false))
-  process.on('SIGTERM', () => void teardown('stopped'))
-  process.on('SIGINT', () => void teardown('interrupted'))
+  process.on('SIGHUP', () => void shutdown('the terminal closed'))
+  process.on('SIGTERM', () => void shutdown('stopped'))
+  process.on('SIGINT', () => void shutdown('interrupted'))
   process.on('uncaughtException', (e) => {
-    process.stderr.write(`[urletc] ${e?.stack ?? e}\n`)
-    void teardown('internal error', 1)
+    process.stderr.write(`${e?.stack ?? e}\n`)
+    void shutdown('internal error', 1)
   })
   process.on('unhandledRejection', (e) => {
-    process.stderr.write(`[urletc] ${e?.stack ?? e}\n`)
-    void teardown('internal error', 1)
+    process.stderr.write(`${e?.stack ?? e}\n`)
+    void shutdown('internal error', 1)
   })
-  pty?.onExit(() => void teardown('the shell exited'))
-  if (tty) {
-    process.stdout.on('resize', () => {
-      if (!ready().some((p) => p.role === 'controller')) resizePty(hostSize())
-    })
+  // The control channel first: on Windows its pipe is what keeps a second agent from starting.
+  let trayReady = null
+  const trayUp = new Promise((resolve) => (trayReady = resolve))
+  try {
+    stopControl = await serveControl(async (op) => {
+      if (op === 'status') return info()
+      if (op === 'show') {
+        await trayUp
+        if (tray) {
+          autostart = win.autostartOn()
+          showState()
+        }
+        tray?.send(['show'])
+        return { ok: true }
+      }
+      if (op === 'new-password') return newPassword()
+      if (op === 'stop') {
+        setImmediate(() => void shutdown('stopped'))
+        return { ok: true }
+      }
+      return { error: 'unknown request' }
+    }, cfg.key)
+  } catch (e) {
+    audit.close()
+    return fail(String(e?.message ?? e), 1)
   }
-
-  const ttlText = `${Math.round(o.ttl / MIN)} min`
-  const acts = screenMode ? 'takes control' : 'types'
-  process.stdout.write(
-    [
-      '',
-      `urletc · sharing ${screenMode ? 'the whole desktop' : 'this terminal'} · session ${code} · ends in ${ttlText}`,
-      '',
-      `Watch    ${links.watch.url}`,
-      ...(links.control ? [`Control  ${links.control.url}`] : []),
-      '',
-      // One line of caution where the links are, and the approval itself when it matters.
-      !links.control
-        ? 'Anyone with the link can watch. Send it only to people you know.'
-        : o.approve
-          ? `Send links only to people you know. You'll be asked before anyone ${acts}.`
-          : `Send links only to people you know. With --no-approve, the first device to open the control link ${acts} at once.`,
-      tty
-        ? screenMode
-          ? `Press ${links.control ? 'C to copy the control link, W the watch link' : 'W to copy the link'}, Q to stop. Closing this window stops sharing too.`
-          : 'Keep working here. Ctrl+] then ? lists the keys; closing this window stops sharing.'
-        : `No console here: stop it with \`${RUN} stop\`.`,
-      '',
-    ].join('\r\n') + '\r\n',
-  )
-  audit('start', {
-    mode: screenMode ? 'screen' : 'term',
-    control: !!links.control,
-    approve: o.approve,
-    viewers: o.viewers,
-    ttl: o.ttl,
-    lan: o.lan,
-    command: screenMode ? source.kind : o.command.length ? o.command[0] : 'login shell',
-  })
-  if (tty) {
-    process.stdin.setRawMode(true)
-    process.stdin.on('data', onHostKey)
-    process.stdin.resume()
-  }
-  attachRoom('watch')
-  if (links.control) attachRoom('control')
-  if (screenMode) setInterval(() => void tick(), SCREEN_MS)
-
-  let warned = false
-  setInterval(() => {
-    if (ending) return
-    const now = Date.now()
-    if (now >= ttlEnd) return void teardown('time limit reached')
-    if (sharing && !ready().length && now - idleSince >= o.idle) return void teardown('nobody connected for a while')
-    if (links.control && rooms.control && !pinned.controller && now > controlDeadline) {
-      void rooms.control.room.leave()
-      delete rooms.control
-      say('The control link expired unused.')
+  if (useTray) {
+    try {
+      tray = await win.startTray({
+        dir: stateDir(),
+        icon: trayIcon(),
+        onLine: (f) => {
+          if (f[0] === 'newpass') newPassword().catch((e) => tray?.send(['notify', 'urletc', `No new password: ${e?.message ?? e}`]))
+          else if (f[0] === 'quit') void shutdown('quit from the tray')
+          else if (f[0] === 'autostart') {
+            try {
+              win.setAutostart(f[1] === '1', autostartCommand())
+              autostart = f[1] === '1'
+            } catch (e) {
+              tray?.send(['notify', 'urletc', `Start with Windows could not be changed: ${e?.message ?? e}`])
+              autostart = win.autostartOn()
+            }
+            // What this change left in the Run value, so the persistence report can tell it from
+            // a device's write.
+            const w = watch
+            if (w) void win.ownRunEntry(sha).then((e) => (w.ownEntry = e))
+            showState()
+          }
+        },
+      })
+    } catch (e) {
+      stopControl()
+      audit.close()
+      return fail(String(e?.message ?? e), 1)
+    } finally {
+      trayReady()
     }
-    if (!warned && ttlEnd - now <= 5 * MIN) {
-      warned = true
-      say('This session ends in 5 minutes.')
-      broadcastState()
+    void tray.exited.then(() => shutdown('the tray closed'))
+  } else trayReady()
+  audit('start', { pid: process.pid, agent: keys.id, name: cfg.name, lan: cfg.lan, allowRoot: cfg.allowRoot })
+  process.stdout.write(`urletc-term is running as ${cfg.name} (agent ${keys.id}, pid ${process.pid}). \`${RUN} status\` shows how to reach it, \`${RUN} stop\` stops it.\n`)
+  await join()
+  showState()
+
+  // A suspend, or a new network, leaves the relays and the devices holding dead offers.
+  const addresses = () =>
+    Object.values(os.networkInterfaces())
+      .flat()
+      .filter((a) => a && !a.internal && !/^(fe80:|169\.254\.)/i.test(a.address))
+      .map((a) => a.address)
+      .sort()
+      .join(',')
+  // A connection still up after an address change is not on the address that went away; a
+  // rejoin would end its command. The change is acted on once none is.
+  const live = () => [...peers.values()].some((p) => p.channel && !p.gone && p.room.room.getPeers()[p.peerId]?.connectionState === 'connected')
+  let lastWall = Date.now()
+  let lastMono = performance.now()
+  let lastNet = addresses()
+  checkTimer = setInterval(() => {
+    const wall = Date.now()
+    const mono = performance.now()
+    const addrs = addresses()
+    const jumped = Math.abs(wall - lastWall - (mono - lastMono)) > CLOCK_JUMP_MS
+    const moved = addrs !== lastNet && (jumped || !live())
+    const why = jumped ? 'the clock jumped' : moved ? 'the network changed' : ''
+    lastWall = wall
+    lastMono = mono
+    if (jumped || moved) lastNet = addrs
+    if (why && !ending) {
+      audit('rejoin', { why })
+      void inTurn(() => rejoin())
     }
-  }, 30_000)
+  }, CHECK_MS)
+  return undefined
 }
 
-async function stop() {
-  const dir = runDir()
-  let n = 0
-  for (const f of readdirSync(dir)) {
-    if (!f.endsWith('.pid')) continue
-    const file = path.join(dir, f)
-    if (WIN) {
-      let info = null
-      try {
-        info = JSON.parse(readFileSync(file, 'utf8'))
-      } catch {
-        /* not one of ours */
-      }
-      const ok =
-        !!info?.pipe &&
-        (await new Promise((resolve) => {
-          const c = net.connect(info.pipe, () => c.write(`${info.token}\n`))
-          c.setTimeout(3000, () => {
-            c.destroy()
-            resolve(false)
-          })
-          c.on('data', () => {
-            c.end()
-            resolve(true)
-          })
-          c.on('error', () => resolve(false))
-        }))
-      if (ok) n++
-      else
-        try {
-          unlinkSync(file)
-        } catch {
-          /* raced */
-        }
-      continue
-    }
-    const pid = Number(f.replace(/\.pid$/, ''))
-    if (!pid) continue
-    let ours = false
-    try {
-      ours = readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('urletc-term')
-    } catch {
-      /* gone */
-    }
-    if (ours) {
-      process.kill(pid, 'SIGTERM')
-      n++
-    } else
-      try {
-        unlinkSync(file)
-      } catch {
-        /* raced */
-      }
+// ---------- start, status, new-password, stop ----------
+
+function printInfo(i) {
+  const list = (connected) =>
+    i.devices
+      .filter((d) => d.connected === connected)
+      .map((d) => `${d.code} (${d.kind === 'run' ? 'a command' : 'a shell'} since ${hhmm(d.since)})`)
+      .join(', ')
+  const now = list(true)
+  const waiting = list(false)
+  process.stdout.write(
+    [
+      `Room      ${i.room}`,
+      `Name      ${i.name}`,
+      `Password  ${i.password}`,
+      `Link      ${i.link}`,
+      `Agent id  ${i.agent}`,
+      now ? `Connected ${now}` : 'Nobody is connected.',
+      ...(waiting ? [`Waiting   ${waiting}: kept 2 minutes for the device to come back`] : []),
+      '',
+      `Anyone with these can run commands here as ${os.userInfo().username}. \`${RUN} new-password\` cuts everyone off.`,
+      '',
+    ].join('\n'),
+  )
+}
+
+async function holdWindow() {
+  if (!WIN || !process.stdin.isTTY) return
+  process.stderr.write('\nPress Enter to close this window.\n')
+  process.stdin.resume()
+  await new Promise((resolve) => process.stdin.once('data', resolve))
+}
+
+async function start(o) {
+  const problem = platformProblem()
+  if (problem) {
+    process.stderr.write(`${problem}\n`)
+    await holdWindow()
+    return 1
   }
-  process.stdout.write(n ? `Stopped ${n} share${n > 1 ? 's' : ''}.\n` : 'No share is running.\n')
+  const cfg = await loadConfig()
+  const changed = !!(o.room || o.name || o.lan || o.allowRoot)
+  if (changed) saveConfig({ ...cfg, room: o.room || cfg.room, name: o.name || cfg.name, lan: o.lan || cfg.lan, allowRoot: o.allowRoot || cfg.allowRoot })
+  const running = await control('status')
+  if (running) {
+    if (changed) process.stderr.write(`Saved. The running agent keeps its values until it starts again: \`${RUN} stop\`, then \`${RUN} start\`.\n`)
+    if (WIN) await control('show', TRAY_WAIT_MS)
+    else printInfo(running)
+    return 0
+  }
+  const log = statePath('agent.log')
+  const fd = openSync(log, 'w', 0o600)
+  chmodSync(log, 0o600)
+  const child = spawn(process.execPath, [...SELF_ARGV, 'agent'], { detached: true, windowsHide: true, stdio: ['ignore', fd, fd] })
+  closeSync(fd)
+  let exited = false
+  child.on('exit', () => (exited = true))
+  child.unref()
+  const deadline = Date.now() + START_WAIT_MS
+  let info = null
+  while (!info && !exited && Date.now() < deadline) {
+    await sleep(250)
+    info = await control('status', 2000)
+  }
+  info ??= await control('status', 2000) // another start's agent may have won the race
+  if (!info) {
+    if (!exited) child.kill()
+    let tail = ''
+    try {
+      tail = readFileSync(log, 'utf8').trimEnd().split('\n').slice(-20).join('\n')
+    } catch {
+      /* nothing written */
+    }
+    process.stderr.write(`urletc-term did not start${exited ? '' : ` within ${START_WAIT_MS / 1000} s`}.\n${tail}\n`)
+    await holdWindow()
+    return 1
+  }
+  if (WIN && !o.hidden) await control('show', TRAY_WAIT_MS)
+  else if (!WIN) printInfo(info)
   return 0
 }
 
-function fail(msg) {
-  process.stderr.write(`${msg}\n`)
-  return 2
-}
-
-/** Puts text on this computer's clipboard; false when no clipboard program takes it. */
-function copyText(text) {
-  const tools = WIN ? [[sys32('clip.exe')]] : [['wl-copy'], ['xclip', '-selection', 'clipboard'], ['xsel', '--clipboard', '--input']]
-  return tools.some(([bin, ...args]) => {
-    const r = spawnSync(bin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'], timeout: 3000, windowsHide: true })
-    return !r.error && r.status === 0
-  })
-}
-
-// ---------- menu ----------
-
-// What a console with no command is offered, which is what double-clicking the exe opens.
-export const MENU = [
-  ['Share this screen', ['screen']],
-  ['Share this screen and allow control', ['screen', '--control']],
-  ['Share a terminal', ['share']],
-  ['Share a terminal and allow typing', ['share', '--control']],
-]
-
-/** The command line behind a menu key, with the options given on the real one, or null. */
-export function menuChoice(key, preset = []) {
-  return /^[1-9]$/.test(key) && MENU[Number(key) - 1] ? [...MENU[Number(key) - 1][1], ...preset] : null
-}
-
-function readKey() {
-  return new Promise((resolve) => {
-    process.stdin.setRawMode(true)
-    process.stdin.resume()
-    process.stdin.once('data', (b) => {
-      process.stdin.setRawMode(false)
-      process.stdin.pause()
-      resolve(b.toString('utf8'))
-    })
-  })
-}
-
-// Set when the menu started this run on Windows: a double-clicked console window closes the
-// moment its program exits, and with it why the share ended and what changed while it ran.
-let holdOpen = false
-
-async function exit(code, hold = true) {
-  if (hold && holdOpen && process.stdin.isTTY) {
-    process.stdout.write('\r\nPress Enter to close this window.\r\n')
-    process.stdin.setRawMode(false)
-    process.stdin.resume()
-    await new Promise((resolve) => process.stdin.once('data', resolve))
+async function status() {
+  const i = await control('status')
+  if (!i) {
+    process.stderr.write('urletc-term is not running.\n')
+    return 3
   }
-  process.exit(code)
+  printInfo(i)
+  return 0
 }
 
-/** Asks which share to start, then starts it; a choice that cannot start says why and asks
- *  again. Options given on the command line (--lan, --ttl…) apply to every choice. */
-async function menu(preset) {
-  holdOpen = WIN
-  const checked = parseArgs(['share', ...preset])
-  if (checked.error) return fail(`${checked.error}\n${USAGE}`)
-  for (;;) {
-    process.stdout.write(
-      [
-        '',
-        'urletc · share this computer through a link',
-        ...(preset.length ? [`Options: ${preset.join(' ')}`] : []),
-        '',
-        ...MENU.map(([label], i) => `  ${i + 1}  ${label}`),
-        '',
-        `Press 1 to ${MENU.length}, or Q to quit.`,
-        '',
-      ].join('\r\n'),
-    )
-    let argv = null
-    let key = ''
-    while (!argv) {
-      // A key, or a line when something pastes or types ahead.
-      key = (await readKey()).toLowerCase().replace(/^(.)[\r\n]+$/s, '$1')
-      // Explicitly: a share that could not start may have left a child holding the loop open.
-      if (key === 'q' || key === '\x03' || key === '\x1b') return exit(0, false)
-      argv = menuChoice(key, preset)
+async function newPasswordCommand() {
+  const i = await control('new-password', 60_000)
+  if (i?.link) {
+    printInfo(i)
+    return 0
+  }
+  const cfg = await loadConfig()
+  cfg.password = core.newPassword()
+  saveConfig(cfg)
+  process.stdout.write(`urletc-term is not running. Its new password, from the next start: ${core.showPassword(cfg.password)}\n`)
+  return 0
+}
+
+async function stop() {
+  const i = await control('status')
+  if (!i) {
+    process.stdout.write('urletc-term is not running.\n')
+    return 0
+  }
+  await control('stop')
+  // An exited agent its parent has not reaped yet still answers kill(pid, 0).
+  const alive = () => {
+    try {
+      process.kill(i.pid, 0)
+      return WIN || procStat(i.pid)?.state !== 'Z'
+    } catch {
+      return false
     }
-    process.stdout.write(`\r\n${key}  ${MENU[Number(key) - 1][0]}\r\n`)
-    const o = parseArgs(argv)
-    const code = o.error ? fail(o.error) : await share(o, true)
-    if (code === undefined) return undefined
   }
+  for (let n = 0; n < 150 && alive(); n++) await sleep(100)
+  if (alive()) return fail(`urletc-term (pid ${i.pid}) is still stopping.`, 1)
+  process.stdout.write('Stopped.\n')
+  return 0
+}
+
+// ---------- connect and run ----------
+
+const knownFile = () => statePath('known.json')
+
+/**
+ * A device's way to the agent that `v` ({room, name, password, agent}) reaches. The agent
+ * speaks first; every hello whose key the link names (or that matches the key pinned for these
+ * values, or any key when none is) is answered, the first STATE that opens decides, and every
+ * other peer is closed. Set onState, onFrame, onDrop and onRefuse, then wait. After a drop the
+ * same key is answered again, so a shell comes back to the same device key.
+ */
+export async function reachAgent(v, { lan = false, key = null } = {}) {
+  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
+  const derived = await core.deriveShellRoom(v.room, v.name, v.password)
+  const dev = key ?? (await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']))
+  const devPub = new Uint8Array(await crypto.subtle.exportKey('raw', dev.publicKey))
+  const pin = await core.pinKey(derived)
+  const pinned = v.agent ? '' : (readJson(knownFile())?.[pin] ?? '')
+  const { room, th, tf } = joinShellRoom(joinRoom, peerConnection(RTCPeerConnection, lan, false), derived)
+  const peers = new Map() // peer id → {channel, ak, opened}
+  const s = {
+    peer: '', // the agent's peer id while connected
+    agentKey: '', // its key, once one STATE opened
+    otherKey: false, // a hello came with a key these values do not admit
+    onState: () => {},
+    onFrame: () => {},
+    onDrop: () => {},
+    onRefuse: () => {},
+    q: Promise.resolve(),
+    send(type, payload) {
+      const target = s.peer
+      const ch = peers.get(target)?.channel
+      if (ch)
+        s.q = s.q
+          .then(async () => {
+            const frame = await ch.seal(type, payload)
+            if (await channelRoom(room.getPeers()[target], frame.length)) await tf.send(frame, { target })
+            else room.getPeers()[target]?.close()
+          })
+          .catch(() => {})
+      return s.q
+    },
+    /** Ends the shell or command there. Trystero's send resolves before werift has the bytes on
+     *  the wire, so the room is left only half a second later. */
+    async bye(reason) {
+      if (!s.peer) return
+      await s.send(core.F.BYE, core.encodeJson({ reason }))
+      await sleep(500)
+    },
+    leave: () => Promise.race([room.leave().catch(() => {}), sleep(2000)]),
+    /** Whether the agent still answers a Trystero ping within `ms`. */
+    alive: (ms) =>
+      Promise.race([
+        room.ping(s.peer).then(
+          () => true,
+          () => false,
+        ),
+        sleep(ms).then(() => false),
+      ]),
+    drop: () => room.getPeers()[s.peer]?.close(),
+  }
+  const close = (id) => {
+    peers.delete(id)
+    room.getPeers()[id]?.close()
+  }
+  th.onMessage = (data, ctx) => void answer(data, ctx.peerId).catch(() => close(ctx.peerId))
+  const answer = async (data, id) => {
+    if (s.peer || peers.has(id)) return
+    const ak = b64(data?.ak, 32)
+    const eph = b64(data?.eph, 32)
+    const sig = b64(data?.sig, 64)
+    if (data?.t !== 'hello' || data?.v !== core.TERM_VERSION || data?.kind !== core.TERM_KIND || !ak || !eph || !sig) return
+    const akText = core.toB64u(ak)
+    const want = s.agentKey || pinned
+    if ((v.agent && (await core.agentId(ak)) !== v.agent) || (want && akText !== want)) {
+      s.otherKey = true
+      return
+    }
+    const fps = core.dtlsFingerprints(room.getPeers()[id])
+    if (!fps) return
+    const hello = core.helloTranscript(core.TERM_KIND, derived.roomId, eph, fps[1], fps[0])
+    if (!(await core.verifyWith(ak, sig, hello))) return
+    const mine = await core.newEphemeral()
+    const mineRaw = await core.rawPublic(mine)
+    const join = core.joinTranscript(core.TERM_KIND, derived.roomId, mineRaw, eph, fps[0], fps[1])
+    const joinSig = await core.signWith(dev.privateKey, join)
+    const channel = await core.openTermChannel({ ephPair: mine, theirEph: eph, psk: derived.psk, hello, join, agent: false })
+    if (s.peer || peers.has(id)) return
+    peers.set(id, { channel, ak: akText, opened: false })
+    await th.send({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(devPub), sig: core.toB64u(joinSig) }, { target: id }).catch(() => {})
+  }
+  tf.onMessage = (data, ctx) => void receive(data, ctx.peerId).catch(() => close(ctx.peerId))
+  const receive = async (data, id) => {
+    const pr = peers.get(id)
+    if (!pr || (pr.opened && id !== s.peer)) return
+    if (!(data instanceof Uint8Array || data instanceof ArrayBuffer)) return close(id)
+    let f
+    try {
+      f = await pr.channel.open(data instanceof Uint8Array ? data : new Uint8Array(data))
+    } catch {
+      if (id === s.peer) s.onRefuse('The connection failed a security check and was closed.')
+      return close(id)
+    }
+    if (pr.opened) return s.onFrame(f)
+    pr.opened = true
+    if (f.type !== core.F.STATE) return close(id)
+    if (s.agentKey && pr.ak !== s.agentKey) return s.onRefuse('Two computers answer to these values, so neither is trusted. Ask for a new password on the right one.')
+    if (s.peer) return close(id)
+    s.peer = id
+    s.agentKey = pr.ak
+    if (!v.agent && !pinned) {
+      const known = readJson(knownFile()) ?? {}
+      known[pin] = pr.ak
+      writePrivate(knownFile(), `${JSON.stringify(known, null, 2)}\n`)
+    }
+    for (const other of Object.keys(room.getPeers())) if (other !== id) close(other)
+    let state = {}
+    try {
+      state = core.decodeJson(f.payload)
+    } catch {
+      /* shown without details */
+    }
+    s.onState(state)
+  }
+  room.onPeerLeave = (id) => {
+    peers.delete(id)
+    if (id !== s.peer) return
+    s.peer = ''
+    s.onDrop()
+  }
+  return s
+}
+
+const readLine = (stream) =>
+  new Promise((resolve) => {
+    let got = Buffer.alloc(0)
+    const finish = () => {
+      stream.off('data', onData)
+      stream.off('end', finish)
+      stream.pause()
+      resolve(got.toString('utf8').split(/\r?\n/)[0])
+    }
+    const onData = (d) => {
+      got = Buffer.concat([got, d])
+      if (got.includes(0x0a)) finish()
+    }
+    stream.on('data', onData)
+    stream.on('end', finish)
+  })
+
+async function clientValues(o) {
+  let raw = o.link
+  if (raw === '-') {
+    if (process.stdin.isTTY) process.stderr.write('Link: ')
+    raw = await readLine(process.stdin)
+  }
+  raw ||= process.env.URLETC_TERM_LINK || ''
+  if (raw) return core.parseShellLink(raw.trim()) ?? { error: 'That is not a urletc terminal link (…/#/shell/<room>/<name>/<password>).' }
+  const room = core.normRoom(process.env.URLETC_TERM_ROOM)
+  const name = core.normName(process.env.URLETC_TERM_NAME)
+  const password = core.normPassword(process.env.URLETC_TERM_PASSWORD)
+  if (room && name && password) return { room, name, password, agent: '' }
+  return { error: 'Give a link, or "-" to read one from standard input, or set URLETC_TERM_LINK (or URLETC_TERM_ROOM, URLETC_TERM_NAME and URLETC_TERM_PASSWORD).' }
+}
+
+const exitCode = (c) => (!Number.isInteger(c) ? 1 : c === 0 ? 0 : c & 0xff || 1)
+const flushed = (stream) => new Promise((resolve) => (stream.writable ? stream.write('', () => resolve()) : resolve()))
+
+/** connect and run: resolves never; ends the process with the code. */
+async function client(o) {
+  if (Number(process.versions.node.split('.')[0]) < 22) return fail(`urletc-term needs Node 22 or newer; this is ${process.version}.`, 255)
+  const v = await clientValues(o)
+  if (v.error) return fail(v.error, 255)
+  const s = await reachAgent(v, { lan: o.lan })
+  const tty = o.cmd === 'connect' && process.stdin.isTTY
+  let raw = false
+  let ending = false
+  const say = (text) => {
+    if (process.stderr.writable) process.stderr.write(`${raw ? '\r\n' : ''}[urletc] ${text}${raw ? '\r\n' : '\n'}`)
+  }
+  const finish = async (code, text = '') => {
+    if (ending) return
+    ending = true
+    clearTimeout(timer)
+    if (raw) process.stdin.setRawMode(false)
+    raw = false
+    if (text) say(text)
+    await s.leave()
+    await Promise.all([flushed(process.stdout), flushed(process.stderr)])
+    process.exit(code)
+  }
+  const unreachable = () =>
+    s.otherKey
+      ? v.agent
+        ? 'A computer answered, but not the one this link names.'
+        : `This is not the computer these values reached before: its key changed. If it was set up again, remove its entry from ${knownFile()}.`
+      : `No agent answered within ${o.timeout / 1000} s. urletc-term has to be running on that computer, and the room, name and password have to match.`
+  // BYE carries {reason}: "busy" when every shell there is taken, else a sentence.
+  const bye = (payload) => {
+    let reason = ''
+    try {
+      reason = String(core.decodeJson(payload)?.reason ?? '').slice(0, 300)
+    } catch {
+      /* none */
+    }
+    if (reason === 'busy') return void finish(255, `${v.name} already has ${MAX_SHELLS} devices connected.`)
+    void finish(o.cmd === 'run' ? 255 : 0, reason || 'The other side ended the session.')
+  }
+  let timer = setTimeout(() => void finish(255, unreachable()), o.timeout)
+  s.onRefuse = (why) => void finish(255, why)
+  // After this process was stopped (a stopped job, a paused VM, a suspend, which the monotonic
+  // clock does not count), the agent may have dropped it, about 11 s into the pause, while
+  // werift goes on reporting the connection as up. A ping the agent does not answer closes it,
+  // which runs the drop path: connect reconnects, run reports the lost connection.
+  let wall = Date.now()
+  let mono = performance.now()
+  let checking = false
+  setInterval(() => {
+    const gap = Math.max(Date.now() - wall, performance.now() - mono)
+    wall = Date.now()
+    mono = performance.now()
+    const peer = s.peer
+    if (gap < 4000 || !peer || checking || ending) return
+    checking = true
+    void s.alive(10_000).then((ok) => {
+      checking = false
+      if (!ok && s.peer === peer && !ending) s.drop()
+    })
+  }, 1000).unref()
+  // A closed standard output or error (`run … | head`, `2>&1 | head`) ends the shell or command
+  // there, as a pipe's writer would end.
+  const closed = () => void s.bye('output closed').then(() => finish(141))
+  process.stdout.on('error', closed)
+  process.stderr.on('error', closed)
+
+  if (o.cmd === 'run') {
+    let asked = false
+    s.onState = () => {
+      if (asked) return void finish(255, 'The connection was lost before the command finished.')
+      asked = true
+      clearTimeout(timer)
+      s.send(core.F.EXEC, core.encodeJson({ cmd: o.command.join(' ') }))
+    }
+    s.onFrame = (f) => {
+      if (f.type === core.F.OUT && process.stdout.writable) process.stdout.write(f.payload)
+      else if (f.type === core.F.ERR && process.stderr.writable) process.stderr.write(f.payload)
+      else if (f.type === core.F.EXIT) {
+        let code = 1
+        try {
+          code = core.decodeJson(f.payload)?.code
+        } catch {
+          /* 1 */
+        }
+        void finish(exitCode(code))
+      } else if (f.type === core.F.BYE) bye(f.payload)
+    }
+    s.onDrop = () => void finish(255, 'The connection was lost before the command finished.')
+    process.on('SIGINT', () => void s.bye('interrupted').then(() => finish(130)))
+    return new Promise(() => {})
+  }
+
+  say(`Looking for ${v.name}…`)
+  const toConsole = dropSequences(HOST_DROPPED)
+  const size = () => core.encodeSize(process.stdout.columns || 80, process.stdout.rows || 24)
+  let connected = false
+  let prefix = false
+  const onKey = (buf) => {
+    const out = []
+    for (const b of buf) {
+      if (prefix) {
+        prefix = false
+        if (b === 0x71 || b === 0x51) return void s.bye('left').then(() => finish(0, s.peer ? '' : 'Left while reconnecting: the shell there ends after its 2 minutes.'))
+        if (!s.peer) say('Reconnecting. Ctrl+] then q leaves.')
+        else if (b === PREFIX) out.push(PREFIX)
+        else say('Ctrl+] then q leaves; Ctrl+] twice sends Ctrl+].')
+      } else if (b === PREFIX) prefix = true
+      else out.push(b)
+    }
+    if (!s.peer) return
+    const bytes = Uint8Array.from(out)
+    for (let i = 0; i < bytes.length; i += core.MAX_IN) s.send(core.F.IN, bytes.subarray(i, i + core.MAX_IN))
+  }
+  s.onState = (st) => {
+    clearTimeout(timer)
+    if (!connected) {
+      say(`Connected to ${st.name ?? v.name}. This device shows there as ${st.device ?? '?'}. Ctrl+] then q leaves.`)
+      connected = true
+      if (tty) {
+        process.stdin.setRawMode(true)
+        raw = true
+      }
+      process.stdin.on('data', onKey)
+      process.stdin.resume()
+      process.stdout.on('resize', () => s.peer && s.send(core.F.RESIZE, size()))
+    } else say('Connected again.')
+    s.send(core.F.RESIZE, size())
+  }
+  s.onFrame = (f) => {
+    if (f.type === core.F.OUT) process.stdout.write(toConsole(Buffer.from(f.payload)))
+    else if (f.type === core.F.BYE) bye(f.payload)
+  }
+  s.onDrop = () => {
+    if (ending) return
+    say('The connection dropped. Reconnecting…')
+    timer = setTimeout(() => void finish(255, 'The connection did not come back.'), o.timeout)
+  }
+  return new Promise(() => {})
+}
+
+// ---------- main ----------
+
+function fail(msg, code = 2) {
+  process.stderr.write(`${msg}\n`)
+  return code
 }
 
 export async function main(argv) {
@@ -1291,23 +1973,31 @@ export async function main(argv) {
     process.stdout.write(`${USAGE}\n`)
     return 0
   }
-  if ((!argv.length || argv[0].startsWith('-')) && process.stdin.isTTY && process.stdout.isTTY) return menu(argv)
+  if (argv[0] === SNAPSHOT) {
+    process.stdout.write(JSON.stringify(Object.fromEntries(await persistenceSnapshot())))
+    return 0
+  }
   const o = parseArgs(argv)
   if (o.error) return fail(`${o.error}\n${USAGE}`)
+  if (o.cmd === 'start') return start(o)
+  if (o.cmd === 'agent') return agent(o)
+  if (o.cmd === 'status') return status()
+  if (o.cmd === 'new-password') return newPasswordCommand()
   if (o.cmd === 'stop') return stop()
-  if (o.cmd === 'share' || o.cmd === 'screen') return share(o)
-  return fail(USAGE)
+  return client(o)
 }
 
 // Inside urletc-term.exe this file is the entry point, whatever path form started the exe.
-if (isSea() || import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (SEA || import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   main(process.argv.slice(2)).then(
-    (code) => {
-      if (code) void exit(code)
+    async (code) => {
+      if (code === undefined) return
+      await Promise.all([flushed(process.stdout), flushed(process.stderr)])
+      process.exit(code)
     },
     (e) => {
       process.stderr.write(`urletc-term: ${e?.message ?? e}\n`)
-      void exit(1)
+      process.exit(1)
     },
   )
 }

@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # 24: Node 20 left support in April 2026, and the terminal share agent and its checks
+      # 24: Node 20 left support in April 2026, and the terminal agent and its checks
       # need 22+ (werift, TypeScript imports in scripts/term-check.mjs).
       - uses: actions/setup-node@v7
         with:
@@ -56,7 +56,7 @@ jobs:
           VITE_RENDEZVOUS_NS: e2e${{ github.run_id }}
         run: npm run build
 
-      # The console card states the SHA-256 of the terminal share download it serves. This is
+      # The console card states the SHA-256 of the terminal download it serves. This is
       # a separate build of the same commit to compare it with; scripts/term-bundle.mjs keeps
       # the file free of anything but the tree and the commit id. A notice annotation, since
       # the run page and the check-runs API show those without signing in and the log does not.
@@ -66,11 +66,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-
-      # The screen share suite draws its test desktop on Xvfb with a Tk window, run by the
-      # system Python since the setup-python one has no Tk.
-      - name: Screen share test desktop
-        run: sudo apt-get install -y --no-install-recommends xvfb python3-tk
 
       - name: End-to-end (Playwright)
         env:
@@ -130,9 +125,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Terminal and screen share on Windows: the served single file and urletc-term.exe on a real
-  # Windows desktop, with the helper they compile through Windows PowerShell, ConPTY, GDI
-  # capture and SendInput.
+  # Terminal access on Windows: the served single file and urletc-term.exe on a real Windows
+  # desktop, with the helper and tray they compile through Windows PowerShell, ConPTY, job
+  # objects and the tray's window. Its clients are the single file under Node on the runner.
   windows:
     needs: exe
     runs-on: windows-latest
@@ -147,36 +142,31 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Build
-        env:
-          VITE_RENDEZVOUS_NS: e2ew${{ github.run_id }}
-        run: npm run build
+      # The file the build serves at /urletc-term.mjs, without the rest of the app, which no
+      # step here opens.
+      - name: Build urletc-term.mjs
+        shell: bash
+        run: mkdir -p dist && node scripts/term-bundle.mjs dist/urletc-term.mjs
 
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
-      # pywinpty gives the exe a pseudo console of its own, as a double-click does.
-      - name: Playwright
-        run: |
-          python -m pip install --quiet -r requirements.txt pywinpty==3.1.2
-          python -m playwright install chromium
+      # pywinpty gives `connect` a pseudo console of its own, as a console window does.
+      - name: pywinpty
+        run: python -m pip install --quiet pywinpty==3.1.2
 
       - uses: actions/download-artifact@v8
         with:
           name: urletc-term-exe
           path: dist-exe
 
-      - name: Terminal and screen share on Windows
+      - name: Terminal access on Windows
         shell: bash
         env:
           E2E_NS: e2ew${{ github.run_id }}
-          E2E_BASE: http://localhost:5199
           E2E_EXE: dist-exe/urletc-term.exe
-        run: |
-          npm run preview -- --port 5199 --strictPort < /dev/null > preview.log 2>&1 &
-          for i in $(seq 1 60); do curl -sf -o /dev/null "$E2E_BASE/" && break; sleep 0.5; done
-          python scripts/e2e-windows.py
+        run: python scripts/e2e-windows.py
 
   # A release per change in what the exe contains, once both suites passed on this commit, so
   # the card's link to the latest release always reaches an exe that ran on a Windows runner.
@@ -235,7 +225,7 @@ jobs:
         if: steps.seen.outputs.new == 'true'
         run: |
           cat > notes.md <<EOF
-          Terminal and screen share for Windows 10 and 11, 64-bit: scripts/urletc-term.mjs at $GITHUB_SHA inside Node.js $NODE_BUILT, built by scripts/term-exe.mjs and tested on a Windows runner.
+          Terminal access for Windows 10 and 11, 64-bit: scripts/urletc-term.mjs at $GITHUB_SHA inside Node.js $NODE_BUILT, built by scripts/term-exe.mjs and tested on a Windows runner.
 
           SHA-256 \`$SHA256\`
 

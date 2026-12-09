@@ -1,22 +1,22 @@
-// Terminal share without a network (src/p2p/term-core.mjs, scripts/urletc-term.mjs,
-// ARCHITECTURE 5.8): links and their canonical form, room separation, what the sealed channel
-// refuses, and the agent's rules for arguments, the shell's environment, ICE candidates,
-// root-equivalent accounts and terminal output, and the single-file build the app serves.
-// Node 22.18+ (it imports a TypeScript module).
+// Terminal access without a network (src/p2p/term-core.mjs, scripts/urletc-term.mjs,
+// ARCHITECTURE 5.8): the room, name and password and the link that holds them, room derivation,
+// what the sealed channel refuses, the agent's arguments, files and host rules (environment, ICE
+// candidates, root-equivalent accounts, terminal output), and the single-file build the app
+// serves. Node 22.18+ (it imports a TypeScript module).
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { inflateSync } from 'node:zlib'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
 import * as core from '../src/p2p/term-core.mjs'
 import { bundleTermAgent } from './term-bundle.mjs'
-import { crc32, HeldInput, pngTile, TileScreen } from './term-screen.mjs'
-import { cleanWinEnv, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
-import { findCookie, parseDisplay } from './term-x11.mjs'
+import { cleanWinEnv, OWN_RUN_LABEL, splitOwnRun, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
 import { peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
-import { cleanEnv, dropSequences, HOST_DROPPED, MENU, menuChoice, oscFilter, parseArgs, parseDuration, rootEquivalence, runCommand, stripHostCandidates } from './urletc-term.mjs'
+import { cleanEnv, dropSequences, HOST_DROPPED, oscFilter, parseArgs, rootEquivalence, runCommand, stripHostCandidates } from './urletc-term.mjs'
 
+const SCRIPTS = path.dirname(fileURLToPath(import.meta.url))
 let pass = 0
 let fail = 0
 const check = (name, ok, detail = '') => {
@@ -30,57 +30,149 @@ const rejects = async (p) =>
     () => true,
   )
 const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
+const hex = (b) => createHash('sha256').update(b).digest('hex')
+
+// ---------- values ----------
+check('protocol: version 2, kind shell', core.TERM_VERSION === 2 && core.TERM_KIND === 'shell')
+check(
+  'protocol: frame types as agent and devices number them',
+  JSON.stringify(core.F) === JSON.stringify({ OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8 }),
+  JSON.stringify(core.F),
+)
+const discovery = readFileSync(new URL('../src/p2p/discovery.ts', import.meta.url), 'utf8')
+check(
+  "values: the alphabet is the join codes', with no 0, o, 1, i or l",
+  discovery.includes(`CODE_ALPHABET = '${core.ALPHABET}'`) && !/[01oil]/.test(core.ALPHABET) && core.ALPHABET.length === 31,
+)
+const rooms = Array.from({ length: 200 }, core.newRoom)
+const passwords = Array.from({ length: 200 }, core.newPassword)
+const inAlphabet = (s) => [...s].every((c) => core.ALPHABET.includes(c))
+check(
+  'values: a room is 8 characters of the alphabet',
+  rooms.every((r) => r.length === 8 && inAlphabet(r) && core.normRoom(r) === r),
+)
+check(
+  'values: a password is 12 characters of the alphabet',
+  passwords.every((p) => p.length === 12 && inAlphabet(p) && core.normPassword(p) === p),
+)
+check('values: generated ones do not repeat', new Set(rooms).size === rooms.length && new Set(passwords).size === passwords.length)
+const P = passwords[0]
+const shown = core.showPassword(P)
+check('password: shown as xxxx-xxxx-xxxx', /^[2-9a-z]{4}-[2-9a-z]{4}-[2-9a-z]{4}$/.test(shown) && shown.replace(/-/g, '') === P, shown)
+check(
+  'password: typed with spaces, dashes or capitals it is the same password',
+  core.normPassword(shown) === P && core.normPassword(` ${shown.toUpperCase().replace(/-/g, ' ')} `) === P,
+)
+check(
+  'password: a wrong length or a character outside the alphabet is refused',
+  core.normPassword(P.slice(1)) === null && core.normPassword(`${P}2`) === null && core.normPassword(`${P.slice(1)}0`) === null && core.normPassword(undefined) === null,
+)
+check(
+  'room and name: typed text becomes lowercase words joined by single dashes',
+  core.normRoom('  Team  Room ') === 'team-room' && core.normName("Ana's PC.local") === 'anas-pc-local' && core.normName('a__b..c') === 'a-b-c',
+)
+check(
+  'room and name: a room needs 4 to 32, a name 1 to 32',
+  core.normRoom('abc') === null && core.normRoom('abcd') === 'abcd' && core.normName('x') === 'x' && core.normName('') === null && core.normRoom('a'.repeat(33)) === null,
+)
+const names = ['DESKTOP-7Q2M1K', "Ana's MacBook Pro.local", 'ip-10-0-0-1.ec2.internal', '---', '', undefined, 'Ünïcødé', 'x'.repeat(31) + '.y', 'a'.repeat(50)]
+const defaults = names.map(core.defaultName)
+check(
+  'name: from the host name, lowercase with every other character a dash',
+  defaults[0] === 'desktop-7q2m1k' && defaults[1] === 'ana-s-macbook-pro-local' && defaults[2] === 'ip-10-0-0-1-ec2-internal',
+  JSON.stringify(defaults),
+)
+check(
+  "name: cut to 32 with no dash at either end, 'computer' when nothing is left",
+  defaults[3] === 'computer' && defaults[4] === 'computer' && defaults[5] === 'computer' && defaults[7] === 'x'.repeat(31) && defaults[8] === 'a'.repeat(32),
+  JSON.stringify(defaults),
+)
+check(
+  'name: whatever the host name, the default is a name normName keeps as it is',
+  defaults.every((d) => core.normName(d) === d),
+  JSON.stringify(defaults),
+)
 
 // ---------- links ----------
-const K = core.newTermSecret()
-const A = core.newTermSecret()
-const url = core.termLink('https://urletc.vercel.app/', 'control', K, A)
-const parsed = core.parseTermLink(url)
+const AID = 'a1b2c3d4e5f60718'
+const link = core.shellLink('https://urletc.vercel.app/', 'team-room', 'ana-pc', P, AID)
+const parsed = core.parseShellLink(link)
 check(
-  'link: 43 characters after #/control/, and it parses back',
-  /#\/control\/[A-Za-z0-9_-]{43}$/.test(url) && parsed?.kind === 'control' && eq(parsed.K, K) && eq(parsed.A, A),
-  url,
+  'link: #/shell/<room>/<name>/<password>/<agent id>, and it parses back',
+  link === `https://urletc.vercel.app/#/shell/team-room/ana-pc/${P}/${AID}` &&
+    JSON.stringify(parsed) === JSON.stringify({ room: 'team-room', name: 'ana-pc', password: P, agent: AID }),
+  link,
 )
-check('link: a bare fragment parses', core.parseTermLink(url.slice(url.indexOf('#')))?.kind === 'control')
-const frag = url.split('/').pop()
-check('link: one character short, or one too many, is no link', core.parseTermLink(`#/watch/${frag.slice(1)}`) === null && core.parseTermLink(`#/watch/${frag}x`) === null)
-// 43 characters carry 258 bits for 256, so a canonical link's last character has its low 2
-// bits clear (alphabet index a multiple of 4). The next character up sets one of those
-// bits, decodes to the same 32 bytes, and must not count as the same link.
-const B64U = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
-const last = B64U.indexOf(frag[42])
-const nonCanonical = frag.slice(0, 42) + B64U[last + 1]
 check(
-  'link: a non-canonical encoding of the same bytes is refused',
-  last % 4 === 0 && eq(core.fromB64u(nonCanonical), core.fromB64u(frag)) && core.parseTermLink(`#/watch/${nonCanonical}`) === null,
-  frag[42],
+  'link: without the agent id it parses with none, and a bare fragment parses',
+  core.parseShellLink(`#/shell/team-room/ana-pc/${P}`)?.agent === '' && core.parseShellLink(link.slice(link.indexOf('#')))?.agent === AID,
 )
-check('link: another route word is no terminal link', core.parseTermLink(url.replace('#/control/', '#/r/')) === null)
-check('session code: four groups of four hex digits', /^[0-9a-f]{4}(-[0-9a-f]{4}){3}$/.test(core.sessionCode(A)))
+check(
+  'link: the password as shown, and capitals, parse to the same values',
+  JSON.stringify(core.parseShellLink(`#/shell/Team-Room/ANA-PC/${shown.toUpperCase()}/${AID.toUpperCase()}`)) === JSON.stringify(parsed),
+)
+check(
+  'link: a password of the wrong length or alphabet, a short room or no values is no link',
+  core.parseShellLink(`#/shell/team-room/ana-pc/${P.slice(1)}`) === null &&
+    core.parseShellLink(`#/shell/team-room/ana-pc/${P.slice(1)}0`) === null &&
+    core.parseShellLink(`#/shell/abc/ana-pc/${P}`) === null &&
+    core.parseShellLink('#/shell') === null,
+)
+check(
+  'link: a damaged agent id fails the whole link instead of dropping the check',
+  core.parseShellLink(`#/shell/team-room/ana-pc/${P}/${AID}0`) === null &&
+    core.parseShellLink(`#/shell/team-room/ana-pc/${P}/${AID.slice(1)}`) === null &&
+    core.parseShellLink(`#/shell/team-room/ana-pc/${P}/zz`) === null &&
+    core.parseShellLink(`#/shell/team-room/ana-pc/${P}/${AID}/`)?.agent === AID,
+)
 
 // ---------- rooms ----------
-const w = await core.deriveTermRoom('watch', K, A)
-const c = await core.deriveTermRoom('control', K, A)
-const A2 = A.slice()
-A2[0] ^= 1
-const c2 = await core.deriveTermRoom('control', K, A2)
-check('rooms: watch and control links of one secret are separate rooms', w.roomId !== c.roomId && w.password !== c.password && !eq(w.psk, c.psk))
-check('rooms: swapping the agent id in a link names another room', c.roomId !== c2.roomId && c.password !== c2.password && !eq(c.psk, c2.psk))
-check('rooms: an unknown kind is refused', await rejects(core.deriveTermRoom('admin', K, A)))
-check('rooms: the agent id is the first 16 bytes of SHA-256 of its key', (await core.agentId(new Uint8Array(32))).length === 16)
+const base = await core.deriveShellRoom('team-room', 'ana-pc', P)
+const again = await core.deriveShellRoom('team-room', 'ana-pc', P)
+check(
+  'rooms: the same values derive the same room, SDP password and key',
+  base.roomId === again.roomId && base.password === again.password && eq(base.psk, again.psk) && /^shell-[A-Za-z0-9_-]{22}$/.test(base.roomId) && base.psk.length === 32,
+  base.roomId,
+)
+const others = await Promise.all([
+  core.deriveShellRoom('team-roon', 'ana-pc', P),
+  core.deriveShellRoom('team-room', 'ana-pd', P),
+  core.deriveShellRoom('team-room', 'ana-pc', passwords[1]),
+])
+check(
+  'rooms: changing the room, the name or the password changes all three',
+  others.every((o) => o.roomId !== base.roomId && o.password !== base.password && !eq(o.psk, base.psk)),
+)
+const akPair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])
+const akPub = new Uint8Array(await crypto.subtle.exportKey('raw', akPair.publicKey))
+check(
+  'ids: agent id is 16 hex and device code 8 hex of SHA-256 of the key',
+  (await core.agentId(akPub)) === hex(akPub).slice(0, 16) && (await core.deviceCode(akPub)) === hex(akPub).slice(0, 8),
+)
+check(
+  'ids: the pin for a set of values hashes the PBKDF2-derived room id, not the password',
+  (await core.pinKey(base)) === hex(`urletc/term/v2|pin|${base.roomId}`) && (await core.pinKey(base)) !== (await core.pinKey({ roomId: `${base.roomId}x` })),
+)
 
 // ---------- handshake ----------
-const ak = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify'])
-const akPub = new Uint8Array(await crypto.subtle.exportKey('raw', ak.publicKey))
 const eph = new Uint8Array(32).fill(7)
-const hello = core.helloTranscript('control', c.roomId, eph, 'sha-256 AA', 'sha-256 BB')
-const sig = await core.signWith(ak.privateKey, hello)
+const hello = core.helloTranscript('shell', base.roomId, eph, 'sha-256 AA', 'sha-256 BB')
+const sig = await core.signWith(akPair.privateKey, hello)
 check('handshake: the agent signature verifies on its own transcript', await core.verifyWith(akPub, sig, hello))
 check(
   'handshake: the signature fails on another connection, room or kind',
-  !(await core.verifyWith(akPub, sig, core.helloTranscript('control', c.roomId, eph, 'sha-256 AA', 'sha-256 CC'))) &&
-    !(await core.verifyWith(akPub, sig, core.helloTranscript('control', w.roomId, eph, 'sha-256 AA', 'sha-256 BB'))) &&
-    !(await core.verifyWith(akPub, sig, core.helloTranscript('watch', c.roomId, eph, 'sha-256 AA', 'sha-256 BB'))),
+  !(await core.verifyWith(akPub, sig, core.helloTranscript('shell', base.roomId, eph, 'sha-256 AA', 'sha-256 CC'))) &&
+    !(await core.verifyWith(akPub, sig, core.helloTranscript('shell', others[0].roomId, eph, 'sha-256 AA', 'sha-256 BB'))) &&
+    !(await core.verifyWith(akPub, sig, core.helloTranscript('watch', base.roomId, eph, 'sha-256 AA', 'sha-256 BB'))),
+)
+const agentEph = new Uint8Array(32).fill(9)
+const join = core.joinTranscript('shell', base.roomId, eph, agentEph, 'sha-256 BB', 'sha-256 AA')
+const devPair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])
+const devPub = new Uint8Array(await crypto.subtle.exportKey('raw', devPair.publicKey))
+const joinSig = await core.signWith(devPair.privateKey, join)
+check(
+  "handshake: the device's join is bound to the agent's ephemeral key",
+  (await core.verifyWith(devPub, joinSig, join)) && !(await core.verifyWith(devPub, joinSig, core.joinTranscript('shell', base.roomId, eph, eph, 'sha-256 BB', 'sha-256 AA'))),
 )
 check('handshake: a malformed key verifies nothing', !(await core.verifyWith(new Uint8Array(5), sig, hello)))
 const fps = core.dtlsFingerprints({
@@ -91,7 +183,7 @@ check('handshake: fingerprints are read from both descriptions, normalized', fps
 check('handshake: no remote description, no fingerprints', core.dtlsFingerprints({ currentLocalDescription: { sdp: 'a=fingerprint:sha-256 aa' } }) === null)
 
 // ---------- channel ----------
-async function pair(psk = c.psk) {
+async function pair(psk = base.psk) {
   const ea = await core.newEphemeral()
   const ep = await core.newEphemeral()
   const h = new Uint8Array([1])
@@ -107,14 +199,10 @@ async function pair(psk = c.psk) {
   check('channel: a frame opens on the other side with its type and payload', r1.type === core.F.OUT && new TextDecoder().decode(r1.payload) === 'hello')
   const sizes = await Promise.all([0, 59, 60, 1000, 5000].map(async (n) => (await agent.seal(core.F.OUT, new Uint8Array(n))).length))
   check('channel: plaintext is padded to 64, 1024 or 16384 bytes', JSON.stringify(sizes) === JSON.stringify([88, 88, 1048, 1048, 16408]), JSON.stringify(sizes))
-  const a = await agent.seal(core.F.OUT, new Uint8Array(3))
-  const b = await agent.seal(core.F.OUT, new Uint8Array(3))
   const { agent: ag2, peer: pe2 } = await pair()
   const x1 = await ag2.seal(core.F.OUT, new Uint8Array(3))
   const x2 = await ag2.seal(core.F.OUT, new Uint8Array(3))
   check('channel: a reordered frame closes the channel', (await rejects(pe2.open(x2))) && pe2.broken && (await rejects(pe2.open(x1))))
-  void a
-  void b
   const { agent: ag3, peer: pe3 } = await pair()
   const y1 = await ag3.seal(core.F.OUT, new Uint8Array(3))
   await pe3.open(y1)
@@ -126,9 +214,9 @@ async function pair(psk = c.psk) {
   const { agent: ag5 } = await pair()
   const own = await ag5.seal(core.F.OUT, new Uint8Array(4))
   check('channel: a frame cannot be reflected back to its sender', await rejects(ag5.open(own)))
-  const { agent: ag6 } = await pair(c.psk)
-  const { peer: pe6 } = await pair(w.psk)
-  check('channel: another link key opens nothing', await rejects(pe6.open(await ag6.seal(core.F.OUT, new Uint8Array(1)))))
+  const { agent: ag6 } = await pair(base.psk)
+  const { peer: pe6 } = await pair(others[2].psk)
+  check('channel: another password opens nothing', await rejects(pe6.open(await ag6.seal(core.F.OUT, new Uint8Array(1)))))
   const { agent: ag7, peer: pe7 } = await pair()
   const burst = await Promise.all(Array.from({ length: 20 }, (_, i) => ag7.seal(core.F.OUT, new Uint8Array(i * 300))))
   const opened = await Promise.all(burst.map((f) => pe7.open(f)))
@@ -138,30 +226,140 @@ async function pair(psk = c.psk) {
   )
   check('channel: an oversized payload is refused', await rejects(ag7.seal(core.F.OUT, new Uint8Array(core.MAX_PAYLOAD + 1))))
   check('channel: a short or odd-sized frame is refused', (await rejects(pe7.open(new Uint8Array(30)))) && pe7.broken)
+  const { agent: ag8, peer: pe8 } = await pair()
+  const frames = [
+    [core.F.STATE, { name: 'ana-pc', device: '0123abcd', os: 'linux', agent: AID }],
+    [core.F.EXEC, { cmd: 'echo "héllo" | wc -c' }],
+    [core.F.EXIT, { code: 7 }],
+    [core.F.BYE, { reason: 'busy' }],
+  ]
+  const back = []
+  for (const [type, v] of frames) {
+    const f = await pe8.open(await ag8.seal(type, core.encodeJson(v)))
+    back.push([f.type, core.decodeJson(f.payload)])
+  }
+  check('frames: STATE, EXEC, EXIT and BYE carry their JSON through the channel', JSON.stringify(back) === JSON.stringify(frames), JSON.stringify(back))
 }
 check(
   'size: window size round-trips and clamps to 1..500',
-  JSON.stringify(core.decodeSize(core.encodeSize(0, 9000))) === '{"cols":1,"rows":500}' && core.decodeSize(new Uint8Array(3)) === null,
+  JSON.stringify(core.decodeSize(core.encodeSize(0, 9000))) === '{"cols":1,"rows":500}' &&
+    JSON.stringify(core.decodeSize(core.encodeSize(120, 40))) === '{"cols":120,"rows":40}' &&
+    core.decodeSize(new Uint8Array(3)) === null,
 )
 
-// ---------- agent rules ----------
+// ---------- arguments ----------
+const d = parseArgs([])
 check(
-  'args: durations in s, m and h',
-  parseDuration('90s') === 90_000 && parseDuration('15m') === 900_000 && parseDuration('2h') === 7_200_000 && Number.isNaN(parseDuration('soon')),
+  'args: no command is start, with nothing set',
+  d.cmd === 'start' && !d.room && !d.name && !d.lan && !d.allowRoot && d.tray && d.timeout === 60_000 && !d.link && !d.command.length,
+  JSON.stringify(d),
 )
-const d = parseArgs(['share'])
+const s = parseArgs(['--room', 'Team Room', '--name', 'Ana PC', '--lan', '--allow-root'])
+check('args: options alone start, normalized', s.cmd === 'start' && s.room === 'team-room' && s.name === 'ana-pc' && s.lan && s.allowRoot, JSON.stringify(s))
+check('args: agent takes --no-tray, start does not', parseArgs(['agent', '--no-tray']).tray === false && !!parseArgs(['start', '--no-tray']).error)
+check('args: start takes --hidden, agent does not', parseArgs(['start', '--hidden']).hidden === true && parseArgs([]).hidden === false && !!parseArgs(['agent', '--hidden']).error)
 check(
-  'args: the defaults are watch-only, approval on, 3 viewers, 1 h, 15 min idle',
-  !d.control && d.approve && d.viewers === 3 && d.ttl === 3_600_000 && d.idle === 900_000 && !d.lan && !d.allowRoot,
+  'args: a room or name that normalizes to nothing valid is refused',
+  !!parseArgs(['start', '--room', 'abc']).error && !!parseArgs(['start', '--name', '!!!']).error && !!parseArgs(['agent', '--room']).error,
 )
 check(
-  'args: out-of-range limits are refused',
-  !!parseArgs(['share', '--ttl', '25h']).error &&
-    !!parseArgs(['share', '--viewers', '9']).error &&
-    !!parseArgs(['share', '--idle', '2h']).error &&
-    !!parseArgs(['share', '--bogus']).error,
+  'args: status, new-password and stop take no options',
+  ['status', 'new-password', 'stop'].every((c) => parseArgs([c]).cmd === c && !!parseArgs([c, '--lan']).error),
 )
-check('args: everything after -- is the command', JSON.stringify(parseArgs(['share', '--', 'htop', '-d', '5']).command) === '["htop","-d","5"]')
+const r = parseArgs(['run', '-', '--lan', '--timeout', '5', '--', 'ls', '--', '-la'])
+check(
+  'args: run takes "-", --lan, --timeout and everything after -- as the command',
+  r.link === '-' && r.lan && r.timeout === 5000 && eq(r.command, ['ls', '--', '-la']),
+  JSON.stringify(r),
+)
+check(
+  'args: run needs a command, and --timeout 1 to 3600 seconds',
+  !!parseArgs(['run', '-']).error &&
+    !!parseArgs(['run', '--', ' ']).error &&
+    !!parseArgs(['run', '--timeout', '0', '--', 'x']).error &&
+    !!parseArgs(['connect', '--timeout', 'x']).error,
+)
+check(
+  'args: connect takes one link and no command',
+  parseArgs(['connect', 'https://x/#/shell/a']).link === 'https://x/#/shell/a' && !!parseArgs(['connect', 'a', 'b']).error && !!parseArgs(['connect', '--', 'x']).error,
+)
+check('args: start options are not client options, nor the reverse', !!parseArgs(['connect', '--room', 'abcd']).error && !!parseArgs(['start', '--timeout', '5']).error)
+check('args: an unknown command or option is refused', !!parseArgs(['share']).error && !!parseArgs(['screen']).error && !!parseArgs(['start', '--control']).error)
+
+// ---------- the agent's files and commands, with nothing running ----------
+{
+  const home = mkdtempSync(path.join(os.tmpdir(), 'urletc-term-check-'))
+  const env = { PATH: process.env.PATH, HOME: home, URLETC_TERM_HOME: path.join(home, 'state') }
+  const cli = (...args) =>
+    spawnSync(process.execPath, [path.join(SCRIPTS, 'urletc-term.mjs'), ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 })
+  const help = cli('--help')
+  check(
+    'usage: names the seven commands and how to keep a link out of shell history',
+    help.status === 0 &&
+      ['start', 'agent', 'status', 'new-password', 'stop', 'connect', 'run', '--no-tray', '--allow-root', '--timeout', 'URLETC_TERM_LINK', 'shell history'].every((w) =>
+        help.stdout.includes(w),
+      ),
+    help.stdout + help.stderr,
+  )
+  const bad = cli('share')
+  check('usage: an unknown command exits 2 with the usage', bad.status === 2 && bad.stderr.includes('usage:'), bad.stderr)
+  const st = cli('status')
+  check('status: with no agent running it says so and exits 3', st.status === 3 && /not running/.test(st.stderr), st.stdout + st.stderr)
+  const stop = cli('stop')
+  check('stop: with no agent running it exits 0', stop.status === 0 && /not running/.test(stop.stdout), stop.stdout + stop.stderr)
+  const np1 = cli('new-password')
+  const file = path.join(env.URLETC_TERM_HOME, 'agent.json')
+  const c1 = JSON.parse(readFileSync(file, 'utf8'))
+  let machine = ''
+  for (const f of ['/etc/machine-id', '/var/lib/dbus/machine-id'])
+    try {
+      machine ||= readFileSync(f, 'utf8').trim()
+    } catch {
+      /* the next one */
+    }
+  check(
+    'files: agent.json is made on first use, tied to this machine, with a key and generated values',
+    Object.keys(c1).join() === 'v,machine,room,name,password,lan,allowRoot,key' &&
+      c1.v === 1 &&
+      c1.machine === machine &&
+      core.normRoom(c1.room) === c1.room &&
+      c1.room.length === 8 &&
+      c1.name === core.defaultName(os.hostname()) &&
+      core.normPassword(c1.password) === c1.password &&
+      !c1.lan &&
+      !c1.allowRoot,
+    JSON.stringify({ ...c1, password: '…', key: '…' }),
+  )
+  const mode = (f) => statSync(f).mode & 0o777
+  check(
+    'files: the folder is 0700 and agent.json 0600',
+    mode(env.URLETC_TERM_HOME) === 0o700 && mode(file) === 0o600,
+    `${mode(env.URLETC_TERM_HOME).toString(8)} ${mode(file).toString(8)}`,
+  )
+  const np2 = cli('new-password')
+  const c2 = JSON.parse(readFileSync(file, 'utf8'))
+  check(
+    'new-password: with no agent running it changes only the password and prints it',
+    np1.status === 0 &&
+      np2.status === 0 &&
+      c2.password !== c1.password &&
+      c2.room === c1.room &&
+      c2.key === c1.key &&
+      np2.stdout.includes(core.showPassword(c2.password)) &&
+      !np2.stdout.includes(c1.password),
+    np2.stdout + np2.stderr,
+  )
+  writeFileSync(file, JSON.stringify({ ...c2, machine: 'another-computer' }))
+  cli('new-password')
+  const c3 = JSON.parse(readFileSync(file, 'utf8'))
+  check(
+    'files: agent.json written on another computer gets a fresh room, password and key',
+    c3.machine === machine && c3.room !== c2.room && c3.password !== c2.password && c3.key !== c2.key && mode(file) === 0o600,
+  )
+  rmSync(home, { recursive: true, force: true })
+}
+
+// ---------- host rules ----------
 const env = cleanEnv(
   {
     HOME: '/h',
@@ -202,7 +400,7 @@ check(
   !/typ host/.test(stripped) && /typ srflx/.test(stripped) && /typ relay/.test(stripped) && stripped.includes('a=end-of-candidates'),
 )
 check(
-  'root: uid 0, passwordless sudo and root-equivalent groups refuse --control',
+  'root: uid 0, passwordless sudo and root-equivalent groups refuse to start',
   rootEquivalence({ uid: 0, groups: [], sudoOk: false }) &&
     rootEquivalence({ uid: 1000, groups: ['users'], sudoOk: true }) &&
     /docker/.test(rootEquivalence({ uid: 1000, groups: ['users', 'docker'], sudoOk: false }) ?? '') &&
@@ -223,185 +421,22 @@ check(
   const stuck = g(te.encode(`\x1b]3008;${'x'.repeat(5000)}visible`))
   check('output: an unterminated OSC 3008 is let go after 4 KiB', new TextDecoder().decode(stuck).endsWith('visible'))
 }
-
-// ---------- screen share ----------
 {
-  const p = core.decodePointer(core.encodePointer(core.POINTER_KIND.WHEEL, 1919, 1079, 0, -3, 7))
-  check(
-    'screen: pointer frames round-trip, and a bad kind, button or length is refused',
-    p?.kind === core.POINTER_KIND.WHEEL &&
-      p.x === 1919 &&
-      p.y === 1079 &&
-      p.dx === -3 &&
-      p.dy === 7 &&
-      core.decodePointer(core.encodePointer(5, 0, 0)) === null &&
-      core.decodePointer(core.encodePointer(core.POINTER_KIND.DOWN, 0, 0, core.BUTTONS)) === null &&
-      core.decodePointer(new Uint8Array(9)) === null,
-    JSON.stringify(p),
-  )
-  const k = core.decodeKey(core.encodeKey('ShiftLeft', true))
-  check(
-    'screen: key frames carry a known KeyboardEvent.code only',
-    k?.code === 'ShiftLeft' &&
-      k.down &&
-      core.decodeKey(core.encodeKey('KeyA', false))?.down === false &&
-      core.decodeKey(core.encodeKey('Fn', true)) === null &&
-      core.decodeKey(Uint8Array.of(2, 65)) === null,
-  )
-  const codes = Object.entries(core.KEY_CODES)
-  const evdev = codes.map(([, v]) => v[0])
-  const scan = codes.map(([, v]) => v[1])
-  check(
-    'screen: every key maps to one Linux input code and one set-1 scan code, none shared',
-    codes.length > 100 &&
-      new Set(evdev).size === codes.length &&
-      new Set(scan).size === codes.length &&
-      evdev.every((n) => n > 0 && n < 248) &&
-      scan.every((n) => (n & 0xff) > 0 && (n >> 8 === 0 || n >> 8 === 0xe0)),
-    codes.length,
-  )
-  check('screen: ACK carries a 32-bit sequence', core.decodeAck(core.encodeAck(0xfffffffe)) === 0xfffffffe && core.decodeAck(new Uint8Array(3)) === null)
-  const png = Uint8Array.of(1, 2, 3)
-  const tilesMsg = core.encodeScreen(core.SCREEN_OP.TILES, { tiles: [{ x: 64, y: 128, w: 64, h: 7, png }] })
-  const dt = core.decodeScreen(tilesMsg)
-  check(
-    'screen: SIZE, TILES and END round-trip',
-    JSON.stringify(core.decodeScreen(core.encodeScreen(core.SCREEN_OP.SIZE, { width: 2560, height: 1440 }))) === '{"op":1,"width":2560,"height":1440}' &&
-      JSON.stringify(core.decodeScreen(core.encodeScreen(core.SCREEN_OP.END, { seq: 9, x: 3, y: 4 }))) === '{"op":3,"seq":9,"x":3,"y":4}' &&
-      dt?.tiles.length === 1 &&
-      dt.tiles[0].x === 64 &&
-      dt.tiles[0].h === 7 &&
-      eq(dt.tiles[0].png, png),
-  )
-  const bigTile = core.encodeScreen(core.SCREEN_OP.TILES, { tiles: [{ x: 0, y: 0, w: 65, h: 1, png }] })
-  check(
-    'screen: a truncated, padded or oversized tile is refused',
-    core.decodeScreen(tilesMsg.subarray(0, tilesMsg.length - 1)) === null &&
-      core.decodeScreen(Uint8Array.of(...tilesMsg, 0)) === null &&
-      core.decodeScreen(bigTile) === null &&
-      core.decodeScreen(Uint8Array.of(9)) === null,
-  )
-
-  // A minimal PNG reader for what pngTile writes: 8-bit RGB, filters None, Sub and Up.
-  const readPng = (b) => {
-    const buf = Buffer.from(b)
-    let o = 8
-    let w = 0
-    let h = 0
-    const idat = []
-    let crcOk = true
-    while (o < buf.length) {
-      const n = buf.readUInt32BE(o)
-      const type = buf.toString('latin1', o + 4, o + 8)
-      crcOk &&= crc32(buf.subarray(o + 4, o + 8 + n)) === buf.readUInt32BE(o + 8 + n)
-      if (type === 'IHDR') [w, h] = [buf.readUInt32BE(o + 8), buf.readUInt32BE(o + 12)]
-      if (type === 'IDAT') idat.push(buf.subarray(o + 8, o + 8 + n))
-      o += 12 + n
+  // Every split of output carrying the request twice, around text and a lone ESC that is not it.
+  const text = 'a\x1b[?9001h\x1b[?1004hb\x1b[?9001hc\x1b[1md\x1b[?9001l'
+  const want = 'a\x1b[?1004hbc\x1b[1md'
+  let ok = true
+  for (let i = 0; i <= text.length; i++)
+    for (let j = i; j <= text.length; j++) {
+      const f = dropSequences(HOST_DROPPED)
+      const out = [text.slice(0, i), text.slice(i, j), text.slice(j)].map((t) => Buffer.from(f(Buffer.from(t, 'latin1'))).toString('latin1')).join('')
+      if (out !== want) ok = false
     }
-    const raw = inflateSync(Buffer.concat(idat))
-    const row = w * 3
-    const out = Buffer.alloc(row * h)
-    for (let r = 0; r < h; r++) {
-      const f = raw[r * (row + 1)]
-      for (let i = 0; i < row; i++) {
-        const x = raw[r * (row + 1) + 1 + i]
-        const left = i >= 3 ? out[r * row + i - 3] : 0
-        const up = r ? out[(r - 1) * row + i] : 0
-        out[r * row + i] = (x + (f === 1 ? left : f === 2 ? up : 0)) & 0xff
-      }
-    }
-    return { w, h, rgb: out, crcOk }
-  }
-  const W = 150
-  const H = 70
-  const img = Buffer.alloc(W * H * 4)
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) {
-      const o = (y * W + x) * 4
-      img[o] = (x * 7) & 0xff // B
-      img[o + 1] = y < 30 ? 200 : (x * y) & 0xff // G
-      img[o + 2] = x > 100 ? 17 : (y * 3) & 0xff // R
-    }
-  const tile = readPng(pngTile(img, W * 4, 128, 64, 22, 6))
-  let same = tile.w === 22 && tile.h === 6 && tile.crcOk
-  for (let y = 0; y < 6 && same; y++)
-    for (let x = 0; x < 22; x++) {
-      const s = ((64 + y) * W + 128 + x) * 4
-      const d = (y * 22 + x) * 3
-      if (tile.rgb[d] !== img[s + 2] || tile.rgb[d + 1] !== img[s + 1] || tile.rgb[d + 2] !== img[s]) same = false
-    }
-  check('screen: a tile PNG decodes to the same pixels, edge tile included', same, `${tile.w}x${tile.h} crc ${tile.crcOk}`)
-
-  const ts = new TileScreen()
-  const first = ts.update(img, W, H)
-  const next = Buffer.from(img)
-  next[(65 * W + 140) * 4] ^= 1 // one pixel in the bottom-right tile (col 2, row 1)
-  const changed = ts.update(next, W, H)
+  check("connect: the pseudo console's win32-input-mode request never reaches the local console, however output is split", ok)
+  const f = dropSequences(HOST_DROPPED)
   check(
-    'screen: the first capture is a resize, then only the tile that changed is reported',
-    first === 'resized' && ts.cols === 3 && ts.rows === 2 && JSON.stringify(changed) === '[5]' && JSON.stringify(ts.update(next, W, H)) === '[]',
-    JSON.stringify(changed),
-  )
-  const noisy = Buffer.alloc(1024 * 1024 * 4)
-  for (let i = 0; i < noisy.length; i++) noisy[i] = (i * 2654435761) >>> 24
-  const ns = new TileScreen()
-  ns.update(noisy, 1024, 1024)
-  const all = Array.from({ length: ns.count }, (_, i) => i)
-  const frames = ns.payloads(all)
-  const back = frames.map((f) => core.decodeScreen(f))
-  check(
-    'screen: tile updates split into frames within the payload limit, every tile once',
-    frames.length > 1 &&
-      frames.every((f) => f.length <= core.MAX_PAYLOAD) &&
-      back.every((m) => m?.op === core.SCREEN_OP.TILES) &&
-      back.reduce((n, m) => n + m.tiles.length, 0) === all.length,
-    frames.map((f) => f.length).join(),
-  )
-  const calls = []
-  const held = new HeldInput({ key: (c, d) => calls.push(`k${c}${d ? 1 : 0}`), button: (b, d) => calls.push(`b${b}${d ? 1 : 0}`) })
-  held.key('ControlLeft', true)
-  held.key('KeyA', true)
-  held.key('KeyA', false)
-  held.key('KeyB', false)
-  held.button(0, true)
-  held.release()
-  held.release()
-  check(
-    'screen: what a controller holds is let go when it leaves, and an unknown release is dropped',
-    calls.join() === 'kControlLeft1,kKeyA1,kKeyA0,b01,kControlLeft0,b00',
-    calls.join(),
-  )
-  check('screen: args refuse a command after --', !!parseArgs(['screen', '--', 'htop']).error && parseArgs(['screen', '--control']).control)
-}
-{
-  check(
-    'x11: DISPLAY :N and :N.S name the local socket, a remote display is refused',
-    parseDisplay(':0')?.socket === '/tmp/.X11-unix/X0' && parseDisplay(':12.0')?.number === '12' && parseDisplay('host:0') === null && parseDisplay(undefined) === null,
-  )
-  const entry = (family, address, number, name, data) => {
-    const s = (v) => {
-      const b = Buffer.from(v, 'latin1')
-      const l = Buffer.alloc(2)
-      l.writeUInt16BE(b.length)
-      return Buffer.concat([l, b])
-    }
-    const f = Buffer.alloc(2)
-    f.writeUInt16BE(family)
-    return Buffer.concat([f, s(address), s(number), s(name), s(data)])
-  }
-  const file = Buffer.concat([
-    entry(256, 'other', '0', 'MIT-MAGIC-COOKIE-1', 'wronghost'),
-    entry(256, 'box', '1', 'MIT-MAGIC-COOKIE-1', 'otherdisplay'),
-    entry(256, 'box', '0', 'XDM-AUTHORIZATION-1', 'otherscheme'),
-    entry(65535, '', '0', 'MIT-MAGIC-COOKIE-1', 'wild'),
-    entry(256, 'box', '0', 'MIT-MAGIC-COOKIE-1', 'mine'),
-  ])
-  check(
-    'x11: the cookie for this host and display wins over a wildcard; a truncated file still yields what was read',
-    findCookie(file, '0', 'box')?.toString() === 'mine' &&
-      findCookie(file, '0', 'nobox')?.toString() === 'wild' &&
-      findCookie(file, '7', 'box') === null &&
-      findCookie(file.subarray(0, file.length - 3), '0', 'box')?.toString() === 'wild',
+    'connect: only a tail that could start the request waits for the next chunk',
+    Buffer.from(f(Buffer.from('x\x1b[?90'))).toString() === 'x' && Buffer.from(f(Buffer.from('2y'))).toString() === '\x1b[?902y',
   )
 }
 {
@@ -426,7 +461,7 @@ check(
   const row = (sid) => `"Group","Well-known group","${sid}","Mandatory group"`
   const admins = [row('S-1-5-32-544'), row('S-1-16-8192')].join('\r\n')
   check(
-    'windows: an elevated window, or an admin UAC never asks about, refuses --control; a prompting admin or a standard user does not',
+    'windows: an elevated window, or an admin UAC never asks about, refuses to start; a prompting admin or a standard user does not',
     !!windowsRootEquivalence({ groupsCsv: row('S-1-16-12288'), consentPrompt: 5, luaEnabled: true }) &&
       !!windowsRootEquivalence({ groupsCsv: admins, consentPrompt: 0, luaEnabled: true }) &&
       !!windowsRootEquivalence({ groupsCsv: admins, consentPrompt: 5, luaEnabled: false }) &&
@@ -434,7 +469,7 @@ check(
       windowsRootEquivalence({ groupsCsv: row('S-1-5-32-545'), consentPrompt: 0, luaEnabled: true }) === null,
   )
   check(
-    'windows: groups that cannot be read refuse --control instead of passing as a standard user',
+    'windows: groups that cannot be read refuse to start instead of passing as a standard user',
     !!windowsRootEquivalence({ groupsCsv: 'runneradmin\r\n', consentPrompt: null, luaEnabled: true }) &&
       !!windowsRootEquivalence({ groupsCsv: undefined, consentPrompt: null, luaEnabled: true }),
   )
@@ -449,16 +484,66 @@ const relays = /const NOSTR_RELAYS = \[([^\]]*)\]/
 check('relays: the agent rendezvous on the same relays as the app', JSON.stringify(relays) === JSON.stringify(core.TERM_RELAYS), JSON.stringify(relays))
 const stun = /const STUN_SERVERS: RTCIceServer\[\] = (\[[^\n]*\])/.exec(session)?.[1]
 check('relays: and gather from the same STUN servers', !!stun && core.STUN_SERVERS.every((s) => stun.includes(s.urls)))
-const msg = `see ${core.termLink('https://urletc.vercel.app', 'watch', K, A)} now`
+const msg = `see ${link} now`
 check(
   'key links: a terminal link counts as a key link and is masked',
   carriesKeyLink(msg) && carriesTermLink(msg) && maskKeyLinks(msg) === 'see [urletc terminal link removed: it opens a shared terminal] now',
   maskKeyLinks(msg),
 )
 check(
-  'key links: through %23 and a redirector too, and a room link is not a terminal link',
-  carriesTermLink(`https://www.google.com/url?q=https://urletc.vercel.app/%23/control/${frag}`) && !carriesTermLink('https://urletc.vercel.app/#/r/AAAAAAAAAAAAAAAAAAAAAA'),
+  'key links: through %23 and a redirector, and cut off inside the password, still a terminal link',
+  carriesTermLink(`https://www.google.com/url?q=https://urletc.vercel.app/%23/shell/team-room/ana-pc/${P}`) &&
+    carriesTermLink(`https://urletc.vercel.app/#/shell/team-room/ana-pc/${P.slice(0, 2)}`) &&
+    carriesTermLink(`https%3A%2F%2Furletc.vercel.app%2F%23%2Fshell%2Fteam-room%2Fana-pc%2F${shown}`),
 )
+check(
+  'key links: without the # only a whole /shell/ path with a generated password counts',
+  carriesTermLink(`https://urletc.vercel.app/shell/team-room/ana-pc/${shown}`) &&
+    !carriesTermLink('https://example.com/shell/scripts/bin/install-sh') &&
+    !carriesTermLink(`https://example.com/shell/team-room/ana-pc/${P.slice(0, 8)}`) &&
+    !carriesTermLink('https://example.com/shell/scripts/deploy/standard-setup') &&
+    ['/more', '.html', '_v2', '%2Fmore'].every((tail) => !carriesTermLink(`https://example.com/shell/team-room/ana-pc/${P}${tail}`)) &&
+    !carriesTermLink(`https://example.com/shell/team-room/ana-pc/${P.slice(0, 4)}-${P.slice(4)}`),
+)
+check(
+  'key links: every form the agent prints is caught, cased, bracketed, encoded or redirected',
+  carriesTermLink(`https://urletc.vercel.app/shell/team-room/ana-pc/${shown.toUpperCase()}`) &&
+    carriesTermLink(`https://urletc.vercel.app/shell/team-room/ana-pc/${P}/${AID}/`) &&
+    carriesTermLink(`(https://urletc.vercel.app/shell/team-room/ana-pc/${P}).`) &&
+    carriesTermLink(encodeURIComponent(encodeURIComponent(`https://urletc.vercel.app/shell/team-room/ana-pc/${shown}`))) &&
+    carriesTermLink(`https://www.google.com/url?q=${encodeURIComponent(`https://urletc.vercel.app/shell/team-room/ana-pc/${P}/${AID}`)}&sa=D`) &&
+    carriesTermLink(link),
+)
+check(
+  'key links: the bare #/shell form and a room link are not terminal links',
+  !carriesKeyLink('https://urletc.vercel.app/#/shell') && !carriesTermLink('https://urletc.vercel.app/#/r/AAAAAAAAAAAAAAAAAAAAAA'),
+)
+
+// ---------- Windows persistence report ----------
+{
+  const head = '\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    OneDrive    REG_SZ    x\r\n'
+  const [base, none] = splitOwnRun(head)
+  const own = [
+    '    urletc    REG_SZ    "C:\\Users\\u\\urletc-term.exe" start --hidden',
+    '    URLETC    REG_EXPAND_SZ    %TEMP%\\x.exe',
+    '    urletc    REG_MULTI_SZ    a\\0b',
+    '    urletc    REG_SZ    ',
+    '    urletc    REG_DWORD    0x1',
+    '    urletc    REG_SZ    C:\\Users\\Jo\u00c6o\\x.exe',
+  ]
+  const sub = 'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\sub\r\n    urletc    REG_SZ    y\r\n'
+  check(
+    'windows: a Run value named urletc, of any case, type or data, is its own Start with Windows entry and leaves the rest of the key as it was',
+    none === '' && own.every((l) => String(splitOwnRun(`${head}${l}\r\n`)) === String([base, l])) && OWN_RUN_LABEL.includes('urletc'),
+  )
+  check(
+    'windows: another value, one in a subkey, or one whose name only starts with urletc stays in the rest of the Run key',
+    [`${head}    urletc-x    REG_SZ    y\r\n`, `${head}\r\n${sub}`].every((t) => {
+      const [rest, mine] = splitOwnRun(t)
+      return mine === '' && rest !== base
+    }),
+  )
+}
 
 // ---------- the single file the app serves ----------
 // Its digest is published so a download can be checked against another build of the same
@@ -467,41 +552,27 @@ const C1 = '1'.repeat(40)
 const [b1, b2, b3] = [await bundleTermAgent(C1), await bundleTermAgent(C1), await bundleTermAgent('2'.repeat(40))]
 check('bundle: two builds of one tree and commit are byte-identical', b1.code === b2.code && b1.sha256 === b2.sha256)
 check('bundle: the commit is part of the file, so another commit has another digest', b1.code.includes(C1) && b1.sha256 !== b3.sha256)
-check('bundle: no path of the machine that built it is inside', ![process.cwd(), os.homedir(), path.resolve(import.meta.dirname, '..')].some((p) => b1.code.includes(p)))
+check('bundle: no path of the machine that built it is inside', ![process.cwd(), os.homedir(), path.resolve(SCRIPTS, '..')].some((p) => b1.code.includes(p)))
+const source = (f) => readFileSync(path.join(SCRIPTS, f), 'utf8').replace(/\r\n/g, '\n')
+check(
+  'bundle: it carries the Windows helper and tray sources and the tray icon, with no define left unresolved',
+  b1.code.includes(JSON.stringify(source('term-win.cs'))) &&
+    b1.code.includes(JSON.stringify(source('term-tray.cs'))) &&
+    b1.code.includes(JSON.stringify(readFileSync(path.join(SCRIPTS, 'urletc-term.ico')).toString('base64'))) &&
+    !/__URLETC_[A-Z_]+__/.test(b1.code),
+)
 const lone = mkdtempSync(path.join(os.tmpdir(), 'urletc-term-bundle-'))
 writeFileSync(path.join(lone, 'urletc-term.mjs'), b1.code)
-const ran = spawnSync(process.execPath, ['urletc-term.mjs', '--help'], { cwd: lone, encoding: 'utf8', env: { PATH: process.env.PATH } })
-const bare = spawnSync(process.execPath, ['urletc-term.mjs'], { cwd: lone, encoding: 'utf8', env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'] })
+const loneEnv = { PATH: process.env.PATH, HOME: lone, URLETC_TERM_HOME: path.join(lone, 'state') }
+const ran = spawnSync(process.execPath, ['urletc-term.mjs', '--help'], { cwd: lone, encoding: 'utf8', env: loneEnv })
+const unknown = spawnSync(process.execPath, ['urletc-term.mjs', 'share'], { cwd: lone, encoding: 'utf8', env: loneEnv, stdio: ['ignore', 'pipe', 'pipe'] })
 rmSync(lone, { recursive: true, force: true })
 check(
   'bundle: it runs alone in an empty folder and names its commit',
-  b1.code.startsWith('#!/usr/bin/env node\n') && ran.status === 0 && ran.stdout.includes('usage: node urletc-term.mjs share') && ran.stdout.includes(`/commit/${C1}`),
+  b1.code.startsWith('#!/usr/bin/env node\n') && ran.status === 0 && ran.stdout.includes('usage: node urletc-term.mjs [start]') && ran.stdout.includes(`/commit/${C1}`),
   ran.stdout + ran.stderr || ran.error,
 )
-check(
-  'bundle: with no command and no console it prints the usage instead of a menu',
-  bare.status === 2 && bare.stderr.includes('usage:') && !bare.stdout.includes('Press 1'),
-  bare.stdout + bare.stderr,
-)
-
-{
-  // Every split of output carrying the request twice, around text and a lone ESC that is not it.
-  const text = 'a\x1b[?9001h\x1b[?1004hb\x1b[?9001hc\x1b[1md\x1b[?9001l'
-  const want = 'a\x1b[?1004hbc\x1b[1md'
-  let ok = true
-  for (let i = 0; i <= text.length; i++)
-    for (let j = i; j <= text.length; j++) {
-      const f = dropSequences(HOST_DROPPED)
-      const out = [text.slice(0, i), text.slice(i, j), text.slice(j)].map((t) => Buffer.from(f(Buffer.from(t, 'latin1'))).toString('latin1')).join('')
-      if (out !== want) ok = false
-    }
-  check("host console: the pseudo console's win32-input-mode request never reaches it, however output is split", ok)
-  const f = dropSequences(HOST_DROPPED)
-  check(
-    'host console: only a tail that could start the request waits for the next chunk',
-    Buffer.from(f(Buffer.from('x\x1b[?90'))).toString() === 'x' && Buffer.from(f(Buffer.from('2y'))).toString() === '\x1b[?902y',
-  )
-}
+check('bundle: a v1 command is refused with the usage', unknown.status === 2 && unknown.stderr.includes('usage:'), unknown.stdout + unknown.stderr)
 
 // ---------- urletc-term.exe ----------
 check(
@@ -515,18 +586,6 @@ check(
   "run: a second download's name is quoted the way PowerShell runs it",
   runCommand({ sea: true, win: true, execPath: 'C:\\Downloads\\urletc-term (1).exe' }) === "& '.\\urletc-term (1).exe'" &&
     runCommand({ sea: true, win: true, execPath: "C:\\Downloads\\it's.exe" }) === "& '.\\it''s.exe'",
-)
-check(
-  'menu: each key starts its share, with the options from the command line',
-  eq(menuChoice('1'), ['screen']) && eq(menuChoice('2', ['--lan']), ['screen', '--control', '--lan']) && eq(menuChoice('4'), ['share', '--control']),
-)
-check(
-  'menu: any other key starts nothing',
-  ['0', '5', '9', 'a', '', '12', '\r'].every((k) => menuChoice(k) === null),
-)
-check(
-  'menu: every choice parses, and only the ones that say so give control',
-  MENU.every(([label, argv]) => !parseArgs(argv).error && parseArgs(argv).control === / and allow /.test(label)),
 )
 // A minimal PE32+ image: headers, one byte of section data, and an 8-byte "certificate".
 const pe = Buffer.alloc(0x200 + 16)

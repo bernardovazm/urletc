@@ -536,6 +536,11 @@ check(
     'windows: a Run value named urletc, of any case, type or data, is its own Start with Windows entry and leaves the rest of the key as it was',
     none === '' && own.every((l) => String(splitOwnRun(`${head}${l}\r\n`)) === String([base, l])) && OWN_RUN_LABEL.includes('urletc'),
   )
+  const empty = '\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n'
+  check(
+    'windows: an empty Run key and one holding only urletc have the same rest',
+    String(splitOwnRun(`${empty}${own[0]}\r\n\r\n`)) === String([splitOwnRun(empty)[0], own[0]]),
+  )
   check(
     'windows: another value, one in a subkey, or one whose name only starts with urletc stays in the rest of the Run key',
     [`${head}    urletc-x    REG_SZ    y\r\n`, `${head}\r\n${sub}`].every((t) => {

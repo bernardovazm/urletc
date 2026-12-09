@@ -156,7 +156,10 @@ export function splitOwnRun(text) {
   const rest = []
   const own = []
   let headers = 0
+  // reg.exe ends a key's values with a blank line, which an empty key lacks; blank lines carry
+  // nothing, and keeping them would make an empty key and one holding only urletc differ.
   for (const l of String(text).split(/\r?\n/)) {
+    if (!l.trim()) continue
     if (l.startsWith('HKEY_')) headers++
     if (headers <= 1 && OWN_LINE.test(l)) own.push(l)
     else rest.push(l)

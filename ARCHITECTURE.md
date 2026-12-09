@@ -1179,7 +1179,7 @@ handshake transcripts and the frame format.
   took 3.1 to 3.7 s from starting the client to its exit (Node 24; Node start-up, PBKDF2,
   rendezvous, WebRTC and the persistence baseline included); PBKDF2 alone is about 0.1 s. After
   `new-password` the old link found no agent within 10 s and the new one worked. A device that
-  died was noticed after about 11 s. `scripts/term-check.mjs` (92 checks, no network) and
+  died was noticed after about 11 s. `scripts/term-check.mjs` (93 checks, no network) and
   `scripts/e2e-term.py` (81 checks: the agent, Chromium tabs and the command-line clients on the
   real relays) run in `e2e.sh`; the CI's windows job runs `scripts/e2e-windows.py`
   on windows-latest against the served file and the exe.

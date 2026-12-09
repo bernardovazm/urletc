@@ -148,20 +148,24 @@ const toolOutput = (exe, args, timeout) =>
 // reg.exe prints a value as "    <name>    <type>    <data>", a REG_MULTI_SZ on one line with
 // \0 between its strings, and with /s each subkey under a header line of its own.
 const OWN_LINE = new RegExp(`^ {4}${RUN_VALUE} {4}`, 'i')
+const RUN_HEADER = RUN_KEY.replace(/^HKCU\\/, 'HKEY_CURRENT_USER\\').toLowerCase()
 
 /** reg.exe's listing of the Run key as [the rest, the lines of its value urletc]: that name in
  *  any case, with any type and data. Only the key's own values count, since Windows runs none
- *  from a subkey; a urletc in one stays in the rest. */
+ *  from a subkey; a urletc in one stays in the rest. The key's own header and blank lines are
+ *  left out: whether reg.exe prints them depends on whether the key holds any value, so with
+ *  them an empty key and one holding only urletc would differ. */
 export function splitOwnRun(text) {
   const rest = []
   const own = []
-  let headers = 0
-  // reg.exe ends a key's values with a blank line, which an empty key lacks; blank lines carry
-  // nothing, and keeping them would make an empty key and one holding only urletc differ.
+  let top = true
   for (const l of String(text).split(/\r?\n/)) {
     if (!l.trim()) continue
-    if (l.startsWith('HKEY_')) headers++
-    if (headers <= 1 && OWN_LINE.test(l)) own.push(l)
+    if (l.startsWith('HKEY_')) {
+      top = l.trim().toLowerCase() === RUN_HEADER
+      if (top) continue
+    }
+    if (top && OWN_LINE.test(l)) own.push(l)
     else rest.push(l)
   }
   return [rest.join('\n'), own.join('\n')]

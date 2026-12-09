@@ -538,8 +538,12 @@ check(
   )
   const empty = '\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n'
   check(
-    'windows: an empty Run key and one holding only urletc have the same rest',
-    String(splitOwnRun(`${empty}${own[0]}\r\n\r\n`)) === String([splitOwnRun(empty)[0], own[0]]),
+    'windows: an absent or empty Run key, with or without its header, and one holding only urletc have the same rest',
+    ['', '\r\n', empty, `${empty}\r\n`].every((t) => splitOwnRun(t)[0] === '' && String(splitOwnRun(`${empty}${own[0]}\r\n\r\n`)) === String(['', own[0]])),
+  )
+  check(
+    'windows: a urletc in a subkey stays in the rest even when the key itself has no header',
+    String(splitOwnRun(sub)) === String([sub.trim().replace(/\r\n/g, '\n'), '']),
   )
   check(
     'windows: another value, one in a subkey, or one whose name only starts with urletc stays in the rest of the Run key',

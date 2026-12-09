@@ -246,7 +246,7 @@ def run_key_snapshot(own):
             check(
                 f'run key: {name} is in the Start with Windows entry and not in the rest of the key',
                 run_value() == expect and p['rest'] == base['rest'] and len(OWN_LINE.findall(p['own'])) == 1,
-                f"{run_value()!r} | {p['own'][-300:]!r} | rest changed: {p['rest'] != base['rest']}",
+                f"{run_value()!r} | {p['own'][-300:]!r} | rest {base['rest'][-200:]!r} -> {p['rest'][-200:]!r}",
             )
         drop_run_value()
         set_run_value(winreg.REG_SZ, 'C:\\e2e.exe', OTHER_VALUE)

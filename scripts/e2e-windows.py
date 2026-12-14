@@ -23,7 +23,9 @@ it again; a WM_CLOSE from another program to the icon's hidden window, and taskk
 end the tray, and the agent ends with it. On an account Windows elevates without asking (this
 runner's), start without allowRoot asks once in a Windows dialog titled urletc, from the exe and
 from Node: No ends it with exit 4, nothing printed and no agent, Yes saves allowRoot and starts
-the agent, and a later start does not ask; `agent --no-tray`, with nobody to ask, still refuses.
+the agent, and a later start does not ask; the exe's `agent` with its tray asks the same, and its
+Yes saves allowRoot but not the run's --room; `agent --no-tray`, with nobody to ask, still
+refuses.
 Also the name Windows shows for the exe.
 """
 import ctypes
@@ -484,17 +486,21 @@ class Start:
         return open(self.out, encoding='utf-8', errors='replace').read()
 
 
+def saved_config(env):
+    """agent.json in the state folder of `env`, or {} while there is none."""
+    try:
+        return json.load(open(os.path.join(env['URLETC_TERM_HOME'], 'agent.json'), encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
 def asks(label, argv, full):
     """start's question on this administrator account, for the program `argv`: No, and with
-    `full` also Yes and a later start."""
+    `full` also Yes, a later start, and the agent run directly with its tray."""
     env = home_env(f'ask-{label}')
-    saved = os.path.join(env['URLETC_TERM_HOME'], 'agent.json')
 
     def allow_root():
-        try:
-            return json.load(open(saved, encoding='utf-8')).get('allowRoot')
-        except (OSError, ValueError):
-            return None
+        return saved_config(env).get('allowRoot')
 
     s = Start(argv, env)
     q = wait_for(lambda: (lambda d: d if d['count'] > 0 else None)(question()), 60) or question()
@@ -536,6 +542,40 @@ def asks(label, argv, full):
         time.sleep(1)
     check(f'ask {label}: a later start does not ask again', s.wait(5) == 0 and seen == 0 and cli('status', env=env).returncode == 0, f'{s.proc.poll()} {seen} {s.text()[-300:]!r}')
     cli('stop', env=env, timeout=60)
+
+    # `agent` with its tray asks the same question, before anything else. Its --room applies
+    # to that run only, so Yes adds allowRoot to agent.json and leaves the saved room alone.
+    env = home_env(f'ask-{label}-agent')
+    room = f'e2e-{random.randrange(16 ** 8):08x}'
+    a = Start([*argv, 'agent', '--room', room], env)
+    q = wait_for(lambda: (lambda d: d if d['count'] > 0 else None)(question()), 60) or question()
+    check(
+        f'ask {label}: agent with its tray asks the same question',
+        q['count'] == 1 and 'could take over this whole computer, not just this account.' in q['text'] and 'Start anyway?' in q['text'] and {'Yes', 'No'} <= set(q['buttons']),
+        f"{q['count']} {q['text'][-300:]!r} {q['buttons']} | {q['raw'][-300:]} | {a.text()[-300:]}",
+    )
+    pressed = question('No')['pressed']
+    code = a.wait(30)
+    before = saved_config(env)
+    check(
+        f'ask {label}: No ends the agent with exit 4, nothing printed and allowRoot not saved',
+        code == 4 and a.text() == '' and not before.get('allowRoot') and cli('status', env=env).returncode == 3,
+        f'{code} {pressed} {before.get("allowRoot")} {a.text()[-300:]!r}',
+    )
+    a = Start([*argv, 'agent', '--room', room], env)
+    q = wait_for(lambda: (lambda d: d if d['count'] == 1 else None)(question()), 60) or question()
+    pressed = question('Yes')['pressed'] if q['count'] == 1 else ''
+    up = wait_for(lambda: cli('status', env=env).returncode == 0, 120)
+    v = info(cli('status', env=env).stdout.decode('utf-8', 'replace'))
+    after = saved_config(env)
+    check(
+        f'ask {label}: Yes runs the agent in the room given for this run, saves allowRoot and keeps the saved room',
+        bool(up) and v['room'] == room and after.get('allowRoot') is True and bool(before.get('room')) and after.get('room') == before.get('room') != room,
+        f'{pressed} {up} {v["room"]} {before.get("room")} -> {after.get("room")} {after.get("allowRoot")} | {a.text()[-300:]!r}',
+    )
+    r = cli('stop', env=env, timeout=60)
+    code = a.wait(30)
+    check(f'ask {label}: and stop ends that agent with exit 0', r.returncode == 0 and code == 0, f'{r.returncode} {code} {a.text()[-300:]!r}')
 
 
 def changed(a):
@@ -753,7 +793,7 @@ except Exception:
     tails = ' || '.join(f'agent {i}: ' + a_.text()[-1200:] for i, a_ in enumerate(AGENTS))
     check('the run itself completes', False, traceback.format_exc()[-1500:] + ' || ' + tails)
 finally:
-    for name in ('node', 'exe', 'tray', 'refuse', 'ask-node', 'ask-exe'):
+    for name in ('node', 'exe', 'tray', 'refuse', 'ask-node', 'ask-exe', 'ask-exe-agent'):
         if os.path.isdir(os.path.join(WORK, name)):
             cli('stop', env=home_env(name), timeout=60)
     # A question left open by a failed check.

@@ -889,16 +889,19 @@ handshake transcripts and the frame format.
   rename are `term-<content id>`), so only a change in the agent or the pinned Node makes a new
   release. The card links to `releases/latest/download/urletc.exe`
   rather than serving it: at 100 MB a download, a thousand would spend Vercel Hobby's 100 GB of
-  monthly transfer. The file is unsigned (a certificate costs money, and SignPath Foundation's
-  free signing for open source takes an application), so a browser download carries the mark of
-  the web and meets SmartScreen's unknown-publisher prompt (More info, then Run anyway); one
-  fetched with `curl.exe` carries no mark and opens without it. Smart App Control blocks an
-  unsigned exe outright; the Node way, whose only binaries are signed, remains for those
-  computers. Before the build, `resedit` replaces node.exe's icon with the app's
-  (`scripts/urletc.ico`, `public/icon.svg` drawn by Chromium at six sizes) and its version
-  strings with urletc's, so Explorer, Task Manager and the firewall's prompt, which names a
-  program by its FileDescription, say "urletc" rather than "Node.js JavaScript Runtime"; the
-  fixed version numbers stay Node's.
+  monthly transfer. Each release also carries the file as urletc-term.exe, the name before the
+  rename, for links saved with it; and since Vercel serves a push to main long before the
+  release job has run, the exe-name job gives a latest release from before the rename its
+  urletc-term.exe under the name urletc.exe as well. The file is unsigned (a certificate costs
+  money, and SignPath Foundation's free signing for open source takes an application), so a
+  browser download carries the mark of the web and meets SmartScreen's unknown-publisher prompt
+  (More info, then Run anyway); one fetched with `curl.exe` carries no mark and opens without it.
+  Smart App Control blocks an unsigned exe outright; the Node way, whose only binaries are
+  signed, remains for those computers. Before the build, `resedit` replaces node.exe's icon
+  with the app's (`scripts/urletc.ico`, `public/icon.svg` drawn by Chromium at six sizes) and
+  its version strings with urletc's, so Explorer, Task Manager and the firewall's prompt, which
+  names a program by its FileDescription, say "urletc" rather than "Node.js JavaScript
+  Runtime"; the fixed version numbers stay Node's.
 - **Commands.** `start`, the default, saves its options (`--room`, `--name`, `--lan`,
   `--allow-root`) to agent.json; `--hidden` (Windows) starts the agent without opening its
   window, which is how sign-in starts it. When an agent already answers on the control channel

@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-# Read-only token, except in the release job, which publishes urletc.exe.
+# Read-only token, except in the exe-name and release jobs, which publish urletc.exe.
 permissions:
   contents: read
 
@@ -168,6 +168,32 @@ jobs:
           E2E_EXE: dist-exe/urletc.exe
         run: python scripts/e2e-windows.py
 
+  # Releases from before the rename carry the exe only as urletc-term.exe, and Vercel serves a
+  # push to main long before the release job has run, so until a urletc-* release is latest the
+  # card's releases/latest/download/urletc.exe would answer 404. This attaches the latest
+  # release's urletc-term.exe under the new name too: the same bytes, which ran on a Windows
+  # runner when they were released. Once the latest release has urletc.exe it does nothing.
+  exe-name:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: urletc.exe on the latest release
+        run: |
+          tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName,assets \
+            --jq 'select(any(.assets[]; .name == "urletc-term.exe") and all(.assets[]; .name != "urletc.exe")) | .tagName')
+          if [ -z "$tag" ]; then
+            echo "The latest release has urletc.exe."
+            exit 0
+          fi
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p urletc-term.exe -D old
+          mv old/urletc-term.exe old/urletc.exe
+          gh release upload "$tag" old/urletc.exe -R "$GITHUB_REPOSITORY" --clobber
+          echo "::notice title=urletc.exe::attached to $tag, under the name the card links to"
+
   # A release per change in what the exe contains, once both suites passed on this commit, so
   # the card's link to the latest release always reaches an exe that ran on a Windows runner.
   # The tag is the content id, a digest of the exe built with no commit written in, so a push
@@ -176,7 +202,8 @@ jobs:
   # one must not put its build back. A revert to content already released marks that release
   # latest again. No concurrency group, since a group cancels its pending jobs, which leaves
   # those runs with no verdict. The attestation lets anyone check with `gh attestation verify`
-  # that this workflow built the file from this repository.
+  # that this workflow built the file from this repository. The same file goes up as
+  # urletc-term.exe too, the name before the rename, so links saved with it keep working.
   release:
     needs: [verify, windows, exe]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -234,7 +261,10 @@ jobs:
           To check it:
           - \`gh attestation verify urletc.exe -R $GITHUB_REPOSITORY\` shows this repository's CI built it, from this commit.
           - \`git checkout $GITHUB_SHA && npm ci --ignore-scripts && node scripts/term-exe.mjs\` rebuilds the same bytes into dist-exe/.
+
+          urletc-term.exe is the same file under the name earlier releases gave it.
           EOF
-          gh release create "$TAG" dist-exe/urletc.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+          cp dist-exe/urletc.exe dist-exe/urletc-term.exe
+          gh release create "$TAG" dist-exe/urletc.exe dist-exe/urletc-term.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "urletc.exe ${GITHUB_SHA:0:7}" --notes-file notes.md
           echo "::notice title=urletc.exe released::$TAG"

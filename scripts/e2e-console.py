@@ -8890,6 +8890,10 @@ with sync_playwright() as p:
           va_os[:2] == [f'{PROD}/room', f'{PROD}/t/{tool_id_for("studio")}'], str(va_os))
     check('metrics: no request to the analytics endpoints carries the room key',
           not any(va_key in v for v in va_views) and not any(va_key in u for u in va_all if '/_vercel/' in u), str(va_views)[:300])
+    # The second view is counted on the route change, while the tool's chunks are still
+    # loading through va_route; closing then disposes a fetch the handler is about to
+    # fulfill, and the error surfaces at the next call of the suite.
+    va_pg.unroute_all(behavior='ignoreErrors')
     va_ctx.close()
 
     # --- service worker: one online visit is enough to start offline ---

@@ -1245,7 +1245,7 @@ with sync_playwright() as p:
     ictx.close()
 
     # --- 13j. composer: typing a join code connects ---
-    # The placeholder names the field and does not explain join codes; the 🔗 share
+    # The placeholder names the field and does not explain join codes; the room-link
     # button in the topbar is the discovery path. Assert the behaviour and that the
     # placeholder stayed short, rather than pinning any particular wording.
     ph = page.locator('.composer textarea').get_attribute('placeholder') or ''
@@ -4609,7 +4609,9 @@ with sync_playwright() as p:
     check('Add screen starts a second share beside the first', bool(two),
           '%d screen tiles' % spg.locator('.tiles .stage-tile.kind-screen').count())
     check('the top bar says how many screens are shared and that it opens a choice',
-          TOP_SCREEN.inner_text() == 'Sharing 2 screens ▾', TOP_SCREEN.inner_text())
+          TOP_SCREEN.inner_text() == 'Sharing 2 screens' and TOP_SCREEN.get_attribute('aria-haspopup') == 'menu'
+          and TOP_SCREEN.locator('svg.ico').count() == 1,
+          f"{TOP_SCREEN.inner_text()!r} haspopup={TOP_SCREEN.get_attribute('aria-haspopup')!r}")
     stops = spg.eval_on_selector_all('.stage-tile.own-screen button.share-stop', 'els => els.map(e => e.title)')
     # Numbered from 1 once there are two: a lone "screen" beside "screen 2" read as the only one.
     check('two screens from one person carry two numbered names',
@@ -5730,13 +5732,13 @@ with sync_playwright() as p:
     check('markets: the Pinned section says it is the top bar order',
           mk.locator('.mk-sec[data-sec="pinned"] .group-label').inner_text().lower() == 'on the top bar, left to right')
     # A pin equal to the new quote currency has no price in itself: it leaves the bar with a
-    # notice and stays in the list, muted, with a ★ that still unpins it.
+    # notice and stays in the list, muted, with a star that still unpins it.
     mk.locator('select.mk-quote').select_option('EUR')
     check('markets: a quote change that hides a pin says so',
           bool(poll_page(mkp, lambda: 'Euro is off the top bar while prices are in EUR.' in mkp.locator('#toasts').inner_text(), 4)),
           mkp.locator('#toasts').inner_text())
     mk_hid = mk_row('f:EUR', 'pinned')
-    check('markets: the hidden pin stays listed, muted, with its ★',
+    check('markets: the hidden pin stays listed, muted, with its star',
           bool(poll_page(mkp, lambda: mk_bar() == ['c:bitcoin', 'c:ethereum'] and mk_hid.count() == 1
                          and 'mk-off' in (mk_hid.get_attribute('class') or '') and 'hidden while prices are in EUR' in mk_hid.inner_text(), 6))
           and mk_hid.locator('.mk-pin').get_attribute('aria-pressed') == 'true', f'{mk_bar()} {mk_hid.inner_text() if mk_hid.count() else ""}')
@@ -5744,13 +5746,13 @@ with sync_playwright() as p:
     poll_page(mkp, lambda: mk_bar() == ['c:bitcoin', 'c:ethereum', 'f:EUR']
               and mk_row('c:bitcoin', 'crypto').locator('.mk-price').inner_text() == '$60,815.12', 8)
     mk_row('c:bitcoin', 'pinned').locator('[data-part="right"]').click()
-    check('markets: → moves a pin right in the bar',
+    check('markets: Move right moves a pin right in the bar',
           bool(poll_page(mkp, lambda: mk_bar() == ['c:ethereum', 'c:bitcoin', 'f:EUR'], 5)), str(mk_bar()))
     check('markets: focus stays on the moved row after the re-render',
           mkp.evaluate("() => document.activeElement?.closest('.mk-row')?.dataset.market") == 'c:bitcoin')
     mk_row('f:EUR', 'pinned').locator('[data-part="left"]').focus()
     mkp.keyboard.press('Enter')
-    check('markets: ← works from the keyboard',
+    check('markets: Move left works from the keyboard',
           bool(poll_page(mkp, lambda: mk_bar() == ['c:ethereum', 'f:EUR', 'c:bitcoin'], 5)), str(mk_bar()))
     check('markets: the ends of the order disable the move that would leave the bar',
           mk_row('c:ethereum', 'pinned').locator('[data-part="left"]').is_disabled()
@@ -5773,7 +5775,7 @@ with sync_playwright() as p:
           bool(poll_page(mkp, lambda: mkp.evaluate("() => document.activeElement?.closest('.mk-row')?.dataset.market") == 'f:EUR', 10)),
           str(mkp.evaluate("() => document.activeElement?.outerHTML?.slice(0, 80)")))
     # A collapsed card has to open first: a row inside a closed <details> can be neither
-    # scrolled to nor focused. Focus lands on the price, not on the ★ before it, which
+    # scrolled to nor focused. Focus lands on the price, not on the star before it, which
     # Enter would turn into an unpin.
     mk.locator('summary').first.click()
     poll_page(mkp, lambda: not mkp.evaluate("() => document.querySelector('details.card[data-tool=markets]').open"), 3)
@@ -6255,15 +6257,16 @@ with sync_playwright() as p:
     wtk = wp.locator('.topbar .ticker[data-weather]')
     check('weather: pinning puts the default place on the bar', bool(poll_page(wp, lambda: wtk.count() == 1, 5)))
     wtk_label = wtk.get_attribute('aria-label') or ''
-    check('weather: the weather ticker shows a glyph and the temperature, and reads place and condition',
-          '71°' in wtk.inner_text() and wtk.locator('.tk-sym').inner_text().strip() != '', wtk.inner_text())
+    check('weather: the weather ticker shows a condition icon and the temperature, and reads place and condition',
+          '71°' in wtk.inner_text() and wtk.locator('.tk-sym svg.ico').count() == 1, wtk.inner_text())
     check('weather: its label names the place and the condition', 'Lisbon' in wtk_label and 'partly cloudy' in wtk_label, wtk_label)
     check('weather: the chip names the place and the unit',
           wtk.locator('.tk-sym').inner_text().startswith('Lisbon') and wtk.locator('.tk-price').inner_text() == '71°F', wtk.inner_text())
     check('weather: on the place it shows, the pin reads as on the top bar',
-          wx.locator('button.wx-pin').inner_text() == '★ On the top bar' and wx.locator('button.wx-pin').get_attribute('aria-pressed') == 'true')
+          wx.locator('button.wx-pin').inner_text() == 'On the top bar' and wx.locator('button.wx-pin').get_attribute('aria-pressed') == 'true'
+          and wx.locator('button.wx-pin svg.ico.filled').count() == 1)
     # On any other place the card says which place the bar shows and offers to switch it,
-    # rather than a ★ that described the default under another place's name.
+    # rather than a filled star that described the default under another place's name.
     wx.locator('button.wx-place', has_text='Near').click()
     poll_page(wp, lambda: wx.locator('.wx-bar-note').count() == 1, 3)
     check('weather: on a place the bar does not show, the card names the one it does',
@@ -6848,7 +6851,8 @@ with sync_playwright() as p:
     check('connect: launcher opens on hover', cn_launcher())
     cn_entry = cnp.locator('.menu.tool-grid button.tool-open[data-tool="connect"]')
     check('connect: launcher holds a Connect entry', cn_entry.count() == 1, '%d entries' % cn_entry.count())
-    check('connect: entry reads with signal emoji', (cn_entry.inner_text() if cn_entry.count() else '') == '📡 Connect',
+    check('connect: entry reads Connect beside its icon',
+          (cn_entry.inner_text() if cn_entry.count() else '') == 'Connect' and cn_entry.locator('svg.ico').count() == 1,
           repr(cn_entry.inner_text()[:40] if cn_entry.count() else 'no entry'))
     check('connect: entry carries one pin toggle', cn_toggle().count() == 1, '%d toggles' % cn_toggle().count())
     check('connect: pinned entry toggle offers Unpin', (cn_toggle().inner_text().strip() if cn_toggle().count() else '') == 'Unpin',
@@ -7956,12 +7960,14 @@ with sync_playwright() as p:
     check('composer: typing grows the box, so autosize is live while expanded',
           open_ta > 55, str(open_ta))
 
+    open_icon = ktoggle.locator('svg.ico').inner_html()
     ktoggle.click()
     kpg.wait_for_timeout(400)
     shut_wrap, shut_feed = kh('.composer-wrap'), kh('.feed')
     check('composer: clicking the toggle collapses it', kshut() and not kta.is_visible())
     check('composer: the toggle flips to the expand state',
-          ktoggle.get_attribute('aria-expanded') == 'false' and ktoggle.inner_text().strip() != '',
+          ktoggle.get_attribute('aria-expanded') == 'false' and ktoggle.locator('svg.ico').count() == 1
+          and ktoggle.locator('svg.ico').inner_html() != open_icon,
           str(ktoggle.get_attribute('aria-expanded')))
     check('composer: collapsing gives up the typing area',
           shut_wrap < open_wrap - 40, '%.1f -> %.1f' % (open_wrap, shut_wrap))

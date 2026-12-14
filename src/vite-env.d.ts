@@ -8,7 +8,7 @@ interface ImportMetaEnv {
   readonly VITE_TURN_SERVERS?: string
 }
 
-/** The single-file terminal share agent served at /urletc-term.mjs (vite.config.ts, termAgent). */
+/** The urletc program as one file, served at /urletc.mjs (vite.config.ts, termAgent). */
 declare module 'virtual:term-agent' {
   /** SHA-256 of the file, hex. */
   export const sha256: string

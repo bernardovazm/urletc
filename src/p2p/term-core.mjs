@@ -1,4 +1,4 @@
-// Terminal access (ARCHITECTURE section 5.8): what the agent (scripts/urletc-term.mjs), its
+// Terminal access (ARCHITECTURE section 5.8): what the agent (scripts/urletc.mjs), its
 // command-line client and the browser view (src/term/view.ts) must agree on. Plain
 // JavaScript on WebCrypto, so Node 22+ and the browser run the same code: names, room
 // derivation, the handshake transcripts and the sealed frame format.

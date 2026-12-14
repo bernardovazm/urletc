@@ -1,6 +1,6 @@
 // Terminal access, browser end (ARCHITECTURE section 5.8). #/shell/<room>/<name>/<password>
-// [/<agent id>] joins the Trystero room those values derive and waits for urletc-term
-// (scripts/urletc-term.mjs) on that computer to speak first. Its output is drawn by xterm;
+// [/<agent id>] joins the Trystero room those values derive and waits for urletc
+// (scripts/urletc.mjs) on that computer to speak first. Its output is drawn by xterm;
 // keystrokes and the window size go back. Bare #/shell asks for the three values.
 //
 // The values leave the address bar at once and live on only in this tab's sessionStorage,
@@ -21,6 +21,7 @@ import type { ShellValues, TermChannel } from '../p2p/term-core.mjs'
 import { icon } from '../shell/icons'
 import { button, el, type Label } from '../shell/ui'
 
+// These keys keep their first names, so values, device keys and pins already stored still count.
 const VALUES_KEY = 'urletc-term-shell'
 const DEV_KEY = 'urletc-term-device'
 // Agent keys met on values typed without an agent id, by pinKey: a holder of the three values
@@ -176,7 +177,7 @@ function showForm(app: HTMLElement): void {
   const [password, passwordField] = field('Password', 'password')
   const error = el('p', { class: 'term-error small', role: 'alert' })
   const form = el('form', { class: 'term-form stack' }, [
-    el('p', { class: 'muted', text: 'The room, name and password urletc-term shows on that computer.' }),
+    el('p', { class: 'muted', text: 'The room, name and password urletc shows on that computer.' }),
     roomField,
     nameField,
     passwordField,
@@ -461,6 +462,6 @@ async function connect(app: HTMLElement, v: ShellValues): Promise<void> {
   }
   bar.append(el('span', { class: 'spacer' }), button('Copy selection', copySelection, 'ghost small'), button('Leave', leave, 'ghost small'))
   setTimeout(() => {
-    if (!agentPeer && !ended && !otherKey) say('Still looking. urletc-term has to be running on that computer, and the room, name and password have to match.')
+    if (!agentPeer && !ended && !otherKey) say('Still looking. urletc has to be running on that computer, and the room, name and password have to match.')
   }, HINT_MS)
 }

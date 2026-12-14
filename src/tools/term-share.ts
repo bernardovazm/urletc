@@ -3,15 +3,15 @@ import { commit, sha256 } from 'virtual:term-agent'
 import { copyButton, el } from '../shell/ui'
 
 // A page cannot start a shell, so a computer's terminal is reached through a program running on
-// it (scripts/urletc-term.mjs, ARCHITECTURE 5.8); the browser end is the #/shell view
-// (src/term/view.ts). Windows gets urletc-term.exe, the program inside Node, which sits in the
+// it (scripts/urletc.mjs, ARCHITECTURE 5.8); the browser end is the #/shell view
+// (src/term/view.ts). Windows gets urletc.exe, the program inside Node, which sits in the
 // notification area; it is a GitHub release asset because at 100 MB it would spend this
 // origin's transfer allowance. Linux, and Windows with Node, get the single file the build
 // serves from this origin (scripts/term-bundle.mjs). scripts/e2e-term.py downloads that file
 // through this card and checks every command here against the program's own usage.
 
-const AGENT = 'urletc-term.mjs'
-const EXE = 'urletc-term.exe'
+const AGENT = 'urletc.mjs'
+const EXE = 'urletc.exe'
 const REPO = 'https://github.com/bernardovazm/urletc'
 const EXE_URL = `${REPO}/releases/latest/download/${EXE}`
 const RELEASE = `${REPO}/releases/latest`
@@ -58,7 +58,7 @@ function hostSystem(): 'linux' | 'windows' | 'other' {
 }
 
 // The file states its source: the commit it was built from and its SHA-256, which
-// `sha256sum urletc-term.mjs` prints for a good download and which the CI run for the same
+// `sha256sum urletc.mjs` prints for a good download and which the CI run for the same
 // commit shows as a notice from a separate build (scripts/term-bundle.mjs keeps the output reproducible).
 function provenance(): HTMLElement {
   const short = commit.slice(0, 7)

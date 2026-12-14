@@ -1,9 +1,9 @@
-// The terminal agent (scripts/urletc-term.mjs) as one file with werift, Trystero and term-core
+// The urletc program (scripts/urletc.mjs) as one file with werift, Trystero and term-core
 // inlined, plus the Windows helper and tray sources and the tray icon. vite.config.ts serves it
-// at /urletc-term.mjs from the same deploy as the page that opens its links, so a computer
-// needs Node 22+ and this file, not git and npm. scripts/term-exe.mjs puts the same bytes
-// inside Node for Windows as urletc-term.exe. Left unminified so whoever runs it with their
-// shell can read it; it compresses to about 0.5 MB on the wire.
+// at /urletc.mjs from the same deploy as the page that opens its links, so a computer needs
+// Node 22+ and this file, not git and npm. scripts/term-exe.mjs puts the same bytes inside
+// Node for Windows as urletc.exe. Left unminified so whoever runs it with their shell can read
+// it; it compresses to about 0.5 MB on the wire.
 //
 //   node scripts/term-bundle.mjs <out.mjs>     writes it and prints its SHA-256
 //
@@ -19,7 +19,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rolldown } from 'rolldown'
 
-export const TERM_AGENT = 'urletc-term.mjs'
+export const TERM_AGENT = 'urletc.mjs'
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SOURCE = 'https://github.com/bernardovazm/urletc'
 
@@ -32,7 +32,7 @@ export function buildCommit() {
 /** {code, sha256, commit} for the single-file agent. */
 export async function bundleTermAgent(commit = buildCommit()) {
   const bundle = await rolldown({
-    input: path.join(REPO, 'scripts', 'urletc-term.mjs'),
+    input: path.join(REPO, 'scripts', 'urletc.mjs'),
     cwd: REPO,
     platform: 'node',
     logLevel: 'warn',
@@ -43,19 +43,19 @@ export async function bundleTermAgent(commit = buildCommit()) {
         // so the bytes match a Linux build of the same commit.
         __URLETC_WIN_HELPER__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-win.cs'), 'utf8').replace(/\r\n/g, '\n')),
         __URLETC_WIN_TRAY__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-tray.cs'), 'utf8').replace(/\r\n/g, '\n')),
-        __URLETC_TERM_ICON__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'urletc-term.ico')).toString('base64')),
+        __URLETC_ICON__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'urletc.ico')).toString('base64')),
       },
     },
   })
   try {
     const banner = [
-      "// urletc-term: this computer's terminal, usable from anywhere with a room, a name and a password.",
-      '//   node urletc-term.mjs                  runs in the background and prints the room, name and password',
-      '//   node urletc-term.mjs status           those values, and who is connected',
-      '//   node urletc-term.mjs new-password     cuts everyone off with a new password',
-      '//   node urletc-term.mjs stop',
-      "//   node urletc-term.mjs connect | run    another computer's terminal, or one command there",
-      `// Built from ${commit ? `${SOURCE}/blob/${commit}/scripts/urletc-term.mjs` : `scripts/urletc-term.mjs in ${SOURCE}`}, with its dependencies inlined.`,
+      "// urletc: this computer's terminal, usable from anywhere with a room, a name and a password.",
+      '//   node urletc.mjs                  runs in the background and prints the room, name and password',
+      '//   node urletc.mjs status           those values, and who is connected',
+      '//   node urletc.mjs new-password     cuts everyone off with a new password',
+      '//   node urletc.mjs stop',
+      "//   node urletc.mjs connect | run    another computer's terminal, or one command there",
+      `// Built from ${commit ? `${SOURCE}/blob/${commit}/scripts/urletc.mjs` : `scripts/urletc.mjs in ${SOURCE}`}, with its dependencies inlined.`,
     ].join('\n')
     const { output } = await bundle.generate({ format: 'esm', codeSplitting: false, banner })
     const code = output[0].code

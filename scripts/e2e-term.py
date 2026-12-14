@@ -1,4 +1,4 @@
-"""E2E: terminal access (ARCHITECTURE 5.8) between urletc-term and real browser contexts and
+"""E2E: terminal access (ARCHITECTURE 5.8) between urletc and real browser contexts and
 command-line clients.
 
 The program is the single file the build serves, downloaded through the console card as a
@@ -47,9 +47,9 @@ from playwright.sync_api import sync_playwright
 
 BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-AGENT = os.path.join(REPO, 'scripts', 'urletc-term.mjs')
+AGENT = os.path.join(REPO, 'scripts', 'urletc.mjs')
 CONNECT_TIMEOUT = 90  # seconds; third-party relays are slow before they are wrong
-EXE_URL = 'https://github.com/bernardovazm/urletc/releases/latest/download/urletc-term.exe'
+EXE_URL = 'https://github.com/bernardovazm/urletc/releases/latest/download/urletc.exe'
 passed, failed = [], []
 
 
@@ -82,7 +82,7 @@ def namespace():
 
 
 NS = namespace()
-WORK = tempfile.mkdtemp(prefix='urletc-term-e2e-')
+WORK = tempfile.mkdtemp(prefix='urletc-e2e-')
 HOME = os.path.join(WORK, 'home')
 STATE = os.path.join(WORK, 'state')
 os.makedirs(HOME)
@@ -374,7 +374,9 @@ try:
         # Commands behind the card's closed More options have no rendered text, so every
         # command is read as text content.
         cmds = [t.strip() for t in card.locator('pre').all_text_contents()] if wait_for(lambda: card.locator('pre').count() >= 4, 30) else []
-        served = urllib.request.urlopen(BASE + '/urletc-term.mjs', timeout=30).read()
+        served = urllib.request.urlopen(BASE + '/urletc.mjs', timeout=30).read()
+        old = urllib.request.urlopen(BASE + '/urletc-term.mjs', timeout=30)
+        check('download: the old /urletc-term.mjs redirects to /urletc.mjs, so saved curl lines keep working', old.geturl() == BASE + '/urletc.mjs' and old.read() == served, old.geturl())
         got = b''
         path = ''
         try:
@@ -385,10 +387,10 @@ try:
             got = open(path, 'rb').read()
         except Exception as e:
             print('download failed:', str(e)[:200])
-        check('card: Download saves urletc-term.mjs, byte for byte the file this origin serves', path.endswith('/urletc-term.mjs') and got == served and len(got) > 100_000, f'{path} {len(got)} vs {len(served)}')
+        check('card: Download saves urletc.mjs, byte for byte the file this origin serves', path.endswith('/urletc.mjs') and got == served and len(got) > 100_000, f'{path} {len(got)} vs {len(served)}')
         sha = (card.locator('.term-sha').text_content() or '').strip() if card.locator('.term-sha').count() else ''
         check("card: the SHA-256 it shows is the served file's", sha == hashlib.sha256(served).hexdigest(), sha)
-        check('card: the terminal alternative fetches that same URL', f'curl -fsSLO {BASE}/urletc-term.mjs' in cmds, str(cmds[:3]))
+        check('card: the terminal alternative fetches that same URL', f'curl -fsSLO {BASE}/urletc.mjs' in cmds, str(cmds[:3]))
         text = card.inner_text()
         check('card: on Linux it says to run it and what it prints', 'Run it. It keeps running in the background and prints a room, name and password.' in text, text[:300])
         check(
@@ -408,7 +410,7 @@ try:
         check('download: it runs on its own, outside any checkout, and names the commit it was built from', AGENT == path and re.search(r'built from https://github\.com/\S+/commit/[0-9a-f]{7,}', help_text) is not None, help_text[-200:])
         commands = {'start', 'agent', 'status', 'new-password', 'stop', 'connect', 'run'}
         flags = set(re.findall(r'--[a-z][a-z-]*', help_text))
-        shown_cmds = [c.split()[2:] for c in cmds if c.startswith('node urletc-term.mjs')]
+        shown_cmds = [c.split()[2:] for c in cmds if c.startswith('node urletc.mjs')]
         bad = [w for c in shown_cmds for i, w in enumerate(c) if (i == 0 and w not in commands) or (w.startswith('--') and len(w) > 2 and w not in flags)]
         check('card: the bare command and status, new-password, stop, connect and run are all shown', [] in shown_cmds and {c[0] for c in shown_cmds if c} >= {'status', 'new-password', 'stop', 'connect', 'run'}, str(cmds))
         check('card: every subcommand and flag it shows is one the program accepts', bool(shown_cmds) and not bad, str(bad))
@@ -428,7 +430,7 @@ try:
                 'note': card.locator('.term-elsewhere').all_inner_texts(),
                 'exe': card.locator('a.term-exe').get_attribute('href') if card.locator('a.term-exe').count() == 1 else None,
                 'exe_first': card.locator('a.term-download').first.get_attribute('href') if card.locator('a.term-download').count() else None,
-                'mjs': card.locator(f'a.term-download[href="{BASE}/urletc-term.mjs"]').count(),
+                'mjs': card.locator(f'a.term-download[href="{BASE}/urletc.mjs"]').count(),
                 'text': card.inner_text(),
             }
             ctx.close()
@@ -437,8 +439,8 @@ try:
         check('card: on Windows the first download is the exe from the latest release', win['exe'] == EXE_URL and win['exe_first'] == EXE_URL and not win['note'], str(win['exe']))
         check('card: and it says to open it and where its icon goes', 'Open it. Its icon goes to the notification area with a room, name and password.' in win['text'], win['text'][:300])
         check('card: and it names the SmartScreen prompt and the buttons that get past it', all(w in win['text'] for w in ('Windows protected your PC', 'More info', 'Run anyway')), win['text'][:300])
-        check('card: the prompt-free way downloads the same exe with curl.exe and runs it', f'curl.exe -fsSLo urletc-term.exe {EXE_URL}' in win['cmds'] and '.\\urletc-term.exe' in win['cmds'], str(win['cmds']))
-        check('card: the Node way on Windows fetches with curl.exe, which PowerShell does not alias', f'curl.exe -fsSLO {BASE}/urletc-term.mjs' in win['cmds'] and win['mjs'] == 1 and not any(c.startswith('curl -') for c in win['cmds']), str(win['cmds']))
+        check('card: the prompt-free way downloads the same exe with curl.exe and runs it', f'curl.exe -fsSLo urletc.exe {EXE_URL}' in win['cmds'] and '.\\urletc.exe' in win['cmds'], str(win['cmds']))
+        check('card: the Node way on Windows fetches with curl.exe, which PowerShell does not alias', f'curl.exe -fsSLO {BASE}/urletc.mjs' in win['cmds'] and win['mjs'] == 1 and not any(c.startswith('curl -') for c in win['cmds']), str(win['cmds']))
         mac = card_as('MacIntel')
         check('card: a device that is neither is told to get the program on the computer to reach', len(mac['note']) == 1 and 'neither Windows nor Linux' in mac['note'][0], str(mac['note']))
         check('card: and it shows both ways, the exe and the single file', mac['exe'] == EXE_URL and mac['mjs'] == 1, f"{mac['exe']} {mac['mjs']}")
@@ -607,7 +609,7 @@ try:
         t2.context.close()
         old = spawn('run', '-', '--lan', '--timeout', '20', '--', 'true', stdin=v1['link'] + '\n')
         t4 = open_page(browser, v1['link'])
-        check('new-password: the old link finds nothing in the browser', bool(wait_for(lambda: status(t4).startswith('Still looking. urletc-term has to be running on that computer'), 45)), f'{status(t4)} | {note(t4)}')
+        check('new-password: the old link finds nothing in the browser', bool(wait_for(lambda: status(t4).startswith('Still looking. urletc has to be running on that computer'), 45)), f'{status(t4)} | {note(t4)}')
         t4.context.close()
         rc, _, err = old.result()
         check('new-password: nor from the command line', rc == 255 and 'No agent answered' in err, f'{rc} {err[-300:]}')

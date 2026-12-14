@@ -8,7 +8,7 @@
 // inside this program (__URLETC_WIN_HELPER__ and __URLETC_WIN_TRAY__ in the single file,
 // scripts/term-win.cs and scripts/term-tray.cs in a checkout). So there is no DLL to download,
 // sign or trust: run with Node, node.exe and powershell.exe are the only binaries, both signed
-// by their publishers, and urletc-term.exe is node.exe with this program inside
+// by their publishers, and urletc.exe is node.exe with this program inside
 // (scripts/term-exe.mjs). A computer whose policy puts PowerShell in Constrained Language Mode
 // refuses Add-Type, and then the agent says so instead of starting.
 
@@ -403,7 +403,7 @@ async function stop(h) {
   await Promise.race([h.exited, new Promise((r) => setTimeout(r, 4000))])
 }
 
-/** A shell on a Windows pseudo console: the same shape as the Linux PTY in urletc-term.mjs. */
+/** A shell on a Windows pseudo console: the same shape as the Linux PTY in urletc.mjs. */
 export async function winPty({ dir, argv, cwd, env, cols, rows }) {
   const h = await startHelper(dir)
   const pid = await begin(h, 1, cols, rows, windowsCommandLine(argv), cwd, env)
@@ -461,7 +461,7 @@ export async function winExec({ dir, command, cwd, env }) {
 export async function startTray({ dir, icon, onLine }) {
   const source = traySource()
   const file = path.join(dir, `tray-${digest(source)}.cs`)
-  const iconFile = path.join(dir, 'urletc-term.ico')
+  const iconFile = path.join(dir, 'urletc.ico')
   writeFileSync(file, source, { mode: 0o600 })
   writeFileSync(iconFile, icon, { mode: 0o600 })
   const command = `$ErrorActionPreference='Stop'; Add-Type -Path ${psQuote(file)} -ReferencedAssemblies System.Windows.Forms,System.Drawing; exit [UrletcTray]::Run(${psQuote(iconFile)})`

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { bundleTermAgent, TERM_AGENT } from './scripts/term-bundle.mjs'
@@ -62,6 +63,10 @@ const SANDBOX_CSP = [
   "base-uri 'none'",
 ].join('; ')
 
+// vercel.json's redirects, each from one exact path, so preview answers an old URL as the
+// deploy does.
+const REDIRECTS: { source: string; destination: string; permanent?: boolean }[] = JSON.parse(readFileSync(new URL('./vercel.json', import.meta.url), 'utf8')).redirects ?? []
+
 // preview.headers is one map for every path, so the headers that differ under /sandbox/
 // are set here, in a middleware that runs before the static server.
 const previewPathHeaders: Plugin = {
@@ -71,7 +76,11 @@ const previewPathHeaders: Plugin = {
       const guest = (req.url ?? '').startsWith('/sandbox/')
       res.setHeader('Content-Security-Policy', guest ? SANDBOX_CSP : CSP)
       if (!guest) res.setHeader('X-Frame-Options', 'DENY')
-      next()
+      const moved = REDIRECTS.find((r) => r.source === (req.url ?? '').split('?')[0])
+      if (!moved) return next()
+      res.statusCode = moved.permanent ? 308 : 307
+      res.setHeader('Location', moved.destination)
+      res.end()
     })
   },
 }
@@ -95,7 +104,7 @@ const xtermCsp: Plugin = {
   },
 }
 
-// The terminal share agent as one file (scripts/term-bundle.mjs), emitted at the site root.
+// The urletc program as one file (scripts/term-bundle.mjs), emitted at the site root.
 // The console card reads its digest and commit from `virtual:term-agent`, so the page states
 // which file it offers. Bundled once per build, before the app chunks that import the digest.
 const TERM_VIRTUAL = 'virtual:term-agent'

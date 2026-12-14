@@ -37,19 +37,18 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   (`--since`, `--limit`, `--json`), `sync <link>` and
   `post <member-link> --from NAME TEXT`, on plain Node 22 or later. Pasting a link into an
   AI tool gives that company the key.
-- Terminal access (Tools): a program on a Linux or Windows computer keeps its terminal usable
-  from anywhere with a room, a name and a password, or one link holding them. Nobody there
-  approves a connection, so the password is always generated and New password cuts everyone
-  off. On Windows it is `urletc-term.exe`, a GitHub release asset with Node inside: open it
-  and its icon goes to the notification area, nothing to install. It is unsigned, so a
-  browser download meets SmartScreen's prompt (More info, Run anyway) and a `curl.exe`
-  download does not. On Linux, or on Windows with Node 22+, it is one file,
-  `urletc-term.mjs`, served by the app: `node urletc-term.mjs` keeps running in the
-  background and prints the values on Linux, and on Windows opens the same window as the
-  exe; `status`, `new-password` and `stop` manage it, and
-  `connect` and `run` reach another computer from a terminal. The browser end is `#/shell`.
-  End to end encrypted over WebRTC with no server in between; see ARCHITECTURE 5.8 for what
-  it refuses and why.
+- Terminal access (Tools): the urletc program on a Linux or Windows computer keeps its
+  terminal usable from anywhere with a room, a name and a password, or one link holding them.
+  Nobody there approves a connection, so the password is always generated and New password
+  cuts everyone off. On Windows it is `urletc.exe`, a GitHub release asset with Node inside:
+  open it and its icon goes to the notification area, nothing to install. It is unsigned, so
+  a browser download meets SmartScreen's prompt (More info, Run anyway) and a `curl.exe`
+  download does not. On Linux, or on Windows with Node 22+, it is one file, `urletc.mjs`,
+  served by the app: `node urletc.mjs` keeps running in the background and prints the values
+  on Linux, and on Windows opens the same window as the exe; `status`, `new-password` and
+  `stop` manage it, and `connect` and `run` reach another computer from a terminal. The
+  browser end is `#/shell`. End to end encrypted over WebRTC with no server in between; see
+  ARCHITECTURE 5.8 for what it refuses and why.
 - The stage has multi source grid, spotlight and solo layouts, per source fullscreen and
   recording, plus a link usable as an OBS browser source. A screen share takes the stage
   over the feed on its own and gives it back when it ends. Video from outside your own

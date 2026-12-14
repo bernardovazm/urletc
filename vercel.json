@@ -28,6 +28,7 @@
       ]
     }
   ],
+  "redirects": [{ "source": "/urletc-term.mjs", "destination": "/urletc.mjs", "permanent": true }],
   "rewrites": [
     { "source": "/s/:token", "destination": "/api/page?t=:token" },
     { "source": "/((?!assets/|_vercel/).*)", "destination": "/index.html" }

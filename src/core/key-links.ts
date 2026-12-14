@@ -16,7 +16,7 @@
 // next word still gives most of its bits away, and after #/shell/<room>/<name>/ so does any
 // start of a password. Without the #, only whole links count: the shapes parseLink
 // (log-core.mjs) opens, and a /shell/ path ending in a password of the generated shape (12
-// characters of its alphabet, plain or dashed in fours as urletc-term prints it) and an
+// characters of its alphabet, plain or dashed in fours as urletc prints it) and an
 // optional agent id, since an ordinary path like /shell/scripts/deploy/standard-setup also
 // has a 12-14 character last segment; a reddit /r/<name> is at most 21 characters.
 

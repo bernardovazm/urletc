@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-# Read-only token, except in the release job, which publishes urletc-term.exe.
+# Read-only token, except in the release job, which publishes urletc.exe.
 permissions:
   contents: read
 
@@ -60,8 +60,8 @@ jobs:
       # a separate build of the same commit to compare it with; scripts/term-bundle.mjs keeps
       # the file free of anything but the tree and the commit id. A notice annotation, since
       # the run page and the check-runs API show those without signing in and the log does not.
-      - name: Terminal share download digest
-        run: echo "::notice title=urletc-term.mjs SHA-256::$(sha256sum dist/urletc-term.mjs | cut -d' ' -f1)"
+      - name: urletc.mjs digest
+        run: echo "::notice title=urletc.mjs SHA-256::$(sha256sum dist/urletc.mjs | cut -d' ' -f1)"
 
       - uses: actions/setup-python@v7
         with:
@@ -81,7 +81,7 @@ jobs:
         if: failure()
         run: cat /tmp/urletc-e2e-preview.log || true
 
-  # urletc-term.exe, the card's Windows download (scripts/term-exe.mjs): built here, tested by
+  # urletc.exe, the card's Windows download (scripts/term-exe.mjs): built here, tested by
   # the windows job, published by the release job. --check builds it twice and compares, since
   # a release can be checked against its source only while the bytes depend on nothing else,
   # and also works out the content id the release is tagged with.
@@ -108,24 +108,24 @@ jobs:
           path: node_modules/.cache/urletc-term-exe
           key: term-exe-${{ hashFiles('scripts/term-exe.mjs') }}
 
-      - name: Build urletc-term.exe
+      - name: Build urletc.exe
         id: build
         run: |
           node scripts/term-exe.mjs --check
-          info=dist-exe/urletc-term.exe.json
+          info=dist-exe/urletc.exe.json
           echo "sha256=$(jq -r .sha256 "$info")" >> "$GITHUB_OUTPUT"
           echo "content=$(jq -r .contentId "$info")" >> "$GITHUB_OUTPUT"
           echo "node=$(jq -r .node "$info")" >> "$GITHUB_OUTPUT"
-          echo "::notice title=urletc-term.exe SHA-256::$(jq -r .sha256 "$info")"
+          echo "::notice title=urletc.exe SHA-256::$(jq -r .sha256 "$info")"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: urletc-term-exe
-          path: dist-exe/urletc-term.exe
+          name: urletc-exe
+          path: dist-exe/urletc.exe
           if-no-files-found: error
           retention-days: 7
 
-  # Terminal access on Windows: the served single file and urletc-term.exe on a real Windows
+  # Terminal access on Windows: the served single file and urletc.exe on a real Windows
   # desktop, with the helper and tray they compile through Windows PowerShell, ConPTY, job
   # objects and the tray's window. Its clients are the single file under Node on the runner.
   windows:
@@ -142,11 +142,11 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      # The file the build serves at /urletc-term.mjs, without the rest of the app, which no
-      # step here opens.
-      - name: Build urletc-term.mjs
+      # The file the build serves at /urletc.mjs, without the rest of the app, which no step
+      # here opens.
+      - name: Build urletc.mjs
         shell: bash
-        run: mkdir -p dist && node scripts/term-bundle.mjs dist/urletc-term.mjs
+        run: mkdir -p dist && node scripts/term-bundle.mjs dist/urletc.mjs
 
       - uses: actions/setup-python@v7
         with:
@@ -158,14 +158,14 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: urletc-term-exe
+          name: urletc-exe
           path: dist-exe
 
       - name: Terminal access on Windows
         shell: bash
         env:
           E2E_NS: e2ew${{ github.run_id }}
-          E2E_EXE: dist-exe/urletc-term.exe
+          E2E_EXE: dist-exe/urletc.exe
         run: python scripts/e2e-windows.py
 
   # A release per change in what the exe contains, once both suites passed on this commit, so
@@ -187,7 +187,7 @@ jobs:
       attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: term-${{ needs.exe.outputs.content }}
+      TAG: urletc-${{ needs.exe.outputs.content }}
       SHA256: ${{ needs.exe.outputs.sha256 }}
       NODE_BUILT: ${{ needs.exe.outputs.node }}
     steps:
@@ -197,11 +197,11 @@ jobs:
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           if [ "$head" != "$GITHUB_SHA" ]; then
             echo "new=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=urletc-term.exe::main is at ${head:0:7} now; the run for that commit publishes"
+            echo "::notice title=urletc.exe::main is at ${head:0:7} now; the run for that commit publishes"
           elif gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "new=false" >> "$GITHUB_OUTPUT"
             gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --latest
-            echo "::notice title=urletc-term.exe::$TAG already holds this content and is the latest release"
+            echo "::notice title=urletc.exe::$TAG already holds this content and is the latest release"
           else
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
@@ -209,32 +209,32 @@ jobs:
       - uses: actions/download-artifact@v8
         if: steps.seen.outputs.new == 'true'
         with:
-          name: urletc-term-exe
+          name: urletc-exe
           path: dist-exe
 
       - name: The file the windows job tested
         if: steps.seen.outputs.new == 'true'
-        run: echo "$SHA256  dist-exe/urletc-term.exe" | sha256sum -c -
+        run: echo "$SHA256  dist-exe/urletc.exe" | sha256sum -c -
 
       - uses: actions/attest@v4
         if: steps.seen.outputs.new == 'true'
         with:
-          subject-path: dist-exe/urletc-term.exe
+          subject-path: dist-exe/urletc.exe
 
       - name: Publish
         if: steps.seen.outputs.new == 'true'
         run: |
           cat > notes.md <<EOF
-          Terminal access for Windows 10 and 11, 64-bit: scripts/urletc-term.mjs at $GITHUB_SHA inside Node.js $NODE_BUILT, built by scripts/term-exe.mjs and tested on a Windows runner.
+          urletc for Windows 10 and 11, 64-bit: scripts/urletc.mjs at $GITHUB_SHA inside Node.js $NODE_BUILT, built by scripts/term-exe.mjs and tested on a Windows runner.
 
           SHA-256 \`$SHA256\`
 
-          The file is unsigned, so a copy downloaded in a browser meets the "Windows protected your PC" prompt: More info, then Run anyway. One downloaded with \`curl.exe -fsSLo urletc-term.exe <link>\` in PowerShell opens without it.
+          The file is unsigned, so a copy downloaded in a browser meets the "Windows protected your PC" prompt: More info, then Run anyway. One downloaded with \`curl.exe -fsSLo urletc.exe <link>\` in PowerShell opens without it.
 
           To check it:
-          - \`gh attestation verify urletc-term.exe -R $GITHUB_REPOSITORY\` shows this repository's CI built it, from this commit.
+          - \`gh attestation verify urletc.exe -R $GITHUB_REPOSITORY\` shows this repository's CI built it, from this commit.
           - \`git checkout $GITHUB_SHA && npm ci --ignore-scripts && node scripts/term-exe.mjs\` rebuilds the same bytes into dist-exe/.
           EOF
-          gh release create "$TAG" dist-exe/urletc-term.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title "urletc-term.exe ${GITHUB_SHA:0:7}" --notes-file notes.md
-          echo "::notice title=urletc-term.exe released::$TAG"
+          gh release create "$TAG" dist-exe/urletc.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "urletc.exe ${GITHUB_SHA:0:7}" --notes-file notes.md
+          echo "::notice title=urletc.exe released::$TAG"

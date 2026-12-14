@@ -834,9 +834,9 @@ stateless Vercel Function, `api/page.mjs`; vercel.json rewrites `/s/:token` to i
 
 ### 5.8 Terminal access
 
-A web page cannot open a shell, so a program runs on the computer: `scripts/urletc-term.mjs`,
-plain Node 22+ on Linux and Windows, and on Windows also `urletc-term.exe`, the same file
-inside Node, which needs nothing installed. While its agent runs in the background, that
+A web page cannot open a shell, so a program, urletc, runs on the computer: `scripts/urletc.mjs`,
+plain Node 22+ on Linux and Windows, and on Windows also `urletc.exe`, the same file inside
+Node, which needs nothing installed. While its agent runs in the background, that
 computer's terminal can be used from anywhere with three values, a room, a name and a password,
 or one link holding them:
 `https://urletc.vercel.app/#/shell/<room>/<name>/<password>/<agent id>`. Nobody approves a
@@ -849,16 +849,19 @@ password derived from the three values, and frames are sealed again inside the d
 handshake transcripts and the frame format.
 
 - **Download.** `scripts/term-bundle.mjs` bundles the agent with werift, Trystero and term-core
-  into one unminified file (2.2 MB, 0.56 MB gzip), which the build serves at `/urletc-term.mjs`
+  into one unminified file (2.2 MB, 0.56 MB gzip), which the build serves at `/urletc.mjs`
   from the same deploy as the view; a computer needs Node and that file, not git and npm.
-  `node scripts/term-bundle.mjs <out.mjs>` writes it and prints its SHA-256. The C# sources of
+  `vercel.json` redirects its earlier name, `/urletc-term.mjs`, there for good (308), so a
+  `curl -fsSLO` line saved before still gets the file, under the name it asks for; `vite
+  preview` reads that redirect from `vercel.json` and answers it too. `node
+  scripts/term-bundle.mjs <out.mjs>` writes the file and prints its SHA-256. The C# sources of
   the Windows helper and tray travel inside it as defines (`__URLETC_WIN_HELPER__`,
-  `__URLETC_WIN_TRAY__`), folded to LF, and the tray icon as base64 (`__URLETC_TERM_ICON__`).
+  `__URLETC_WIN_TRAY__`), folded to LF, and the tray icon as base64 (`__URLETC_ICON__`).
   `.gitattributes` keeps text files LF on every checkout, so a Windows build of a commit has
   the same digest. The output depends only on the tree and the commit id written into it, so
   the digest on the card can be compared with the one the CI run for the same commit shows as a
   notice, or with a local build of it. The console's Terminal access card
-  (`src/tools/term-share.ts`) leads on Windows with urletc-term.exe (below), "Open it. Its icon
+  (`src/tools/term-share.ts`) leads on Windows with urletc.exe (below), "Open it. Its icon
   goes to the notification area with a room, name and password." and the browser's and
   SmartScreen's prompts named by their buttons, and on Linux with the single file and Node:
   "Run it. It keeps running in the background and prints a room, name and password." Connect to
@@ -869,7 +872,7 @@ handshake transcripts and the frame format.
   Windows it shows both and says the program belongs on the computer to reach. Its last line:
   "Anyone with the room, name and password can use that computer's terminal. A link you open
   stays in that browser's history: New password revokes it."
-- **urletc-term.exe.** `scripts/term-exe.mjs` puts the single file into the official Node.js
+- **urletc.exe.** `scripts/term-exe.mjs` puts the single file into the official Node.js
   26.14.0 for Windows as a single executable application (`--build-sea`, ESM main, no code
   cache or snapshot), 102 MB. Builder and target are nodejs.org downloads pinned by SHA-256;
   `--build-sea` injects into a binary of another platform, so CI builds it on Linux. node.exe's
@@ -877,9 +880,10 @@ handshake transcripts and the frame format.
   pointing into the new resource section, a corrupt signature rather than none, and the header
   checksum is recomputed after. Two builds of a commit are byte-identical. The exe job builds
   it twice and compares, the windows job tests that file, and the release job publishes it as a
-  GitHub release asset with a build-provenance attestation, tagged with a content id (the
-  digest of the exe built with no commit written in), so only a change in the agent or the
-  pinned Node makes a new release. The card links to `releases/latest/download/urletc-term.exe`
+  GitHub release asset with a build-provenance attestation, tagged `urletc-<content id>` (the
+  content id being the digest of the exe built with no commit written in; releases before the
+  rename are `term-<content id>`), so only a change in the agent or the pinned Node makes a new
+  release. The card links to `releases/latest/download/urletc.exe`
   rather than serving it: at 100 MB a download, a thousand would spend Vercel Hobby's 100 GB of
   monthly transfer. The file is unsigned (a certificate costs money, and SignPath Foundation's
   free signing for open source takes an application), so a browser download carries the mark of
@@ -887,10 +891,10 @@ handshake transcripts and the frame format.
   fetched with `curl.exe` carries no mark and opens without it. Smart App Control blocks an
   unsigned exe outright; the Node way, whose only binaries are signed, remains for those
   computers. Before the build, `resedit` replaces node.exe's icon with the app's
-  (`scripts/urletc-term.ico`, `public/icon.svg` drawn by Chromium at six sizes) and its version
+  (`scripts/urletc.ico`, `public/icon.svg` drawn by Chromium at six sizes) and its version
   strings with urletc's, so Explorer, Task Manager and the firewall's prompt, which names a
-  program by its FileDescription, say "urletc terminal" rather than "Node.js JavaScript
-  Runtime"; the fixed version numbers stay Node's.
+  program by its FileDescription, say "urletc" rather than "Node.js JavaScript Runtime"; the
+  fixed version numbers stay Node's.
 - **Commands.** `start`, the default, saves its options (`--room`, `--name`, `--lan`,
   `--allow-root`) to agent.json; `--hidden` (Windows) starts the agent without opening its
   window, which is how sign-in starts it. When an agent already answers on the control channel
@@ -941,7 +945,10 @@ handshake transcripts and the frame format.
   the temporary directory when there is no runtime directory; another account could make that
   path first, so the agent refuses to start unless lstat shows a directory of this uid with no
   group or other bits. On EADDRINUSE it connects to the socket: an answer means an agent
-  already runs, and ECONNREFUSED means a stale socket, which it removes.
+  already runs, and ECONNREFUSED means a stale socket, which it removes. The pipe, the
+  socket's directory, the state folder and the `URLETC_TERM_` variables keep the names they
+  had before the program was called urletc: an agent of an earlier version may still hold that
+  pipe or socket, and a second agent has to fail to create it.
 - **Values and link.** The room is 8 characters of the join-code alphabet (no 0/o, 1/i/l, so a
   value read aloud or off a screen is typed back right), made on first run. The name comes from
   the host name (lowercased, other characters made dashes, cut to 32, "computer" when nothing

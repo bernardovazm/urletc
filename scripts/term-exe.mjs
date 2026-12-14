@@ -1,10 +1,10 @@
-// urletc-term.exe: the single-file agent (scripts/term-bundle.mjs) inside a copy of the
+// urletc.exe: the single-file agent (scripts/term-bundle.mjs) inside a copy of the
 // official Node.js for Windows, as a Node single executable application, so a Windows computer
 // runs it with nothing installed. CI builds it on Linux, tests it on a Windows runner and
 // publishes it as a GitHub release asset (ARCHITECTURE 5.8); the app's card links there rather
 // than serving 100 MB from its own origin.
 //
-//   node scripts/term-exe.mjs [--out dist-exe/urletc-term.exe] [--commit SHA] [--check]
+//   node scripts/term-exe.mjs [--out dist-exe/urletc.exe] [--commit SHA] [--check]
 //
 // Node 26's --build-sea injects the agent into a node.exe of the same version, on any host:
 // the builder and the target are pinned downloads from nodejs.org, checked against the SHA-256
@@ -20,7 +20,7 @@
 // removed before the build and the header checksum recomputed after it. The file ships
 // unsigned: a downloaded copy meets SmartScreen's unknown-publisher prompt.
 //
-// Its icon (urletc-term.ico, public/icon.svg drawn by Chromium at six sizes, PNG entries) and
+// Its icon (urletc.ico, public/icon.svg drawn by Chromium at six sizes, PNG entries) and
 // version strings are set before the build, so Explorer, Task Manager and Windows' own
 // prompts (the firewall's names a program by its FileDescription) show urletc rather than
 // "Node.js JavaScript Runtime".
@@ -46,10 +46,11 @@ const BUILDERS = {
   'darwin-arm64': { file: `node-${NODE_VERSION}-darwin-arm64.tar.gz`, sha256: '1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe' },
   'win32-x64': TARGET,
 }
+// The cache keeps its first name, so a checkout that has the pinned downloads keeps using them.
 const CACHE = path.join(REPO, 'node_modules', '.cache', 'urletc-term-exe', NODE_VERSION)
 export const SEA_FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2'
-const ICON = path.join(REPO, 'scripts', 'urletc-term.ico')
-export const FILE_DESCRIPTION = 'urletc terminal'
+const ICON = path.join(REPO, 'scripts', 'urletc.ico')
+export const FILE_DESCRIPTION = 'urletc'
 
 const sha256 = (b) => createHash('sha256').update(b).digest('hex')
 
@@ -160,8 +161,8 @@ export function brandedPe(b, icon) {
       ProductName: 'urletc',
       ProductVersion: `Node.js ${NODE_VERSION}`,
       CompanyName: 'urletc',
-      InternalName: 'urletc-term',
-      OriginalFilename: 'urletc-term.exe',
+      InternalName: 'urletc',
+      OriginalFilename: 'urletc.exe',
       LegalCopyright: 'urletc contributors and Node.js contributors. MIT license.',
     })
   info.outputToResourceEntries(res.entries)
@@ -184,18 +185,18 @@ export function peFacts(b) {
 
 // ---------- build ----------
 
-/** {exe, sha256, commit} for urletc-term.exe with the agent built from `commit`. */
+/** {exe, sha256, commit} for urletc.exe with the agent built from `commit`. */
 export async function buildTermExe(commit = buildCommit()) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'urletc-term-exe-'))
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'urletc-exe-'))
   try {
     const [{ code }, node, target] = await Promise.all([bundleTermAgent(commit), builder(dir), pinned(TARGET)])
-    writeFileSync(path.join(dir, 'urletc-term.mjs'), code)
+    writeFileSync(path.join(dir, 'urletc.mjs'), code)
     writeFileSync(path.join(dir, 'node.exe'), brandedPe(unsignedPe(target), readFileSync(ICON)))
     const config = {
-      main: 'urletc-term.mjs',
+      main: 'urletc.mjs',
       mainFormat: 'module',
       executable: 'node.exe',
-      output: 'urletc-term.exe',
+      output: 'urletc.exe',
       disableExperimentalSEAWarning: true,
       useSnapshot: false,
       useCodeCache: false,
@@ -203,7 +204,7 @@ export async function buildTermExe(commit = buildCommit()) {
     writeFileSync(path.join(dir, 'sea-config.json'), JSON.stringify(config))
     const r = spawnSync(node, ['--build-sea', 'sea-config.json'], { cwd: dir, encoding: 'utf8', timeout: 300_000 })
     if (r.status !== 0) throw new Error(`--build-sea failed: ${r.error?.message ?? ''}${r.stderr || r.stdout}`)
-    const exe = readFileSync(path.join(dir, 'urletc-term.exe'))
+    const exe = readFileSync(path.join(dir, 'urletc.exe'))
     exe.writeUInt32LE(peChecksum(exe), peHeaders(exe).checksum)
     const facts = peFacts(exe)
     if (facts.signed || !facts.checksumOk || !facts.injected || !facts.named) throw new Error(`the built exe is not as expected: ${JSON.stringify(facts)}`)
@@ -214,7 +215,7 @@ export async function buildTermExe(commit = buildCommit()) {
 }
 
 async function cli(argv) {
-  let out = path.join(REPO, 'dist-exe', 'urletc-term.exe')
+  let out = path.join(REPO, 'dist-exe', 'urletc.exe')
   let commit = buildCommit()
   let check = false
   for (let i = 0; i < argv.length; i++) {

@@ -1,7 +1,7 @@
 """E2E: terminal access on Windows (ARCHITECTURE 5.8), run by the windows job in CI.
 
-Two agents in turn: dist/urletc-term.mjs, the single file the build serves, under Node, and
-urletc-term.exe (E2E_EXE, scripts/term-exe.mjs). Both compile the C# helper and tray they
+Two agents in turn: dist/urletc.mjs, the single file the build serves, under Node, and
+urletc.exe (E2E_EXE, scripts/term-exe.mjs). Both compile the C# helper and tray they
 carry with Add-Type. Each runs as `agent --no-tray` with URLETC_TERM_HOME pointing at a
 scratch folder, and the clients are the single file under Node on the same runner, with a
 state folder of their own. Rendezvous goes through the real relays under E2E_NS.
@@ -42,7 +42,7 @@ from ctypes import wintypes
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-AGENT = os.path.join(REPO, 'dist', 'urletc-term.mjs')
+AGENT = os.path.join(REPO, 'dist', 'urletc.mjs')
 EXE = os.path.abspath(os.environ['E2E_EXE']) if os.environ.get('E2E_EXE') else ''
 NS = os.environ.get('E2E_NS', '')
 NODE = shutil.which('node') or 'node'
@@ -183,7 +183,7 @@ def set_run_ps(data):
 
 
 def own_run(argv):
-    """The agent's own Start with Windows command (autostartCommand in scripts/urletc-term.mjs):
+    """The agent's own Start with Windows command (autostartCommand in scripts/urletc.mjs):
     every argument in double quotes, joined by spaces, then start --hidden."""
     return ' '.join(f'"{a}"' for a in argv) + ' start --hidden'
 
@@ -500,11 +500,11 @@ try:
 
     if EXE:
         r = subprocess.run([EXE, '--help'], cwd=WORK, env={'SystemRoot': os.environ['SystemRoot']}, capture_output=True, text=True, timeout=60)
-        check('exe: it runs with nothing installed and names itself and its commit', r.returncode == 0 and '.\\urletc-term.exe [start]' in r.stdout and re.search(r'built from https://github\.com/\S+/commit/[0-9a-f]{40}', r.stdout) is not None, (r.stdout + r.stderr)[-300:])
+        check('exe: it runs with nothing installed and names itself and its commit', r.returncode == 0 and '.\\urletc.exe [start]' in r.stdout and re.search(r'built from https://github\.com/\S+/commit/[0-9a-f]{40}', r.stdout) is not None, (r.stdout + r.stderr)[-300:])
         # What Explorer, Task Manager and the firewall's prompt call it, as Windows reads it.
         vi = subprocess.run([POWERSHELL, '-NoProfile', '-Command', '$v = (Get-Item -LiteralPath $env:E2E_EXE_PATH).VersionInfo; "$($v.FileDescription)|$($v.ProductName)"'],
                             env={**os.environ, 'E2E_EXE_PATH': EXE}, capture_output=True, text=True, timeout=60)
-        check('exe: Windows names it urletc terminal, not Node.js', vi.stdout.strip() == 'urletc terminal|urletc', (vi.stdout + vi.stderr)[-200:])
+        check('exe: Windows names it urletc, not Node.js', vi.stdout.strip() == 'urletc|urletc', (vi.stdout + vi.stderr)[-200:])
         suite('exe', [EXE], own_run([EXE]), own_label)
 
         # ---------- the exe with its tray ----------

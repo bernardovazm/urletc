@@ -1,4 +1,4 @@
-// Terminal access without a network (src/p2p/term-core.mjs, scripts/urletc-term.mjs,
+// Terminal access without a network (src/p2p/term-core.mjs, scripts/urletc.mjs,
 // ARCHITECTURE 5.8): the room, name and password and the link that holds them, room derivation,
 // what the sealed channel refuses, the agent's arguments, files and host rules (environment, ICE
 // candidates, root-equivalent accounts, terminal output), and the single-file build the app
@@ -11,10 +11,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
 import * as core from '../src/p2p/term-core.mjs'
-import { bundleTermAgent } from './term-bundle.mjs'
+import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
 import { cleanWinEnv, OWN_RUN_LABEL, splitOwnRun, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
-import { peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
-import { cleanEnv, dropSequences, HOST_DROPPED, oscFilter, parseArgs, rootEquivalence, runCommand, stripHostCandidates } from './urletc-term.mjs'
+import { FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
+import { cleanEnv, dropSequences, HOST_DROPPED, oscFilter, parseArgs, rootEquivalence, runCommand, stripHostCandidates } from './urletc.mjs'
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url))
 let pass = 0
@@ -288,10 +288,10 @@ check('args: an unknown command or option is refused', !!parseArgs(['share']).er
 
 // ---------- the agent's files and commands, with nothing running ----------
 {
-  const home = mkdtempSync(path.join(os.tmpdir(), 'urletc-term-check-'))
+  const home = mkdtempSync(path.join(os.tmpdir(), 'urletc-check-'))
   const env = { PATH: process.env.PATH, HOME: home, URLETC_TERM_HOME: path.join(home, 'state') }
   const cli = (...args) =>
-    spawnSync(process.execPath, [path.join(SCRIPTS, 'urletc-term.mjs'), ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 })
+    spawnSync(process.execPath, [path.join(SCRIPTS, 'urletc.mjs'), ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 })
   const help = cli('--help')
   check(
     'usage: names the seven commands and how to keep a link out of shell history',
@@ -524,7 +524,7 @@ check(
   const head = '\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    OneDrive    REG_SZ    x\r\n'
   const [base, none] = splitOwnRun(head)
   const own = [
-    '    urletc    REG_SZ    "C:\\Users\\u\\urletc-term.exe" start --hidden',
+    '    urletc    REG_SZ    "C:\\Users\\u\\urletc.exe" start --hidden',
     '    URLETC    REG_EXPAND_SZ    %TEMP%\\x.exe',
     '    urletc    REG_MULTI_SZ    a\\0b',
     '    urletc    REG_SZ    ',
@@ -567,33 +567,59 @@ check(
   'bundle: it carries the Windows helper and tray sources and the tray icon, with no define left unresolved',
   b1.code.includes(JSON.stringify(source('term-win.cs'))) &&
     b1.code.includes(JSON.stringify(source('term-tray.cs'))) &&
-    b1.code.includes(JSON.stringify(readFileSync(path.join(SCRIPTS, 'urletc-term.ico')).toString('base64'))) &&
+    b1.code.includes(JSON.stringify(readFileSync(path.join(SCRIPTS, 'urletc.ico')).toString('base64'))) &&
     !/__URLETC_[A-Z_]+__/.test(b1.code),
 )
-const lone = mkdtempSync(path.join(os.tmpdir(), 'urletc-term-bundle-'))
-writeFileSync(path.join(lone, 'urletc-term.mjs'), b1.code)
+const lone = mkdtempSync(path.join(os.tmpdir(), 'urletc-bundle-'))
+writeFileSync(path.join(lone, 'urletc.mjs'), b1.code)
 const loneEnv = { PATH: process.env.PATH, HOME: lone, URLETC_TERM_HOME: path.join(lone, 'state') }
-const ran = spawnSync(process.execPath, ['urletc-term.mjs', '--help'], { cwd: lone, encoding: 'utf8', env: loneEnv })
-const unknown = spawnSync(process.execPath, ['urletc-term.mjs', 'share'], { cwd: lone, encoding: 'utf8', env: loneEnv, stdio: ['ignore', 'pipe', 'pipe'] })
+const ran = spawnSync(process.execPath, ['urletc.mjs', '--help'], { cwd: lone, encoding: 'utf8', env: loneEnv })
+const unknown = spawnSync(process.execPath, ['urletc.mjs', 'share'], { cwd: lone, encoding: 'utf8', env: loneEnv, stdio: ['ignore', 'pipe', 'pipe'] })
 rmSync(lone, { recursive: true, force: true })
 check(
   'bundle: it runs alone in an empty folder and names its commit',
-  b1.code.startsWith('#!/usr/bin/env node\n') && ran.status === 0 && ran.stdout.includes('usage: node urletc-term.mjs [start]') && ran.stdout.includes(`/commit/${C1}`),
+  b1.code.startsWith('#!/usr/bin/env node\n') && ran.status === 0 && ran.stdout.includes('usage: node urletc.mjs [start]') && ran.stdout.includes(`/commit/${C1}`),
   ran.stdout + ran.stderr || ran.error,
 )
 check('bundle: a v1 command is refused with the usage', unknown.status === 2 && unknown.stderr.includes('usage:'), unknown.stdout + unknown.stderr)
 
-// ---------- urletc-term.exe ----------
+// ---------- the name ----------
+// The program is urletc everywhere a person sees it; the names an installed agent depends on
+// stay, so last week's agent keeps its room, name, password, key and Start with Windows entry.
+const program = source('urletc.mjs')
+const vercel = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'))
+check(
+  'name: the site serves urletc.mjs, the exe calls itself urletc, and /urletc-term.mjs redirects for good',
+  TERM_AGENT === 'urletc.mjs' &&
+    FILE_DESCRIPTION === 'urletc' &&
+    (vercel.redirects ?? []).some((r) => r.source === '/urletc-term.mjs' && r.destination === `/${TERM_AGENT}` && r.permanent === true),
+  JSON.stringify(vercel.redirects),
+)
+check(
+  'name: the single file says urletc-term only in the control pipe and socket names',
+  [...b1.code.matchAll(/urletc-term(?!-)/g)].length === 0 && (b1.code.match(/urletc-term-/g) ?? []).length === 2,
+  [...b1.code.matchAll(/.{30}urletc-term.{20}/g)].map((m) => m[0]).join(' | '),
+)
+check(
+  'name: the state folder, the URLETC_TERM_ variables, the pipe, the socket and the Run value keep the names installs use',
+  program.includes("path.join(base, 'urletc', 'term')") &&
+    program.includes('process.env.URLETC_TERM_HOME') &&
+    /pipe\\\\urletc-term-\$\{/.test(program) &&
+    program.includes('`urletc-term-${process.getuid()}`') &&
+    OWN_RUN_LABEL.endsWith('value urletc (Start with Windows)'),
+)
+
+// ---------- urletc.exe ----------
 check(
   'run: hints name how the program was started',
-  runCommand({ sea: false, build: C1 }) === 'node urletc-term.mjs' &&
-    runCommand({ sea: false, build: '' }) === 'node scripts/urletc-term.mjs' &&
-    runCommand({ sea: true, win: true, execPath: 'C:\\Users\\a\\Downloads\\urletc-term.exe' }) === '.\\urletc-term.exe' &&
-    runCommand({ sea: true, win: false, execPath: '/home/a/urletc-term' }) === './urletc-term',
+  runCommand({ sea: false, build: C1 }) === 'node urletc.mjs' &&
+    runCommand({ sea: false, build: '' }) === 'node scripts/urletc.mjs' &&
+    runCommand({ sea: true, win: true, execPath: 'C:\\Users\\a\\Downloads\\urletc.exe' }) === '.\\urletc.exe' &&
+    runCommand({ sea: true, win: false, execPath: '/home/a/urletc' }) === './urletc',
 )
 check(
   "run: a second download's name is quoted the way PowerShell runs it",
-  runCommand({ sea: true, win: true, execPath: 'C:\\Downloads\\urletc-term (1).exe' }) === "& '.\\urletc-term (1).exe'" &&
+  runCommand({ sea: true, win: true, execPath: 'C:\\Downloads\\urletc (1).exe' }) === "& '.\\urletc (1).exe'" &&
     runCommand({ sea: true, win: true, execPath: "C:\\Downloads\\it's.exe" }) === "& '.\\it''s.exe'",
 )
 // A minimal PE32+ image: headers, one byte of section data, and an 8-byte "certificate".

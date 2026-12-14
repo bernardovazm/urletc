@@ -2,15 +2,15 @@
 // Terminal access (ARCHITECTURE section 5.8): while this program runs, this computer's terminal
 // can be used from anywhere with a room, a name and a password, or one link holding them,
 // end-to-end encrypted over WebRTC with no server in between. Linux and Windows, Node 22+. The
-// app serves it as one file at /urletc-term.mjs (scripts/term-bundle.mjs inlines its
-// dependencies) and inside urletc-term.exe for Windows (scripts/term-exe.mjs); from a checkout
-// it runs after `npm ci`.
+// app serves it as one file at /urletc.mjs (scripts/term-bundle.mjs inlines its dependencies)
+// and inside urletc.exe for Windows (scripts/term-exe.mjs); from a checkout it runs after
+// `npm ci`.
 //
-//   urletc-term [start] [--room R] [--name N] [--lan] [--allow-root]
-//   urletc-term status | new-password | stop
-//   urletc-term agent [--no-tray] [options]           the agent in the foreground
-//   urletc-term connect [<link> | -]                   another computer's terminal, here
-//   urletc-term run [<link> | -] -- <command…>         one command there
+//   urletc [start] [--room R] [--name N] [--lan] [--allow-root]
+//   urletc status | new-password | stop
+//   urletc agent [--no-tray] [options]           the agent in the foreground
+//   urletc connect [<link> | -]                   another computer's terminal, here
+//   urletc run [<link> | -] -- <command…>         one command there
 //
 // `start` runs `agent` in the background. On Windows the agent shows an icon in the
 // notification area (scripts/term-tray.cs); on Linux `start` prints the values. Whoever holds
@@ -64,9 +64,9 @@ const APP_ID = process.env.URLETC_NS ? `urletc-${process.env.URLETC_NS}` : 'urle
 const BUILD = typeof __URLETC_BUILD__ === 'string' ? __URLETC_BUILD__ : ''
 const WIN = process.platform === 'win32'
 /** How a person runs this program again, for the usage line and the hints: the exe by the name
- *  it was saved under (a second download is "urletc-term (1).exe"), else node and the file. */
+ *  it was saved under (a second download is "urletc (1).exe"), else node and the file. */
 export function runCommand({ sea, win, execPath, build }) {
-  if (!sea) return build ? 'node urletc-term.mjs' : 'node scripts/urletc-term.mjs'
+  if (!sea) return build ? 'node urletc.mjs' : 'node scripts/urletc.mjs'
   const name = (win ? path.win32 : path.posix).basename(execPath)
   if (!win) return `./${name}`
   return /^[\w.-]+$/.test(name) ? `.\\${name}` : `& '.\\${name.replace(/'/g, "''")}'`
@@ -302,6 +302,8 @@ function writePrivate(file, text) {
 function runDir() {
   if (WIN || process.env.URLETC_TERM_HOME) return statePath('run')
   const base = process.env.XDG_RUNTIME_DIR && existsSync(process.env.XDG_RUNTIME_DIR) ? process.env.XDG_RUNTIME_DIR : os.tmpdir()
+  // Named as before the program was called urletc: an agent of an earlier version still
+  // running listens here, and a second agent has to find it.
   const d = path.join(base, `urletc-term-${process.getuid()}`)
   mkdirSync(d, { recursive: true, mode: 0o700 })
   const st = lstatSync(d)
@@ -772,11 +774,13 @@ async function serveControl(handle, secret) {
   })
   let where
   if (WIN) {
+    // Named as before the program was called urletc, so a second agent fails to create it
+    // while one of an earlier version still runs.
     where = `\\\\.\\pipe\\urletc-term-${sha(`urletc/term/pipe|${secret}`).slice(0, 32)}`
     try {
       await listen(server, where)
     } catch (e) {
-      if (e?.code === 'EADDRINUSE') throw new Error('urletc-term is already running for this account.', { cause: e })
+      if (e?.code === 'EADDRINUSE') throw new Error('urletc is already running for this account.', { cause: e })
       throw e
     }
   } else {
@@ -793,7 +797,7 @@ async function serveControl(handle, secret) {
         })
         c.on('error', (err) => (err.code === 'ECONNREFUSED' ? resolve(false) : reject(err)))
       })
-      if (alive) throw new Error('urletc-term is already running for this account.', { cause: e })
+      if (alive) throw new Error('urletc is already running for this account.', { cause: e })
       unlinkSync(where)
       await listen(server, where)
     }
@@ -826,7 +830,7 @@ function auditLog() {
   let journal = null
   if (!WIN)
     try {
-      journal = spawn('systemd-cat', ['-t', 'urletc-term'], { stdio: ['pipe', 'ignore', 'ignore'] })
+      journal = spawn('systemd-cat', ['-t', 'urletc'], { stdio: ['pipe', 'ignore', 'ignore'] })
       journal.on('error', () => (journal = null))
       journal.stdin.on('error', () => (journal = null))
     } catch {
@@ -849,11 +853,11 @@ function auditLog() {
 // ---------- agent ----------
 
 function platformProblem() {
-  if (process.platform !== 'linux' && !WIN) return 'urletc-term runs on Linux and Windows for now.'
-  if (Number(process.versions.node.split('.')[0]) < 22) return `urletc-term needs Node 22 or newer; this is ${process.version}.`
+  if (process.platform !== 'linux' && !WIN) return 'urletc runs on Linux and Windows for now.'
+  if (Number(process.versions.node.split('.')[0]) < 22) return `urletc needs Node 22 or newer; this is ${process.version}.`
   if (!WIN) {
     const sv = spawnSync('script', ['--version'], { encoding: 'utf8' })
-    if (sv.error || !/util-linux/.test(sv.stdout)) return 'urletc-term needs util-linux script(1).'
+    if (sv.error || !/util-linux/.test(sv.stdout)) return 'urletc needs util-linux script(1).'
   }
   return null
 }
@@ -867,7 +871,7 @@ function rootRefusal() {
   return rootEquivalence({ uid: process.getuid(), groups, sudoOk: !sudo.error && sudo.status === 0 })
 }
 
-const trayIcon = () => (typeof __URLETC_TERM_ICON__ === 'string' ? Buffer.from(__URLETC_TERM_ICON__, 'base64') : readFileSync(path.join(path.dirname(SELF), 'urletc-term.ico')))
+const trayIcon = () => (typeof __URLETC_ICON__ === 'string' ? Buffer.from(__URLETC_ICON__, 'base64') : readFileSync(path.join(path.dirname(SELF), 'urletc.ico')))
 const autostartCommand = () => `${[process.execPath, ...SELF_ARGV].map((a) => `"${a}"`).join(' ')} start --hidden`
 
 /** The agent in the foreground. Resolves to an exit code if it could not start, else to
@@ -881,7 +885,7 @@ async function agent(o) {
   if (!cfg.allowRoot) {
     const why = rootRefusal()
     if (why) {
-      const text = `urletc-term did not start: ${why}, so whoever has the room, name and password could take over this whole computer, not just this account. \`${RUN} start --allow-root\` starts it anyway.`
+      const text = `urletc did not start: ${why}, so whoever has the room, name and password could take over this whole computer, not just this account. \`${RUN} start --allow-root\` starts it anyway.`
       process.stderr.write(`${text}\n`)
       if (useTray)
         await win
@@ -894,7 +898,7 @@ async function agent(o) {
       return 1
     }
   }
-  if (await control('status')) return fail('urletc-term is already running for this account.', 1)
+  if (await control('status')) return fail('urletc is already running for this account.', 1)
 
   const keys = await agentKeys(cfg.key)
   const audit = auditLog()
@@ -1407,7 +1411,7 @@ async function agent(o) {
     ending = true
     audit('stop', { why })
     clearInterval(checkTimer)
-    endAll('urletc-term stopped on that computer.')
+    endAll('urletc stopped on that computer.')
     await sleep(600)
     await current?.room.leave().catch(() => {})
     for (let i = 0; i < 10 && work.size; i++) await Promise.race([Promise.allSettled([...work]), sleep(60_000)])
@@ -1489,7 +1493,7 @@ async function agent(o) {
     void tray.exited.then(() => shutdown('the tray closed'))
   } else trayReady()
   audit('start', { pid: process.pid, agent: keys.id, name: cfg.name, lan: cfg.lan, allowRoot: cfg.allowRoot })
-  process.stdout.write(`urletc-term is running as ${cfg.name} (agent ${keys.id}, pid ${process.pid}). \`${RUN} status\` shows how to reach it, \`${RUN} stop\` stops it.\n`)
+  process.stdout.write(`urletc is running as ${cfg.name} (agent ${keys.id}, pid ${process.pid}). \`${RUN} status\` shows how to reach it, \`${RUN} stop\` stops it.\n`)
   await join()
   showState()
 
@@ -1598,7 +1602,7 @@ async function start(o) {
     } catch {
       /* nothing written */
     }
-    process.stderr.write(`urletc-term did not start${exited ? '' : ` within ${START_WAIT_MS / 1000} s`}.\n${tail}\n`)
+    process.stderr.write(`urletc did not start${exited ? '' : ` within ${START_WAIT_MS / 1000} s`}.\n${tail}\n`)
     await holdWindow()
     return 1
   }
@@ -1610,7 +1614,7 @@ async function start(o) {
 async function status() {
   const i = await control('status')
   if (!i) {
-    process.stderr.write('urletc-term is not running.\n')
+    process.stderr.write('urletc is not running.\n')
     return 3
   }
   printInfo(i)
@@ -1626,14 +1630,14 @@ async function newPasswordCommand() {
   const cfg = await loadConfig()
   cfg.password = core.newPassword()
   saveConfig(cfg)
-  process.stdout.write(`urletc-term is not running. Its new password, from the next start: ${core.showPassword(cfg.password)}\n`)
+  process.stdout.write(`urletc is not running. Its new password, from the next start: ${core.showPassword(cfg.password)}\n`)
   return 0
 }
 
 async function stop() {
   const i = await control('status')
   if (!i) {
-    process.stdout.write('urletc-term is not running.\n')
+    process.stdout.write('urletc is not running.\n')
     return 0
   }
   await control('stop')
@@ -1647,7 +1651,7 @@ async function stop() {
     }
   }
   for (let n = 0; n < 150 && alive(); n++) await sleep(100)
-  if (alive()) return fail(`urletc-term (pid ${i.pid}) is still stopping.`, 1)
+  if (alive()) return fail(`urletc (pid ${i.pid}) is still stopping.`, 1)
   process.stdout.write('Stopped.\n')
   return 0
 }
@@ -1822,7 +1826,7 @@ const flushed = (stream) => new Promise((resolve) => (stream.writable ? stream.w
 
 /** connect and run: resolves never; ends the process with the code. */
 async function client(o) {
-  if (Number(process.versions.node.split('.')[0]) < 22) return fail(`urletc-term needs Node 22 or newer; this is ${process.version}.`, 255)
+  if (Number(process.versions.node.split('.')[0]) < 22) return fail(`urletc needs Node 22 or newer; this is ${process.version}.`, 255)
   const v = await clientValues(o)
   if (v.error) return fail(v.error, 255)
   const s = await reachAgent(v, { lan: o.lan })
@@ -1848,7 +1852,7 @@ async function client(o) {
       ? v.agent
         ? 'A computer answered, but not the one this link names.'
         : `This is not the computer these values reached before: its key changed. If it was set up again, remove its entry from ${knownFile()}.`
-      : `No agent answered within ${o.timeout / 1000} s. urletc-term has to be running on that computer, and the room, name and password have to match.`
+      : `No agent answered within ${o.timeout / 1000} s. urletc has to be running on that computer, and the room, name and password have to match.`
   // BYE carries {reason}: "busy" when every shell there is taken, else a sentence.
   const bye = (payload) => {
     let reason = ''
@@ -1987,7 +1991,7 @@ export async function main(argv) {
   return client(o)
 }
 
-// Inside urletc-term.exe this file is the entry point, whatever path form started the exe.
+// Inside urletc.exe this file is the entry point, whatever path form started the exe.
 if (SEA || import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   main(process.argv.slice(2)).then(
     async (code) => {
@@ -1996,7 +2000,7 @@ if (SEA || import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       process.exit(code)
     },
     (e) => {
-      process.stderr.write(`urletc-term: ${e?.message ?? e}\n`)
+      process.stderr.write(`urletc: ${e?.message ?? e}\n`)
       process.exit(1)
     },
   )

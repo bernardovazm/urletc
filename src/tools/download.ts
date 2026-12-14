@@ -2,16 +2,19 @@ import type { ToolContext, ToolModule } from '../shell/registry'
 import { commit, sha256 } from 'virtual:term-agent'
 import { copyButton, el } from '../shell/ui'
 
-// A page cannot start a shell, so a computer's terminal is reached through a program running on
-// it (scripts/urletc.mjs, ARCHITECTURE 5.8); the browser end is the #/shell view
-// (src/term/view.ts). Windows gets urletc.exe, the program inside Node, which sits in the
-// notification area; it is a GitHub release asset because at 100 MB it would spend this
-// origin's transfer allowance. Linux, and Windows with Node, get the single file the build
-// serves from this origin (scripts/term-bundle.mjs). scripts/e2e-term.py downloads that file
-// through this card and checks every command here against the program's own usage.
+// Where the urletc program is got. Today it gives a computer's terminal to devices that have
+// its room, name and password (scripts/urletc.mjs, ARCHITECTURE 5.8); the browser end is the
+// #/shell view (src/term/view.ts). Windows gets urletc.exe, the program inside Node, which sits
+// in the notification area; it is a GitHub release asset because at 100 MB it would spend this
+// origin's transfer allowance, so its SHA-256 and commit are on the release page. Linux, and
+// Windows with Node, get the single file the build serves from this origin
+// (scripts/term-bundle.mjs), whose SHA-256 and commit this card states. scripts/e2e-term.py
+// downloads that file through this card and checks every command here against the program's
+// own usage.
 
 const AGENT = 'urletc.mjs'
 const EXE = 'urletc.exe'
+const EXE_SIZE = '102 MB' // scripts/term-exe.mjs's output for Node 26.14.0
 const REPO = 'https://github.com/bernardovazm/urletc'
 const EXE_URL = `${REPO}/releases/latest/download/${EXE}`
 const RELEASE = `${REPO}/releases/latest`
@@ -49,23 +52,24 @@ const small = (text: string): HTMLElement => el('span', { class: 'muted small', 
 
 const heading = (text: string): HTMLElement => el('p', { class: 'term-for', text })
 
+type System = 'linux' | 'windows' | 'other'
+
 // userAgentData is Chromium only; navigator.platform is frozen but still names the OS.
 // Android reports Linux, and is not a computer this program runs on.
-function hostSystem(): 'linux' | 'windows' | 'other' {
+function hostSystem(): System {
   const platform = (navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || ''
   if (/^win/i.test(platform)) return 'windows'
   return /linux/i.test(platform) && !/android/i.test(navigator.userAgent) ? 'linux' : 'other'
 }
 
-// The file states its source: the commit it was built from and its SHA-256, which
-// `sha256sum urletc.mjs` prints for a good download and which the CI run for the same
-// commit shows as a notice from a separate build (scripts/term-bundle.mjs keeps the output reproducible).
+// The single file states its source: its SHA-256, which `sha256sum urletc.mjs` prints for a
+// good download and which the CI run for the same commit shows as a notice from a separate
+// build (scripts/term-bundle.mjs keeps the output reproducible), and that commit.
 function provenance(): HTMLElement {
-  const short = commit.slice(0, 7)
   return el('span', { class: 'muted small term-digest' }, [
-    ...(commit ? ['Built from commit ', external(`${REPO}/commit/${commit}`, short), '. '] : []),
     'SHA-256 ',
     el('code', { class: 'term-sha', text: sha256 }),
+    ...(commit ? [' · commit ', external(`${REPO}/commit/${commit}`, commit.slice(0, 7))] : []),
   ])
 }
 
@@ -73,8 +77,8 @@ function provenance(): HTMLElement {
 function windowsSteps(): HTMLElement[] {
   return [
     el('div', { class: 'row term-get' }, [
-      el('a', { class: 'term-download term-exe', href: EXE_URL, text: 'Download for Windows' }),
-      small('Windows 10 or 11 · 100 MB · nothing to install'),
+      el('a', { class: 'term-download term-exe', href: EXE_URL, text: `Download ${EXE}` }),
+      el('span', { class: 'muted small' }, [`Windows 10 or 11 · ${EXE_SIZE} · `, external(RELEASE, 'SHA-256 and commit')]),
     ]),
     el('p', { class: 'term-step', text: TRAY('Open') }),
     el('p', { class: 'term-step muted small' }, [
@@ -92,7 +96,7 @@ function windowsSteps(): HTMLElement[] {
 }
 
 /** The single file under Node: the Linux way, and Windows' with Node installed. */
-function nodeSteps(ctx: ToolContext, system: 'linux' | 'windows' | 'other'): HTMLElement[] {
+function nodeSteps(ctx: ToolContext, system: System): HTMLElement[] {
   return [
     el('div', { class: 'row term-get' }, [
       el('a', { class: 'term-download', href: agentUrl(), download: AGENT, text: `Download ${AGENT}` }),
@@ -100,12 +104,13 @@ function nodeSteps(ctx: ToolContext, system: 'linux' | 'windows' | 'other'): HTM
     ]),
     el('p', { class: 'term-step', text: system === 'windows' ? TRAY('Run') : RUN }),
     commandRow(`node ${AGENT}`, ctx),
+    provenance(),
   ]
 }
 
-/** What a person running it from a terminal needs: the downloads by command line, provenance,
- *  and the commands. */
-function more(ctx: ToolContext, system: 'linux' | 'windows' | 'other'): HTMLElement[] {
+/** What a person running it from a terminal needs: the downloads by command line and the
+ *  commands. */
+function more(ctx: ToolContext, system: System): HTMLElement[] {
   const url = agentUrl()
   // Windows PowerShell 5.1 aliases curl to Invoke-WebRequest; curl.exe ships with Windows 10
   // 1803 and later. A download from a terminal carries no mark of the web, and node.exe is
@@ -123,13 +128,10 @@ function more(ctx: ToolContext, system: 'linux' | 'windows' | 'other'): HTMLElem
           small('A file PowerShell downloads opens without that prompt. In PowerShell:'),
           commandRow(`curl.exe -fsSLo ${EXE} ${EXE_URL}`, ctx),
           commandRow(`.\\${EXE}`, ctx),
-          el('span', { class: 'muted small' }, ["Each build's SHA-256, and how to check it against its source, are on its ", external(RELEASE, 'release page'), '.']),
-          heading(system === 'windows' ? 'With Node.js' : 'On Linux, or with Node.js'),
-          ...nodeSteps(ctx, system),
+          ...(system === 'windows' ? [heading('With Node.js'), ...nodeSteps(ctx, system)] : []),
         ]),
     small(`Downloading ${AGENT} in a terminal:`),
     ...shown.flatMap(([name, cmd]) => [...(shown.length > 1 ? [small(`${name}:`)] : []), commandRow(cmd, ctx)]),
-    provenance(),
     heading('Commands'),
     ...COMMANDS.flatMap(([label, cmd]) => [small(label), commandRow(cmd, ctx)]),
     small(system === 'linux' ? LINK_NOTE : `${EXE} takes the same commands. ${LINK_NOTE}`),
@@ -139,13 +141,19 @@ function more(ctx: ToolContext, system: 'linux' | 'windows' | 'other'): HTMLElem
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
     const system = hostSystem()
-    const steps = `${location.origin}/#/t/term-share`
+    const steps = `${location.origin}/#/t/download`
     container.append(
-      el('p', { text: `Use ${system === 'other' ? 'a Windows or Linux' : 'this'} computer's terminal from anywhere, in a browser.` }),
+      el('p', {
+        text: `The urletc program gives ${system === 'other' ? 'a Windows or Linux' : 'this'} computer's terminal to any device that has its room, name and password.`,
+      }),
       ...(system === 'other' ? [el('p', { class: 'term-elsewhere small', text: 'This device runs neither Windows nor Linux: get the program on the computer to reach.' })] : []),
-      ...(system === 'linux' ? nodeSteps(ctx, system) : windowsSteps()),
+      ...(system === 'linux' ? [] : [...(system === 'other' ? [heading('Windows')] : []), ...windowsSteps()]),
+      ...(system === 'windows' ? [] : [...(system === 'other' ? [heading('Linux, or Node.js')] : []), ...nodeSteps(ctx, system)]),
       // Its own tab: the console here keeps running, and the view connects to nothing else.
-      el('div', { class: 'row term-step' }, [el('a', { class: 'term-connect', href: '/#/shell', target: '_blank', rel: 'noopener', text: 'Connect to a computer' })]),
+      el('div', { class: 'row term-get' }, [
+        el('a', { class: 'term-connect', href: '/#/shell', target: '_blank', rel: 'noopener', text: 'Connect to a computer' }),
+        small('From any device, with its room, name and password.'),
+      ]),
       el('details', { class: 'note term-more' }, [
         el('summary', {}, [el('span', { class: 'chev', text: '>' }), el('span', { text: 'More options' })]),
         el('div', { class: 'note-body' }, [...more(ctx, system), el('div', { class: 'row' }, [copyButton(() => steps, ctx.clipboard.write, 'Copy link to these steps')])]),

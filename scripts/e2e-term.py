@@ -54,6 +54,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 AGENT = os.path.join(REPO, 'scripts', 'urletc.mjs')
 CONNECT_TIMEOUT = 90  # seconds; third-party relays are slow before they are wrong
 EXE_URL = 'https://github.com/bernardovazm/urletc/releases/latest/download/urletc.exe'
+RELEASE_URL = 'https://github.com/bernardovazm/urletc/releases/latest'
 passed, failed = [], []
 
 
@@ -402,9 +403,16 @@ try:
 
         # ---------- the program, downloaded through the console card ----------
         # What a person runs is the single file the build serves, fetched the way the card
-        # offers it, so every run below uses that download and not the checkout's script.
+        # offers it, so every run below uses that download and not the checkout's script. The
+        # card is opened by its former id, which links already out there carry.
         pg = open_page(browser, BASE + '/#/t/term-share')
-        card = pg.locator('details.card[data-tool="term-share"]')
+        card = pg.locator('details.card[data-tool="download"]')
+        opened = wait_for(lambda: card.count() == 1, 30)
+        check(
+            'card: #/t/term-share, the old link, opens Download at #/t/download',
+            bool(opened) and pg.evaluate('location.hash') == '#/t/download' and 'Download' in card.locator('summary').first.inner_text(),
+            f"{pg.evaluate('location.hash')} {card.count()}",
+        )
         # Commands behind the card's closed More options have no rendered text, so every
         # command is read as text content.
         cmds = [t.strip() for t in card.locator('pre').all_text_contents()] if wait_for(lambda: card.locator('pre').count() >= 4, 30) else []
@@ -426,7 +434,7 @@ try:
         check("card: the SHA-256 it shows is the served file's", sha == hashlib.sha256(served).hexdigest(), sha)
         check('card: the terminal alternative fetches that same URL', f'curl -fsSLO {BASE}/urletc.mjs' in cmds, str(cmds[:3]))
         text = card.inner_text()
-        check('card: on Linux it says to run it and what it prints', 'Run it. It keeps running in the background and prints a room, name and password.' in text, text[:300])
+        check('card: on Linux it says what the program does, to run it and what it prints', "The urletc program gives this computer's terminal to any device that has its room, name and password." in text and 'Run it. It keeps running in the background and prints a room, name and password.' in text, text[:300])
         check(
             'card: the warning line names what the values give and what revokes a link',
             "Anyone with the room, name and password can use that computer's terminal. A link you open stays in that browser's history: New password revokes it." in text,
@@ -456,8 +464,8 @@ try:
             ctx = browser.new_context()
             ctx.add_init_script("Object.defineProperty(Navigator.prototype,'platform',{get:()=>'%s'});Object.defineProperty(Navigator.prototype,'userAgentData',{get:()=>undefined})" % platform)
             pg = ctx.new_page()
-            pg.goto(BASE + '/#/t/term-share')
-            card = pg.locator('details.card[data-tool="term-share"]')
+            pg.goto(BASE + '/#/t/download')
+            card = pg.locator('details.card[data-tool="download"]')
             wait_for(lambda: card.locator('pre').count() >= 4, 20)
             out = {
                 'cmds': [t.strip() for t in card.locator('pre').all_text_contents()],
@@ -465,12 +473,14 @@ try:
                 'exe': card.locator('a.term-exe').get_attribute('href') if card.locator('a.term-exe').count() == 1 else None,
                 'exe_first': card.locator('a.term-download').first.get_attribute('href') if card.locator('a.term-download').count() else None,
                 'mjs': card.locator(f'a.term-download[href="{BASE}/urletc.mjs"]').count(),
+                'release': card.locator('a', has_text='SHA-256 and commit').get_attribute('href') if card.locator('a', has_text='SHA-256 and commit').count() == 1 else None,
                 'text': card.inner_text(),
             }
             ctx.close()
             return out
         win = card_as('Win32')
         check('card: on Windows the first download is the exe from the latest release', win['exe'] == EXE_URL and win['exe_first'] == EXE_URL and not win['note'], str(win['exe']))
+        check('card: and it names its size and where its SHA-256 and commit are', 'Windows 10 or 11 · 102 MB · SHA-256 and commit' in win['text'] and win['release'] == RELEASE_URL, f"{win['text'][:300]} {win['release']}")
         check('card: and it says to open it and where its icon goes', 'Open it. Its icon goes to the notification area with a room, name and password.' in win['text'], win['text'][:300])
         check('card: and it names the SmartScreen prompt and the buttons that get past it', all(w in win['text'] for w in ('Windows protected your PC', 'More info', 'Run anyway')), win['text'][:300])
         check('card: the prompt-free way downloads the same exe with curl.exe and runs it', f'curl.exe -fsSLo urletc.exe {EXE_URL}' in win['cmds'] and '.\\urletc.exe' in win['cmds'], str(win['cmds']))

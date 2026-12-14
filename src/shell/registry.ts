@@ -83,3 +83,14 @@ class Registry {
 }
 
 export const registry = new Registry()
+
+/**
+ * Ids built-in tools no longer have, by the id that took their place: URL Inspector was merged
+ * into URL Check, and Terminal access became Download. Links, pins and the launcher order saved
+ * under an old id are already out there, so they reach the tool under its new one, which is
+ * also the only id its views are counted under.
+ */
+export const FORMER_IDS: Readonly<Record<string, string>> = { 'url-info': 'url-check', 'term-share': 'download' }
+
+/** A tool id as it is now: an id from FORMER_IDS becomes the one that replaced it. */
+export const currentId = (id: string): string => FORMER_IDS[id] ?? id

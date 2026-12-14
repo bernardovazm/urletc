@@ -95,15 +95,16 @@ export function registerBuiltins(): void {
   })
 
   registry.register({
-    id: 'term-share',
-    name: 'Terminal access',
-    description: "Use a Linux or Windows computer's terminal from anywhere with a room, name and password",
+    // Formerly 'term-share' (FORMER_IDS in shell/registry.ts).
+    id: 'download',
+    name: 'Download',
+    description: "Get urletc for Windows or Linux: a computer's terminal from any device with its room, name and password",
     category: 'p2p',
-    version: '0.1.0',
+    version: '0.2.0',
     icon: Download,
     source: 'builtin',
     permissions: ['clipboard-write'],
-    load: () => import('./term-share'),
+    load: () => import('./download'),
   })
 
   registry.register({

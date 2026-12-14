@@ -860,18 +860,22 @@ handshake transcripts and the frame format.
   `.gitattributes` keeps text files LF on every checkout, so a Windows build of a commit has
   the same digest. The output depends only on the tree and the commit id written into it, so
   the digest on the card can be compared with the one the CI run for the same commit shows as a
-  notice, or with a local build of it. The console's Terminal access card
-  (`src/tools/term-share.ts`) leads on Windows with urletc.exe (below), "Open it. Its icon
-  goes to the notification area with a room, name and password." and the browser's and
-  SmartScreen's prompts named by their buttons, and on Linux with the single file and Node:
-  "Run it. It keeps running in the background and prints a room, name and password." Connect to
-  a computer opens `#/shell` in a tab of its own. More options holds the prompt-free `curl.exe`
-  download of the exe, the Node way, the curl lines for the single file (`curl.exe` on Windows,
-  where Windows PowerShell 5.1 aliases `curl` to Invoke-WebRequest), the file's commit and
-  SHA-256 (`virtual:term-agent`) and the commands. On a device that is neither Linux nor
-  Windows it shows both and says the program belongs on the computer to reach. Its last line:
-  "Anyone with the room, name and password can use that computer's terminal. A link you open
-  stays in that browser's history: New password revokes it."
+  notice, or with a local build of it. The console's Download card (`src/tools/download.ts`,
+  tool id `download`) is where the program is got, and may hold more of its uses later.
+  `#/t/term-share`, the id it had as Terminal access, redirects there (`FORMER_IDS` in
+  `src/shell/registry.ts`, which also carries pins and the launcher order over), so its views
+  are counted under `/t/download` only. One sentence says what the program does; then on
+  Windows urletc.exe (below) with its size and the release page for its SHA-256 and commit,
+  "Open it. Its icon goes to the notification area with a room, name and password." and the
+  browser's and SmartScreen's prompts named by their buttons, and on Linux the single file with
+  Node, its SHA-256 and commit (`virtual:term-agent`) and "Run it. It keeps running in the
+  background and prints a room, name and password." Connect to a computer opens `#/shell` in a
+  tab of its own. More options holds the prompt-free `curl.exe` download of the exe, the Node
+  way on Windows, the curl lines for the single file (`curl.exe` on Windows, where Windows
+  PowerShell 5.1 aliases `curl` to Invoke-WebRequest) and the commands. On a device that is
+  neither Linux nor Windows it shows both ways and says the program belongs on the computer to
+  reach. Its last line: "Anyone with the room, name and password can use that computer's
+  terminal. A link you open stays in that browser's history: New password revokes it."
 - **urletc.exe.** `scripts/term-exe.mjs` puts the single file into the official Node.js
   26.14.0 for Windows as a single executable application (`--build-sea`, ESM main, no code
   cache or snapshot), 102 MB. Builder and target are nodejs.org downloads pinned by SHA-256;
@@ -1203,10 +1207,10 @@ handshake transcripts and the frame format.
   took 3.1 to 3.7 s from starting the client to its exit (Node 24; Node start-up, PBKDF2,
   rendezvous, WebRTC and the persistence baseline included); PBKDF2 alone is about 0.1 s. After
   `new-password` the old link found no agent within 10 s and the new one worked. A device that
-  died was noticed after about 11 s. `scripts/term-check.mjs` (94 checks, no network) and
-  `scripts/e2e-term.py` (81 checks: the agent, Chromium tabs and the command-line clients on the
-  real relays) run in `e2e.sh`; the CI's windows job runs `scripts/e2e-windows.py`
-  on windows-latest against the served file and the exe.
+  died was noticed after about 11 s. `scripts/term-check.mjs` (106 checks, no network) and
+  `scripts/e2e-term.py` (89 checks on an account that can become root: the agent, Chromium
+  tabs and the command-line clients on the real relays) run in `e2e.sh`; the CI's windows job
+  runs `scripts/e2e-windows.py` on windows-latest against the served file and the exe.
 
 ---
 

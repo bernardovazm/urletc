@@ -71,7 +71,7 @@ import { setTransientGuard } from '../tools/close-guard'
 import { markActivity } from './attention'
 import type { CaptionsHandle } from './captions'
 import { createContext } from './context'
-import { registry, type ToolManifest, type ToolModule } from './registry'
+import { currentId, registry, type ToolManifest, type ToolModule } from './registry'
 import { Router } from './router'
 import { setStudio, type SourceKind, type StageLayout, type StreamMeta, type StudioController, type StudioSource } from './studio'
 import { DISPLAY_MEDIA_OPTIONS, screenShareSupport } from './screen-share'
@@ -2765,14 +2765,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   // ---------- tool launcher (anchored panel: hover to open, drag to reorder) ----------
-  let toolOrder: string[] = (await getItem<string[]>('tool-order')) ?? []
+  const storedOrder = await getItem<string[]>('tool-order')
+  let toolOrder: string[] = Array.isArray(storedOrder) ? storedOrder.map(currentId) : []
   // Tools pinned to the topbar, by id, in bar order. A stored array is obeyed even when it
   // is empty, so an unpinned entry stays off the bar. PIN_SEEDS are put on the bar once
   // per profile, including a profile that saved its pins before the seed existed, and
   // 'pin-seeds' records which were offered so an unpinned seed never comes back.
   const PIN_SEEDS = [SCREEN_ENTRY, CONNECT_ENTRY]
   const storedPins = await getItem<string[]>('tool-pins')
-  let toolPins: string[] = Array.isArray(storedPins) ? storedPins.filter((id) => typeof id === 'string') : []
+  let toolPins: string[] = Array.isArray(storedPins) ? [...new Set(storedPins.filter((id) => typeof id === 'string').map(currentId))] : []
   {
     const seeded = (await getItem<string[]>('pin-seeds')) ?? []
     const fresh = PIN_SEEDS.filter((id) => !seeded.includes(id))

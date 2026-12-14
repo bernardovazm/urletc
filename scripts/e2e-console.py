@@ -5587,6 +5587,82 @@ with sync_playwright() as p:
     check('pin: no page error on the pin path', not perrs, ' | '.join(perrs)[:200])
     pctx.close()
 
+    # --- pins and launcher order saved under a tool's former id (FORMER_IDS, shell/registry.ts) ---
+    # Both are stored by tool id, and profiles saved them before a tool was renamed or merged.
+    # Each such entry reaches the tool under its current id, once. Seeded by sealing the items
+    # with the profile's own device key, as setItem does.
+    former = re.findall(r"'([a-z0-9-]+)': '([a-z0-9-]+)'", re.search(r'FORMER_IDS\b[^=]*=\s*\{([^}]*)\}', repo_text('src', 'shell', 'registry.ts')).group(1))
+    check('former ids: FORMER_IDS parses, and every id it leads to is a registered tool',
+          bool(former) and all(new in tool_ids() and old not in tool_ids() for old, new in former), str(former))
+    SEAL_DEVICE = r"""async (items) => {
+      const open = (name) => new Promise((res, rej) => { const r = indexedDB.open(name); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })
+      const keys = await open('wt-keys')
+      const key = await new Promise((res, rej) => {
+        const q = keys.transaction('kv').objectStore('kv').get('wrap-key:v1')
+        q.onsuccess = () => res(q.result)
+        q.onerror = () => rej(q.error)
+      })
+      keys.close()
+      if (!key) return false
+      const sealed = []
+      for (const [k, v] of items) {
+        const iv = crypto.getRandomValues(new Uint8Array(12))
+        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(v))))
+        sealed.push([k, { iv, ct }])
+      }
+      const data = await open('wt-data')
+      await new Promise((res, rej) => {
+        const tx = data.transaction('kv', 'readwrite')
+        for (const [k, blob] of sealed) tx.objectStore('kv').put(blob, k)
+        tx.oncomplete = () => res()
+        tx.onerror = () => rej(tx.error)
+      })
+      data.close()
+      return true
+    }"""
+    ENTRIES = ('screen', 'connect', 'offline')  # launcher entries that are not tools
+    fctx = browser.new_context(viewport={'width': 1280, 'height': 800})
+    fp = fctx.new_page()
+    ferrs = []
+    fp.on('pageerror', lambda e: ferrs.append(str(e)))
+    fp.goto(BASE)
+    fp.wait_for_selector('.composer', timeout=30000)
+    fp.wait_for_timeout(1200)
+    # Pins: every former id, then the last one's current id again, then a tool never renamed.
+    # The launcher order: every former id, then that same tool.
+    olds, news = [o for o, _ in former], [n for _, n in former]
+    sealed = fp.evaluate(SEAL_DEVICE, [['tool-pins', olds + news[-1:] + ['base64']], ['tool-order', olds + ['base64']]])
+    fp.reload()
+    fp.wait_for_selector('.composer', timeout=30000)
+    fp.wait_for_timeout(1200)
+
+    def former_pins():
+        return [t for t in fp.eval_on_selector_all('.topbar button.tool-pin[data-tool]', 'els => els.map(e => e.dataset.tool)') if t not in ENTRIES]
+
+    check('former ids: pins saved under former ids are on the bar under the current ids, each once, in saved order',
+          sealed and former_pins() == news + ['base64'], f'{sealed} {former_pins()}')
+    fp.locator('.topbar button', has_text='Tools').hover()
+    fp.wait_for_selector('.menu.tool-grid', timeout=3000)
+    listed = [t for t in fp.eval_on_selector_all('.menu.tool-grid button.tool-open[data-tool]', 'els => els.map(e => e.dataset.tool)') if t not in ENTRIES]
+    check('former ids: the launcher keeps the saved order of tools saved under former ids',
+          listed[:len(news) + 1] == news + ['base64'], str(listed[:len(news) + 2]))
+    # Unpinning writes the pins back under current ids only, so a former id cannot bring the
+    # tool back on the next load.
+    PINS_IV = """() => new Promise((res) => { const r = indexedDB.open('wt-data'); r.onsuccess = () => {
+      const q = r.result.transaction('kv').objectStore('kv').get('tool-pins')
+      q.onsuccess = () => { r.result.close(); res(q.result ? Array.from(q.result.iv).join(',') : null) } } })"""
+    iv_before = fp.evaluate(PINS_IV)
+    fp.locator('.menu.tool-grid .tool-item', has=fp.locator(f'button.tool-open[data-tool="{news[-1]}"]')).locator('button.pin-toggle').click()
+    poll_page(fp, lambda: fp.evaluate(PINS_IV) != iv_before, 5)  # the write lands before the reload
+    fp.keyboard.press('Escape')
+    fp.reload()
+    fp.wait_for_selector('.composer', timeout=30000)
+    fp.wait_for_timeout(1200)
+    check('former ids: a tool pinned under its former id and then unpinned stays off the bar across a reload',
+          former_pins() == news[:-1] + ['base64'], str(former_pins()))
+    check('former ids: no page error', not ferrs, ' | '.join(ferrs)[:200])
+    fctx.close()
+
     # --- markets: card, pinned tickers, reorder, offline, stage view, phone rail, overflow ---
     # Every price host is stubbed (route_markets); the suite never calls the real APIs.
     mk_log = []

@@ -899,12 +899,13 @@ handshake transcripts and the frame format.
   `--allow-root`) to agent.json; `--hidden` (Windows) starts the agent without opening its
   window, which is how sign-in starts it. When an agent already answers on the control channel
   it tells that agent to open its window (Windows) or prints its status (Linux) and exits 0; a
-  running agent keeps its values until it starts again. Otherwise it spawns `agent` detached
-  (hidden window, no input, output to `agent.log`), waits up to 20 s for the control channel to
-  answer, then prints the room, name, password and link (Linux) or opens the window (Windows,
-  waiting up to 60 s for PowerShell to compile the tray). An agent that exits first leaves the
-  last 20 lines of agent.log on the console, which on Windows waits for Enter, since a
-  double-clicked console closes with its program. `agent` is the agent in the foreground, for
+  running agent keeps its values until it starts again. Otherwise it settles a root-equivalent
+  account first (below), then spawns `agent` detached (hidden window, no input, output to
+  `agent.log`), waits up to 20 s for the control channel to answer, then prints the room, name,
+  password and link (Linux) or opens the window (Windows, waiting up to 60 s for PowerShell to
+  compile the tray). An agent that exits first leaves the last 20 lines of agent.log on the
+  console, which on Windows waits for Enter, since a double-clicked console closes with its
+  program. `agent` is the agent in the foreground, for
   services and tests; `--no-tray` runs it without the icon, its options apply to that run only,
   and it never prints the password or the link, since its output is a log file. `status` prints
   the values, the agent id and the devices (exit 3 when no agent runs); `new-password` and
@@ -1004,14 +1005,30 @@ handshake transcripts and the frame format.
   holding one is not saved to a persistent room's log. The tray copies the link with
   `CanIncludeInClipboardHistory` and `CanUploadToCloudClipboard` set to 0, so it stays out of
   Windows' clipboard history and cloud clipboard.
-- **Root refusal.** An account that can become root or administrator without a password is
-  refused when the agent starts, since the values would then take the whole computer: uid 0,
-  `sudo -n true`, or the docker, lxd, incus, libvirt or disk groups on Linux; on Windows an
-  elevated process (High or System integrity in `whoami /groups`), an administrator whom UAC
-  elevates without asking, or groups that cannot be read. An administrator who gets a consent
-  prompt passes, as sudo with a password does: the prompt shows on the secure desktop, which a
-  shell cannot answer. `--allow-root` starts it anyway. On Windows the tray shows the reason in
-  a message box, then the agent exits 1.
+- **Root-equivalent accounts.** On an account that can become root or administrator without a
+  password the values would take the whole computer: uid 0, `sudo -n true`, or the docker,
+  lxd, incus, libvirt or disk groups on Linux; on Windows an elevated process (High or System
+  integrity in `whoami /groups`), an administrator whom UAC elevates without asking (every
+  Windows Sandbox and GitHub runner account), or groups that cannot be read. An administrator
+  who gets a consent prompt passes, as sudo with a password does: the prompt shows on the
+  secure desktop, which a shell cannot answer. Without `allowRoot` saved, `start` asks before
+  it spawns the agent, so its 20 s wait never runs during the question: on Windows, at sign-in
+  too, a dialog titled urletc with a warning icon, the reason, "…could take over this whole
+  computer, not just this account." and "Start anyway?", Yes (the default) and No; on Linux, on
+  a terminal, the same text and "Start anyway? [y/N]". Yes saves `allowRoot` to agent.json, so
+  later starts and Start with Windows go on without asking. No exits 4, apart from 1 for a
+  failure, with nothing printed and nothing started. The dialog is one Windows PowerShell call
+  (`-STA`, `[Windows.Forms.MessageBox]`, `ask` in `scripts/term-win.mjs`) rather than a line to
+  the tray: it needs no console and no compile, so it shows from the exe and from Node alike,
+  and long before a tray that Add-Type compiles for up to a minute could. That PowerShell starts
+  hidden, and Windows applies that to the first window a process shows, so an invisible form is
+  shown and closed first; MB_TOPMOST and MB_SETFOREGROUND bring the box to the front. `agent`
+  with its tray asks the same way. Where nobody can answer it refuses with the reason and
+  `--allow-root`, exit 1: `agent --no-tray`, `start` on Linux without a terminal, a Windows
+  session with no desktop (a service, ssh), and the agent `start` spawned, which carries
+  `URLETC_TERM_NO_ASK` because `start` asked already. A double-clicked `start` keeps that
+  refusal on screen until Enter, as for every other failure; one that started the agent
+  returns and its console closes. `--allow-root` saves the yes ahead of time.
 - **Handshake.** The agent speaks first on each connection: a hello with its persistent key, an
   ephemeral X25519 key and a signature over the kind, the room id, that ephemeral key and both
   DTLS fingerprints, signer's first, so a hello replayed onto another connection names
@@ -1154,7 +1171,7 @@ handshake transcripts and the frame format.
 - **Windows tray.** `scripts/term-tray.cs` runs in a Windows PowerShell of its own, started
   with `-STA` and the only one that references System.Windows.Forms and System.Drawing, so the
   helper never loads WinForms. It speaks TAB-separated UTF-8 lines on stdio: the agent sends
-  `state` (values, link, agent id, Start with Windows, devices), `notify`, `show` and `alert`;
+  `state` (values, link, agent id, Start with Windows, devices), `notify` and `show`;
   the tray sends `ready`, `newpass`, `autostart` and `quit`. The icon's tooltip names the
   computer and how many devices are connected; left or double click opens the window, and the
   menu holds Open, Copy link, New password… (after a Yes/No confirm), Start with Windows and

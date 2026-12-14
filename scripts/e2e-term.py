@@ -9,7 +9,10 @@ get a state folder of their own, so the agent keys they pin are theirs. Rendezvo
 through the real relays under this build's namespace (VITE_RENDEZVOUS_NS), which every process
 is given as URLETC_NS. --lan is on where only meeting on this host matters.
 
-Asserted: the card serves and describes the file every run here uses; a link opens a shell
+Asserted: the card serves and describes the file every run here uses, and the file's old URL
+redirects to it; on an account that can become root without a password, start without a
+terminal refuses and on one asks "Start anyway? [y/N]", n exits 4 with nothing started and y
+saves allowRoot and starts the agent; a link opens a shell
 in the browser that runs commands with the allow-listed environment; a reload reattaches to
 the same shell and replays it; a duplicated tab becomes a device of its own and leaves the
 original's shell and key alone; a hello whose key exchange fails drops only that connection;
@@ -32,6 +35,7 @@ import os
 import pty
 import random
 import re
+import select
 import shutil
 import signal
 import socket
@@ -262,6 +266,36 @@ class Console:
         os.write(self.master, b)
 
 
+def on_terminal(args, env, answer, timeout=90):
+    """The program on a pseudo-terminal of its own, as typed in a terminal window: `answer` and
+    Enter are typed once it asks "Start anyway? [y/N]". (exit code, everything the terminal
+    showed, what it showed after the question), or None for the code when it did not end."""
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(['node', AGENT, *args], cwd=WORK, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    procs.append(proc)
+    os.close(slave)
+    buf, after = b'', None
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        ready = select.select([master], [], [], 0.2)[0]
+        if ready:
+            try:
+                b = os.read(master, 65536)
+            except OSError:
+                b = b''
+            if not b:
+                break
+            buf += b
+        if after is None and b'Start anyway? [y/N] ' in buf:
+            after = len(buf)
+            os.write(master, answer.encode() + b'\n')
+        if not ready and proc.poll() is not None:
+            break
+    os.close(master)
+    text = buf.decode('utf-8', 'replace')
+    return exit_code(proc, 10), text, buf[after:].decode('utf-8', 'replace') if after is not None else ''
+
+
 def watch(pg):
     pg.errors = []
     pg.on('console', lambda m: pg.errors.append(m.text) if m.type == 'error' else None)
@@ -451,6 +485,37 @@ try:
         if root_equiv:
             r = cli('agent', '--no-tray', timeout=60)
             check('root: on a root-equivalent account the agent does not start without --allow-root', r.returncode == 1 and 'did not start' in r.stderr and '--allow-root' in r.stderr, (r.stdout + r.stderr)[-300:])
+            # start on a terminal asks instead, once: No ends it with 4 and nothing more, a yes
+            # is saved, and without a terminal it refuses before anything runs.
+            asked = {**ENV, 'URLETC_TERM_HOME': os.path.join(WORK, 'asked')}
+            asked_json = os.path.join(asked['URLETC_TERM_HOME'], 'agent.json')
+            r = cli('start', env=asked, timeout=60)
+            check(
+                'root: without a terminal start refuses too, naming --allow-root, and starts nothing',
+                r.returncode == 1 and 'did not start' in r.stderr and '--allow-root' in r.stderr and cli('status', env=asked).returncode == 3,
+                (r.stdout + r.stderr)[-300:],
+            )
+            code, shown, after = on_terminal(['start'], asked, 'n')
+            check(
+                'root: on a terminal start explains and asks "Start anyway? [y/N]"',
+                'could take over this whole computer, not just this account.' in shown and 'Start anyway? [y/N] ' in shown and 'did not start' not in shown,
+                shown[-400:],
+            )
+            check(
+                'root: n ends start with exit 4, nothing printed after the answer, no agent, and no allowRoot saved',
+                code == 4 and after.strip() == 'n' and cli('status', env=asked).returncode == 3 and json.load(open(asked_json))['allowRoot'] is False,
+                f'{code} {after!r}',
+            )
+            code, shown, after = on_terminal(['start'], asked, 'y')
+            check(
+                'root: y saves allowRoot and starts the agent, which prints its values',
+                code == 0 and info(after)['link'] and cli('status', env=asked).returncode == 0 and json.load(open(asked_json))['allowRoot'] is True,
+                f'{code} {after[-400:]!r}',
+            )
+            cli('stop', env=asked)
+            code, shown, _ = on_terminal(['start'], asked, 'n')
+            check('root: a later start does not ask again', code == 0 and 'Start anyway?' not in shown and info(shown)['link'], f'{code} {shown[-300:]!r}')
+            cli('stop', env=asked)
         else:
             print('SKIP root: this account cannot become root without a password')
 
@@ -731,7 +796,8 @@ except Exception:
     import traceback
     check('the run itself completes', False, traceback.format_exc()[-1500:])
 finally:
-    subprocess.run(['node', AGENT, 'stop'], cwd=WORK, env=ENV, capture_output=True, timeout=60)
+    for home in (STATE, os.path.join(WORK, 'asked')):
+        subprocess.run(['node', AGENT, 'stop'], cwd=WORK, env={**ENV, 'URLETC_TERM_HOME': home}, capture_output=True, timeout=60)
     for pr in procs:
         if pr.poll() is None:
             pr.kill()

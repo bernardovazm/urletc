@@ -6,7 +6,7 @@
 //
 // One message per line on standard input and output, UTF-8, fields separated by TAB:
 //   agent -> tray  state <room> <name> <password> <link> <agent id> <autostart 0|1> <devices>
-//                  notify <title> <text>  |  show  |  alert <text>
+//                  notify <title> <text>  |  show
 //   tray -> agent  ready  |  newpass  |  autostart <0|1>  |  quit
 // <devices> is "<code> since <HH:MM>" per device, joined by U+001F. End of input closes the
 // tray, and the agent exits when the tray does. Closing the window only hides it; a WM_CLOSE
@@ -162,11 +162,6 @@ public static class UrletcTray
         else if (f[0] == "state" && f.Length >= 8) SetState(f);
         else if (f[0] == "notify" && f.Length >= 3 && f[2].Length > 0) icon.ShowBalloonTip(10000, f[1], f[2], ToolTipIcon.Info);
         else if (f[0] == "show") Open();
-        else if (f[0] == "alert" && f.Length >= 2)
-        {
-            MessageBox.Show(f[1], "urletc", MessageBoxButtons.OK, MessageBoxIcon.Error, MessageBoxDefaultButton.Button1, OnDesktop);
-            ExitTray();
-        }
     }
 
     static void SetState(string[] f)

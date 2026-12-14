@@ -27,7 +27,9 @@
 //     compared, and what changed goes to the audit log and the tray.
 //   - No local network addresses reach the other side (host ICE candidates are dropped and IPv6
 //     is off) unless --lan.
-//   - An account that can become root without a password is refused unless --allow-root.
+//   - On an account that can become root or administrator without a password, start (and on
+//     Windows the agent with its tray) asks before going on, and a yes is saved; where nobody
+//     can answer, it is refused unless --allow-root.
 //
 // Write access is everything this account can do, and whoever has it can hide their tracks from
 // this process; the checks above catch the common cases, not a determined one.
@@ -52,6 +54,7 @@ import {
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as core from '../src/p2p/term-core.mjs'
 // A namespace import: on Linux none of it is called.
@@ -103,6 +106,11 @@ const CLOCK_JUMP_MS = 60_000
 const START_WAIT_MS = 20_000
 const TRAY_WAIT_MS = 60_000 // Windows PowerShell compiles the tray before it shows
 const ROOT_GROUPS = ['docker', 'lxd', 'incus', 'libvirt', 'disk']
+// start's exit code when its question about an administrator or root account is answered No.
+export const DECLINED = 4
+// Set on the agent start spawns: start asked already, before its wait began, so the agent
+// refuses instead of asking while start waits.
+const NO_ASK = 'URLETC_TERM_NO_ASK'
 const USAGE = `usage: ${RUN} [start] [--room R] [--name N] [--lan] [--allow-root]${WIN ? ' [--hidden]' : ''}
        ${RUN} status | new-password | stop
        ${RUN} agent [--no-tray] [--room R] [--name N] [--lan] [--allow-root]
@@ -112,6 +120,8 @@ const USAGE = `usage: ${RUN} [start] [--room R] [--name N] [--lan] [--allow-root
 start keeps this computer's terminal reachable in the background${WIN ? ', with an icon in the notification area' : ' and prints its room, name, password and link'}.
 Whoever has them can run commands here as this account; new-password cuts everyone off.
 Options given to start are saved; agent's apply to that run only.${WIN ? ' --hidden starts it without opening its window, as Windows does at sign-in.' : ''}
+On an account that can become root or administrator without a password, start asks before
+going on (No exits ${DECLINED}); a yes, or --allow-root, is saved.
 
 connect opens another computer's terminal here (Ctrl+] then q leaves); run runs one command
 there and exits with its exit code, or 255 when no agent answered within --timeout (60 s),
@@ -180,6 +190,32 @@ export function rootEquivalence({ uid, groups, sudoOk }) {
   const g = groups.filter((x) => ROOT_GROUPS.includes(x))
   return g.length ? `the account is in the ${g.join(', ')} group${g.length > 1 ? 's' : ''}` : null
 }
+
+/**
+ * What start or the agent does when the account can become root or administrator without a
+ * password (`why`, rootRefusal) and allowRoot is not set: 'ask' where someone can answer, else
+ * 'refuse'. start asks on Windows with a dialog, at sign-in too, and on Linux on a terminal;
+ * the agent asks only on Windows with its tray, since --no-tray is how services and tests run
+ * it. The agent start spawned (noAsk) never asks: start already did, before its wait began.
+ */
+export function rootAction({ why, allowRoot, cmd, win, tray, tty, noAsk }) {
+  if (!why || allowRoot) return 'run'
+  if (noAsk) return 'refuse'
+  if (cmd === 'start') return win || tty ? 'ask' : 'refuse'
+  return cmd === 'agent' && win && tray ? 'ask' : 'refuse'
+}
+
+/** What the values give on such an account: one sentence, after the reason. */
+export const rootRisk = (why) => `${why}, so whoever has the room, name and password could take over this whole computer, not just this account.`
+
+/** The question, as the Windows dialog and the terminal show it. */
+export function rootQuestion(why, tty = false) {
+  const risk = rootRisk(why)
+  return `${risk[0].toUpperCase()}${risk.slice(1)}${tty ? '\nStart anyway? [y/N] ' : '\n\nStart anyway?'}`
+}
+
+/** An answer typed at "Start anyway? [y/N]": y or yes in any case; anything else is No. */
+export const isYes = (line) => /^\s*y(es)?\s*$/i.test(String(line ?? ''))
 
 /**
  * A streaming filter that removes exact byte sequences from terminal output, across chunk
@@ -874,6 +910,43 @@ function rootRefusal() {
 const trayIcon = () => (typeof __URLETC_ICON__ === 'string' ? Buffer.from(__URLETC_ICON__, 'base64') : readFileSync(path.join(path.dirname(SELF), 'urletc.ico')))
 const autostartCommand = () => `${[process.execPath, ...SELF_ARGV].map((a) => `"${a}"`).join(' ')} start --hidden`
 
+/** The answer to `prompt` on this terminal: 'yes' for y or yes, else 'no', end of input too. */
+async function askTerminal(prompt) {
+  process.stderr.write(prompt)
+  const rl = createInterface({ input: process.stdin, terminal: false })
+  const line = await new Promise((resolve) => {
+    rl.once('line', resolve)
+    rl.once('close', () => resolve(''))
+  })
+  rl.close()
+  return isYes(line) ? 'yes' : 'no'
+}
+
+/**
+ * Resolves to null when this run may go on, else to its exit code. On an account that can
+ * become root or administrator without a password, with allowRoot not set, it asks once where
+ * someone can answer (rootAction): Yes calls `saveYes`, so later starts and Start with Windows
+ * go on without asking, and No resolves to DECLINED with nothing printed. A Windows session
+ * with no desktop to show the dialog on, and every case where nobody can answer, refuse with
+ * the reason and --allow-root.
+ */
+async function rootGate(o, allowRoot, saveYes) {
+  if (allowRoot) return null
+  const why = rootRefusal()
+  const tty = !!(process.stdin.isTTY && process.stderr.isTTY)
+  const action = rootAction({ why, allowRoot, cmd: o.cmd, win: WIN, tray: o.tray, tty, noAsk: !!process.env[NO_ASK] })
+  if (action === 'run') return null
+  if (action === 'ask') {
+    const answer = WIN ? await win.ask(rootQuestion(why)) : await askTerminal(rootQuestion(why, true))
+    if (answer === 'yes') {
+      saveYes()
+      return null
+    }
+    if (answer === 'no') return DECLINED
+  }
+  return fail(`urletc did not start: ${rootRisk(why)} \`${RUN} start --allow-root\` starts it anyway.`, 1)
+}
+
 /** The agent in the foreground. Resolves to an exit code if it could not start, else to
  *  undefined while it runs. */
 async function agent(o) {
@@ -882,22 +955,12 @@ async function agent(o) {
   let saved = await loadConfig()
   const cfg = { ...saved, room: o.room || saved.room, name: o.name || saved.name, lan: o.lan || saved.lan, allowRoot: o.allowRoot || saved.allowRoot }
   const useTray = WIN && o.tray
-  if (!cfg.allowRoot) {
-    const why = rootRefusal()
-    if (why) {
-      const text = `urletc did not start: ${why}, so whoever has the room, name and password could take over this whole computer, not just this account. \`${RUN} start --allow-root\` starts it anyway.`
-      process.stderr.write(`${text}\n`)
-      if (useTray)
-        await win
-          .startTray({ dir: stateDir(), icon: trayIcon(), onLine: () => {} })
-          .then((t) => {
-            t.send(['alert', text])
-            return t.exited
-          })
-          .catch(() => {})
-      return 1
-    }
-  }
+  const refused = await rootGate(o, cfg.allowRoot, () => {
+    saved = { ...saved, allowRoot: true }
+    saveConfig(saved)
+    cfg.allowRoot = true
+  })
+  if (refused !== null) return refused
   if (await control('status')) return fail('urletc is already running for this account.', 1)
 
   const keys = await agentKeys(cfg.key)
@@ -1569,9 +1632,12 @@ async function start(o) {
     await holdWindow()
     return 1
   }
-  const cfg = await loadConfig()
+  let cfg = await loadConfig()
   const changed = !!(o.room || o.name || o.lan || o.allowRoot)
-  if (changed) saveConfig({ ...cfg, room: o.room || cfg.room, name: o.name || cfg.name, lan: o.lan || cfg.lan, allowRoot: o.allowRoot || cfg.allowRoot })
+  if (changed) {
+    cfg = { ...cfg, room: o.room || cfg.room, name: o.name || cfg.name, lan: o.lan || cfg.lan, allowRoot: o.allowRoot || cfg.allowRoot }
+    saveConfig(cfg)
+  }
   const running = await control('status')
   if (running) {
     if (changed) process.stderr.write(`Saved. The running agent keeps its values until it starts again: \`${RUN} stop\`, then \`${RUN} start\`.\n`)
@@ -1579,10 +1645,17 @@ async function start(o) {
     else printInfo(running)
     return 0
   }
+  // Asked here, before the agent is spawned, so the wait below cannot run out during it.
+  const refused = await rootGate(o, cfg.allowRoot, () => saveConfig({ ...cfg, allowRoot: true }))
+  if (refused === DECLINED) return refused
+  if (refused !== null) {
+    await holdWindow()
+    return refused
+  }
   const log = statePath('agent.log')
   const fd = openSync(log, 'w', 0o600)
   chmodSync(log, 0o600)
-  const child = spawn(process.execPath, [...SELF_ARGV, 'agent'], { detached: true, windowsHide: true, stdio: ['ignore', fd, fd] })
+  const child = spawn(process.execPath, [...SELF_ARGV, 'agent'], { detached: true, windowsHide: true, stdio: ['ignore', fd, fd], env: { ...process.env, [NO_ASK]: '1' } })
   closeSync(fd)
   let exited = false
   child.on('exit', () => (exited = true))

@@ -20,8 +20,11 @@ the rest. Then the exe started the way a double-click starts it, with the tray: 
 once the tray is up, the window shows the values and its Copy link button copies the link,
 closing the window through UI Automation hides it and keeps the agent, and a second start shows
 it again; a WM_CLOSE from another program to the icon's hidden window, and taskkill without /F,
-end the tray, and the agent ends with it. Also the refusal on an administrator account, and the
-name Windows shows for the exe.
+end the tray, and the agent ends with it. On an account Windows elevates without asking (this
+runner's), start without allowRoot asks once in a Windows dialog titled urletc, from the exe and
+from Node: No ends it with exit 4, nothing printed and no agent, Yes saves allowRoot and starts
+the agent, and a later start does not ask; `agent --no-tray`, with nobody to ask, still refuses.
+Also the name Windows shows for the exe.
 """
 import ctypes
 import json
@@ -405,6 +408,136 @@ def tray_window(pid, action=''):
     }
 
 
+# start's question (ask in scripts/term-win.mjs): the top-level dialogs titled urletc, their
+# text and buttons, then the button asked for pressed. A dialog's buttons may come through MSAA
+# without InvokePattern: then BM_CLICK, and if the dialog is still there, WM_COMMAND with the
+# button's id to the dialog, which is how a MessageBox learns which button ended it.
+QUESTION_UIA = r'''
+param([string]$press)
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace E2e -Name Dialog -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l); [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);'
+$A = [Windows.Automation.AutomationElement]
+$all = [Windows.Automation.Condition]::TrueCondition
+$below = [Windows.Automation.TreeScope]::Descendants
+$byTitle = New-Object Windows.Automation.PropertyCondition($A::NameProperty, 'urletc')
+$found = @($A::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $byTitle) | Where-Object { $_.Current.ClassName -eq '#32770' })
+"count`t$($found.Count)"
+foreach ($w in $found) {
+  foreach ($e in $w.FindAll($below, $all)) { "$($e.Current.ControlType.ProgrammaticName)`t$($e.Current.Name -replace '[\r\n]+', ' ')" }
+}
+if ($press -and $found.Count -eq 1) {
+  $w = $found[0]
+  $dialog = [IntPtr]$w.Current.NativeWindowHandle
+  $byName = New-Object Windows.Automation.PropertyCondition($A::NameProperty, $press)
+  $b = @($w.FindAll($below, $byName) | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button })[0]
+  $how = 'none'
+  if ($b) {
+    $hwnd = [IntPtr]$b.Current.NativeWindowHandle
+    [object]$ip = $null
+    if ($b.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) { $ip.Invoke(); $how = 'invoke' }
+    elseif ($hwnd -ne [IntPtr]::Zero) { [void][E2e.Dialog]::SendMessage($hwnd, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); $how = 'bm_click' }
+    Start-Sleep -Milliseconds 1500
+    if ($hwnd -ne [IntPtr]::Zero -and [E2e.Dialog]::IsWindow($dialog)) {
+      [void][E2e.Dialog]::SendMessage($dialog, 0x111, [IntPtr][E2e.Dialog]::GetDlgCtrlID($hwnd), $hwnd)
+      $how += '+wm_command'
+    }
+  }
+  "pressed`t$how"
+}
+'''
+
+
+def question(press=''):
+    """start's dialogs as UI Automation sees them: how many, the names of their elements, and how
+    `press` ('Yes' or 'No') was pressed."""
+    f = os.path.join(WORK, 'question.ps1')
+    open(f, 'w', encoding='utf-8-sig').write(QUESTION_UIA)
+    out = subprocess.run([POWERSHELL, '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', f, press], capture_output=True, timeout=60)
+    lines = [line.split('\t') for line in out.stdout.decode('utf-8', 'replace').splitlines()]
+    return {
+        'count': next((int(x[1]) for x in lines if x[0] == 'count' and len(x) == 2), -1),
+        'buttons': [x[1] for x in lines if len(x) == 2 and x[0] == 'ControlType.Button'],
+        'text': ' '.join(x[1] for x in lines if len(x) == 2 and x[0] == 'ControlType.Text'),
+        'pressed': next((x[1] for x in lines if x[0] == 'pressed' and len(x) == 2), ''),
+        'raw': (out.stdout + out.stderr).decode('utf-8', 'replace')[-600:],
+    }
+
+
+class Start:
+    """`start` of `argv` in the background, output to a file as in start(), while its question is
+    answered."""
+
+    def __init__(self, argv, env):
+        self.out = os.path.join(WORK, f'start-{time.time_ns()}.txt')
+        with open(self.out, 'wb') as f:
+            self.proc = subprocess.Popen(argv, cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+        AGENTS.append(self)
+
+    def wait(self, timeout):
+        try:
+            return self.proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def text(self):
+        return open(self.out, encoding='utf-8', errors='replace').read()
+
+
+def asks(label, argv, full):
+    """start's question on this administrator account, for the program `argv`: No, and with
+    `full` also Yes and a later start."""
+    env = home_env(f'ask-{label}')
+    saved = os.path.join(env['URLETC_TERM_HOME'], 'agent.json')
+
+    def allow_root():
+        try:
+            return json.load(open(saved, encoding='utf-8')).get('allowRoot')
+        except (OSError, ValueError):
+            return None
+
+    s = Start(argv, env)
+    q = wait_for(lambda: (lambda d: d if d['count'] > 0 else None)(question()), 60) or question()
+    check(
+        f'ask {label}: start shows one dialog titled urletc that explains and asks, with Yes and No',
+        q['count'] == 1 and 'could take over this whole computer, not just this account.' in q['text'] and 'Start anyway?' in q['text'] and {'Yes', 'No'} <= set(q['buttons']) and 'Cancel' not in q['buttons'],
+        f"{q['count']} {q['text'][-300:]!r} {q['buttons']} | {q['raw'][-300:]} | {s.text()[-300:]}",
+    )
+    check(f'ask {label}: and nothing in the console before or during it', s.proc.poll() is None and s.text() == '', f'{s.proc.poll()} {s.text()[-300:]!r}')
+    pressed = question('No')['pressed']
+    code = s.wait(30)
+    check(
+        f'ask {label}: No ends start with exit 4 and prints nothing',
+        code == 4 and s.text() == '' and question()['count'] == 0,
+        f'{code} {pressed} {s.text()[-300:]!r}',
+    )
+    check(f'ask {label}: and no agent runs and allowRoot is not saved', cli('status', env=env).returncode == 3 and not allow_root(), str(allow_root()))
+    if not full:
+        return
+    s = Start(argv, env)
+    q = wait_for(lambda: (lambda d: d if d['count'] == 1 else None)(question()), 60) or question()
+    pressed = question('Yes')['pressed'] if q['count'] == 1 else ''
+    code = s.wait(180)
+    out = s.text()
+    check(
+        f'ask {label}: Yes saves allowRoot and starts the agent, and start returns 0 with no "did not start" or Press Enter',
+        code == 0 and cli('status', env=env).returncode == 0 and allow_root() is True and 'did not start' not in out and 'Press Enter' not in out,
+        f'{code} {pressed} {allow_root()} {out[-300:]!r}',
+    )
+    cli('stop', env=env, timeout=60)
+    s = Start(argv, env)
+    seen = 0
+    deadline = time.time() + 180
+    while s.proc.poll() is None and time.time() < deadline:
+        n = question()['count']
+        seen = max(seen, n)
+        if n:
+            question('No')
+        time.sleep(1)
+    check(f'ask {label}: a later start does not ask again', s.wait(5) == 0 and seen == 0 and cli('status', env=env).returncode == 0, f'{s.proc.poll()} {seen} {s.text()[-300:]!r}')
+    cli('stop', env=env, timeout=60)
+
+
 def changed(a):
     return re.findall(r'^Changed while .*$', a.text(), re.M)
 
@@ -578,7 +711,7 @@ try:
     else:
         check('exe: E2E_EXE names the exe to test', False)
 
-    # ---------- refusal ----------
+    # ---------- an administrator account ----------
     # Whether this runner's account counts as administrator, read here independently of the
     # agent: an elevated token, or an administrator that UAC elevates without asking (GitHub's
     # runners have UAC off). The agent must reach the same verdict, also when Git for
@@ -593,6 +726,12 @@ try:
             return None
     admin_like = '"S-1-16-12288"' in groups or ('"S-1-5-32-544"' in groups and (policy('EnableLUA') == 0 or policy('ConsentPromptBehaviorAdmin') == 0))
     print(f'  runner account counts as administrator: {admin_like}', flush=True)
+    if admin_like:
+        asks('node', [NODE, AGENT], False)
+        if EXE:
+            asks('exe', [EXE], True)
+    else:
+        print('SKIP ask: this account is not one Windows elevates without asking, so start never asks')
     env = home_env('refuse')
     proc = subprocess.Popen([NODE, AGENT, 'agent', '--no-tray'], cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
     try:
@@ -604,7 +743,7 @@ try:
         out, err = proc.communicate()
         refused = False
     check(
-        'refuse: without --allow-root the agent does not start exactly when the account counts as administrator',
+        'refuse: without --allow-root, agent --no-tray, with nobody to ask, does not start exactly when the account counts as administrator',
         refused == admin_like,
         f'expected refusal {admin_like}, got {refused}: {(err or out)[-300:]}',
     )
@@ -614,12 +753,14 @@ except Exception:
     tails = ' || '.join(f'agent {i}: ' + a_.text()[-1200:] for i, a_ in enumerate(AGENTS))
     check('the run itself completes', False, traceback.format_exc()[-1500:] + ' || ' + tails)
 finally:
-    for name in ('node', 'exe', 'tray', 'refuse'):
+    for name in ('node', 'exe', 'tray', 'refuse', 'ask-node', 'ask-exe'):
         if os.path.isdir(os.path.join(WORK, name)):
             cli('stop', env=home_env(name), timeout=60)
+    # A question left open by a failed check.
+    ps("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*URLETC_QUESTION*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")
     for a_ in AGENTS:
         try:
-            if isinstance(a_, Agent) and a_.proc.poll() is None:
+            if isinstance(a_, (Agent, Start)) and a_.proc.poll() is None:
                 a_.proc.kill()
             elif isinstance(a_, Console) and a_.proc.isalive():
                 a_.proc.terminate(force=True)

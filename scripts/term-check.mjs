@@ -12,9 +12,22 @@ import { fileURLToPath } from 'node:url'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
 import * as core from '../src/p2p/term-core.mjs'
 import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
-import { cleanWinEnv, OWN_RUN_LABEL, splitOwnRun, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
+import { cleanWinEnv, OWN_RUN_LABEL, questionAnswer, questionArgs, splitOwnRun, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
 import { FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
-import { cleanEnv, dropSequences, HOST_DROPPED, oscFilter, parseArgs, rootEquivalence, runCommand, stripHostCandidates } from './urletc.mjs'
+import {
+  cleanEnv,
+  DECLINED,
+  dropSequences,
+  HOST_DROPPED,
+  isYes,
+  oscFilter,
+  parseArgs,
+  rootAction,
+  rootEquivalence,
+  rootQuestion,
+  runCommand,
+  stripHostCandidates,
+} from './urletc.mjs'
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url))
 let pass = 0
@@ -290,8 +303,7 @@ check('args: an unknown command or option is refused', !!parseArgs(['share']).er
 {
   const home = mkdtempSync(path.join(os.tmpdir(), 'urletc-check-'))
   const env = { PATH: process.env.PATH, HOME: home, URLETC_TERM_HOME: path.join(home, 'state') }
-  const cli = (...args) =>
-    spawnSync(process.execPath, [path.join(SCRIPTS, 'urletc.mjs'), ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 })
+  const cli = (...args) => spawnSync(process.execPath, [path.join(SCRIPTS, 'urletc.mjs'), ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 })
   const help = cli('--help')
   check(
     'usage: names the seven commands and how to keep a link out of shell history',
@@ -406,6 +418,62 @@ check(
     /docker/.test(rootEquivalence({ uid: 1000, groups: ['users', 'docker'], sudoOk: false }) ?? '') &&
     rootEquivalence({ uid: 1000, groups: ['users', 'audio'], sudoOk: false }) === null,
 )
+{
+  // Every way start and the agent can meet such an account.
+  const why = 'the account is an administrator that Windows elevates without asking'
+  const act = (o) => rootAction({ why, allowRoot: false, cmd: 'start', win: false, tray: true, tty: false, noAsk: false, ...o })
+  check(
+    'root: an account that is not root-equivalent, or allowRoot, runs whatever can answer',
+    [null, ''].every((w) => act({ why: w, win: true }) === 'run' && act({ why: w, cmd: 'agent', tray: false }) === 'run') &&
+      act({ allowRoot: true }) === 'run' &&
+      act({ allowRoot: true, noAsk: true, cmd: 'agent', tray: false }) === 'run',
+  )
+  check(
+    'root: start asks on Windows, with or without a console, and on Linux only on a terminal',
+    act({ win: true }) === 'ask' && act({ win: true, tty: true }) === 'ask' && act({ tty: true }) === 'ask' && act({}) === 'refuse',
+  )
+  check(
+    'root: the agent asks only on Windows with its tray; --no-tray and Linux refuse',
+    act({ cmd: 'agent', win: true }) === 'ask' &&
+      act({ cmd: 'agent', win: true, tray: false }) === 'refuse' &&
+      act({ cmd: 'agent', tty: true }) === 'refuse' &&
+      act({ cmd: 'agent', tty: true, tray: false }) === 'refuse',
+  )
+  check(
+    'root: the agent start spawned refuses rather than asking while start waits',
+    act({ cmd: 'agent', win: true, noAsk: true }) === 'refuse' && act({ win: true, noAsk: true }) === 'refuse',
+  )
+  const dialog = rootQuestion(why)
+  const typed = rootQuestion('sudo works without a password right now', true)
+  check(
+    'root: the question says what the values give, then asks; the terminal one says what the default is',
+    dialog ===
+      'The account is an administrator that Windows elevates without asking, so whoever has the room, name and password could take over this whole computer, not just this account.\n\nStart anyway?' &&
+      typed.startsWith('Sudo works without a password right now, so whoever') &&
+      typed.endsWith('not just this account.\nStart anyway? [y/N] '),
+    JSON.stringify([dialog, typed]),
+  )
+  check(
+    'root: y or yes in any case is yes; anything else, an empty line or end of input, is No',
+    ['y', 'Y', 'yes', ' YES ', 'Yes\r'].every(isYes) && ['', 'n', 'no', 'yep', 'ye s', 'y y', undefined].every((x) => !isYes(x)),
+  )
+  check(
+    "root: the dialog's exit codes are Yes 6 and No 7; anything else means it could not be shown",
+    questionAnswer(6) === 'yes' && questionAnswer(7) === 'no' && [0, 1, 3, null, undefined].every((c) => questionAnswer(c) === 'unavailable'),
+  )
+  check('root: No exits 4, apart from failure (1), usage (2), not running (3), 141 and 255', DECLINED === 4)
+  const args = questionArgs()
+  const script = args.at(-1)
+  check(
+    'root: the dialog is one Windows PowerShell call, STA, without profile or prompts, titled urletc, Yes and No with Yes the default and a warning icon',
+    ['-NoProfile', '-NonInteractive', '-STA', '-Command'].every((a) => args.includes(a)) &&
+      script.includes("'urletc', 'YesNo', 'Warning', 'Button1'") &&
+      script.includes('$env:URLETC_QUESTION') &&
+      script.includes('[Environment]::UserInteractive') &&
+      !script.includes('"'),
+    script,
+  )
+}
 {
   const f = oscFilter()
   const te = new TextEncoder()

@@ -133,6 +133,42 @@ export function windowsRootEquivalenceHere() {
   return windowsRootEquivalence({ groupsCsv, consentPrompt: regValue(policy, 'ConsentPromptBehaviorAdmin'), luaEnabled: regValue(policy, 'EnableLUA') !== 0 })
 }
 
+// The question start and the agent ask on such an account, as a Yes/No MessageBox titled urletc
+// from a Windows PowerShell of its own: no console and no compile, so it shows from the exe and
+// from Node alike, and before the tray, which Add-Type compiles for up to a minute, exists. The
+// text comes in an environment variable, UTF-16 on Windows and free of quoting. The process
+// starts hidden, and Windows applies that to the first window a process shows, so a form nobody
+// sees takes it. 0x50000 is MB_TOPMOST | MB_SETFOREGROUND, which WinForms passes on unchecked;
+// [Enum]::ToObject, since a PowerShell cast refuses a value the enum does not name. Exit 6 is
+// Yes and 7 No (IDYES, IDNO); 3 is a session with no desktop to show it on (a service, ssh).
+const QUESTION = [
+  "$ErrorActionPreference = 'Stop'",
+  'if (-not [Environment]::UserInteractive) { exit 3 }',
+  'Add-Type -AssemblyName System.Windows.Forms',
+  '[Windows.Forms.Application]::EnableVisualStyles()',
+  "$first = New-Object Windows.Forms.Form -Property @{ Opacity = 0; ShowInTaskbar = $false; FormBorderStyle = 'None' }",
+  '$first.Show(); $first.Close()',
+  '$options = [Enum]::ToObject([Windows.Forms.MessageBoxOptions], 0x50000)',
+  "$answer = [Windows.Forms.MessageBox]::Show($env:URLETC_QUESTION, 'urletc', 'YesNo', 'Warning', 'Button1', $options)",
+  "if ($answer -eq 'Yes') { exit 6 }",
+  'exit 7',
+].join('; ')
+
+/** Windows PowerShell's arguments for the question. */
+export const questionArgs = () => ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', QUESTION]
+
+/** 'yes', 'no', or 'unavailable' when the dialog could not be shown, from the question's exit code. */
+export const questionAnswer = (code) => (code === 6 ? 'yes' : code === 7 ? 'no' : 'unavailable')
+
+/** Asks `text` with Yes (the default) and No; resolves to questionAnswer's answer. */
+export function ask(text) {
+  return new Promise((resolve) => {
+    const child = spawn(powershell(), questionArgs(), { stdio: 'ignore', windowsHide: true, env: { ...process.env, URLETC_QUESTION: text } })
+    child.on('error', () => resolve('unavailable'))
+    child.on('exit', (code) => resolve(questionAnswer(code)))
+  })
+}
+
 /** A System32 tool's standard output, or null when it could not run or timed out. A nonzero
  *  exit, as reg.exe gives for a key that does not exist, still yields its output. Decoded one
  *  character per byte: reg.exe and schtasks.exe write a legacy code page to a pipe, and as

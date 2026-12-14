@@ -1,5 +1,5 @@
-// Dev generators. Values are generated on render, a click copies one, 🔄 regenerates a
-// single row. National IDs carry valid check digits and card numbers pass Luhn.
+// Dev generators. Values are generated on render, a click copies one, the refresh button
+// regenerates a single row. National IDs carry valid check digits and card numbers pass Luhn.
 //
 // Only regions with curated name, phone and ID pools are selectable. Every ISO 3166-1
 // country used to be listed, so picking China returned an international-pool name. Adding
@@ -8,7 +8,9 @@
 // Both surfaces (the tool card and the Tools-launcher flyout) read and write one store key,
 // `gen-region`, so they cannot disagree.
 
+import { RefreshCw } from 'lucide'
 import { getItem, setItem } from '../core/store'
+import { icon } from '../shell/icons'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyText, el } from '../shell/ui'
 
@@ -444,7 +446,7 @@ export interface GenRow {
   current: () => string
 }
 
-/** One generator row: label, click-to-copy value, per-row 🔄. `write` gates the copy. */
+/** One generator row: label, click-to-copy value, per-row refresh. `write` gates the copy. */
 export function generatorRow(g: Generator, write?: (t: string) => Promise<void>): GenRow {
   let value = g.gen()
   const valueBtn = el('button', { class: 'gen-value', text: value, title: `Copy ${g.label}` })
@@ -453,7 +455,7 @@ export function generatorRow(g: Generator, write?: (t: string) => Promise<void>)
     value = g.gen()
     valueBtn.textContent = value
   }
-  const refresh = button('🔄', set, 'icon sm', `New ${g.label}`)
+  const refresh = button(icon(RefreshCw), set, 'icon sm', `New ${g.label}`)
   return {
     el: el('div', { class: 'gen-row' }, [el('span', { class: 'gen-label', text: g.label }), valueBtn, refresh]),
     regenerate: set,
@@ -503,7 +505,7 @@ const tool: ToolModule = {
       const rows = defs.map((g) => generatorRow(g, ctx.clipboard.write))
       list.replaceChildren(
         el('div', { class: 'row' }, [
-          button('🔄 Regenerate all', () => rows.forEach((r) => r.regenerate()), 'ghost', 'Refresh every value'),
+          button([icon(RefreshCw), 'Regenerate all'], () => rows.forEach((r) => r.regenerate()), 'ghost', 'Refresh every value'),
           button(
             'Copy all',
             () => void copyText(rows.map((r, i) => `${defs[i].label}: ${r.current()}`).join('\n'), ctx.clipboard.write),

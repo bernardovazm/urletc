@@ -8,6 +8,7 @@
 // or sent. The card polls every 15 minutes
 // only while it is open, on screen and in a visible tab, and never in stage view.
 
+import { House, Star } from 'lucide'
 import { Poller, formatTime, setCardPolling, type Failure, type PollOutcome } from '../core/poll'
 import {
   WEATHER_MS,
@@ -47,6 +48,7 @@ import {
   weatherPrefs,
 } from '../core/weather-prefs'
 import type { ToolModule } from '../shell/registry'
+import { icon } from '../shell/icons'
 import { button, el, toast } from '../shell/ui'
 
 const REASON: Record<Failure, string> = {
@@ -254,7 +256,7 @@ const tool: ToolModule = {
             'aria-pressed': String(p.id === viewed?.id),
             title: isDefault ? `${placeLabel(p)}. Default place: opens first and is the one pinned to the top bar.` : placeLabel(p),
           },
-          [...(isDefault ? [el('span', { class: 'wx-home', text: '⌂', 'aria-hidden': 'true' })] : []), el('span', { class: 'wx-place-name', text: p.name })],
+          [...(isDefault ? [icon(House, 'wx-home')] : []), el('span', { class: 'wx-place-name', text: p.name })],
         )
         if (isDefault) b.setAttribute('aria-label', `${p.name}, default place`)
         b.addEventListener('click', () => view(p))
@@ -324,7 +326,7 @@ const tool: ToolModule = {
       const actions: HTMLElement[] = []
       if (def && here.id === def.id) {
         const pin = button(
-          pinned ? '★ On the top bar' : '☆ Pin to the top bar',
+          pinned ? [icon(Star, 'filled'), 'On the top bar'] : [icon(Star), 'Pin to the top bar'],
           () => void togglePin(),
           'ghost wx-pin',
           pinned ? `Take ${here.name} off the top bar` : `Show the weather for ${here.name} on the top bar`,
@@ -347,7 +349,7 @@ const tool: ToolModule = {
           )
       } else if (saved) {
         const pin = button(
-          `☆ Pin ${here.name} to the top bar`,
+          [icon(Star), `Pin ${here.name} to the top bar`],
           () => void pinPlace(here.id),
           'ghost wx-pin',
           `Make ${here.name} the default place and show its weather on the top bar`,
@@ -378,7 +380,7 @@ const tool: ToolModule = {
 
       nowEl.replaceChildren(
         el('div', { class: 'wx-now' }, [
-          el('span', { class: 'wx-glyph', text: cond.glyph, 'aria-hidden': 'true' }),
+          icon(cond.icon, 'xl wx-icon'),
           el('span', { class: 'wx-temp', text: formatTemp(c.temp, u), 'aria-label': `${formatTemp(c.temp, u).replace('°', ` ${tempUnit(u)}`)}` }),
           el('div', { class: 'wx-cond' }, [el('div', { class: 'wx-word', text: cond.word }), el('div', { class: 'wx-where muted small', text: placeLabel(viewed) })]),
           el('span', { class: 'spacer' }),
@@ -412,7 +414,7 @@ const tool: ToolModule = {
             const cond = now ? condition(now.code, now.isDay) : condition(h.code, !isNight(f as Forecast, h.time))
             return el('div', { class: 'wx-hour', role: 'listitem' }, [
               el('span', { class: 'wx-h-time', text: now ? 'Now' : formatHour(h.time) }),
-              el('span', { class: 'wx-h-glyph', text: cond.glyph, 'aria-hidden': 'true' }),
+              icon(cond.icon, 'wx-h-icon'),
               el('span', { class: 'sr-only', text: cond.word }),
               el('span', { class: 'wx-h-temp', text: formatTemp(now ? now.temp : h.temp, u) }),
               el('span', { class: `wx-h-pop${(h.pop ?? 0) >= 30 ? ' wet' : ''}`, text: h.pop === null ? '' : `${h.pop}%`, title: 'Chance of rain' }),
@@ -448,7 +450,7 @@ const tool: ToolModule = {
             fill.style.width = `${Math.max(4, ((d.max - d.min) / span) * 100).toFixed(1)}%`
             return el('div', { class: 'wx-day' }, [
               el('span', { class: 'wx-d-name', text: i === 0 ? 'Today' : formatWeekday(d.date), title: formatWeekday(d.date, true) }),
-              el('span', { class: 'wx-d-glyph', text: cond.glyph, 'aria-hidden': 'true' }),
+              icon(cond.icon, 'wx-d-icon'),
               el('span', { class: 'wx-d-word', text: cond.word }),
               el('span', {
                 class: `wx-d-pop${(d.pop ?? 0) >= 30 ? ' wet' : ''}`,

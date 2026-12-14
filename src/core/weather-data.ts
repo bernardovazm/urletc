@@ -11,6 +11,7 @@
 // Responses are untrusted: numbers pass Number.isFinite and a range check, strings are
 // capped and rendered as text, and the hourly and daily arrays are length-capped.
 
+import { Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, CircleDashed, Moon, Sun, type IconNode } from 'lucide'
 import { finite, getJson, text, type Failure } from './poll'
 
 export interface Place {
@@ -53,21 +54,17 @@ export const placeLabel = (p: Place, withAdmin = false): string => [p.name, with
 
 // ---------- WMO weather codes ----------
 
-// Text glyphs, not emoji: each code point defaults to text presentation, and U+FE0E pins it
-// there on platforms that would otherwise swap in a colour emoji. The word carries the
-// meaning; the glyph is a scanning aid and is hidden from screen readers.
-const T = '\uFE0E'
-const SUN = `☀${T}`
-const MOON = '☾'
-const PART = '◐'
-const CLOUD = `☁${T}`
-const FOG = '≡'
-const DRIZZLE = '∴'
-const RAIN = `☂${T}`
-const SNOW = `❄${T}`
-const STORM = '↯'
+// The word carries the meaning; the icon is a scanning aid and is hidden from screen readers.
+const SUN = Sun
+const PART = CloudSun
+const CLOUD = Cloud
+const FOG = CloudFog
+const DRIZZLE = CloudDrizzle
+const RAIN = CloudRain
+const SNOW = CloudSnow
+const STORM = CloudLightning
 
-const WMO: Record<number, [string, string]> = {
+const WMO: Record<number, [string, IconNode]> = {
   0: ['Clear', SUN],
   1: ['Mostly clear', SUN],
   2: ['Partly cloudy', PART],
@@ -98,10 +95,12 @@ const WMO: Record<number, [string, string]> = {
   99: ['Thunderstorm, hail', STORM],
 }
 
-export function condition(code: number, isDay = true): { word: string; glyph: string } {
+export function condition(code: number, isDay = true): { word: string; icon: IconNode } {
   const hit = WMO[code]
-  if (!hit) return { word: 'Unknown', glyph: '·' }
-  return { word: hit[0], glyph: !isDay && hit[1] === SUN ? MOON : hit[1] }
+  if (!hit) return { word: 'Unknown', icon: CircleDashed }
+  // At night a clear or partly cloudy sky draws the moon where the day icon has the sun.
+  const night = !isDay && (hit[1] === SUN ? Moon : hit[1] === PART ? CloudMoon : null)
+  return { word: hit[0], icon: night || hit[1] }
 }
 
 // ---------- forecast ----------

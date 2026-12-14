@@ -1,3 +1,5 @@
+import { Circle, CircleStop, Mic, Pin, RefreshCw, ScreenShare, Video } from 'lucide'
+import { icon } from '../../shell/icons'
 import { getStudio, type DeviceOption, type StageLayout } from '../../shell/studio'
 import type { ToolContext, ToolModule } from '../../shell/registry'
 import { screenShareNote } from '../../shell/screen-share'
@@ -101,11 +103,11 @@ const tool: ToolModule = {
           ])
           if (s.hasVideo) {
             ctlRow.append(
-              button('📌', () => studio.spotlight(s.id), s.spotlighted ? 'icon sm primary' : 'icon sm', s.spotlighted ? 'Remove the spotlight' : 'Spotlight this source'),
+              button(icon(Pin), () => studio.spotlight(s.id), s.spotlighted ? 'icon sm primary' : 'icon sm', s.spotlighted ? 'Remove the spotlight' : 'Spotlight this source'),
             )
           }
           const rec = button(
-            s.recording ? '⏹ Rec' : '🔴 Rec',
+            s.recording ? [icon(CircleStop), 'Rec'] : [icon(Circle, 'rec'), 'Rec'],
             () => studio.toggleRecord(s.id),
             'ghost small',
             s.covered ? 'Covered: show it on the stage before recording it' : s.recording ? 'Stop recording and save the file' : 'Record this source to a downloadable file',
@@ -156,13 +158,13 @@ const tool: ToolModule = {
         el('label', { class: 'row small' }, [el('span', { text: 'Camera' }), camSel]),
         el('label', { class: 'row small' }, [el('span', { text: 'Mic' }), micSel]),
         el('label', { class: 'row small' }, [el('span', { text: 'Res' }), resSel]),
-        button('🔄', () => void refreshDevices(), 'icon sm', 'Refresh the device list'),
+        button(icon(RefreshCw), () => void refreshDevices(), 'icon sm', 'Refresh the device list'),
       ]),
       el('div', { class: 'row' }, [
-        button('🎥 Publish camera', () => void publish('cam'), 'primary', 'Send the selected camera to paired/code peers'),
-        button('🖥 Publish screen', () => void publish('screen'), 'ghost', 'Share a screen/window/tab'),
-        button('🎤 Publish mic', () => void publish('mic'), 'ghost', 'Send the selected microphone'),
-        button('⏹ Stop all', () => studio.unpublishAll(), 'ghost', 'Stop all of your own sources'),
+        button([icon(Video), 'Publish camera'], () => void publish('cam'), 'primary', 'Send the selected camera to paired/code peers'),
+        button([icon(ScreenShare), 'Publish screen'], () => void publish('screen'), 'ghost', 'Share a screen/window/tab'),
+        button([icon(Mic), 'Publish mic'], () => void publish('mic'), 'ghost', 'Send the selected microphone'),
+        button([icon(CircleStop), 'Stop all'], () => studio.unpublishAll(), 'ghost', 'Stop all of your own sources'),
       ]),
       // Sits under the publish row because that is where the screen button is, and the
       // panel is a vertical stack with room for a block; the composer's icon bar is not.

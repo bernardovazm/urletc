@@ -1,7 +1,9 @@
+import { Circle, CircleStop } from 'lucide'
 import { getItem, setItem } from '../../core/store'
 import { holdUpdateWhile } from '../../core/update-hold'
+import { icon } from '../../shell/icons'
 import type { ToolContext, ToolModule } from '../../shell/registry'
-import { button, consent, el, toast } from '../../shell/ui'
+import { button, consent, el, setLabel, toast } from '../../shell/ui'
 
 // Speech-to-text (ARCHITECTURE section 4.3). Files and mic recordings transcribe
 // on-device via Whisper, running transformers.js in a worker. Audio is decoded and
@@ -245,7 +247,7 @@ const tool: ToolModule = {
     // Set while the mic permission prompt is up. A second click then would start a second
     // recorder whose stream nothing could stop, and a card closed meanwhile has no Stop.
     let arming = false
-    const recBtn = button('🔴 Record', () => void toggleRecord(), 'ghost', 'Record the mic, transcribe on-device')
+    const recBtn = button([icon(Circle, 'rec'), 'Record'], () => void toggleRecord(), 'ghost', 'Record the mic, transcribe on-device')
     async function toggleRecord() {
       if (recorder && recorder.state === 'recording') {
         recorder.stop()
@@ -266,13 +268,13 @@ const tool: ToolModule = {
         }
         recorder.onstop = () => {
           stream.getTracks().forEach((t) => t.stop())
-          recBtn.textContent = '🔴 Record'
+          setLabel(recBtn, [icon(Circle, 'rec'), 'Record'])
           if (torn) return // stopped by teardown rather than by a click, so do not transcribe
           const blob = new Blob(chunks, { type: chunks[0]?.type || 'audio/webm' })
           void runAudio(blob, true)
         }
         recorder.start()
-        recBtn.textContent = '⏹ Stop & transcribe'
+        setLabel(recBtn, [icon(CircleStop), 'Stop & transcribe'])
       } catch {
         toast('Microphone blocked')
       } finally {
@@ -316,7 +318,7 @@ const tool: ToolModule = {
       }
       r.onerror = () => toast('Live recognition error')
       r.start()
-      liveBtn.textContent = '⏹ Stop live'
+      setLabel(liveBtn, [icon(CircleStop), 'Stop live'])
     }
 
     const copy = async () => {

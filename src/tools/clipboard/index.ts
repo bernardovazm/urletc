@@ -1,6 +1,7 @@
-import { detectItems, detectText, kindLabel, type Detected } from '../../core/clipboard'
+import { detectItems, detectText, kindIcon, kindLabel, type Detected } from '../../core/clipboard'
 import { toHex } from '../../core/crypto'
 import { OCR_MODE_EVENT, getOcrMode, setOcrMode } from '../../core/prefs'
+import { icon } from '../../shell/icons'
 import type { ToolContext, ToolModule } from '../../shell/registry'
 import { button, copyButton, el } from '../../shell/ui'
 
@@ -186,7 +187,7 @@ async function handlePaste(dt: DataTransfer): Promise<Detected[]> {
 }
 
 function renderItem(d: Detected, ctx: ToolContext, failed: () => void): HTMLElement {
-  const card = el('div', { class: 'card stack' }, [el('strong', { text: kindLabel(d.kind) })])
+  const card = el('div', { class: 'card stack' }, [el('strong', { class: 'with-icon' }, [icon(kindIcon(d.kind)), kindLabel(d.kind)])])
   const body = el('div', { class: 'stack' })
   card.append(body)
   void buildActions(d, body, ctx, failed)

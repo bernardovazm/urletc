@@ -4,6 +4,8 @@
 // which reads back textContent from an inert DOMParser document. No HTML sanitizer is
 // bundled, so no helper here may grow an HTML sink.
 
+import { TriangleExclamationPoint } from 'lucide'
+import { icon } from './icons'
 import type { TrustTier } from './registry'
 
 type Attrs = Record<string, unknown>
@@ -33,13 +35,22 @@ export function el(tag: string, attrs: Attrs = {}, children: (Node | string)[] =
   return node
 }
 
-export function button(label: string, onClick: () => void, cls = '', title?: string): HTMLElement {
-  const attrs: Attrs = { class: cls, text: label, onClick, title }
-  // Icon buttons are emoji/glyph-only, so mirror the title into an accessible name.
-  // Otherwise a screen reader announces the raw glyph. Text buttons keep their visible
-  // label as the accessible name (WCAG 2.5.3, label-in-name).
-  if (title && /\bicon\b/.test(cls)) attrs['aria-label'] = title
-  return el('button', attrs)
+/** What a button shows: text, an icon (shell/icons.ts), or an icon and its text. */
+export type Label = string | Node | (string | Node)[]
+
+export function button(label: Label, onClick: () => void, cls = '', title?: string): HTMLElement {
+  const b = el('button', { class: cls, onClick, title }, ([] as (string | Node)[]).concat(label))
+  // An `icon` button, or one labelled by an icon alone, mirrors its title into an accessible
+  // name: the icon is aria-hidden, so it would otherwise have none. Text buttons keep their
+  // visible label as the accessible name (WCAG 2.5.3, label-in-name), and so does one built
+  // empty and filled in later, like the code chip.
+  if (title && (/\bicon\b/.test(cls) || (typeof label !== 'string' && !b.textContent?.trim()))) b.setAttribute('aria-label', title)
+  return b
+}
+
+/** Replace what a button shows, for controls whose icon or text follows a state. */
+export function setLabel(b: HTMLElement, label: Label): void {
+  b.replaceChildren(...([] as (string | Node)[]).concat(label))
 }
 
 export function toast(message: string, ms = 2500): void {
@@ -135,7 +146,7 @@ export function consent(o: ConsentOptions): Promise<boolean> {
     }
     document.addEventListener('keydown', onKey)
 
-    const head = el('div', { class: 'row' }, [el('strong', { text: `⚠ ${o.title}` })])
+    const head = el('div', { class: 'row' }, [el('strong', { class: 'with-icon' }, [icon(TriangleExclamationPoint), o.title])])
     if (o.version) head.append(el('span', { class: 'muted', text: `v${o.version}` }))
     if (o.tier) head.append(badge(o.tier))
 

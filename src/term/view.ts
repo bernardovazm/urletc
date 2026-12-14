@@ -12,12 +12,14 @@ import './xterm-style'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import { createStore, del, entries, get, set } from 'idb-keyval'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide'
 import type { Room } from 'trystero/nostr'
 import { getItem, setItem } from '../core/store'
 import { holdUpdateWhile } from '../core/update-hold'
 import * as core from '../p2p/term-core.mjs'
 import type { ShellValues, TermChannel } from '../p2p/term-core.mjs'
-import { button, el } from '../shell/ui'
+import { icon } from '../shell/icons'
+import { button, el, type Label } from '../shell/ui'
 
 const VALUES_KEY = 'urletc-term-shell'
 const DEV_KEY = 'urletc-term-device'
@@ -413,13 +415,13 @@ async function connect(app: HTMLElement, v: ShellValues): Promise<void> {
   term.onBinary((d) => input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)))
   if (matchMedia('(pointer: coarse)').matches) {
     const arrow = (k: string) => () => input(new TextEncoder().encode(`\x1b${term.modes.applicationCursorKeysMode ? 'O' : '['}${k}`))
-    const keys: Array<[string, () => void, string]> = [
+    const keys: Array<[Label, () => void, string]> = [
       ['Esc', () => input(Uint8Array.of(0x1b)), 'Escape'],
       ['Tab', () => input(Uint8Array.of(0x09)), 'Tab'],
-      ['←', arrow('D'), 'Left'],
-      ['↓', arrow('B'), 'Down'],
-      ['↑', arrow('A'), 'Up'],
-      ['→', arrow('C'), 'Right'],
+      [icon(ArrowLeft), arrow('D'), 'Left'],
+      [icon(ArrowDown), arrow('B'), 'Down'],
+      [icon(ArrowUp), arrow('A'), 'Up'],
+      [icon(ArrowRight), arrow('C'), 'Right'],
     ]
     const row = el('div', { class: 'term-keys' }, [ctrlKey, ...keys.map(([label, fn, title]) => button(label, fn, 'ghost small term-key', title))])
     // Keep focus in the terminal, so the on-screen keyboard stays up between keys.

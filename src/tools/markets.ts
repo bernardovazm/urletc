@@ -31,8 +31,10 @@ import {
   type MarketKind,
   type Quote,
 } from '../core/market-data'
+import { ArrowLeft, ArrowRight, Star } from 'lucide'
 import { MARKET_PINS_EVENT, MAX_PINS, loadMarketPrefs, marketPrefs, movePin, onFocusRequest, setQuote, takeFocus, takePinHint, togglePin } from '../core/market-pins'
 import { Poller, formatTime, setCardPolling, type Failure, type PollOutcome } from '../core/poll'
+import { icon } from '../shell/icons'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyText, el, toast } from '../shell/ui'
 
@@ -199,27 +201,33 @@ const tool: ToolModule = {
       const said = pair ? code : item.name
       // A pinned currency that is now the quote currency has no price in itself.
       const hiddenPin = sec === 'pinned' && item.kind === 'fiat' && item.key === qt
-      const pin = el('button', {
-        class: 'mk-pin',
-        type: 'button',
-        text: pinned ? '★' : '☆',
-        title: pinned ? 'Unpin' : 'Pin to the top bar',
-        'aria-label': `Pin ${said}`,
-        'aria-pressed': String(pinned),
-      })
+      const pin = el(
+        'button',
+        {
+          class: 'mk-pin',
+          type: 'button',
+          title: pinned ? 'Unpin' : 'Pin to the top bar',
+          'aria-label': `Pin ${said}`,
+          'aria-pressed': String(pinned),
+        },
+        [icon(Star, pinned ? 'filled' : '')],
+      )
       pin.dataset.part = 'pin'
       pin.addEventListener('click', () => void onPin(item))
 
       const name = el('span', { class: 'mk-name' }, [identity(code, pair ? pairLabel(item.key, pair) : item.name, pair ? pairSentence(pair) : item.name, !!pair, item.stable)])
       if (sec === 'pinned') {
         const step = (by: -1 | 1) => {
-          const b = el('button', {
-            class: 'mk-step',
-            type: 'button',
-            text: by < 0 ? '←' : '→',
-            title: by < 0 ? 'Move left in the top bar' : 'Move right in the top bar',
-            'aria-label': `Move ${said} ${by < 0 ? 'left' : 'right'} in the top bar`,
-          }) as HTMLButtonElement
+          const b = el(
+            'button',
+            {
+              class: 'mk-step',
+              type: 'button',
+              title: by < 0 ? 'Move left in the top bar' : 'Move right in the top bar',
+              'aria-label': `Move ${said} ${by < 0 ? 'left' : 'right'} in the top bar`,
+            },
+            [icon(by < 0 ? ArrowLeft : ArrowRight)],
+          ) as HTMLButtonElement
           b.dataset.part = by < 0 ? 'left' : 'right'
           b.disabled = by < 0 ? index === 0 : index === count - 1
           b.addEventListener('click', () => void movePin(item.id, by))
@@ -338,7 +346,7 @@ const tool: ToolModule = {
 
     // ---------- lists ----------
     // A re-render replaces every row, so the focused control is found again by row, part
-    // and section; a keyboard user pressing ← keeps their place.
+    // and section; a keyboard user pressing Move left keeps their place.
     const renderLists = () => {
       const active = document.activeElement as HTMLElement | null
       const was =
@@ -357,7 +365,7 @@ const tool: ToolModule = {
       const match = (i: MarketItem) => !needle || words(i).includes(needle)
       const parts: HTMLElement[] = []
 
-      // Every pin, the one hidden while it is the quote currency included, so its ★ can
+      // Every pin, the one hidden while it is the quote currency included, so its star can
       // still take it off.
       const pins = marketPrefs()
         .pins.map(itemOf)
@@ -425,7 +433,7 @@ const tool: ToolModule = {
       const target = lists.querySelector<HTMLElement>(`.mk-row[data-market="${CSS.escape(id)}"]`)
       if (!target) return
       target.scrollIntoView({ block: 'center' })
-      // The price, not the ★ that precedes it: Enter on a focused ★ would unpin the item
+      // The price, not the star that precedes it: Enter on a focused star would unpin the item
       // the user just opened.
       ;(target.querySelector<HTMLElement>('[data-part="price"]') ?? target.querySelector<HTMLElement>('[data-part="pin"]'))?.focus({ preventScroll: true })
       flash = { id, until: Date.now() + 1600 }

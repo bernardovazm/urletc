@@ -1,5 +1,7 @@
+import { Camera, Circle, CircleStop, Download, Mic, RefreshCw, Volume2 } from 'lucide'
+import { icon } from '../shell/icons'
 import type { ToolModule } from '../shell/registry'
-import { button, el, toast } from '../shell/ui'
+import { button, el, setLabel, toast } from '../shell/ui'
 
 // Pre-meeting gear check, in-app: see yourself, watch the mic level, hear yourself through
 // a delayed loopback so the echo is distinguishable from your own voice, record a short
@@ -28,7 +30,7 @@ const tool: ToolModule = {
     const meterFill = el('div', { class: 'meter-fill' })
     const meter = el('div', { class: 'meter', title: 'Mic level' }, [meterFill])
     const status = el('div', { class: 'muted small', text: 'Everything runs on this device; nothing is uploaded.' })
-    const info = el('div', { class: 'muted small' })
+    const info = el('div', { class: 'muted small row gap' })
     const camSel = el('select', { title: 'Camera' }) as HTMLSelectElement
     const micSel = el('select', { title: 'Microphone' }) as HTMLSelectElement
     const results = el('div', { class: 'stack' })
@@ -111,10 +113,13 @@ const tool: ToolModule = {
         video.classList.remove('hidden')
       }
       const vs = vt?.getSettings()
-      info.textContent = [
-        vt ? `📷 ${vt.label || 'camera'} (${vs?.width ?? '?'}x${vs?.height ?? '?'}${vs?.frameRate ? ` @ ${Math.round(vs.frameRate)} fps` : ''})` : '📷 no camera',
-        at ? `🎙 ${at.label || 'microphone'}` : '🎙 no microphone',
-      ].join(',   ')
+      info.replaceChildren(
+        el('span', { class: 'with-icon' }, [
+          icon(Camera),
+          vt ? `${vt.label || 'camera'} (${vs?.width ?? '?'}x${vs?.height ?? '?'}${vs?.frameRate ? ` @ ${Math.round(vs.frameRate)} fps` : ''})` : 'no camera',
+        ]),
+        el('span', { class: 'with-icon' }, [icon(Mic), at ? at.label || 'microphone' : 'no microphone']),
+      )
       if (at) {
         ac = new AudioContext()
         const src = ac.createMediaStreamSource(new MediaStream([at]))
@@ -133,7 +138,7 @@ const tool: ToolModule = {
         tick()
       }
       status.textContent = 'Live. Speak, and the level bar should move. If the picture and the bar look right, you are meeting-ready.'
-      startBtn.textContent = '🔄 Restart'
+      setLabel(startBtn, [icon(RefreshCw), 'Restart'])
     }
 
     const startBtn = button('Start test', () => void start(), 'primary', 'Turn the camera and microphone on locally; nothing is shared')
@@ -176,7 +181,7 @@ const tool: ToolModule = {
       }
       r.onstop = () => {
         recorder = null
-        recBtn.textContent = '🔴 Record 5s sample'
+        setLabel(recBtn, [icon(Circle, 'rec'), 'Record 5s sample'])
         const blob = new Blob(chunks, { type: chunks[0]?.type || (isVideo ? 'video/webm' : 'audio/webm') })
         if (lastUrl) URL.revokeObjectURL(lastUrl)
         lastUrl = URL.createObjectURL(blob)
@@ -185,15 +190,15 @@ const tool: ToolModule = {
         results.replaceChildren(
           el('div', { class: 'muted small', text: 'Play it back. This is exactly what others would get.' }),
           media,
-          el('a', { href: lastUrl, download: `device-check-${Date.now()}.webm`, class: 'small', text: '💾 Download recording' }),
+          el('a', { href: lastUrl, download: `device-check-${Date.now()}.webm`, class: 'small with-icon' }, [icon(Download), 'Download recording']),
         )
       }
       r.start()
       let left = 5
-      recBtn.textContent = `⏹ Recording ${left}s`
+      setLabel(recBtn, [icon(CircleStop), `Recording ${left}s`])
       recInterval = window.setInterval(() => {
         left--
-        recBtn.textContent = `⏹ Recording ${left}s`
+        setLabel(recBtn, [icon(CircleStop), `Recording ${left}s`])
         if (left <= 0) {
           window.clearInterval(recInterval)
           recInterval = 0
@@ -201,7 +206,7 @@ const tool: ToolModule = {
         }
       }, 1000)
     }
-    const recBtn = button('🔴 Record 5s sample', record, 'ghost', 'Record the mic and camera, then play it back or download it')
+    const recBtn = button([icon(Circle, 'rec'), 'Record 5s sample'], record, 'ghost', 'Record the mic and camera, then play it back or download it')
 
     // Speaker check, a short beep through the default output.
     const tone = () => {
@@ -229,7 +234,7 @@ const tool: ToolModule = {
       el('div', { class: 'row' }, [
         startBtn,
         button(
-          '⏹ Stop',
+          [icon(CircleStop), 'Stop'],
           () => {
             stopAll()
             status.textContent = 'Stopped. Camera and microphone are off.'
@@ -237,7 +242,7 @@ const tool: ToolModule = {
           'ghost',
           'Turn the camera and microphone off',
         ),
-        button('🔔 Test speakers', tone, 'ghost', 'Play a short beep through the default output'),
+        button([icon(Volume2), 'Test speakers'], tone, 'ghost', 'Play a short beep through the default output'),
         recBtn,
       ]),
       el('div', { class: 'row' }, [

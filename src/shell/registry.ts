@@ -3,6 +3,8 @@
 // `source`/trust level and load path. Heavy code lives behind `load()` (a dynamic
 // import) so it is fetched only on activation.
 
+import type { IconNode } from './icons'
+
 export type TrustTier = 'builtin' | 'trusted' | 'self' | 'unverified' | 'unsigned'
 
 export type Permission = 'clipboard-read' | 'clipboard-write' | 'storage' | 'notifications' | { net: string[] } // explicit origin allow-list; all traffic proxied via the host (section 8.2)
@@ -13,7 +15,7 @@ export interface ToolManifest {
   description?: string
   category: 'clipboard' | 'media' | 'p2p' | 'workshop' | 'util'
   version: string // semver
-  icon?: string // emoji or inline data: URI
+  icon?: IconNode // a Lucide icon node, drawn by shell/icons.ts
   permissions: Permission[]
   source: 'builtin' | 'workshop'
   load: () => Promise<ToolModule | { default: ToolModule }>

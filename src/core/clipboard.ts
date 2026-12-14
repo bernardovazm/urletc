@@ -3,6 +3,8 @@
 // module never touches navigator. Routes on ClipboardItem.types first; text heuristics
 // apply only to text/plain, capped at the first 10 KB.
 
+import { Braces, CodeXml, Image as ImageIcon, Link, Type, type IconNode } from 'lucide'
+
 export type DetectedKind = 'image' | 'html' | 'json' | 'url' | 'text'
 
 export interface Detected {
@@ -66,13 +68,13 @@ function isJson(s: string): boolean {
   }
 }
 
-export function kindLabel(kind: DetectedKind): string {
-  const labels: Record<DetectedKind, string> = {
-    image: '🖼 Image',
-    html: '🏷 HTML',
-    json: '🧩 JSON',
-    url: '🔗 URL',
-    text: '📝 Text',
-  }
-  return labels[kind]
+const KINDS: Record<DetectedKind, [string, IconNode]> = {
+  image: ['Image', ImageIcon],
+  html: ['HTML', CodeXml],
+  json: ['JSON', Braces],
+  url: ['URL', Link],
+  text: ['Text', Type],
 }
+
+export const kindLabel = (kind: DetectedKind): string => KINDS[kind][0]
+export const kindIcon = (kind: DetectedKind): IconNode => KINDS[kind][1]

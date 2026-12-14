@@ -1,5 +1,6 @@
 import './styles/tokens.css'
 import { registerSW } from 'virtual:pwa-register'
+import { Lock } from 'lucide'
 
 import { probeCrypto, type CryptoCaps } from './core/crypto'
 import { initStore, unlock } from './core/store'
@@ -9,6 +10,7 @@ import { installTrustedTypes } from './core/trusted-types'
 import { importPersonalSecret } from './p2p/personal'
 import { initAttention } from './shell/attention'
 import { mountConsole } from './shell/console'
+import { icon } from './shell/icons'
 import { applyTheme } from './shell/theme'
 import { button, el } from './shell/ui'
 import { registerBuiltins } from './tools'
@@ -141,7 +143,7 @@ function renderUnlock(app: HTMLElement, caps: CryptoCaps): void {
   app.append(
     el('div', { class: 'feed' }, [
       el('div', { class: 'feed-inner stack' }, [
-        el('h3', { text: '🔒 urletc is locked' }),
+        el('h3', { class: 'with-icon' }, [icon(Lock, 'md'), 'urletc is locked']),
         el('div', { class: 'muted', text: 'Enter your vault passphrase to decrypt your on-device data.' }),
         input,
         el('div', { class: 'row' }, [button('Unlock', () => void submit(), 'primary')]),

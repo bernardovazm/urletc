@@ -170,14 +170,14 @@ button.ghost:hover {
   border-color: var(--border-strong);
   background: var(--surface-2);
 }
-/* A square floor rather than a fixed square: min-width plus a fixed height, so one glyph
-   sits in an exact 36/28/24px square while a label wider than the square (a word, a
-   two-codepoint emoji, a wide fallback font) pushes the button out sideways instead of
-   spilling its text over the neighbour. `flex: none` stops a tight flex row from shrinking
-   the squares back under their own content, and nowrap stops a wide label from wrapping to
-   a second line and blowing the fixed height. At a fixed 28px, three squares carrying
-   "Grid" / "Focus" / "Solo" rendered as the run-on word "GridFocusSolo", so every row that
-   holds these must also carry a real gap (see .row.tight). */
+/* A square floor rather than a fixed square: min-width plus a fixed height, so one icon
+   sits in an exact 36/28/24px square while a label wider than the square (a word) pushes
+   the button out sideways instead of spilling its text over the neighbour. `flex: none`
+   stops a tight flex row from shrinking the squares back under their own content, and
+   nowrap stops a wide label from wrapping to a second line and blowing the fixed height.
+   At a fixed 28px, three squares carrying "Grid" / "Focus" / "Solo" rendered as the run-on
+   word "GridFocusSolo", so every row that holds these must also carry a real gap (see
+   .row.tight). */
 button.icon {
   padding: 0 0.25rem;
   border-radius: var(--pill);
@@ -209,6 +209,57 @@ button.quiet:focus-visible {
 }
 button.danger {
   color: var(--danger);
+}
+
+/* Icons (src/shell/icons.ts). One stroke and one colour source (currentColor) everywhere;
+   the size scale is 16px in text and dense controls, 20px in the 36px icon buttons, and
+   24/32px for the few that stand on their own. In a flex row (every button) the row centres
+   them; in running text the vertical-align puts a 16px icon's middle on the middle of the
+   lowercase, which is where the eye reads a line's centre. */
+.ico {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  vertical-align: -0.2em;
+}
+/* Inside 11px text (badges, nameplates). The heavier grid stroke draws the same 1px line
+   the 16px icons draw, so the set keeps one optical weight. */
+.ico.xs {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+  vertical-align: -0.1em;
+}
+.badge > .ico {
+  margin-inline-end: 0.25rem;
+}
+button.icon:not(.sm, .xs) > .ico,
+.ico.md {
+  width: 20px;
+  height: 20px;
+}
+.ico.lg {
+  width: 24px;
+  height: 24px;
+}
+.ico.xl {
+  width: 32px;
+  height: 32px;
+}
+/* The active half of an outline/fill pair, such as a pinned star. */
+.ico.filled {
+  fill: currentColor;
+}
+/* The record dot keeps the colour every recorder uses for it. */
+.ico.rec {
+  color: var(--danger);
+  fill: currentColor;
+}
+/* Text with an icon beside it, outside a button: a link, a heading, a label. */
+.with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 button:disabled {
   opacity: 0.45;
@@ -298,14 +349,6 @@ label.row > span {
   padding-inline: 0;
   padding-top: 0.75rem;
 }
-/* Emoji controls in the bars read in the interface's own ink rather than in four unrelated
-   colours. An armed control keeps its warning colour. */
-.topbar button.icon:not(.armed),
-.composer .bar button.icon,
-.tiles-head button.icon,
-.tile-ctl button.icon {
-  filter: grayscale(1);
-}
 .topbar button.armed {
   color: var(--bg);
   background: var(--danger);
@@ -384,7 +427,7 @@ label.row > span {
 .body.solo {
   grid-template-columns: minmax(0, 1fr);
 }
-/* Sidebar visibility is class-driven: the topbar 👥 button toggles .open (persisted). */
+/* Sidebar visibility is class-driven: the topbar people button toggles .open (persisted). */
 .sidebar:not(.open) {
   display: none;
 }
@@ -773,6 +816,9 @@ details.card > .card-body {
   text-align: center;
   padding: 0.1rem;
 }
+.sys > .ico {
+  margin-inline-end: 0.35rem;
+}
 
 /* sidebar */
 .sidebar {
@@ -883,13 +929,16 @@ details.card > .card-body {
 .pgroup > summary::-webkit-details-marker {
   display: none;
 }
-.pgroup > summary.group-label::before {
-  content: '▸ ';
-  display: inline-block;
+.pgroup > summary.group-label {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.pgroup > summary.group-label > .ico {
   transition: transform 0.12s;
 }
-.pgroup[open] > summary.group-label::before {
-  content: '▾ ';
+.pgroup[open] > summary.group-label > .ico {
+  transform: rotate(90deg);
 }
 
 /* join codes */
@@ -1376,6 +1425,9 @@ video.tile {
   border-color: var(--border-strong);
   aspect-ratio: 16 / 9;
 }
+.tile-name > .ico {
+  margin-inline-end: 0.3rem;
+}
 .tile-name {
   position: absolute;
   left: 0.35rem;
@@ -1593,7 +1645,7 @@ video.tile {
 .stage-tile:fullscreen .tile-ctl {
   opacity: 1;
 }
-/* Over video, an overlay button needs its own ground or the glyph sits on moving pixels.
+/* Over video, an overlay button needs its own ground or the icon sits on moving pixels.
    `button.icon.on` (0,2,1) still outranks this (0,1,1), so a pressed control (windowed
    mode while PiP is open) keeps the same pressed treatment as the stage layout buttons. */
 .tile-ctl button {
@@ -1944,6 +1996,10 @@ pre {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A block, not a flex row, so the name can ellipsis; the icon spaces itself. */
+.menu.tool-grid .tool-item > button.tool-open > .ico {
+  margin-inline-end: 0.45rem;
+}
 .menu.tool-grid .tool-item > button.pin-toggle {
   flex: 0 0 auto;
   width: auto;
@@ -1958,6 +2014,12 @@ pre {
 @media (max-width: 560px) {
   .menu.tool-grid {
     grid-template-columns: repeat(2, 1fr);
+  }
+  /* The icon is wider than the text-presentation glyphs it replaced; at 390px the
+     narrower padding gives that width back, so "Share screen", "Speech to Text" and "Link
+     Shortener" fit without an ellipsis. */
+  .menu.tool-grid .tool-item > button.tool-open {
+    padding-inline: 0.5rem;
   }
 }
 details > summary {
@@ -2304,9 +2366,9 @@ button.mk-price:hover {
 }
 
 /* ---------- Weather card (src/tools/weather.ts) ---------- */
-/* Same register as Markets: monochrome glyphs (text presentation, never emoji), mono
-   figures, hairline rows. Colour is used once, for a rain chance worth noticing, and the
-   percentage is always printed beside it. */
+/* Same register as Markets: monochrome line icons, mono figures, hairline rows. Colour is
+   used once, for a rain chance worth noticing, and the percentage is always printed beside
+   it. */
 .wx {
   display: flex;
   flex-direction: column;
@@ -2430,19 +2492,8 @@ button.wx-result:last-child {
   gap: 0.4rem 0.8rem;
   padding-top: 0.2rem;
 }
-/* Weather glyphs come from whichever font has them, and fallback fonts draw them at
-   different sizes; one symbol-first stack keeps the set consistent where it is installed. */
-.wx-glyph,
-.wx-h-glyph,
-.wx-d-glyph,
-.ticker[data-weather] .tk-sym {
-  font-family: 'Noto Sans Symbols 2', 'Segoe UI Symbol', 'Apple Symbols', 'DejaVu Sans', var(--sans);
-}
-.wx-glyph {
-  font-size: 2.1rem;
-  line-height: 1;
-  width: 2.4rem;
-  text-align: center;
+.wx-icon {
+  margin-inline: 0.2rem;
   color: var(--fg-dim);
 }
 .wx-temp {
@@ -2549,9 +2600,8 @@ button.wx-pin[aria-pressed='true'] {
   color: var(--fg-mute);
   white-space: nowrap;
 }
-.wx-h-glyph {
-  font-size: 1.05rem;
-  line-height: 1.3;
+.wx-h-icon {
+  margin-block: 0.15rem;
   color: var(--fg-dim);
 }
 .wx-h-temp {
@@ -2583,7 +2633,7 @@ button.wx-pin[aria-pressed='true'] {
   border-top: 1px solid var(--border);
 }
 /* Column heads over the rain chance, the low and the high, placed by column so they need
-   no empty cells for the name, the glyph, the word and the range bar. */
+   no empty cells for the name, the icon, the word and the range bar. */
 .wx-dhead {
   padding-bottom: 0.2rem;
   font-size: 0.64rem;
@@ -2610,8 +2660,8 @@ button.wx-pin[aria-pressed='true'] {
 .wx-d-name {
   font-size: 0.84rem;
 }
-.wx-d-glyph {
-  text-align: center;
+.wx-d-icon {
+  justify-self: center;
   color: var(--fg-dim);
 }
 .wx-d-word {
@@ -2748,6 +2798,9 @@ button.ticker-more:hover {
   border-color: var(--border-strong);
 }
 .tk-sym {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
   letter-spacing: 0.06em;
   color: var(--fg-mute);
 }
@@ -3029,7 +3082,7 @@ input.log-link-input {
   }
 }
 @media (max-width: 360px) {
-  /* The room link 🔗 goes here. The 👥 drawer toggle must not: it is the one control
+  /* The room link goes here. The people drawer toggle must not: it is the one control
      on this bar with no alternative anywhere else, and shedding it left devices & people
      with no entry point at all on a 344px foldable cover screen. The room link has two
      alternatives: Connect carries "Copy invite link" and never sheds, and the active code
@@ -3108,6 +3161,7 @@ input.log-link-input {
   overflow-x: auto;
 }
 .term-key {
+  justify-content: center;
   min-width: 2.75rem;
   min-height: 2.75rem;
   font-family: var(--mono);

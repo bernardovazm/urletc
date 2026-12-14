@@ -13,6 +13,7 @@
 
 import type { Direction } from '../core/market-data'
 import { formatTime } from '../core/poll'
+import { icon, type IconNode } from './icons'
 import { button, el } from './ui'
 
 /** One button on the bar, as a source describes it. */
@@ -22,6 +23,8 @@ export interface TickerItem {
   /** The data attribute that addresses this ticker, e.g. ['market', 'c:bitcoin']. */
   attr: [string, string]
   sym: string
+  /** Drawn after `sym`, decorative: `label` says the same in words. */
+  icon?: IconNode
   value: string
   chg: { text: string; dir: Direction } | null
   stale: boolean
@@ -73,6 +76,8 @@ interface Options {
 
 const RAIL_QUERY = '(max-width: 560px)'
 
+const symbol = (it: TickerItem): (string | Node)[] => (it.icon ? [it.sym, icon(it.icon)] : [it.sym])
+
 export function mountTickers(o: Options): TickerBar {
   const host = el('div', { class: 'tickers hidden', role: 'group', 'aria-label': 'Pinned to the top bar' })
   // A disclosure, not a menu: the list is a group of ordinary buttons reached with Tab.
@@ -117,7 +122,7 @@ export function mountTickers(o: Options): TickerBar {
 
   const paint = (b: HTMLElement, it: TickerItem) => {
     const [sym, value, chg] = b.children
-    sym.textContent = it.sym
+    sym.replaceChildren(...symbol(it))
     value.textContent = it.value
     chg.textContent = it.chg?.text ?? ''
     chg.className = `tk-chg ${it.chg?.dir ?? ''}`
@@ -244,7 +249,7 @@ export function mountTickers(o: Options): TickerBar {
       el('div', { class: 'group-label', text: note.textContent ? `Pinned to the top bar · ${note.textContent}` : 'Pinned to the top bar' }),
       ...items.map((it) =>
         el('div', { class: `tk-menu-row${it.stale ? ' stale' : ''}`, 'data-key': it.key }, [
-          el('span', { class: 'tk-sym', text: it.sym }),
+          el('span', { class: 'tk-sym' }, symbol(it)),
           el('span', { class: 'tk-price', text: it.value }),
           el('span', { class: `tk-chg ${it.chg?.dir ?? ''}`, text: it.chg?.text ?? '' }),
           el('span', { class: 'spacer' }),

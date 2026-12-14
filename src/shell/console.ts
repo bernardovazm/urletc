@@ -15,11 +15,48 @@
 //   presence: opt-in "who is online", visible but not reachable (carries no content)
 //
 // Visible and reachable are different states, and the roster labels which one each row
-// is in. A presence row carries a 🔗 that invites that peer into the code room, which is
-// the only way a visible peer becomes a reachable one.
+// is in. A presence row carries a link button that invites that peer into the code room,
+// which is the only way a visible peer becomes a reachable one.
 
+import {
+  CaptionsOff,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  CircleStop,
+  Copy,
+  Dices,
+  Download,
+  Image as ImageIcon,
+  Link as LinkIcon,
+  Lock,
+  Maximize,
+  Mic,
+  MicOff,
+  Minimize,
+  Monitor,
+  PanelRightClose,
+  Paperclip,
+  PictureInPicture2,
+  Pin,
+  Power,
+  RadioTower,
+  ScreenShare,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash,
+  TriangleExclamationPoint,
+  Users,
+  Video,
+  VideoOff,
+  Volume2,
+  VolumeX,
+  Wrench,
+  X,
+} from 'lucide'
 import type { CryptoCaps } from '../core/crypto'
-import { detectItems, detectText, kindLabel, type Detected } from '../core/clipboard'
+import { detectItems, detectText, kindIcon, kindLabel, type Detected } from '../core/clipboard'
 import { CryptoUnsupportedError, loadOrCreateIdentity } from '../core/identity'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../core/key-links'
 import { randomNickname } from '../core/nickname'
@@ -43,7 +80,8 @@ import { weatherTicker } from './ticker-weather'
 import { mountTickers } from './tickers'
 import { countView } from '../core/metrics'
 import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
-import { button, copyText, el, toast } from './ui'
+import { button, copyText, el, setLabel, toast, type Label } from './ui'
+import { icon, type IconNode } from './icons'
 
 type Tier = 'personal' | 'nearby' | 'code' | 'presence'
 /** Sidebar group order. */
@@ -177,8 +215,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   let shareToDevices = (await getItem<boolean>('history-share-devices')) ?? true
   let shareToCode = (await getItem<boolean>('history-share-code')) ?? false
   let askOnJoin = (await getItem<boolean>('history-ask')) ?? true
-  // Peers dropped with a row's 🗑, keyed by deviceId (a hash of their identity key: they
-  // cannot choose it, and it is on both a roster entry and a chat/file author). The drop
+  // Peers dropped with a row's remove button, keyed by deviceId (a hash of their identity key:
+  // they cannot choose it, and it is on both a roster entry and a chat/file author). The drop
   // is local and lasts for this page: the row goes, their media is torn down, and their
   // chat, files and invites are ignored. It is not a persisted block, and it is not a
   // disconnect, because a Trystero room is joined rather than peered.
@@ -634,7 +672,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     touchReveal.set(wrap, { reveal, hide })
     const del = button(
-      '🗑',
+      icon(Trash),
       () => {
         if (!armed) {
           arm()
@@ -679,7 +717,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
     })
     // Beside the delete control and revealed with it: one press copies what the card shows.
-    const copy = button('📋', () => copyCard(node), 'icon sm copy', 'Copy this card')
+    const copy = button(icon(Copy), () => copyCard(node), 'icon sm copy', 'Copy this card')
     wrap.append(node, copy, del)
     // Replayed history goes to the top: every entry in it is older than everything the
     // feed already holds, and appending it under live messages would misdate the room.
@@ -692,7 +730,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     feed.scrollTop = feed.scrollHeight
     syncJumpLatest()
   }
-  const sys = (t: string) => addCard(el('div', { class: 'sys', text: t }))
+  const sys = (t: string, ico?: IconNode) => addCard(el('div', { class: 'sys' }, ico ? [icon(ico), t] : [t]))
 
   /** Remove every feed item, running each card's own teardown first so tool cards
    *  deactivate exactly as they would if you deleted them one at a time. */
@@ -995,7 +1033,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // grid but leaves streams running (audio still plays via `sink`). The region hides
   // itself entirely when there are no tiles (CSS :has), so it costs nothing when idle.
   const tilesCollapseBtn = button(
-    '▾',
+    icon(ChevronDown),
     () => {
       const c = !tilesRegion.classList.contains('tiles-collapsed')
       setTilesCollapsed(c)
@@ -1011,7 +1049,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   )
   function setTilesCollapsed(on: boolean): void {
     tilesRegion.classList.toggle('tiles-collapsed', on)
-    tilesCollapseBtn.textContent = on ? '▴' : '▾'
+    setLabel(tilesCollapseBtn, icon(on ? ChevronUp : ChevronDown))
     tilesCollapseBtn.setAttribute('aria-expanded', String(!on))
   }
   const stageCount = el('span', { class: 'muted small', text: 'Streams' })
@@ -1128,8 +1166,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** A line under a group summary saying what the group is, where the rows alone do not
    *  say it. Presence needs it: the rows look like connections while every one of them is a
    *  stranger you may ask to connect. */
-  const TIER_NOTE: Partial<Record<Tier, string>> = {
-    presence: 'Everyone running urletc now. Visible only: press 🔗 on a row to connect before you can message.',
+  const TIER_NOTE: Partial<Record<Tier, () => (string | Node)[]>> = {
+    presence: () => ['Everyone running urletc now. Visible only: press ', icon(LinkIcon), ' on a row to connect before you can message.'],
   }
 
   /** How a peer is addressed in a control's accessible name. Every row renders the same
@@ -1156,12 +1194,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const ctl = el('div', { class: 'ctl' })
     if (media.length) {
       const showMuted = (muted: boolean) => {
-        muteBtn.textContent = muted ? '🔇' : '🔊'
+        setLabel(muteBtn, icon(muted ? VolumeX : Volume2))
         muteBtn.title = muted ? `Unmute ${who}` : `Mute ${who}`
         muteBtn.setAttribute('aria-label', muteBtn.title)
       }
       const muteBtn = button(
-        '🔊',
+        icon(Volume2),
         () => {
           // Read from a stream that is not covered: a covered one is held muted, and reading
           // it made the button a no-op for the same peer's audible microphone.
@@ -1193,21 +1231,21 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       })
       ctl.append(muteBtn, vol)
     }
-    // The 🔗 that answers "do I have to connect to these, and how". A presence peer is
-    // already WebRTC-connected and authenticated, which is how the fingerprint next to
-    // it is known; what it lacks is a room that carries traffic. This hands them one.
+    // The link button that answers "do I have to connect to these, and how". A presence peer
+    // is already WebRTC-connected and authenticated, which is how the fingerprint next to it
+    // is known; what it lacks is a room that carries traffic. This hands them one.
     const pending = pendingInvites.has(p.pubKeyHex)
     // Not from a persistent room: the invite carries the room's code, and that live code is
     // derived from the member secret. Its member link is shared on purpose, from Connect.
     if (tier === 'presence' && p.ready && !(memberRoom && codeLabel === memberRoom.code)) {
       ctl.append(
         pending
-          ? button('⏹', () => void cancelInvite(p), 'icon sm', `Cancel the invite to ${who}`)
-          : button('🔗', () => void invitePeer(p), 'icon sm', `Connect to ${who}: send them your room code so you can message`),
+          ? button(icon(X), () => void cancelInvite(p), 'icon sm', `Cancel the invite to ${who}`)
+          : button(icon(LinkIcon), () => void invitePeer(p), 'icon sm', `Connect to ${who}: send them your room code so you can message`),
       )
     }
-    if (p.ready && p.pubKeyHex && !isVerified) ctl.append(button('🔒', () => verifyPeer(p), 'icon sm', `Verify ${who} by comparing safety numbers`))
-    if (p.deviceId) ctl.append(button('🗑', () => dropPeer(p, tier), 'icon sm', `Remove ${who} from this list and stop their audio and video`))
+    if (p.ready && p.pubKeyHex && !isVerified) ctl.append(button(icon(ShieldCheck), () => verifyPeer(p), 'icon sm', `Verify ${who} by comparing safety numbers`))
+    if (p.deviceId) ctl.append(button(icon(Trash), () => dropPeer(p, tier), 'icon sm', `Remove ${who} from this list and stop their audio and video`))
     const [word, cls] = peerState(p, tier, pending)
     const state = el('span', { class: `badge peer-state${cls}`, text: word, title: PEER_STATE_TITLES[word] })
     // Its own badge beside the state word rather than a different word, so 'connected' keeps
@@ -1270,9 +1308,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       group.addEventListener('toggle', () => {
         groupOpen[tier] = group.open
       })
-      group.append(el('summary', { class: 'group-label', text: `${TIER_LABELS[tier]()}${rows.length ? ` (${rows.length})` : ''}` }))
+      group.append(el('summary', { class: 'group-label' }, [icon(ChevronRight, 'xs'), `${TIER_LABELS[tier]()}${rows.length ? ` (${rows.length})` : ''}`]))
       const note = TIER_NOTE[tier]
-      if (note && rows.length) group.append(el('div', { class: 'muted small pad-x', text: note }))
+      if (note && rows.length) group.append(el('div', { class: 'muted small pad-x' }, note()))
       if (!rows.length) group.append(el('div', { class: 'muted small pad-x', text: TIER_EMPTY[tier] }))
       for (const { peer } of rows) group.append(peerRow(peer, tier))
       peersBox.append(group)
@@ -1559,7 +1597,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       img.src = f.url
       body.append(img)
     }
-    body.append(el('a', { href: f.url, download: f.name, class: 'small', text: '💾 Download' }))
+    body.append(el('a', { href: f.url, download: f.name, class: 'small with-icon' }, [icon(Download), 'Download']))
     return card
   }
 
@@ -1617,7 +1655,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   // Images that land in the feed are usually here for their text (screenshots of
   // errors, receipts, slides), so OCR runs proactively and, by default, the result
-  // is already on the clipboard. Settings ⚙ tunes it: copy / show / off.
+  // is already on the clipboard. Settings tunes it: copy / show / off.
   const ocrMode = getOcrMode
   async function runOcrInto(blob: Blob, out: HTMLElement, copyAfter: boolean): Promise<void> {
     out.classList.remove('hidden', 'ocr-out')
@@ -1646,7 +1684,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const ocrButton = (blob: () => Blob, out: HTMLElement) => button('Run OCR', () => void runOcrInto(blob(), out, false), 'ghost')
 
   async function clipboardCard(d: Detected): Promise<HTMLElement> {
-    const { card, body } = collapsibleCard([el('span', { class: 'badge', text: kindLabel(d.kind) })])
+    const { card, body } = collapsibleCard([el('span', { class: 'badge' }, [icon(kindIcon(d.kind), 'xs'), kindLabel(d.kind)])])
     const actions = el('div', { class: 'row' })
 
     if (d.kind === 'image') {
@@ -1749,7 +1787,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     for (const f of stageSubs) f()
   }
 
-  // Without a fullscreenchange listener the button glyph and its aria-label keep saying
+  // Without a fullscreenchange listener the button icon and its aria-label keep saying
   // "Fullscreen" while already fullscreen, and Esc drops back into a grid with the source
   // you were watching un-pinned.
   document.addEventListener('fullscreenchange', () => {
@@ -1757,7 +1795,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     for (const t of stageTiles) {
       if (!t.fsBtn) continue
       const on = fsEl === t.wrap
-      t.fsBtn.textContent = on ? '🔲' : '🔳'
+      setLabel(t.fsBtn, icon(on ? Minimize : Maximize))
       const title = on ? `Exit fullscreen of ${t.label}` : `Fullscreen ${t.label}`
       t.fsBtn.title = title
       t.fsBtn.setAttribute('aria-label', title)
@@ -1766,7 +1804,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
   })
 
-  const labelIcon = (k: SourceKind) => (k === 'screen' ? '🖥' : k === 'mic' ? '🎤' : '🎥')
+  const labelIcon = (k: SourceKind): IconNode => (k === 'screen' ? Monitor : k === 'mic' ? Mic : Video)
   const kindWord = (k: SourceKind) => (k === 'screen' ? 'screen' : k === 'mic' ? 'mic' : 'camera')
   /** Validate untrusted peer stream metadata into {kind,label}, with the label capped. */
   const asMeta = (m: unknown): StreamMeta | null => {
@@ -1902,7 +1940,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       tile.recorder = null
     }
     // A PiP window outlives the element it came from, so a tile removed while floating
-    // (peer left, source stopped, 🚫 pressed) would leave a window with no way back.
+    // (peer left, source stopped, its remove control pressed) would leave a window with no
+    // way back.
     if (document.pictureInPictureElement === tile.media) void document.exitPictureInPicture().catch(() => {})
     ;(tile.wrap.closest('.stage-tile') ?? tile.wrap).remove()
     if (tile.media.parentElement === sink) tile.media.remove()
@@ -2013,11 +2052,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // Every tile renders the same four buttons, so an unqualified label reads as N
       // identical controls to a screen reader. The label is already validated and
       // 40-char capped by asMeta, so naming them costs no extra injection surface.
-      const fsBtn = named(button('🔳', toggleFs, 'icon sm'), () => (document.fullscreenElement === wrap ? `Exit fullscreen of ${tile.label}` : `Fullscreen ${tile.label}`))
+      const fsBtn = named(button(icon(Maximize), toggleFs, 'icon sm'), () =>
+        document.fullscreenElement === wrap ? `Exit fullscreen of ${tile.label}` : `Fullscreen ${tile.label}`,
+      )
       tile.fsBtn = fsBtn
       ctl.append(
         named(
-          button('📌', () => toggleSpot(tile.id), 'icon sm'),
+          button(icon(Pin), () => toggleSpot(tile.id), 'icon sm'),
           () => `Spotlight ${tile.label}`,
         ),
         fsBtn,
@@ -2025,12 +2066,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // Windowed mode: PiP floats this source above other applications, which is the one
       // thing fullscreen cannot do. It is absent in some browsers and can be turned off
       // per element, so the control is only built when it would actually work rather
-      // than being rendered and left to throw on click. The glyph keeps its state in the class
-      // instead of a second glyph, because every square glyph already means fullscreen.
+      // than being rendered and left to throw on click. The button shows its state with the
+      // pressed look (.on), not a second icon.
       const vid = media as HTMLVideoElement
       if (document.pictureInPictureEnabled && !vid.disablePictureInPicture) {
         const pipBtn = button(
-          '🗔',
+          icon(PictureInPicture2),
           () => {
             if (document.pictureInPictureElement === vid) void document.exitPictureInPicture().catch(() => {})
             else void vid.requestPictureInPicture().catch(() => toast('Windowed mode was refused'))
@@ -2038,7 +2079,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           'icon sm tile-pip',
         )
         // The browser also leaves PiP on its own (the floating window's close button, a
-        // second video taking the slot), so the glyph follows the element rather than the click.
+        // second video taking the slot), so the state follows the element rather than the
+        // click.
         const syncPip = () => {
           const on = document.pictureInPictureElement === vid
           pipBtn.classList.toggle('on', on)
@@ -2055,7 +2097,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (opts.stream.getAudioTracks().length && opts.peerId) {
         const peerId = opts.peerId
         const mb = button(
-          '🔊',
+          icon(Volume2),
           () => {
             media.muted = !media.muted
             // Unmuting one of a peer's sources by hand ends the roster mute too, or the next
@@ -2067,7 +2109,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // Driven by volumechange rather than by the click, because the roster row and a
         // playback start that had to fall back to muted also change `muted`.
         const syncMb = () => {
-          mb.textContent = media.muted ? '🔇' : '🔊'
+          setLabel(mb, icon(media.muted ? VolumeX : Volume2))
           mb.title = media.muted ? `Unmute ${tile.label}` : `Mute ${tile.label}`
           mb.setAttribute('aria-label', mb.title)
         }
@@ -2080,14 +2122,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // so dropping just the screen while sharing cam + screen is impossible.
         ctl.append(
           named(
-            button('⏹', () => unpublish(opts.stream), 'icon sm'),
+            button(icon(CircleStop), () => unpublish(opts.stream), 'icon sm'),
             () => `Stop sharing ${tile.label}`,
           ),
         )
       } else {
         ctl.append(
           named(
-            button('🚫', () => removeStageTile(tile), 'icon sm'),
+            button(icon(X), () => removeStageTile(tile), 'icon sm'),
             () => `Remove ${tile.label} from the stage (they keep sending; re-appears if they restart)`,
           ),
         )
@@ -2110,7 +2152,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // A remote screen that carries sound says so: of two screens from one person, the one
       // with the music is the one a viewer turns down.
       const withSound = opts.peerId !== null && opts.kind === 'screen' && opts.stream.getAudioTracks().length > 0
-      relabelers.push(() => (plate.textContent = `${labelIcon(opts.kind)} ${tile.label}${opts.peerId === null ? ' (you)' : withSound ? ' · sound' : ''}`))
+      relabelers.push(() => plate.replaceChildren(icon(labelIcon(opts.kind), 'xs'), `${tile.label}${opts.peerId === null ? ' (you)' : withSound ? ' · sound' : ''}`))
       if (opts.peerId === null && opts.kind === 'screen') {
         // Your own screen gets its controls in a bar under the picture, always visible: the
         // hover overlay above is unreachable by touch, and an expanded stage hides the
@@ -2202,7 +2244,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const syncMain = () => {
       if (!stageTiles.includes(tile)) return void stageSubs.delete(syncMain)
       const on = spotId === tile.id
-      main.textContent = on ? 'Large here ✓' : 'Large here'
+      setLabel(main, on ? ['Large here', icon(Check)] : 'Large here')
       main.classList.toggle('on', on)
       main.setAttribute('aria-pressed', String(on))
       main.title = on
@@ -2263,7 +2305,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     document.addEventListener('click', releaseSound, true)
     document.addEventListener('keydown', releaseSound, true)
     const tile = m.closest('.stage-tile')
-    if (tile && !tile.querySelector('.tile-sound')) tile.append(button('🔇 Sound held by the browser. Click to play it', releaseSound, 'tile-sound'))
+    if (tile && !tile.querySelector('.tile-sound')) tile.append(button([icon(VolumeX), 'Sound held by the browser. Click to play it'], releaseSound, 'tile-sound'))
     if (!soundCard) {
       soundCard = el('div', { class: 'sys' }, [
         el('span', { text: 'The browser holds back the sound of live streams until you interact with this page. ' }),
@@ -2430,7 +2472,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const mediaTiers = () => MEDIA_TIERS.map((t) => sessions.get(t)).filter((s): s is RoomSession => !!s)
 
   // ---------- live captions, on-device Whisper (ARCHITECTURE section 4.3) ----------
-  // Proactive: once enabled (below or in Settings ⚙) every mic/cam share is
+  // Proactive: once enabled (below or in Settings) every mic/cam share is
   // transcribed locally from then on. The first share offers it exactly once.
   // The running captioner and the share it records, so stopping that share or muting the
   // mic reaches the cloned track it holds.
@@ -2443,10 +2485,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // Minimize collapses to just the CC pill but keeps transcribing. Delete turns
   // captions off for this share (and free the Whisper worker).
   const capMinBtn = button(
-    '▾',
+    icon(ChevronDown),
     () => {
       const min = captionsEl.classList.toggle('cap-min')
-      capMinBtn.textContent = min ? '▴' : '▾'
+      setLabel(capMinBtn, icon(min ? ChevronUp : ChevronDown))
     },
     'icon sm',
     'Minimize captions (keeps transcribing)',
@@ -2455,7 +2497,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     el('span', { class: 'badge', text: 'CC' }),
     capText,
     capMinBtn,
-    button('🗑', () => endCaptions(), 'icon sm', 'Turn captions off for this share'),
+    button(icon(CaptionsOff), () => endCaptions(), 'icon sm', 'Turn captions off for this share'),
   ])
   const showCaption = (t: string, status = false) => {
     captionsEl.classList.remove('hidden')
@@ -2474,7 +2516,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     capLines = []
     captionsEl.classList.add('hidden')
     captionsEl.classList.remove('cap-min')
-    capMinBtn.textContent = '▾'
+    setLabel(capMinBtn, icon(ChevronDown))
   }
   // Stop and free the Whisper worker/decoder. Used when the user turns captions off or
   // stops sharing, so the model doesn't stay resident for the page's life.
@@ -2512,7 +2554,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       () => {
         void setItem('live-captions', true)
         void beginCaptions(stream)
-        enable.replaceWith(el('span', { class: 'muted small', text: 'Captions on. They auto-start with your mic from now on (Settings ⚙ turns them off).' }))
+        enable.replaceWith(el('span', { class: 'muted small', text: 'Captions on. They auto-start with your mic from now on (Settings turns them off).' }))
       },
       'ghost small',
       'Transcribe your mic on this device (a small model downloads once); auto-on for future shares',
@@ -2525,8 +2567,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // `live-toggle` keeps these two on screen when an expanded stage hides the rest of the
   // composer (tokens.css): a running mic has to stay mutable during a share. Stopping is
   // left to the topbar's screen button and each of your own tiles' stop control.
-  const micToggle = button('🎤', () => setLocalEnabled('audio', !localTracksOf('audio').some((t) => t.enabled)), 'icon live-toggle', 'Mute your microphone')
-  const camToggle = button('🎥', () => setLocalEnabled('video', !localTracksOf('video').some((t) => t.enabled)), 'icon live-toggle', 'Turn your camera off')
+  const micToggle = button(icon(Mic), () => setLocalEnabled('audio', !localTracksOf('audio').some((t) => t.enabled)), 'icon live-toggle', 'Mute your microphone')
+  const camToggle = button(icon(Video), () => setLocalEnabled('video', !localTracksOf('video').some((t) => t.enabled)), 'icon live-toggle', 'Turn your camera off')
   /** Reflect real track state in the bar: the buttons are a view of the tracks. */
   function syncMediaButtons(): void {
     const a = localTracksOf('audio')
@@ -2535,8 +2577,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const vOn = v.some((t) => t.enabled)
     micToggle.classList.toggle('hidden', !a.length)
     camToggle.classList.toggle('hidden', !v.length)
-    micToggle.textContent = aOn ? '🎤' : '🔇'
-    camToggle.textContent = vOn ? '🎥' : '🚫'
+    setLabel(micToggle, icon(aOn ? Mic : MicOff))
+    setLabel(camToggle, icon(vOn ? Video : VideoOff))
     micToggle.title = aOn ? 'Mute your microphone' : 'Unmute your microphone'
     camToggle.title = vOn ? 'Turn your camera off' : 'Turn your camera on'
     micToggle.setAttribute('aria-label', micToggle.title)
@@ -2657,9 +2699,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     document.addEventListener('keydown', onKey, true)
     ;(menu.querySelector('button') as HTMLElement | null)?.focus()
   }
-  const screenLabel = () => {
+  const screenLabel = (): Label => {
     const n = localScreens().length
-    return n > 1 ? `Sharing ${n} screens ▾` : n ? 'Stop sharing' : 'Share screen'
+    return n > 1 ? [`Sharing ${n} screens`, icon(ChevronDown)] : n ? 'Stop sharing' : 'Share screen'
   }
   const screenTitle = () => {
     const n = localScreens().length
@@ -2674,8 +2716,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   tilesHead.insertBefore(stageAddBtn, tilesHead.querySelector('.row.tight'))
   function syncScreenBtn(): void {
     const on = localScreens().length > 0
-    screenBtn.textContent = screenLabel()
+    setLabel(screenBtn, screenLabel())
     screenBtn.title = screenTitle()
+    // With two or more live it opens a menu of them instead of stopping one.
+    if (localScreens().length > 1) screenBtn.setAttribute('aria-haspopup', 'menu')
+    else screenBtn.removeAttribute('aria-haspopup')
     screenBtn.setAttribute('aria-pressed', String(on))
     screenBtn.classList.toggle('on', on)
     screenAddBtn.classList.toggle('hidden', !on || !screenBtn.isConnected)
@@ -2802,7 +2847,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   async function openGenValues(item: HTMLElement) {
     closeGenFlyout()
     window.clearTimeout(genCloseTimer)
-    const head = el('div', { class: 'gen-fly-head' }, [el('strong', { text: '🎲 Quick copy' })])
+    const head = el('div', { class: 'gen-fly-head' }, [el('strong', { class: 'with-icon' }, [icon(Dices), 'Quick copy'])])
     const listEl = el('div', { class: 'gen-fly-list', text: 'Loading...' })
     const menu = el('div', { class: 'gen-flyout' }, [head, listEl])
     menu.addEventListener('mouseenter', () => {
@@ -2863,7 +2908,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       menu.replaceChildren()
       if (screenCapture && 'share screen'.includes(filter.toLowerCase())) {
         const b = button(
-          `🖥 ${screenLabel()}`,
+          [icon(ScreenShare), ...[screenLabel()].flat()],
           () => {
             closeLauncher()
             toggleScreen(toolsBtn)
@@ -2876,7 +2921,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         menu.append(el('div', { class: 'tool-item' }, [b, pinToggle(SCREEN_ENTRY, 'Share screen')]))
         if (localScreens().length) {
           const add = button(
-            '🖥 Add screen',
+            [icon(ScreenShare), 'Add screen'],
             () => {
               closeLauncher()
               void startMedia('screen')
@@ -2890,7 +2935,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       if (p2pReady && ['go offline', 'reconnect', 'offline', 'rooms off'].some((w) => w.includes(filter.toLowerCase()))) {
         const b = button(
-          `⏻ ${offlineLabel()}`,
+          [icon(Power), offlineLabel()],
           () => {
             closeLauncher()
             void setOffline(!offline)
@@ -2904,7 +2949,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       if ('connect'.includes(filter.toLowerCase())) {
         const b = button(
-          '📡 Connect',
+          [icon(RadioTower), 'Connect'],
           () => {
             closeLauncher()
             void openConnect()
@@ -2919,7 +2964,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const list = orderedTools().filter((m) => m.name.toLowerCase().includes(filter.toLowerCase()))
       for (const m of list) {
         const b = button(
-          `${m.icon ?? '🔧'} ${m.name}`,
+          [icon(m.icon ?? Wrench), m.name],
           () => {
             closeLauncher()
             void launchTool(m)
@@ -2982,7 +3027,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // No copy-link button: on a phone it landed on top of the card's delete control, and
     // shared history already carries a tool card to the other device. #/t/<id> deep links
     // still work; only the button is gone.
-    const { card, body } = collapsibleCard([el('strong', { text: `${m.icon ?? '🔧'} ${m.name}` })])
+    const { card, body } = collapsibleCard([el('strong', { class: 'with-icon' }, [icon(m.icon ?? Wrench), m.name])])
     // Which tool this card is, in the DOM. The clipboard boot/refocus path has to be able to
     // ask whether a Clipboard card is already open before it considers opening another.
     card.dataset.tool = m.id
@@ -3274,7 +3319,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   const slashBtn = hoverTools(button('/', () => openTools('', slashBtn, true), 'icon', 'Tools (hover to open, drag to reorder)'))
   const composerCollapseBtn = button(
-    '▾',
+    icon(ChevronDown),
     () => {
       composerCollapsed = !composerCollapsed
       void setItem('composer-collapsed', composerCollapsed)
@@ -3286,14 +3331,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const composer = el('div', { class: 'composer' }, [
     ta,
     el('div', { class: 'bar' }, [
-      button('📎', () => fileInput.click(), 'icon', 'Attach a file'),
-      button('🖼', () => imgInput.click(), 'icon', 'Attach an image'),
-      button('🎤', () => void startMedia('audio'), 'icon', 'Share your microphone (paired/code devices only; can live-caption you on-device)'),
-      button('🎥', () => void startMedia('video'), 'icon', 'Share your camera (paired/code devices only)'),
-      button('🖥', () => void startMedia('screen'), 'icon', 'Share your screen (paired/code devices only)'),
+      button(icon(Paperclip), () => fileInput.click(), 'icon', 'Attach a file'),
+      button(icon(ImageIcon), () => imgInput.click(), 'icon', 'Attach an image'),
+      button(icon(Mic), () => void startMedia('audio'), 'icon', 'Share your microphone (paired/code devices only; can live-caption you on-device)'),
+      button(icon(Video), () => void startMedia('video'), 'icon', 'Share your camera (paired/code devices only)'),
+      button(icon(ScreenShare), () => void startMedia('screen'), 'icon', 'Share your screen (paired/code devices only)'),
       micToggle,
       camToggle,
-      button('⏹', stopMedia, 'icon', 'Stop sharing cam/mic/screen'),
+      button(icon(CircleStop), stopMedia, 'icon', 'Stop sharing cam/mic/screen'),
       slashBtn,
       el('span', { class: 'spacer' }),
       composerCollapseBtn,
@@ -3303,7 +3348,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const composerWrap = el('div', { class: 'composer-wrap' }, [composer, fileInput, imgInput])
   function applyComposerCollapsed() {
     composerWrap.classList.toggle('composer-collapsed', composerCollapsed)
-    composerCollapseBtn.textContent = composerCollapsed ? '▴' : '▾'
+    setLabel(composerCollapseBtn, icon(composerCollapsed ? ChevronUp : ChevronDown))
     composerCollapseBtn.setAttribute('aria-expanded', String(!composerCollapsed))
     // Re-measure on the way back out: Send clears the draft while collapsed, so the inline
     // height left behind belongs to text that is no longer in the box.
@@ -3433,7 +3478,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const key = about?.secureWith
       const elsewhere = (other: Tier, list: RosterPeer[]) => other !== tier && BROADCAST_TIERS.includes(other) && list.some((p) => p.ready && p.pubKeyHex === key)
       if (key && [...rosters].some(([other, list]) => elsewhere(other, list))) return
-      sys(t)
+      sys(t, about?.warn ? TriangleExclamationPoint : about?.secureWith ? Lock : undefined)
     },
     onFileReceived: (f) => {
       if (dropped.has(f.from)) return
@@ -4005,7 +4050,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
     const render = async () => {
       // The only Close used to be the last control, after a long scroll on a phone.
-      content.replaceChildren(el('div', { class: 'row modal-head' }, [el('h4', { text: 'Connect' }), el('span', { class: 'spacer' }), button('✕', close, 'icon sm', 'Close')]))
+      content.replaceChildren(el('div', { class: 'row modal-head' }, [el('h4', { text: 'Connect' }), el('span', { class: 'spacer' }), button(icon(X), close, 'icon sm', 'Close')]))
 
       // Rooms off: for using the tools alone, with no way for anyone to reach this device.
       if (p2pReady) {
@@ -4101,9 +4146,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
               nameIn,
               el('span', { class: 'muted small room-when', text: here ? 'You are here' : ago(r.ts) }),
               ...(here ? [] : [button('Join', () => void join(), 'ghost small', `Join room ${CODE}`)]),
-              button('🔗', () => void copyText(inviteLink(r.code)), 'icon sm', `Copy the invite link for room ${CODE}`),
+              button(icon(LinkIcon), () => void copyText(inviteLink(r.code)), 'icon sm', `Copy the invite link for room ${CODE}`),
               button(
-                '🗑',
+                icon(Trash),
                 () => {
                   void editRecentRooms((all) => all.filter((x) => x.code !== r.code)).then(render)
                 },
@@ -4360,7 +4405,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         el('div', { class: 'group-label', text: 'Before a call' }),
         el('div', { class: 'row' }, [
           button(
-            '🎛 Test mic & camera',
+            [icon(SlidersHorizontal), 'Test mic & camera'],
             () => {
               close()
               const man = registry.get('device-check')
@@ -4387,7 +4432,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // and one stray tap emptied the feed with no undo.
   let clearArmed = 0
   const clearBtn = button(
-    '🗑',
+    icon(Trash),
     () => {
       if (clearArmed) {
         window.clearTimeout(clearArmed)
@@ -4442,7 +4487,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** The room link, minted on demand. A code is created if there is not one yet, so the
    *  button always has something to hand over instead of being disabled on a fresh load. */
   const shareBtn = button(
-    '🔗',
+    icon(LinkIcon),
     () => {
       void (async () => {
         // A read-only page joins nothing, so its link is the read link it was opened with.
@@ -4483,7 +4528,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   // Sidebar is collapsible (and an overlay drawer on small screens). Auto-share stays in
   // the Connect modal because it only concerns paired devices; the sidebar carries the
-  // roster plus the two controls above it, collapsed by default everywhere (👥 opens it).
+  // roster plus the two controls above it, collapsed by default everywhere (the people
+  // button opens it).
   let sidebarOpen = (await getItem<boolean>('sidebar-open')) ?? false
   const setSidebarOpen = (v: boolean) => {
     sidebarOpen = v
@@ -4498,13 +4544,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     el('div', { class: 'side-head' }, [
       el('h4', { text: 'Devices & people' }),
       el('span', { class: 'spacer' }),
-      button('👥', () => setSidebarOpen(false), 'icon sm', 'Hide this panel'),
+      button(icon(PanelRightClose), () => setSidebarOpen(false), 'icon sm', 'Hide this panel'),
     ]),
     sideTools,
     peersBox,
   ])
   const bodyEl = el('div', { class: 'body' }, [el('div', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap]), sidebar])
-  const peersBtn = button('👥', () => setSidebarOpen(!sidebarOpen), 'icon roster-toggle', 'Show / hide devices & people')
+  const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen), 'icon roster-toggle', 'Show / hide devices & people')
   const applySidebar = () => {
     sidebar.classList.toggle('open', sidebarOpen)
     bodyEl.classList.toggle('side-collapsed', !sidebarOpen)
@@ -4517,7 +4563,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     statusChip,
     codeChip,
     el('span', { class: 'spacer' }),
-    // Text buttons first, then every glyph button in one run. Splitting the four emoji
+    // Text buttons first, then every icon button in one run. Splitting the four icon
     // controls around Tools and Connect made two of them read as part of the text group.
     toolsBtn,
     shareBtn,

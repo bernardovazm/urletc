@@ -7,6 +7,8 @@
 // can read neither. Retiming and converting a file already downloaded is what does work in
 // a browser.
 
+import { Download } from 'lucide'
+import { icon } from '../shell/icons'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyButton, el } from '../shell/ui'
 
@@ -301,7 +303,7 @@ const tool: ToolModule = {
     const report = el('div', { class: 'muted small subs-report', text: 'Load or paste a file, then convert.' })
     const issues = el('div', { class: 'stack subs-issues' })
     const out = el('textarea', { class: 'full subs-out', rows: '10', readonly: 'readonly', placeholder: 'The converted file appears here' }) as HTMLTextAreaElement
-    const dl = el('a', { class: 'small hidden subs-download', download: 'subtitles.srt', text: '💾 Download' }) as HTMLAnchorElement
+    const dl = el('a', { class: 'small hidden subs-download with-icon', download: 'subtitles.srt' }, [icon(Download), 'Download']) as HTMLAnchorElement
     let base = 'subtitles' // file name stem, taken from a loaded file
 
     const setDownload = (text: string, kind: Fmt) => {

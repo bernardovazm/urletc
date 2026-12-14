@@ -42,8 +42,8 @@ export function weatherTicker(): TickerSource {
       unpin: () => void setWeatherPinned(false),
       chg: null,
     }
-    // The chip names its place and unit ("São Paulo ☁ 21°C"); a glyph and "21°" alone
-    // said neither where nor which scale.
+    // The chip names its place and unit ("São Paulo", a cloud, "21°C"); a condition icon and
+    // "21°" alone said neither where nor which scale.
     const where = place.located ? 'Here' : place.name.length > 12 ? `${place.name.slice(0, 11).trimEnd()}…` : place.name
     if (!f)
       return { ...base, sym: where, value: '–', stale: true, label: `Weather in ${place.name}, not loaded yet`, title: offline ? 'No forecast yet, offline' : 'No forecast yet' }
@@ -54,7 +54,8 @@ export function weatherTicker(): TickerSource {
     const t = formatTemp(f.current.temp, units).replace('°', tempUnit(units))
     return {
       ...base,
-      sym: `${where} ${c.glyph}`,
+      sym: where,
+      icon: c.icon,
       value: t,
       stale,
       at: f.fetchedAt,

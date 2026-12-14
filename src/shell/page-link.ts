@@ -2,8 +2,10 @@
 // room's messages at /s/<token>, list the ones this device made, and stop them. Loaded on
 // demand from the room's controls.
 
+import { X } from 'lucide'
 import { getItem, setItem } from '../core/store'
 import { MAX_TTL_S, TTL_CHOICES, mintPageFor, publishEvents, stopEvents, utcMinute, type PageMessage } from '../p2p/page-core.mjs'
+import { icon } from './icons'
 import { button, copyText, el, toast } from './ui'
 
 const STORE_KEY = 'page-links'
@@ -196,7 +198,7 @@ export function openPageLinkDialog(o: { room: string; messages: () => PageMessag
   )
 
   content.append(
-    el('div', { class: 'row modal-head' }, [el('h4', { text: 'Page link' }), el('span', { class: 'spacer' }), button('✕', close, 'icon sm', 'Close')]),
+    el('div', { class: 'row modal-head' }, [el('h4', { text: 'Page link' }), el('span', { class: 'spacer' }), button(icon(X), close, 'icon sm', 'Close')]),
     el('p', {
       class: 'small',
       text: 'A plain web page with the messages shown now, for anyone you send the link to. It opens in any browser or app that reads web pages, with no urletc and no JavaScript. Messages sent later are not added.',

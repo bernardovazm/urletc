@@ -196,7 +196,7 @@ export interface ToolManifest {
   name: string;
   category: 'clipboard' | 'media' | 'p2p' | 'workshop' | 'util';
   version: string;            // semver
-  icon?: string;              // emoji or inline data: URI
+  icon?: IconNode;            // Lucide icon node, drawn by shell/icons.ts
   permissions: Permission[];  // declared up front, rendered in consent UI
   source: 'builtin' | 'workshop';
   load: () => Promise<ToolModule>;   // dynamic import boundary

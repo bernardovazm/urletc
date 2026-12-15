@@ -81,7 +81,7 @@ import { mountTickers } from './tickers'
 import { countView } from '../core/metrics'
 import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, setLabel, toast, type Label } from './ui'
-import { icon, type IconNode } from './icons'
+import { icon, namedIcon, type IconNode } from './icons'
 
 type Tier = 'personal' | 'nearby' | 'code' | 'presence'
 /** Sidebar group order. */
@@ -1167,7 +1167,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  say it. Presence needs it: the rows look like connections while every one of them is a
    *  stranger you may ask to connect. */
   const TIER_NOTE: Partial<Record<Tier, () => (string | Node)[]>> = {
-    presence: () => ['Everyone running urletc now. Visible only: press ', icon(LinkIcon), ' on a row to connect before you can message.'],
+    presence: () => ['Everyone running urletc now. Visible only: press ', namedIcon(LinkIcon, 'Connect'), ' on a row to connect before you can message.'],
   }
 
   /** How a peer is addressed in a control's accessible name. Every row renders the same

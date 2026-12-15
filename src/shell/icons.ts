@@ -44,3 +44,13 @@ export function icon(node: IconNode, cls = ''): SVGSVGElement {
   }
   return svg
 }
+
+/** An icon that stands for a word in running text, such as the button a sentence tells you
+ *  to press: announced as `label` (role img) instead of being skipped. */
+export function namedIcon(node: IconNode, label: string, cls = ''): SVGSVGElement {
+  const svg = icon(node, cls)
+  svg.removeAttribute('aria-hidden')
+  svg.setAttribute('role', 'img')
+  svg.setAttribute('aria-label', label)
+  return svg
+}

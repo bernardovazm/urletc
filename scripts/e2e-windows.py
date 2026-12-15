@@ -411,9 +411,11 @@ def tray_window(pid, action=''):
 
 
 # start's question (ask in scripts/term-win.mjs): the top-level dialogs titled urletc, their
-# text and buttons, then the button asked for pressed. A dialog's buttons may come through MSAA
-# without InvokePattern: then BM_CLICK, and if the dialog is still there, WM_COMMAND with the
-# button's id to the dialog, which is how a MessageBox learns which button ended it.
+# text and buttons, then the button asked for pressed. On the runner UI Automation reports the
+# MessageBox's buttons and text as ControlType.Pane, without InvokePattern, so elements are
+# matched by name whatever their type; a button is pressed with Invoke when offered, else
+# BM_CLICK, and if the dialog is still there, WM_COMMAND with IDYES (6) or IDNO (7), which is
+# how a MessageBox learns which button ended it.
 QUESTION_UIA = r'''
 param([string]$press)
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
@@ -432,18 +434,20 @@ if ($press -and $found.Count -eq 1) {
   $w = $found[0]
   $dialog = [IntPtr]$w.Current.NativeWindowHandle
   $byName = New-Object Windows.Automation.PropertyCondition($A::NameProperty, $press)
-  $b = @($w.FindAll($below, $byName) | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button })[0]
+  $b = @($w.FindAll($below, $byName))[0]
+  $id = @{ Yes = 6; No = 7 }[$press]
   $how = 'none'
+  $hwnd = [IntPtr]::Zero
   if ($b) {
     $hwnd = [IntPtr]$b.Current.NativeWindowHandle
     [object]$ip = $null
     if ($b.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) { $ip.Invoke(); $how = 'invoke' }
     elseif ($hwnd -ne [IntPtr]::Zero) { [void][E2e.Dialog]::SendMessage($hwnd, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); $how = 'bm_click' }
     Start-Sleep -Milliseconds 1500
-    if ($hwnd -ne [IntPtr]::Zero -and [E2e.Dialog]::IsWindow($dialog)) {
-      [void][E2e.Dialog]::SendMessage($dialog, 0x111, [IntPtr][E2e.Dialog]::GetDlgCtrlID($hwnd), $hwnd)
-      $how += '+wm_command'
-    }
+  }
+  if ([E2e.Dialog]::IsWindow($dialog) -and $id) {
+    [void][E2e.Dialog]::SendMessage($dialog, 0x111, [IntPtr]$id, $hwnd)
+    $how += '+wm_command'
   }
   "pressed`t$how"
 }
@@ -459,8 +463,8 @@ def question(press=''):
     lines = [line.split('\t') for line in out.stdout.decode('utf-8', 'replace').splitlines()]
     return {
         'count': next((int(x[1]) for x in lines if x[0] == 'count' and len(x) == 2), -1),
-        'buttons': [x[1] for x in lines if len(x) == 2 and x[0] == 'ControlType.Button'],
-        'text': ' '.join(x[1] for x in lines if len(x) == 2 and x[0] == 'ControlType.Text'),
+        'buttons': [x[1] for x in lines if len(x) == 2 and x[0].startswith('ControlType.') and x[1] in ('Yes', 'No', 'Cancel', 'OK')],
+        'text': ' '.join(x[1] for x in lines if len(x) == 2 and x[0].startswith('ControlType.')),
         'pressed': next((x[1] for x in lines if x[0] == 'pressed' and len(x) == 2), ''),
         'raw': (out.stdout + out.stderr).decode('utf-8', 'replace')[-600:],
     }

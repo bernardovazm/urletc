@@ -148,8 +148,8 @@ const tool: ToolModule = {
         window.dispatchEvent(new CustomEvent('wt:presence', { detail: prChk.checked }))
       })
       // Covering applies to video that arrives after the change; turning it off also shows
-      // whatever is covered right now.
-      const cvChk = el('input', { type: 'checkbox' }) as HTMLInputElement
+      // whatever is covered right now. A cover's Show can turn it off too.
+      const cvChk = el('input', { type: 'checkbox', class: 'cover-chk' }) as HTMLInputElement
       cvChk.checked = (await getItem<boolean>('cover-video')) ?? true
       cvChk.addEventListener('change', () => {
         void setItem('cover-video', cvChk.checked)
@@ -335,24 +335,24 @@ const tool: ToolModule = {
       )
     }
     await render()
-    // The Clipboard card carries the auto-OCR preference as a checkbox, so this select
-    // goes stale whenever that one is used while both are open. The select is looked up
-    // rather than captured because render() replaces it.
-    const onOcrMode = (e: Event) => {
-      const sel = container.querySelector<HTMLSelectElement>('select.ocr-select')
-      if (sel) sel.value = (e as CustomEvent<OcrMode>).detail
+    // Controls another surface also changes follow its event while both are open: auto-OCR
+    // (the Clipboard card's checkbox), the online list (Connect, an invitation's ?p=1) and
+    // covering (Show on a covered tile). Each is looked up rather than captured, because
+    // render() replaces it.
+    const follow = <T extends Element>(event: string, sel: string, set: (node: T, v: unknown) => void) => {
+      const f = (e: Event) => {
+        const node = container.querySelector<T>(sel)
+        if (node) set(node, (e as CustomEvent).detail)
+      }
+      window.addEventListener(event, f)
+      return () => window.removeEventListener(event, f)
     }
-    window.addEventListener(OCR_MODE_EVENT, onOcrMode)
-    // Same for the online list, which an invitation (?p=1) also turns on.
-    const onPresence = (e: Event) => {
-      const chk = container.querySelector<HTMLInputElement>('input.presence-chk')
-      if (chk) chk.checked = !!(e as CustomEvent).detail
-    }
-    window.addEventListener('wt:presence', onPresence)
-    cleanups.set(container, () => {
-      window.removeEventListener(OCR_MODE_EVENT, onOcrMode)
-      window.removeEventListener('wt:presence', onPresence)
-    })
+    const unfollow = [
+      follow<HTMLSelectElement>(OCR_MODE_EVENT, 'select.ocr-select', (n, v) => (n.value = v as OcrMode)),
+      follow<HTMLInputElement>('wt:presence', 'input.presence-chk', (n, v) => (n.checked = !!v)),
+      follow<HTMLInputElement>('wt:cover-video', 'input.cover-chk', (n, v) => (n.checked = !!v)),
+    ]
+    cleanups.set(container, () => unfollow.forEach((f) => f()))
   },
 
   deactivate(container: HTMLElement) {

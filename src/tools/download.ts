@@ -190,7 +190,7 @@ function render(container: HTMLElement, ctx: ToolContext, code: string | null): 
     ...(system === 'linux' ? [] : [...(system === 'other' ? [heading('Windows')] : []), ...windowsSteps(ctx, code)]),
     ...(system === 'windows' ? [] : [...(system === 'other' ? [heading('Linux, or Node.js')] : []), ...nodeSteps(ctx, system, code)]),
     el('details', { class: 'note term-more', ...(open ? { open: '' } : {}) }, [
-      el('summary', {}, [el('span', { class: 'chev', text: '>' }), el('span', { text: 'More options' })]),
+      el('summary', {}, [el('span', { class: 'chev', text: '>', 'aria-hidden': 'true' }), el('span', { text: 'More options' })]),
       el('div', { class: 'note-body' }, [...more(ctx, system, code), el('div', { class: 'row' }, [copyButton(() => steps, ctx.clipboard.write, 'Copy link to these steps')])]),
     ]),
     el('p', {

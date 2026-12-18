@@ -96,6 +96,63 @@ export function badge(tier: TrustTier): HTMLElement {
   return el('span', { class: `badge ${cls}`, text: label })
 }
 
+// summary included: a disclosure inside a dialog (the consent gate's Source) is the one way
+// to read what it holds, and a trap without it cycled past it.
+const FOCUSABLE = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])'
+
+export interface Modal {
+  back: HTMLElement
+  box: HTMLElement
+  close: () => void
+}
+
+/**
+ * A modal dialog: `box` (role dialog, class `cls`) on a scrim, appended to the body. The
+ * caller places focus. Tab cycles inside the box, also after a re-render dropped focus to
+ * the body; Escape and a press on the scrim close it; focus goes back to the control that
+ * opened it, or to `returnTo` when that control is gone (a launcher entry). The app behind
+ * is inert while any modal is open, so neither Tab nor a screen reader's cursor reaches it.
+ * Only the topmost modal answers keys, so a dialog opened over another closes alone.
+ */
+export function openModal(label: string, o: { cls?: string; onClose?: () => void; returnTo?: HTMLElement } = {}): Modal {
+  const prev = document.activeElement as HTMLElement | null
+  const app = document.getElementById('app')
+  const back = el('div', { class: 'modal-back' })
+  const box = el('div', { class: o.cls ?? 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': label })
+  const close = () => {
+    if (!back.isConnected) return
+    back.remove()
+    document.removeEventListener('keydown', onKey, true)
+    if (!document.querySelector('.modal-back')) app?.removeAttribute('inert')
+    ;(prev?.isConnected && prev !== document.body ? prev : o.returnTo)?.focus()
+    o.onClose?.()
+  }
+  const onKey = (e: KeyboardEvent) => {
+    const open = document.querySelectorAll('.modal-back')
+    if (open[open.length - 1] !== back) return
+    if (e.key === 'Escape') {
+      e.stopPropagation()
+      close()
+      return
+    }
+    if (e.key !== 'Tab') return
+    const f = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.getClientRects().length)
+    const at = document.activeElement as HTMLElement | null
+    const edge = e.shiftKey ? f[0] : f[f.length - 1]
+    if (at && f.includes(at) && at !== edge) return
+    e.preventDefault()
+    ;(e.shiftKey ? f[f.length - 1] : f[0]).focus()
+  }
+  document.addEventListener('keydown', onKey, true)
+  back.addEventListener('click', (e) => {
+    if (e.target === back) close()
+  })
+  back.append(box)
+  document.body.append(back)
+  app?.setAttribute('inert', '')
+  return { back, box, close }
+}
+
 export interface ConsentOptions {
   title: string
   version?: string
@@ -114,37 +171,10 @@ export interface ConsentOptions {
  */
 export function consent(o: ConsentOptions): Promise<boolean> {
   return new Promise((resolve) => {
-    const prevFocus = document.activeElement as HTMLElement | null
-    const back = el('div', { class: 'modal-back' })
-    const close = (v: boolean) => {
-      back.remove()
-      document.removeEventListener('keydown', onKey)
-      prevFocus?.focus?.()
-      resolve(v)
-    }
-    // Escape cancels, and Tab is trapped inside the dialog so focus cannot wander to
-    // the page behind this security gate.
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        close(false)
-        return
-      }
-      if (e.key !== 'Tab') return
-      // summary included: the Source disclosure is the one way to read the code being
-      // consented to, and the trap used to cycle past it between Cancel and Run.
-      const f = modal.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])')
-      if (!f.length) return
-      const first = f[0]
-      const last = f[f.length - 1]
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault()
-        last.focus()
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', onKey)
+    // Escape and the scrim cancel, and Tab stays inside, so focus cannot wander to the page
+    // behind this security gate.
+    let run = false
+    const m = openModal(`Consent required: ${o.title}`, { onClose: () => resolve(run) })
 
     const head = el('div', { class: 'row' }, [el('strong', { class: 'with-icon' }, [icon(TriangleExclamationPoint), o.title])])
     if (o.version) head.append(el('span', { class: 'muted', text: `v${o.version}` }))
@@ -159,16 +189,17 @@ export function consent(o: ConsentOptions): Promise<boolean> {
     if (o.source != null) {
       body.push(el('details', {}, [el('summary', { text: 'Source' }), el('pre', { text: o.source })]))
     }
-    const runBtn = button(o.runLabel ?? 'Run once', () => close(true), 'primary')
-    const cancelBtn = button('Cancel', () => close(false))
+    const runBtn = button(
+      o.runLabel ?? 'Run once',
+      () => {
+        run = true
+        m.close()
+      },
+      'primary',
+    )
+    const cancelBtn = button('Cancel', m.close)
     body.push(el('div', { class: 'row' }, [el('span', { class: 'spacer' }), cancelBtn, runBtn]))
-
-    const modal = el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': `Consent required: ${o.title}` }, body)
-    back.append(modal)
-    back.addEventListener('click', (e) => {
-      if (e.target === back) close(false)
-    })
-    document.body.append(back)
+    m.box.append(...body)
     // Focus starts on Cancel: on Run, a repeated or held Enter from the click that opened
     // the gate approved running code nobody had read.
     cancelBtn.focus()

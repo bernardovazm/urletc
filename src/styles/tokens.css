@@ -17,6 +17,9 @@
      edge on hover and cards their outline. Still a hairline. */
   --border: #1c1e20;
   --border-strong: #2a2d2f;
+  /* The edge of a form field. The hairlines above are 1.2:1 against the ground, which leaves
+     an empty text field with no visible boundary; this one is 3.3:1 (WCAG 1.4.11). */
+  --field-border: #5f6367;
   --fg: #ffffff;
   --fg-dim: #c4c4c4;
   --fg-mute: #808589;
@@ -67,9 +70,12 @@
   --elev: #ffffff;
   --border: #e3e4e5;
   --border-strong: #c8cacc;
+  --field-border: #8c9095;
   --fg: #060707;
   --fg-dim: #45484a;
-  --fg-mute: #6b6f73;
+  /* 5.0:1 on --surface-2, the ground of a message bubble and a hovered row; #6b6f73 was
+     4.4:1 there */
+  --fg-mute: #63676b;
   --primary: #060707;
   --primary-fg: #ffffff;
   /* status colours need their own light values because the dark ones fail AA on white
@@ -152,8 +158,16 @@ button {
 button:hover {
   background: var(--surface-2);
 }
-button:focus-visible {
-  outline: none;
+/* The ring is a box-shadow, which forced-colors mode (Windows High Contrast) drops; the
+   transparent outline is what that mode paints in its place. A link or a text field has no
+   other focus cue, so they get the same ring as a button; menu items are buttons. */
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid transparent;
   box-shadow: var(--ring);
 }
 button.primary {
@@ -272,15 +286,15 @@ select {
   font: inherit;
   color: var(--fg);
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   border-radius: var(--radius-sm);
   padding: 0.5rem 0.65rem;
 }
 input:focus,
 textarea:focus,
 select:focus {
-  outline: none;
-  border-color: var(--border-strong);
+  outline: 2px solid transparent;
+  border-color: var(--fg-mute);
   box-shadow: var(--ring);
 }
 textarea {
@@ -413,6 +427,7 @@ label.row > span {
   white-space: nowrap;
 }
 .topbar .brand {
+  margin: 0;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -661,13 +676,16 @@ label.row > span {
   max-width: var(--maxw);
   margin: 0 auto;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--field-border);
   border-radius: var(--radius);
   padding: 0.5rem 0.6rem;
   box-shadow: var(--shadow);
 }
-.composer:focus-within {
-  border-color: var(--border-strong);
+/* The message box draws no ring of its own (below), so the box around it carries focus:
+   its edge lightens 3.5:1 against the resting edge. The hairline step it used to take was
+   1.1:1, a change nobody could see. */
+.composer:has(textarea:focus) {
+  border-color: var(--fg-dim);
 }
 .composer textarea {
   background: transparent;
@@ -1095,7 +1113,7 @@ button.gen-value:hover {
   touch-action: none;
 }
 .pong:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
   box-shadow: var(--ring);
 }
 .pong-score {
@@ -1134,7 +1152,7 @@ button.gen-value:hover {
   touch-action: none;
 }
 .board:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
   box-shadow: var(--ring);
 }
 .board-wrap {
@@ -1407,7 +1425,8 @@ button.icon.on {
   display: none;
 }
 
-/* a source tile: the <video> fills it; a nameplate + hover controls overlay the corner */
+/* a source tile: the <video> fills it; a bar along its bottom edge carries the nameplate on
+   the left and the controls on the right */
 .stage-tile {
   position: relative;
   min-width: 0;
@@ -1428,11 +1447,24 @@ video.tile {
 .tile-name > .ico {
   margin-inline-end: 0.3rem;
 }
-.tile-name {
+/* The bar takes no pointer input of its own, so a double-click on the picture beside the
+   name still reaches the tile. On a thumbnail too narrow for both, the controls take the
+   bottom row and the name the one above. */
+.tile-foot {
   position: absolute;
-  left: 0.35rem;
-  bottom: 0.35rem;
-  max-width: calc(100% - 0.7rem);
+  inset-inline: 0;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.25rem;
+  padding: 0.3rem;
+  pointer-events: none;
+}
+.tile-name {
+  min-width: 0;
+  max-width: 100%;
+  margin-inline-end: auto;
   padding: 0.05rem 0.45rem;
   font-size: 0.72rem;
   background: var(--plate);
@@ -1442,20 +1474,19 @@ video.tile {
   white-space: nowrap;
   pointer-events: none;
 }
-/* Up to four controls (spotlight, fullscreen, windowed mode, mute), anchored to the tile's
-   top-right and wrapping back under themselves rather than running off the left edge of a
-   spotlight thumbnail, the narrowest tile the stage produces. Every button in here is
-   `icon sm`, so windowed mode inherits the fullscreen button's size, hover reveal and touch
-   rule with no extra styling. */
+/* Up to five controls (spotlight, full screen, windowed mode, mute, remove or stop), right
+   of the name, wrapping onto rows of their own rather than running off the left edge of a
+   spotlight thumbnail, the narrowest tile the stage produces. Every button in here is `icon
+   sm`, a 28px square (WCAG 2.2 asks 24), so windowed mode inherits the full screen button's
+   size, reveal and touch rule with no extra styling. Shown on hover and whenever focus is in
+   the tile, so a keyboard user sees the control they are on. */
 .tile-ctl {
-  position: absolute;
-  top: 0.3rem;
-  right: 0.3rem;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  max-width: calc(100% - 0.6rem);
-  gap: 0.15rem;
+  gap: 0.25rem;
+  margin-inline-start: auto;
+  pointer-events: auto;
   opacity: 0;
   transition: opacity 0.12s;
 }
@@ -1465,14 +1496,18 @@ video.tile {
 }
 /* Touch devices never hover, so anything that fades in for a mouse has to be permanently
    visible here instead. Every hover-revealed control must be listed here: `.del` was
-   omitted once and sat at opacity 0 on every phone while still taking taps. */
+   omitted once and sat at opacity 0 on every phone while still taking taps. `.touch-input`
+   covers a touch screen on a device that also has a mouse, which reports hover. */
+:root.touch-input .tile-ctl {
+  opacity: 1;
+}
 @media (hover: none) {
   .tile-ctl {
     opacity: 1;
   }
 }
 .stage-tile:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
   box-shadow: var(--ring);
 }
 
@@ -1575,15 +1610,30 @@ video.tile {
   text-align: center;
   color: #fff;
 }
-/* The cover is dark in both themes, so its button is too: themed light-mode ink on it was
+/* The cover is dark in both themes, so its controls are too: themed light-mode ink on it was
    near-black on near-black, focus ring included. */
+.tile-cover {
+  color-scheme: dark;
+}
 .tile-cover button {
   color: #fff;
   background: var(--plate);
   border-color: rgba(255, 255, 255, 0.4);
 }
-.tile-cover button:focus-visible {
+.tile-cover button:focus-visible,
+.tile-cover input:focus-visible {
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.7);
+}
+/* Beside Show, the switch that turns covering off, on the same plate as the text above. */
+.tile-cover .cover-off {
+  max-width: 100%;
+  padding: 0.15rem 0.5rem;
+  background: var(--plate);
+  font-size: 0.75rem;
+  text-align: start;
+}
+.tile-cover .cover-off > input {
+  accent-color: #fff;
 }
 .tile-cover-text {
   display: flex;
@@ -1599,8 +1649,8 @@ video.tile {
 .tile-cover-text span {
   opacity: 0.8;
 }
-/* the tile's own controls (spotlight, fullscreen, remove) stay usable over the cover */
-.stage-tile.covered .tile-ctl {
+/* the tile's own controls (spotlight, full screen, remove) stay usable over the cover */
+.stage-tile.covered .tile-foot {
   z-index: 1;
 }
 
@@ -1625,8 +1675,8 @@ video.tile {
   object-fit: contain;
 }
 
-/* Fullscreen a whole tile (not the bare <video>) so the nameplate and the controls
-   travel into the fullscreen layer with it. */
+/* Full screen a whole tile (not the bare <video>) so the nameplate and the controls
+   travel into the full screen layer with it. */
 .stage-tile:fullscreen {
   width: 100vw;
   height: 100vh;
@@ -1868,10 +1918,15 @@ img.preview {
   border: 1px solid var(--border);
   cursor: zoom-in;
 }
+.modal-back:has(> .lightbox),
 .lightbox {
-  flex-direction: column;
-  gap: 0.6rem;
   cursor: zoom-out;
+}
+.lightbox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
 }
 .lightbox canvas {
   max-width: 96vw;
@@ -3218,7 +3273,7 @@ input.log-link-input {
   opacity: 0.9;
 }
 .term-download:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
   box-shadow: var(--ring);
 }
 /* Beside the Windows download, what it is: wraps under the button on a narrow card. */

@@ -6,7 +6,7 @@ import { X } from 'lucide'
 import { getItem, setItem } from '../core/store'
 import { MAX_TTL_S, TTL_CHOICES, mintPageFor, publishEvents, stopEvents, utcMinute, type PageMessage } from '../p2p/page-core.mjs'
 import { icon } from './icons'
-import { button, copyText, el, toast } from './ui'
+import { button, copyText, el, openModal, toast } from './ui'
 
 const STORE_KEY = 'page-links'
 /** Pages this device keeps working at once. A page's key is never dropped while it works, so
@@ -42,43 +42,10 @@ const forget = async (token: string) => saveLinks((await loadLinks()).filter((x)
  * progress; its outcome then comes as a toast.
  */
 export function openPageLinkDialog(o: { room: string; messages: () => PageMessage[] }): void {
-  const prevFocus = document.activeElement as HTMLElement | null
-  const back = el('div', { class: 'modal-back' })
-  const content = el('div', { class: 'modal stack page-link', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Page link' })
+  const { back, box: content, close } = openModal('Page link', { cls: 'modal stack page-link' })
   let busy = false
   /** The page shown under Create, left out of the list below it. */
   let shown = ''
-  const close = () => {
-    back.remove()
-    document.removeEventListener('keydown', onKey)
-    prevFocus?.focus?.()
-  }
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') return close()
-    if (e.key !== 'Tab') return
-    const f = [...content.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input, select, [tabindex]:not([tabindex="-1"])')]
-    if (!f.length) return
-    const first = f[0]
-    const last = f[f.length - 1]
-    const at = document.activeElement as HTMLElement | null
-    // Focus can fall to the body when the control holding it is removed: pull it back in.
-    if (!at || !f.includes(at)) {
-      e.preventDefault()
-      ;(e.shiftKey ? last : first).focus()
-    } else if (e.shiftKey && at === first) {
-      e.preventDefault()
-      last.focus()
-    } else if (!e.shiftKey && at === last) {
-      e.preventDefault()
-      first.focus()
-    }
-  }
-  document.addEventListener('keydown', onKey)
-  back.addEventListener('click', (e) => {
-    if (e.target === back) close()
-  })
-  back.append(content)
-  document.body.append(back)
 
   const ttl = el('select') as HTMLSelectElement
   for (const c of TTL_CHOICES) ttl.append(el('option', { value: String(c.s), text: c.label }))

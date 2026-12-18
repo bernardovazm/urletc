@@ -1330,7 +1330,7 @@ with sync_playwright() as p:
         page.wait_for_timeout(150)
         # a peer tile double-click affordance is advertised in the fullscreen control
         check('tile fullscreen control is labelled per source',
-              page.locator('.stage-tile button[title^="Fullscreen "]').count() >= 1)
+              page.locator('.stage-tile button[title^="Full screen "]').count() >= 1)
         tcol.click()
         page.wait_for_timeout(200)
         check('collapsing hides the tiles grid', not page.locator('.tiles').is_visible())
@@ -1438,6 +1438,61 @@ with sync_playwright() as p:
     check('settings: OCR mode persists', st2.locator('select.ocr-select').input_value() == 'off')
     st2.locator('select.ocr-select').select_option('copy')  # restore the default for reruns
     page.wait_for_timeout(200)
+
+    # --- 13m2. Connect's online list, top-bar icons and the tile's bottom bar ---
+    # A fresh context so the presence toggles below cannot seed peers into the driven page.
+    ax_ctx = browser.new_context(permissions=['camera', 'microphone'])
+    ax = ax_ctx.new_page()
+    ax.goto(BASE)
+    ax.wait_for_selector('.composer', timeout=30000)
+    top_share = ax.locator('.topbar button.screen-share')
+    check('Share screen shows its icon before its text',
+          top_share.count() == 1
+          and top_share.evaluate("e => e.firstElementChild?.tagName.toLowerCase() === 'svg'")
+          and top_share.inner_text().strip() == 'Share screen',
+          top_share.inner_text() if top_share.count() else 'absent')
+    ax.locator('.topbar button[data-tool="connect"]').click()
+    ax.wait_for_selector('.modal .group-label:has-text("Nearby")', timeout=5000)
+    ax.wait_for_selector('.modal input.presence-chk', timeout=5000)
+    conn_chk = ax.locator('.modal input.presence-chk').first
+    check('Connect carries the online list switch with the presence-only explanation',
+          conn_chk.count() == 1
+          and 'no messages, files or media' in ax.locator('.modal label:has(input.presence-chk)').first.inner_text().lower())
+    conn_chk.check()
+    ax.keyboard.press('Escape')
+    ax.evaluate("location.hash = '#/t/settings'")
+    ax.wait_for_selector('details.card input.presence-chk', timeout=20000)
+    set_chk = ax.locator('details.card input.presence-chk').last
+    check('turning on the Connect switch turns on the Settings switch', set_chk.is_checked())
+    set_chk.uncheck()
+    ax.evaluate("location.hash = ''")
+    ax.locator('.topbar button[data-tool="connect"]').click()
+    ax.wait_for_selector('.modal input.presence-chk', timeout=5000)
+    check('turning off the Settings switch updates the open Connect dialog',
+          not ax.locator('.modal input.presence-chk').first.is_checked())
+    ax.keyboard.press('Escape')
+
+    ax.locator('.composer .bar button[title^="Share your camera"]').click()
+    ax.wait_for_selector('.tiles .stage-tile', timeout=10000)
+    tile_bar = ax.evaluate("""() => {
+      const t = document.querySelector('.tiles .stage-tile');
+      const bar = t && t.querySelector(':scope > .tile-foot, .tile-media > .tile-foot');
+      const ctl = bar && bar.querySelector('.tile-ctl');
+      const name = bar && bar.querySelector('.tile-name');
+      const bs = ctl ? [...ctl.querySelectorAll('button')] : [];
+      const box = e => e.getBoundingClientRect();
+      return { bar: !!bar, ctl: !!ctl,
+        nameLeft: !!name && !!ctl && box(name).left < box(ctl).left,
+        count: bs.length, labels: bs.map(b => b.getAttribute('aria-label') || b.title),
+        minSide: bs.length ? Math.min(...bs.map(b => Math.min(box(b).width, box(b).height))) : 0,
+        bottomGap: t && bar ? box(t).bottom - box(bar).bottom : -1 };
+    }""")
+    check('tile controls sit in a bottom bar beside the name and carry accessible names',
+          tile_bar['bar'] and tile_bar['ctl'] and tile_bar['nameLeft'] and tile_bar['count'] >= 2
+          and all(tile_bar['labels']) and tile_bar['minSide'] >= 24 and tile_bar['bottomGap'] < 4,
+          str(tile_bar))
+    ax.locator('.composer .bar button[title*="Stop sharing"]').first.click()
+    ax_ctx.close()
 
     # ============ tools driven with real inputs: regressions ============
     # poll() is defined further down, beside the file-transfer contexts, so this section
@@ -7244,8 +7299,18 @@ with sync_playwright() as p:
     cv_show = cv_b.locator(CV_TILE + ' .tile-cover button')
     check('cover: it offers one Show button', cv_show.count() == 1 and cv_show.inner_text().strip() == 'Show',
           cv_show.inner_text() if cv_show.count() else 'absent')
+    cv_chk = cv_b.locator(CV_TILE + ' .tile-cover input.cover-off-chk')
+    check('cover: Show carries a default-checked stop-covering checkbox',
+          cv_chk.count() == 1 and cv_chk.first.is_checked()
+          and "Don't cover screens again" in cv_b.locator(CV_TILE + ' .tile-cover').inner_text(),
+          cv_b.locator(CV_TILE + ' .tile-cover').inner_text() if cv_chk.count() else 'absent')
     if cv_show.count():
         cv_show.click()
+    cv_b.evaluate("location.hash = '#/t/settings'")
+    cv_b.wait_for_selector('details.card input.cover-chk', timeout=20000)
+    check('cover: Show with the box checked turns cover-video off in Settings',
+          not cv_b.locator('details.card input.cover-chk').last.is_checked())
+    cv_b.evaluate("location.hash = ''")
     cv_open = poll(lambda: (lambda st: st and not st['covered'] and not st['blur'] and not st['muted'])(cv_b.evaluate(CV_STATE)), 5)
     check('cover: one press shows it with its sound', bool(cv_open), str(cv_b.evaluate(CV_STATE)))
     check('cover: Studio offers recording once the source is shown',

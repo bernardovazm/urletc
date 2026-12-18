@@ -81,7 +81,7 @@ export function screenShareSupport(): ScreenShareSupport {
  *  block, since a tooltip is unreachable by touch and cannot hold three lines. */
 export function screenShareNote(): HTMLElement {
   const cap = screenShareSupport()
-  const summary = el('summary', {}, [el('span', { class: 'chev', text: '>' }), el('span', { text: cap.line })])
+  const summary = el('summary', {}, [el('span', { class: 'chev', text: '>', 'aria-hidden': 'true' }), el('span', { text: cap.line })])
   const body = el(
     'div',
     { class: 'note-body' },

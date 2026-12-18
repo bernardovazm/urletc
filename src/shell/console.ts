@@ -36,13 +36,16 @@ import {
   MicOff,
   Minimize,
   Monitor,
+  MonitorUp,
   PanelRightClose,
   Paperclip,
   PictureInPicture2,
   Pin,
+  Plus,
   Power,
   RadioTower,
   ScreenShare,
+  ScreenShareOff,
   ShieldCheck,
   SlidersHorizontal,
   Trash,
@@ -80,7 +83,7 @@ import { weatherTicker } from './ticker-weather'
 import { mountTickers } from './tickers'
 import { countView } from '../core/metrics'
 import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
-import { button, copyText, el, setLabel, toast, type Label } from './ui'
+import { button, copyText, el, openModal, setLabel, toast, type Label } from './ui'
 import { icon, namedIcon, type IconNode } from './icons'
 
 type Tier = 'personal' | 'nearby' | 'code' | 'presence'
@@ -252,6 +255,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // syncCodeUrl runs from the deep-link router, which dispatches long before the presence
   // bootstrap further down would have initialised it.
   let presenceWanted = false
+  /** Switch the online list, from Connect or an invitation. Settings writes the same key and
+   *  sends the same event, and the handler below (wt:presence) does the joining. */
+  const setPresence = (on: boolean) => {
+    void setItem('presence-on', on)
+    window.dispatchEvent(new CustomEvent('wt:presence', { detail: on }))
+  }
   // ---------- transport trouble ----------
   // The roster says whether a peer authenticated; this says whether the connection under
   // it is up. Keyed by tier and peerId together, so a device reachable on two tiers is
@@ -460,7 +469,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const LIGHTBOX_MAX = 4096 // longest side of the full-size view, in canvas pixels
   const openLightbox = (img: HTMLImageElement) => {
     if (!img.complete || !img.naturalWidth) return
-    const back = el('div', { class: 'modal-back lightbox', role: 'dialog', 'aria-modal': 'true', 'aria-label': img.alt || 'Image' })
     // Painted from the decoded preview rather than reloaded from its URL: a pasted image's
     // blob URL is revoked as soon as the preview has loaded. Scaled down past LIGHTBOX_MAX,
     // since a phone photo at full size is a canvas of hundreds of megabytes, and past the
@@ -470,28 +478,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const h = Math.round(img.naturalHeight * scale)
     const full = el('canvas', { width: String(w), height: String(h), role: 'img', 'aria-label': img.alt }) as HTMLCanvasElement
     full.getContext('2d')?.drawImage(img, 0, 0, w, h)
-    const prevFocus = document.activeElement as HTMLElement | null
-    const done = () => {
-      back.remove()
-      document.removeEventListener('keydown', onKey, true)
-      prevFocus?.focus?.()
-    }
-    // Escape closes; Tab stays on Close, the dialog's one control, as consent() traps it.
-    const onKey = (k: KeyboardEvent) => {
-      if (k.key === 'Tab') {
-        k.preventDefault()
-        closeBtn.focus()
-        return
-      }
-      if (k.key !== 'Escape') return
-      k.stopPropagation()
-      done()
-    }
-    const closeBtn = button('Close', done, 'ghost', 'Close the full-size image')
-    back.append(full, closeBtn)
-    back.addEventListener('click', done)
-    document.addEventListener('keydown', onKey, true)
-    document.body.append(back)
+    // Close is the dialog's one control, so Tab stays on it.
+    const m = openModal(img.alt || 'Image', { cls: 'lightbox' })
+    const closeBtn = button('Close', m.close, 'ghost', 'Close the full-size image')
+    m.box.append(full, closeBtn)
+    m.box.addEventListener('click', m.close)
     closeBtn.focus()
   }
   feed.addEventListener('click', (e) => {
@@ -793,7 +784,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   /** Feed card as a native <details> so any output can be collapsed out of the way. */
   const collapsibleCard = (head: (Node | string)[], open = true): { card: HTMLElement; body: HTMLElement } => {
-    const summary = el('summary', {}, [el('span', { class: 'chev', text: '>' }), ...head])
+    const summary = el('summary', {}, [el('span', { class: 'chev', text: '>', 'aria-hidden': 'true' }), ...head])
     // Buttons/links/inputs in the summary act without toggling the card.
     summary.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('button, a, input')) e.preventDefault()
@@ -1083,14 +1074,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const peersBox = el('div', { class: 'peers' })
   // A button: "1 connected" invites a click, and the roster it opens holds the Go offline
   // switch. Wired to the sidebar once that exists (statusChip.onclick below).
-  const statusChip = el('button', { class: 'badge status-chip', type: 'button' })
+  const statusChip = el('button', { class: 'badge status-chip', type: 'button', 'aria-live': 'polite' })
 
   // Going offline as a launcher entry, pinnable like Share screen: Rooms off used to be a
   // checkbox inside Connect only. One press leaves every room and closes every connection
   // (setOffline); the same button brings them back.
   const OFFLINE_ENTRY = 'offline'
-  // "Reconnect" rather than "Go online" when offline: joining the online list (Settings) is a
-  // different thing.
+  // "Reconnect" rather than "Go online" when offline: joining the online list (Connect or
+  // Settings) is a different thing.
   const offlineLabel = () => (offline ? 'Reconnect' : 'Go offline')
   const offlineTitle = () =>
     offline
@@ -1308,13 +1299,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       all[Math.min(at, all.length - 1)]?.focus()
     }
   }
+  const roomsOnButton = (then?: () => unknown) =>
+    button('Turn rooms on', () => void setOffline(false).then(then), 'ghost small', 'Join your own devices, nearby, the online list if it is on, and your code room again')
   const renderRosterRows = () => {
     peersBox.replaceChildren()
     if (offline) {
-      peersBox.append(
-        el('div', { class: 'muted small', text: 'Rooms are off. This device is connected to no one.' }),
-        button('Turn rooms on', () => void setOffline(false), 'ghost small', 'Join your own devices, nearby and your code room again'),
-      )
+      peersBox.append(el('div', { class: 'muted small', text: 'Rooms are off. This device is connected to no one.' }), roomsOnButton())
       return
     }
     if (!sessions.size) {
@@ -1796,7 +1786,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     media: HTMLMediaElement
     wrap: HTMLElement // the .stage-tile (video) or the bare <audio> (audio-only, in sink)
     recorder: MediaRecorder | null
-    fsBtn: HTMLElement | null
     relabel: () => void // redraws the nameplate and control names from `label`
   }
   const stageTiles: StageTile[] = []
@@ -1809,20 +1798,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     for (const f of stageSubs) f()
   }
 
-  // Without a fullscreenchange listener the button icon and its aria-label keep saying
-  // "Fullscreen" while already fullscreen, and Esc drops back into a grid with the source
-  // you were watching un-pinned.
+  // Without a fullscreenchange listener the button icon and its name keep saying "Full
+  // screen" while already in full screen, and Esc drops back into a grid with the source you
+  // were watching un-pinned. relabel() redraws the full screen button with the other names.
   document.addEventListener('fullscreenchange', () => {
-    const fsEl = document.fullscreenElement
     for (const t of stageTiles) {
-      if (!t.fsBtn) continue
-      const on = fsEl === t.wrap
-      setLabel(t.fsBtn, icon(on ? Minimize : Maximize))
-      const title = on ? `Exit fullscreen of ${t.label}` : `Fullscreen ${t.label}`
-      t.fsBtn.title = title
-      t.fsBtn.setAttribute('aria-label', title)
-      // Pin what you chose to watch, so leaving fullscreen lands on it instead of a grid.
-      if (on && spotId !== t.id) toggleSpot(t.id)
+      t.relabel()
+      // Pin what you chose to watch, so leaving full screen lands on it instead of a grid.
+      if (document.fullscreenElement === t.wrap && spotId !== t.id) toggleSpot(t.id)
     }
   })
 
@@ -2046,7 +2029,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       media,
       wrap: media,
       recorder: null,
-      fsBtn: null,
       relabel: () => {},
     }
     if (hasVideo) {
@@ -2063,9 +2045,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       tile.relabel = () => {
         for (const f of relabelers) f()
       }
-      // Fullscreen targets the wrapper, not the <video>: fullscreening the media element
-      // alone drops the nameplate and the overlay controls out of the fullscreen layer.
-      const wrap = el('div', { class: `stage-tile kind-${opts.kind}`, tabindex: '0' })
+      // Full screen targets the wrapper, not the <video>: full screen on the media element
+      // alone drops the nameplate and the controls out of the full screen layer. The tile is
+      // a named group so the focus stop it is (Enter or F for full screen) says whose it is.
+      const wrap = el('div', { class: `stage-tile kind-${opts.kind}`, tabindex: '0', role: 'group' })
+      relabelers.push(() => wrap.setAttribute('aria-label', tile.label))
       const toggleFs = () => {
         if (document.fullscreenElement === wrap) void document.exitFullscreen?.()
         else void wrap.requestFullscreen?.().catch(() => {})
@@ -2073,11 +2057,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const ctl = el('div', { class: 'tile-ctl' })
       // Every tile renders the same four buttons, so an unqualified label reads as N
       // identical controls to a screen reader. The label is already validated and
-      // 40-char capped by asMeta, so naming them costs no extra injection surface.
-      const fsBtn = named(button(icon(Maximize), toggleFs, 'icon sm'), () =>
-        document.fullscreenElement === wrap ? `Exit fullscreen of ${tile.label}` : `Fullscreen ${tile.label}`,
-      )
-      tile.fsBtn = fsBtn
+      // 40-char capped by asMeta, so naming them costs no extra injection surface. In full
+      // screen only one tile is on screen, so its exit needs no source in its name.
+      const fsBtn = button(icon(Maximize), toggleFs, 'icon sm tile-fs')
+      relabelers.push(() => {
+        const on = document.fullscreenElement === wrap
+        setLabel(fsBtn, icon(on ? Minimize : Maximize))
+        fsBtn.title = on ? 'Exit full screen' : `Full screen ${tile.label}`
+        fsBtn.setAttribute('aria-label', fsBtn.title)
+      })
       ctl.append(
         named(
           button(icon(Pin), () => toggleSpot(tile.id), 'icon sm'),
@@ -2156,21 +2144,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           ),
         )
       }
-      // Double-click anywhere on the tile is the affordance people actually reach for;
-      // the overlay button is invisible until hover and absent entirely on touch.
+      // Double-click anywhere on the picture is the affordance people actually reach for.
       wrap.addEventListener('dblclick', (e) => {
-        if ((e.target as HTMLElement).closest('button')) return
+        if ((e.target as HTMLElement).closest('button, input, select, label')) return
         toggleFs()
       })
+      // On the tile itself only: Enter on a control inside it (the cover's checkbox, the share
+      // bar's select) is that control's own key.
       wrap.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter' && e.key !== 'f') return
-        if ((e.target as HTMLElement).closest('button')) return
+        if (e.target !== wrap || (e.key !== 'Enter' && e.key !== 'f')) return
         e.preventDefault()
         toggleFs()
       })
       // Your own sources carry your name too, marked, so a screenshot or a second screen
-      // showing this stage still says whose feed is whose.
+      // showing this stage still says whose feed is whose. Name and controls share one bar
+      // along the bottom edge, the name on the left and the controls on the right.
       const plate = el('div', { class: 'tile-name' })
+      const foot = el('div', { class: 'tile-foot' }, [plate, ctl])
       // A remote screen that carries sound says so: of two screens from one person, the one
       // with the music is the one a viewer turns down.
       const withSound = opts.peerId !== null && opts.kind === 'screen' && opts.stream.getAudioTracks().length > 0
@@ -2180,9 +2170,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // hover overlay above is unreachable by touch, and an expanded stage hides the
         // composer, which left no visible way to add a second screen or to tell two apart.
         wrap.classList.add('own-screen')
-        wrap.append(el('div', { class: 'tile-media' }, [media, plate, ctl]), shareBar(tile, relabelers))
+        wrap.append(el('div', { class: 'tile-media' }, [media, foot]), shareBar(tile, relabelers))
       } else {
-        wrap.append(media, plate, ctl)
+        wrap.append(media, foot)
       }
       tile.wrap = wrap
       tiles.append(wrap)
@@ -2396,19 +2386,36 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // outside the tile, so the blur does not, and the tile's PiP control is hidden.
     if (document.pictureInPictureElement === media) void document.exitPictureInPicture().catch(() => {})
     const text = el('div', { class: 'tile-cover-text' })
+    // Ticked by default: most people pressing Show are not streaming, and covering every
+    // later screen again only gets in their way. Ticked, Show turns the setting off for every
+    // tile and every screen still to come (Settings turns it back on); unticked, it shows
+    // this device's video only.
+    const stopCovering = el('input', { type: 'checkbox', class: 'cover-off-chk' }) as HTMLInputElement
+    stopCovering.checked = true
     const show = button('Show', () => {
+      if (stopCovering.checked) {
+        void setItem('cover-video', false)
+        window.dispatchEvent(new CustomEvent('wt:cover-video', { detail: false }))
+        sys('Video from other devices is no longer hidden. Settings, under Screen sharing, hides it again.')
+        return
+      }
       shownFrom.add(key)
       for (const [m, reveal] of [...coveredMedia]) if (m.closest('.stage-tile')?.getAttribute('data-cover-key') === key) reveal()
     })
-    const cover = el('div', { class: 'tile-cover' }, [text, show])
+    const cover = el('div', { class: 'tile-cover' }, [
+      text,
+      show,
+      el('label', { class: 'row small cover-off' }, [stopCovering, el('span', { text: "Don't cover screens again (I'm not streaming)" })]),
+    ])
     tile.wrap.setAttribute('data-cover-key', key)
     tile.wrap.append(cover)
     const relabel = tile.relabel
     const sync = () => {
       text.replaceChildren(el('strong', { text: tile.label }), el('span', { text: 'Hidden: not from one of your devices.' }))
-      show.title = `Show ${tile.label}, and any other video from the same device`
+      show.title = stopCovering.checked ? `Show ${tile.label} and all other hidden video, and stop hiding video` : `Show ${tile.label}, and any other video from the same device`
       show.setAttribute('aria-label', show.title)
     }
+    stopCovering.addEventListener('change', sync)
     tile.relabel = () => {
       relabel()
       sync()
@@ -2416,7 +2423,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     sync()
     coveredMedia.set(media, () => {
       coveredMedia.delete(media)
+      // The pressed Show goes with the cover: keep keyboard focus on the tile it showed.
+      const hadFocus = cover.contains(document.activeElement)
       cover.remove()
+      if (hadFocus) tile.wrap.focus()
       tile.wrap.classList.remove('covered')
       tile.wrap.removeAttribute('data-cover-key')
       tile.relabel = relabel
@@ -2694,46 +2704,70 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const menu = el('div', { class: 'menu stop-menu', role: 'menu', 'aria-label': 'Stop sharing' })
     const close = () => {
       menu.remove()
+      anchor.setAttribute('aria-expanded', 'false')
       document.removeEventListener('pointerdown', outside, true)
       document.removeEventListener('keydown', onKey, true)
     }
     const outside = (e: Event) => {
       if (!menu.contains(e.target as Node) && e.target !== anchor) close()
     }
+    // A menu's keys: arrows and Home/End move between the entries, Escape closes it onto its
+    // button, and Tab leaves it from that button.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      close()
-      anchor.focus()
+      const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      const at = items.indexOf(document.activeElement as HTMLElement)
+      const to = ({ ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 } as Record<string, number | undefined>)[e.key]
+      if (to !== undefined) {
+        e.preventDefault()
+        items[(to + items.length) % items.length]?.focus()
+      } else if (e.key === 'Escape' || e.key === 'Tab') {
+        if (e.key === 'Escape') e.preventDefault()
+        close()
+        anchor.focus()
+      }
     }
     // Each entry names the surface and whether it carries sound, the two things that tell a
     // game table from a music tab, so the wrong one is not ended mid-session.
+    const item = (label: string, act: () => void, title?: string) => {
+      const b = button(label, () => (close(), act()), 'ghost menu-item', title)
+      b.setAttribute('role', 'menuitem')
+      return b
+    }
     for (const st of live) {
       const label = stageTiles.find((t) => t.peerId === null && t.stream === st)?.label ?? 'screen'
-      menu.append(button(`Stop ${shareName(label, st)}`, () => (close(), unpublish(st)), 'ghost menu-item', `Stop sharing ${label}`))
+      menu.append(item(`Stop ${shareName(label, st)}`, () => unpublish(st), `Stop sharing ${label}`))
     }
     menu.append(
       el('hr', { class: 'menu-sep' }),
-      button('Stop all screens', () => (close(), live.forEach(unpublish)), 'ghost menu-item'),
+      item('Stop all screens', () => live.forEach(unpublish)),
     )
     document.body.append(menu)
     placeMenu(menu, anchor.getBoundingClientRect())
+    anchor.setAttribute('aria-expanded', 'true')
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('keydown', onKey, true)
     ;(menu.querySelector('button') as HTMLElement | null)?.focus()
   }
+  // The same label on the bar and in Tools, icon included: the share icon to start, the
+  // crossed one while pressing it stops something.
   const screenLabel = (): Label => {
     const n = localScreens().length
-    return n > 1 ? [`Sharing ${n} screens`, icon(ChevronDown)] : n ? 'Stop sharing' : 'Share screen'
+    return n > 1 ? [icon(ScreenShareOff), `Sharing ${n} screens`, icon(ChevronDown)] : n ? [icon(ScreenShareOff), 'Stop sharing'] : [icon(MonitorUp), 'Share screen']
   }
   const screenTitle = () => {
     const n = localScreens().length
     return n > 1 ? `Stop one of your ${n} screens, or all of them` : n ? 'Stop sharing your screen' : 'Share your screen with paired and code devices'
   }
-  const screenBtn = button('Share screen', () => toggleScreen(screenBtn), 'ghost tool-pin screen-share', 'Share your screen with paired and code devices')
+  const screenBtn = button(screenLabel(), () => toggleScreen(screenBtn), 'ghost tool-pin screen-share', screenTitle())
   screenBtn.dataset.tool = SCREEN_ENTRY
   // Beside it while a screen is live: adding a second share was only reachable through an
   // unlabelled composer button that an expanded stage hides.
-  const screenAddBtn = button('Add screen', () => void startMedia('screen'), 'ghost screen-add hidden', 'Share another screen, window or tab alongside the current one')
+  const screenAddBtn = button(
+    [icon(Plus), 'Add screen'],
+    () => void startMedia('screen'),
+    'ghost screen-add hidden',
+    'Share another screen, window or tab alongside the current one',
+  )
   const stageAddBtn = button('Add screen', () => void startMedia('screen'), 'ghost small stage-add hidden', 'Share another screen, window or tab alongside the current one')
   tilesHead.insertBefore(stageAddBtn, tilesHead.querySelector('.row.tight'))
   function syncScreenBtn(): void {
@@ -2742,7 +2776,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     screenBtn.title = screenTitle()
     // With two or more live it opens a menu of them instead of stopping one.
     if (localScreens().length > 1) screenBtn.setAttribute('aria-haspopup', 'menu')
-    else screenBtn.removeAttribute('aria-haspopup')
+    else {
+      screenBtn.removeAttribute('aria-haspopup')
+      screenBtn.removeAttribute('aria-expanded')
+    }
     screenBtn.setAttribute('aria-pressed', String(on))
     screenBtn.classList.toggle('on', on)
     screenAddBtn.classList.toggle('hidden', !on || !screenBtn.isConnected)
@@ -2815,6 +2852,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   let launcher: HTMLElement | null = null
+  // The button the open launcher belongs to: it says so (aria-expanded), and keyboard focus
+  // leaving the launcher goes back through it.
+  let launcherAnchor: HTMLElement | null = null
   let launcherCloseTimer = 0
   // Hover preview: a values flyout for the Generators launcher item (declared here so
   // closeLauncher can dismiss it in the same gesture).
@@ -2833,6 +2873,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const closeLauncher = () => {
     launcher?.remove()
     launcher = null
+    launcherAnchor?.setAttribute('aria-expanded', 'false')
+    launcherAnchor = null
     closeGenFlyout()
   }
   const scheduleLauncherClose = () => {
@@ -2931,7 +2973,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       menu.replaceChildren()
       if (screenCapture && 'share screen'.includes(filter.toLowerCase())) {
         const b = button(
-          [icon(ScreenShare), ...[screenLabel()].flat()],
+          screenLabel(),
           () => {
             closeLauncher()
             toggleScreen(toolsBtn)
@@ -2975,7 +3017,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           [icon(RadioTower), 'Connect'],
           () => {
             closeLauncher()
-            void openConnect()
+            void openConnect(toolsBtn)
           },
           'ghost tool-open',
           connectTitle,
@@ -2990,7 +3032,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           [icon(m.icon ?? Wrench), m.name],
           () => {
             closeLauncher()
-            void launchTool(m)
+            void launchTool(m, true)
           },
           'ghost tool-open',
           `${m.description} (drag to reorder)`,
@@ -3031,18 +3073,33 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     document.body.append(menu)
     placeMenu(menu, (anchor ?? topbar).getBoundingClientRect())
     launcher = menu
+    launcherAnchor = anchor ?? null
+    launcherAnchor?.setAttribute('aria-expanded', 'true')
     // Opened by a press rather than a hover, focus goes into the menu: it is appended at the
     // end of the page, so a keyboard user otherwise had to Tab past every card to reach it.
+    // Tabbing out of either end closes it and hands focus to its button before the browser
+    // moves it, so the next stop is the one after (or before) that button, as if the menu
+    // sat right beside it.
     if (focusFirst) menu.querySelector<HTMLElement>('button')?.focus()
+    menu.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab' || !anchor) return
+      const f = menu.querySelectorAll<HTMLElement>('button')
+      if (document.activeElement !== (e.shiftKey ? f[0] : f[f.length - 1])) return
+      closeLauncher()
+      anchor.focus()
+    })
   }
   /** Give a button hover-open behavior for the launcher. */
   const hoverTools = (b: HTMLElement) => {
+    b.setAttribute('aria-expanded', 'false')
     b.addEventListener('mouseenter', () => openTools('', b))
     b.addEventListener('mouseleave', scheduleLauncherClose)
     return b
   }
 
-  async function launchTool(m: ToolManifest) {
+  /** Open a tool's card. `focus` puts keyboard focus on it, for a launch from the launcher,
+   *  whose entry goes away with the launcher and would otherwise drop focus to the body. */
+  async function launchTool(m: ToolManifest, focus = false) {
     // Built-in tools only: a Workshop tool's id is whatever its author typed.
     if (m.source === 'builtin') countView(m.id)
     let mod: ToolModule | null = null
@@ -3063,6 +3120,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       removed = true
       mod?.deactivate?.(container)
     })
+    if (focus) card.querySelector('summary')?.focus()
     try {
       const loaded = await m.load()
       if (removed) return
@@ -4034,42 +4092,40 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return f
   }
 
+  /** The online list switch for Connect, beside the other ways to reach people. While rooms
+   *  are off it keeps its stored state and says so, with the roster's Turn rooms on: turning
+   *  the list on joins nothing until rooms are back on, the same as from Settings. */
+  const presenceBlock = (render: () => Promise<void>): HTMLElement[] => {
+    const chk = el('input', { type: 'checkbox', class: 'presence-chk' }) as HTMLInputElement
+    chk.checked = presenceWanted
+    chk.addEventListener('change', () => setPresence(chk.checked))
+    return [
+      el('div', { class: 'group-label', text: 'Online list' }),
+      el('label', { class: 'row small' }, [
+        chk,
+        el('span', { text: 'Online list. See everyone else using the app right now, and let them see you. Presence only: no messages, files or media travel over it.' }),
+      ]),
+      ...(offline
+        ? [
+            el('div', { class: 'row small presence-off' }, [
+              el('span', { class: 'muted', text: 'Rooms are off, so no one sees you on the list until they are back on.' }),
+              roomsOnButton(render),
+            ]),
+          ]
+        : []),
+    ]
+  }
+
   // ---------- connect modal ----------
-  async function openConnect() {
-    const prevFocus = document.activeElement as HTMLElement | null
-    const back = el('div', { class: 'modal-back' })
-    const close = () => {
-      back.remove()
-      document.removeEventListener('keydown', onKey)
-      prevFocus?.focus?.()
+  async function openConnect(returnTo?: HTMLElement) {
+    // The online list switch here and the one in Settings write the same key and send the
+    // same event; this one follows the event while the dialog is open.
+    const { box: content, close } = openModal('Connect', { cls: 'modal stack', returnTo, onClose: () => window.removeEventListener('wt:presence', onPresence) })
+    const onPresence = (e: Event) => {
+      const chk = content.querySelector<HTMLInputElement>('input.presence-chk')
+      if (chk) chk.checked = !!(e as CustomEvent).detail
     }
-    // Escape cancels; Tab is trapped inside the dialog (mirrors consent() in ui.ts) so
-    // focus can't wander to the page behind an aria-modal overlay.
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        close()
-        return
-      }
-      if (e.key !== 'Tab') return
-      const f = content.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
-      if (!f.length) return
-      const first = f[0]
-      const last = f[f.length - 1]
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault()
-        last.focus()
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', onKey)
-    back.addEventListener('click', (e) => {
-      if (e.target === back) close()
-    })
-    const content = el('div', { class: 'modal stack', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Connect' })
-    back.append(content)
-    document.body.append(back)
+    window.addEventListener('wt:presence', onPresence)
 
     const render = async () => {
       // The only Close used to be the last control, after a long scroll on a phone.
@@ -4089,7 +4145,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           ]),
         )
         if (offline) {
-          content.append(el('div', { class: 'row' }, [el('span', { class: 'spacer' }), button('Close', close, 'ghost')]))
+          content.append(...presenceBlock(render), el('div', { class: 'row' }, [el('span', { class: 'spacer' }), button('Close', close, 'ghost')]))
           if (!content.contains(document.activeElement)) offChk.focus()
           return
         }
@@ -4421,7 +4477,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
             : nearbyState === 'off'
               ? 'Off. Turn on Nearby discovery in Settings to find devices on this network.'
               : 'Unavailable on this network (WebRTC/UDP blocked).'
-      content.append(el('div', { class: 'group-label', text: 'Nearby (automatic)' }), el('div', { class: 'muted small', text: nearbyText }))
+      content.append(el('div', { class: 'group-label', text: 'Nearby (automatic)' }), el('div', { class: 'muted small', text: nearbyText }), ...presenceBlock(render))
 
       // Pre-call gear check: one click into the Device Check tool.
       content.append(
@@ -4441,9 +4497,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       )
 
       content.append(el('div', { class: 'row' }, [el('span', { class: 'spacer' }), button('Close', close, 'ghost')]))
-      // A re-render replaces the element that had focus, which puts focus on the page
-      // behind the dialog, where the Tab trap no longer reaches it. Bring it back to the
-      // room list, the part a re-render is usually about.
+      // A re-render replaces the element that had focus, and focus falls to the body, where
+      // a screen reader loses its place. Bring it back to the room list, the part a re-render
+      // is usually about.
       if (!content.contains(document.activeElement)) content.querySelector<HTMLElement>('.recent-rooms button, input, button')?.focus()
     }
     await render()
@@ -4542,8 +4598,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const toolsBtn = hoverTools(button('Tools', () => openTools('', toolsBtn, true), 'ghost', 'All tools. Hover to open, drag to reorder'))
 
   // Above the roster: the name it shows for you, and the one switch that empties it. The
-  // online list is opted into in Settings, or from an invitation; a second switch here read as
-  // the opposite of Go offline.
+  // online list is opted into in Connect or Settings, or from an invitation; a second switch
+  // here read as the opposite of Go offline.
   const sideTools = el('div', { class: 'stack pad-x' }, [
     nameField(),
     ...(p2pReady ? [el('label', { class: 'row small', title: 'Connect to no one and use the tools alone' }, [sideOffline, el('span', { text: 'Go offline' })])] : []),
@@ -4563,7 +4619,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     setSidebarOpen(true)
     sideOffline.focus()
   })
-  const sidebar = el('div', { class: 'sidebar' }, [
+  const sidebar = el('aside', { class: 'sidebar', 'aria-label': 'Devices & people' }, [
     el('div', { class: 'side-head' }, [
       el('h4', { text: 'Devices & people' }),
       el('span', { class: 'spacer' }),
@@ -4572,7 +4628,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     sideTools,
     peersBox,
   ])
-  const bodyEl = el('div', { class: 'body' }, [el('div', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap]), sidebar])
+  // Landmarks: the bar is the banner, the stage, feed and composer the main region, the
+  // roster a complementary one, so a screen reader can jump between them.
+  const bodyEl = el('div', { class: 'body' }, [el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap]), sidebar])
   const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen), 'icon roster-toggle', 'Show / hide devices & people')
   const applySidebar = () => {
     sidebar.classList.toggle('open', sidebarOpen)
@@ -4581,8 +4639,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   applySidebar()
 
-  const topbar = el('div', { class: 'topbar' }, [
-    el('span', { class: 'brand', text: 'urletc' }),
+  const topbar = el('header', { class: 'topbar' }, [
+    el('h1', { class: 'brand', text: 'urletc' }),
     statusChip,
     codeChip,
     el('span', { class: 'spacer' }),
@@ -4801,9 +4859,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
   }).start()
 
-  // Escape dismisses the tool launcher.
+  // Escape dismisses the tool launcher, and focus inside it goes back to its button.
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeLauncher()
+    if (e.key !== 'Escape' || !launcher) return
+    const back = launcher.contains(document.activeElement) ? launcherAnchor : null
+    closeLauncher()
+    back?.focus()
   })
 
   // ---------- global paste (image capture; text routed when not typing) ----------
@@ -5065,8 +5126,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const enable = button(
       'Turn it on',
       () => {
-        void setItem('presence-on', true)
-        window.dispatchEvent(new CustomEvent('wt:presence', { detail: true }))
+        setPresence(true)
         decided('Online list on.', () => removeItem('presence-invite'))
       },
       'ghost small',
@@ -5097,7 +5157,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     presenceWanted = !!(e as CustomEvent).detail
     syncCodeUrl() // the address bar is the invite, so it carries the current opt-in
     const has = sessions.get('presence')
-    if (presenceWanted && !has) void startPresence()
+    if (presenceWanted && offline) sys('Online list on. Rooms are off, so you join it once they are back on.')
+    else if (presenceWanted && !has) void startPresence()
     else if (!presenceWanted && has) {
       for (const peerId of [...inboundInvites.keys()]) dismissInvite(peerId)
       // Withdrawals go out on the presence session, so it is left once they are sent. A

@@ -1177,7 +1177,7 @@ except Exception:
     tails = ' || '.join(f'agent {i}: ' + a_.text()[-1200:] for i, a_ in enumerate(AGENTS))
     check('the run itself completes', False, traceback.format_exc()[-1500:] + ' || ' + tails)
 finally:
-    for name in ('node', 'exe', 'tray', 'clip', 'join', 'upgrade', 'refuse', 'ask-node', 'ask-exe', 'ask-exe-agent'):
+    for name in ('node', 'exe', 'tray', 'clip', 'join', 'upgrade', 'refuse', 'ask-node', 'ask-exe', 'ask-node-agent', 'ask-exe-agent'):
         if os.path.isdir(os.path.join(WORK, name)):
             try:
                 cli('stop', env=home_env(name), timeout=60)

@@ -765,7 +765,7 @@ try:
         check(
             'status: room from a bare code, name, terminal access on, link by agent id, and nobody connected',
             st.returncode == 0 and vb['room'] == CODE.upper() and vb['name'] == 'bravo-pc' and vb['access'] == 'on' and vb['link'] == link(CODE, id_b) and id_b != id_a
-            and 'none connected' in st.stdout and f"anyone in this room can use this computer's terminal as {user}." in st.stdout,
+            and 'none connected' in st.stdout and f"anyone in this room can ask to use this computer's terminal as {user}." in st.stdout,
             st.stdout + st.stderr,
         )
         check('agent: its --room applies to that run only', 'code' not in json.load(open(os.path.join(ENV_B['URLETC_TERM_HOME'], 'agent.json'))))

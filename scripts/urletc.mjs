@@ -2153,7 +2153,7 @@ async function agent(o) {
         if (typeof req.on !== 'boolean') return { error: 'ask takes on: true or false' }
         return setAsk(req.on)
       }
-      if (op === 'password') return setPassword(req.op)
+      if (op === 'password') return setPassword(req.to)
       if (op === 'idle') return setIdle(req.minutes)
       if (op === 'name') return setName(req.name)
       if (op === 'allow' || op === 'deny') return answerDevice(req.device, op === 'allow')
@@ -2598,7 +2598,7 @@ async function passwordCommand(o) {
     process.stdout.write(`${shown}\n`)
     return 0
   }
-  const r = await settingCommand('password', { op: o.password }, (cfg) => {
+  const r = await settingCommand('password', { to: o.password }, (cfg) => {
     const next = o.password === 'off' ? null : o.password === 'on' && cfg.password ? cfg.password : core.newPassword()
     return [{ password: next }, next ? `Its password is ${core.showPassword(next)} from its next start.` : 'It needs no password from its next start.']
   })

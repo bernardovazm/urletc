@@ -10,7 +10,9 @@
 // tell, or read by OCR with low confidence (junk from a script the loaded traineddata does
 // not cover reads as a confident guess in some Latin language).
 
+import { locale, t } from '../core/i18n'
 import { getTranslateMode } from '../core/prefs'
+import { workerError } from '../core/worker-error'
 import { button, consent, copyButton, el } from '../shell/ui'
 import { FILES, FROM_EN, MT_CACHE, TO_EN, modelBytes } from '../workers/mt-assets'
 
@@ -56,9 +58,10 @@ function ownLanguages(): Set<string> {
   return new Set(browserTags().map(base))
 }
 
+/** The name of a language in the page's language, as it reads inside a sentence ("português"). */
 export function languageName(code: string): string {
   try {
-    return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code
+    return new Intl.DisplayNames([locale()], { type: 'language' }).of(code) ?? code
   } catch {
     return code
   }
@@ -254,7 +257,7 @@ function mtWorker(): Worker {
   const broken = () => {
     if (worker === w) worker = null
     w.terminate()
-    for (const reject of pending.values()) reject(new Error('the translation worker stopped'))
+    for (const reject of pending.values()) reject(new Error(t('the translation worker stopped')))
     pending.clear()
   }
   w.addEventListener('error', broken)
@@ -274,13 +277,14 @@ function runModel(model: string, token: string, texts: string[], download: boole
     const onMsg = (e: MessageEvent) => {
       const m = e.data
       if (m.id !== id) return
-      if (m.type === 'status') onStatus(m.text)
+      // The worker has no catalog: it names the step and the text is worded here.
+      if (m.type === 'status') onStatus(m.step === 'translate' ? t('Translating {done}/{total}...', { done: m.done, total: m.total }) : t('Loading the translation model...'))
       else if (m.type === 'progress') {
-        if (m.data?.status === 'progress' && typeof m.data.progress === 'number') onStatus(`Downloading the translation model... ${Math.round(m.data.progress)}%`)
+        if (m.data?.status === 'progress' && typeof m.data.progress === 'number') onStatus(t('Downloading the translation model... {pct}%', { pct: Math.round(m.data.progress) }))
       } else if (m.type === 'result' || m.type === 'error') {
         done()
-        if (m.type === 'result' && Array.isArray(m.texts)) resolve(m.texts.map((t: unknown) => (typeof t === 'string' ? t : '')))
-        else reject(new Error(m.message ?? 'translation failed'))
+        if (m.type === 'result' && Array.isArray(m.texts)) resolve(m.texts.map((s: unknown) => (typeof s === 'string' ? s : '')))
+        else reject(new Error(m.message ?? t('translation failed')))
       }
     }
     pending.set(id, (e) => {
@@ -300,7 +304,7 @@ function runModel(model: string, token: string, texts: string[], download: boole
   })
 }
 
-const mb = (bytes: number) => `${Math.max(1, Math.round(bytes / 1e6))} MB`
+const mb = (bytes: number) => new Intl.NumberFormat(locale(), { style: 'unit', unit: 'megabyte' }).format(Math.max(1, Math.round(bytes / 1e6)))
 
 /** Translate with the pinned models, after consent for anything not yet downloaded. Rejects
  *  with NEEDS_DOWNLOAD when a file turned out to be missing or damaged after all. */
@@ -308,12 +312,14 @@ async function translateWithModels(plan: Extract<Plan, { engine: 'model' }>, tex
   const download = plan.download > 0
   if (download) {
     const ok = await consent({
-      title: 'Download translation model',
+      title: t('Download translation model'),
       permissions: [
-        `Download ${plan.steps.length > 1 ? 'two OPUS-MT models (through English)' : 'an OPUS-MT model'} from huggingface.co: ${mb(plan.download)}, cached after the first use`,
-        'Translate fully on your device; the text is not sent anywhere',
+        plan.steps.length > 1
+          ? t('Download two OPUS-MT models (through English) from huggingface.co: {size}, cached after the first use', { size: mb(plan.download) })
+          : t('Download an OPUS-MT model from huggingface.co: {size}, cached after the first use', { size: mb(plan.download) }),
+        t('Translate fully on your device; the text is not sent anywhere'),
       ],
-      runLabel: 'Download & translate',
+      runLabel: t('Download & translate'),
     })
     if (!ok) return null
   }
@@ -356,29 +362,29 @@ export async function attachTranslation(out: HTMLElement, text: string, ocrConfi
   const to = languageName(target)
   const status = el('span', { class: 'muted small' })
   const result = el('pre', { class: 'translation-out hidden', lang: target })
-  const copy = copyButton(() => result.textContent ?? '', undefined, 'Copy translation')
+  const copy = copyButton(() => result.textContent ?? '', undefined, t('Copy translation'))
   copy.classList.add('hidden')
   const head = el('div', { class: 'row small translation-head' }, [status, copy])
-  const block = el('div', { class: 'translation', role: 'group', 'aria-label': `Translation into ${to}` }, [head, result])
+  const block = el('div', { class: 'translation', role: 'group', 'aria-label': t('Translation into {language}', { language: to }) }, [head, result])
   out.after(block)
 
   const show = (texts: string[], engine: string) => {
     result.textContent = rebuild(parts, texts)
     result.classList.remove('hidden')
     copy.classList.remove('hidden')
-    status.textContent = `Translated from ${from} on this device (${engine})`
+    status.textContent = t('Translated from {language} on this device ({engine})', { language: from, engine })
   }
   const fail = (e: unknown) => {
-    status.textContent = `Translation failed: ${(e as Error)?.message ?? e}`
+    status.textContent = t('Translation failed: {message}', { message: workerError(String((e as Error)?.message ?? e)) })
   }
 
   const runBuiltin = (translator: Promise<BuiltinTranslator>) =>
     translator
-      .then(async (t) => {
-        status.textContent = `Translating from ${from}...`
+      .then(async (tr) => {
+        status.textContent = t('Translating from {language}...', { language: from })
         const texts: string[] = []
-        for (const u of parts) texts.push(await t.translate(u.text))
-        show(texts, 'browser')
+        for (const u of parts) texts.push(await tr.translate(u.text))
+        show(texts, t('browser'))
       })
       .catch(fail)
 
@@ -409,28 +415,30 @@ export async function attachTranslation(out: HTMLElement, text: string, ocrConfi
       plan!.engine === 'builtin'
         ? plan!.state === 'available'
           ? ''
-          : 'The browser downloads the language pack once.'
+          : t('The browser downloads the language pack once.')
         : plan!.download > 0
-          ? `Downloads ${mb(plan!.download)} once.`
+          ? t('Downloads {size} once.', { size: mb(plan!.download) })
           : ''
     const go = button(
-      `Translate from ${from}`,
+      t('Translate from {language}', { language: from }),
       () => {
         go.remove()
-        status.textContent = 'Starting...'
+        status.textContent = t('Starting...')
         if (plan!.engine === 'builtin') {
           // Synchronously, inside the click (createBuiltin).
-          void runBuiltin(createBuiltin(plan!.source, plan!.target, (loaded) => (status.textContent = `Downloading the language pack... ${Math.round(loaded * 100)}%`)))
+          void runBuiltin(
+            createBuiltin(plan!.source, plan!.target, (loaded) => (status.textContent = t('Downloading the language pack... {pct}%', { pct: Math.round(loaded * 100) }))),
+          )
         } else void runModels(plan!)
       },
       'ghost',
-      `Translate this text into ${to} on this device`,
+      t('Translate this text into {language} on this device', { language: to }),
     )
     status.textContent = note
     head.prepend(go)
   }
   if (mode === 'auto' && ready) {
-    status.textContent = `Translating from ${from}...`
+    status.textContent = t('Translating from {language}...', { language: from })
     if (plan.engine === 'builtin') void runBuiltin(createBuiltin(plan.source, plan.target, () => {}))
     else void runModels(plan)
   } else offer()

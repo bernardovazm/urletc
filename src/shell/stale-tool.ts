@@ -5,6 +5,7 @@
 // reload. The reload keeps the page's own address, a room link included, and the tool to open
 // is carried in sessionStorage.
 
+import { t } from '../core/i18n'
 import { idleForReload } from '../core/update-hold'
 import { button, el } from './ui'
 
@@ -64,7 +65,8 @@ export function staleToolNotice(m: { id: string; name: string }): HTMLElement | 
     ?.getRegistration()
     .then((r) => r?.update())
     .catch(() => {})
-  if (!navigator.onLine) return el('p', { class: 'muted', text: `${m.name} has not been opened on this device before, and it needs a connection the first time.` })
+  if (!navigator.onLine)
+    return el('p', { class: 'muted', text: t('{name} has not been opened on this device before, and it needs a connection the first time.', { name: m.name }) })
   const [lastId, lastAt] = (session.get(TRIED_KEY) ?? '').split(' ')
   const retried = lastId === m.id && Date.now() - Number(lastAt) < RETRY_MS
   if (!retried && idleForReload() && nothingOnPage(m.id)) {
@@ -72,7 +74,13 @@ export function staleToolNotice(m: { id: string; name: string }): HTMLElement | 
     return null
   }
   const text = retried
-    ? `${m.name} did not load, even after a reload. Try again in a minute.`
-    : `urletc was updated after this page opened, and ${m.name} comes with the update. Reloading opens it. It also closes the other tools and ends any call, share or transfer on this page.`
-  return el('div', { class: 'stack stale-tool' }, [el('p', { text }), el('div', { class: 'row' }, [button(`Reload and open ${m.name}`, () => reloadInto(m.id), 'primary')])])
+    ? t('{name} did not load, even after a reload. Try again in a minute.', { name: m.name })
+    : t(
+        'urletc was updated after this page opened, and {name} comes with the update. Reloading opens it. It also closes the other tools and ends any call, share or transfer on this page.',
+        { name: m.name },
+      )
+  return el('div', { class: 'stack stale-tool' }, [
+    el('p', { text }),
+    el('div', { class: 'row' }, [button(t('Reload and open {name}', { name: m.name }), () => reloadInto(m.id), 'primary')]),
+  ])
 }

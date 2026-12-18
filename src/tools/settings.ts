@@ -1,3 +1,4 @@
+import { LANGS, chosenLang, detectLang, setChosenLang, t, type Lang } from '../core/i18n'
 import { OCR_MODE_EVENT, getOcrMode, getTranslateMode, setOcrMode, setTranslateMode, type OcrMode, type TranslateMode } from '../core/prefs'
 import { disablePassphrase, enablePassphrase, getItem, getStoreMode, lockAll, removeItem, setItem, wipeAll } from '../core/store'
 import { relayOnlyAtLoad } from '../p2p/policy'
@@ -28,65 +29,86 @@ const tool: ToolModule = {
       container.replaceChildren()
 
       // First, as the most reached-for control on this card.
-      const themeSel = el('select', { class: 'theme-select', title: 'Light or dark appearance for the whole app' }) as HTMLSelectElement
-      themeSel.append(el('option', { value: 'dark', text: 'dark' }), el('option', { value: 'light', text: 'light' }))
+      const themeSel = el('select', { class: 'theme-select', title: t('Light or dark appearance for the whole app') }) as HTMLSelectElement
+      themeSel.append(el('option', { value: 'dark', text: t('dark') }), el('option', { value: 'light', text: t('light') }))
       themeSel.value = currentTheme()
       themeSel.addEventListener('change', () => {
         if (themeSel.value !== currentTheme()) toggleTheme()
         themeSel.value = currentTheme() // re-read rather than trust the widget
       })
-      container.append(el('div', { class: 'group-label', text: 'Appearance' }), el('label', { class: 'row small' }, [el('span', { text: 'Theme:' }), themeSel]))
+      // The page reloads on a change, so the catalog loads again under the new language.
+      const detected = LANGS.find((l) => l.id === detectLang()) ?? LANGS[0]
+      const langSel = el('select', { class: 'lang-select', title: t('Language of the interface; the page reloads to apply it') }) as HTMLSelectElement
+      langSel.append(el('option', { value: 'auto', text: t('Automatic ({name})', { name: detected.name }) }))
+      for (const l of LANGS) langSel.append(el('option', { value: l.id, text: l.name })) // i18n-ignore
+      langSel.value = chosenLang()
+      langSel.addEventListener('change', () => {
+        setChosenLang(langSel.value as Lang | 'auto')
+        location.reload()
+      })
+      container.append(
+        el('div', { class: 'group-label', text: t('Appearance') }),
+        el('label', { class: 'row small' }, [el('span', { text: t('Theme:') }), themeSel]),
+        el('label', { class: 'row small' }, [el('span', { text: t('Language:') }), langSel]),
+      )
 
       const mode = await getStoreMode()
       container.append(
-        el('div', { class: 'group-label', text: 'Storage' }),
-        el('p', { class: 'muted', text: `At-rest encryption: ${mode === 'passphrase' ? 'passphrase lock, key held in memory only' : 'device key, stored on this device'}` }),
+        el('div', { class: 'group-label', text: t('Storage') }),
+        el('p', {
+          class: 'muted',
+          text: t('At-rest encryption: {mode}', {
+            mode: mode === 'passphrase' ? t('passphrase lock, key held in memory only') : t('device key, stored on this device'),
+          }),
+        }),
       )
 
       if (mode === 'device') {
-        const pw1 = el('input', { type: 'password', class: 'full', placeholder: 'New vault passphrase', 'aria-label': 'New vault passphrase' }) as HTMLInputElement
-        const pw2 = el('input', { type: 'password', class: 'full', placeholder: 'Confirm passphrase', 'aria-label': 'Confirm passphrase' }) as HTMLInputElement
+        const pw1 = el('input', { type: 'password', class: 'full', placeholder: t('New vault passphrase'), 'aria-label': t('New vault passphrase') }) as HTMLInputElement
+        const pw2 = el('input', { type: 'password', class: 'full', placeholder: t('Confirm passphrase'), 'aria-label': t('Confirm passphrase') }) as HTMLInputElement
         const enable = async () => {
           if (pw1.value.length < 8) {
-            toast('Use at least 8 characters')
+            toast(t('Use at least 8 characters'))
             return
           }
           if (pw1.value !== pw2.value) {
-            toast('Passphrases do not match')
+            toast(t('Passphrases do not match'))
             return
           }
           try {
             await enablePassphrase(pw1.value)
-            toast('Passphrase lock enabled')
+            toast(t('Passphrase lock enabled'))
             await render()
           } catch (e) {
-            toast(`Failed: ${(e as Error).message}`)
+            toast(t('Failed: {why}', { why: (e as Error).message }))
           }
         }
         container.append(
           el('p', {
             class: 'muted',
-            text: 'Passphrase lock derives the key from a passphrase held only in memory. That is the real protection against an offline copy and a later XSS. If you forget it, your stored data is unrecoverable by design.',
+            text: t(
+              'Passphrase lock derives the key from a passphrase held only in memory. That is the real protection against an offline copy and a later XSS. If you forget it, your stored data is unrecoverable by design.',
+            ),
           }),
           pw1,
           pw2,
-          el('div', { class: 'row' }, [button('Enable passphrase lock', () => void enable(), 'primary')]),
+          el('div', { class: 'row' }, [button(t('Enable passphrase lock'), () => void enable(), 'primary')]),
         )
       } else {
         const disable = async () => {
-          if (!confirm('Disable passphrase lock? Data reverts to device-key encryption, which opens without a passphrase.')) return
+          if (!confirm(t('Disable passphrase lock? Data reverts to device-key encryption, which opens without a passphrase.'))) return
           try {
             await disablePassphrase()
-            toast('Passphrase lock disabled')
+            toast(t('Passphrase lock disabled'))
             await render()
           } catch (e) {
-            toast(`Failed: ${(e as Error).message}`)
+            toast(t('Failed: {why}', { why: (e as Error).message }))
           }
         }
         container.append(
           el('div', { class: 'row' }, [
             button(
-              'Lock now',
+              t('Lock now'),
               () => {
                 lockAll()
                 releaseCloseGuard()
@@ -94,7 +116,7 @@ const tool: ToolModule = {
               },
               'primary',
             ),
-            button('Disable passphrase lock', () => void disable(), 'danger'),
+            button(t('Disable passphrase lock'), () => void disable(), 'danger'),
           ]),
         )
       }
@@ -105,12 +127,12 @@ const tool: ToolModule = {
       // option names the thing it turns off.
       const ocrSel = el('select', {
         class: 'ocr-select',
-        title: 'Whether text in an image you paste or attach is read by OCR, and whether that text is copied to your clipboard automatically',
+        title: t('Whether text in an image you paste or attach is read by OCR, and whether that text is copied to your clipboard automatically'),
       }) as HTMLSelectElement
       ocrSel.append(
-        el('option', { value: 'copy', text: 'read it and copy it to my clipboard automatically' }),
-        el('option', { value: 'show', text: 'read it, but never copy to my clipboard' }),
-        el('option', { value: 'off', text: 'do not read it; give me a Run OCR button' }),
+        el('option', { value: 'copy', text: t('read it and copy it to my clipboard automatically') }),
+        el('option', { value: 'show', text: t('read it, but never copy to my clipboard') }),
+        el('option', { value: 'off', text: t('do not read it; give me a Run OCR button') }),
       )
       ocrSel.value = await getOcrMode()
       ocrSel.addEventListener('change', () => void setOcrMode(ocrSel.value as OcrMode))
@@ -118,12 +140,12 @@ const tool: ToolModule = {
       // unasked when no download is needed first.
       const trSel = el('select', {
         class: 'translate-select',
-        title: 'Whether text read from an image in a language your browser does not list is translated into your browser language',
+        title: t('Whether text read from an image in a language your browser does not list is translated into your browser language'),
       }) as HTMLSelectElement
       trSel.append(
-        el('option', { value: 'auto', text: 'translate it automatically when nothing needs downloading' }),
-        el('option', { value: 'ask', text: 'only when I click Translate' }),
-        el('option', { value: 'off', text: 'never offer a translation' }),
+        el('option', { value: 'auto', text: t('translate it automatically when nothing needs downloading') }),
+        el('option', { value: 'ask', text: t('only when I click Translate') }),
+        el('option', { value: 'off', text: t('never offer a translation') }),
       )
       trSel.value = await getTranslateMode()
       trSel.addEventListener('change', () => void setTranslateMode(trSel.value as TranslateMode))
@@ -165,11 +187,11 @@ const tool: ToolModule = {
         rows: '4',
         autocomplete: 'off',
         spellcheck: 'false',
-        'aria-label': 'TURN servers',
-        placeholder: 'Paste the iceServers list from Metered, Cloudflare or your own coturn: JSON, or the JavaScript snippet as given',
+        'aria-label': t('TURN servers'),
+        placeholder: t('Paste the iceServers list from Metered, Cloudflare or your own coturn: JSON, or the JavaScript snippet as given'),
       }) as HTMLTextAreaElement
-      const turnRemove = button('Remove', () => void removeRelay(), 'danger', 'Remove the relay set on this device')
-      const turnCheck = button('Check relay', () => void runCheck(), '', 'Ask the relay for an allocation from this network')
+      const turnRemove = button(t('Remove'), () => void removeRelay(), 'danger', t('Remove the relay set on this device'))
+      const turnCheck = button(t('Check relay'), () => void runCheck(), '', t('Ask the relay for an allocation from this network'))
       let turnOwn: RTCIceServer[] | null = null
       let checkSeq = 0 // a check that finishes after Save or Remove reports nothing
       const say = (text: string, error = false) => {
@@ -186,7 +208,7 @@ const tool: ToolModule = {
       // Connections prepared before the change already carry this device's addresses, so
       // it applies from a reload rather than to the rooms open now. The button shows for as
       // long as the stored value and the one in force differ, a reopened Settings included.
-      const roApply = button('Reload to apply', () => location.reload(), 'small hidden', 'Relay only applies from the next load')
+      const roApply = button(t('Reload to apply'), () => location.reload(), 'small hidden', t('Relay only applies from the next load'))
       const roRunning = relayOnlyAtLoad() ?? roChk.checked
       const syncApply = () => roApply.classList.toggle('hidden', roChk.checked === roRunning)
       syncApply()
@@ -201,30 +223,30 @@ const tool: ToolModule = {
         turnOwn = v && 'servers' in v ? v.servers : null
         const dep = deploymentRelay()
         turnStatus.textContent = turnOwn
-          ? `Relay: ${describeRelay(turnOwn)}, set on this device.`
+          ? t('Relay: {relay}, set on this device.', { relay: describeRelay(turnOwn) })
           : dep.length
-            ? `Relay: ${describeRelay(dep)}, from this deployment.`
-            : 'No relay server. Devices behind symmetric or carrier-grade NAT cannot be reached.'
+            ? t('Relay: {relay}, from this deployment.', { relay: describeRelay(dep) })
+            : t('No relay server. Devices behind symmetric or carrier-grade NAT cannot be reached.')
         turnRemove.classList.toggle('hidden', !turnOwn)
         turnCheck.toggleAttribute('disabled', !activeRelay())
         roChk.disabled = !roChk.checked && !activeRelay()
       }
-      const CHECK_SAYS: Record<RelayCheck, string> = {
-        ok: 'The relay answered. A device that cannot be reached directly connects through it.',
-        auth: 'The relay refused the username or password.',
-        error: 'The relay answered but declined to relay. Check the account and its plan.',
-        unreachable: 'The relay did not answer from this network.',
+      const CHECK_SAYS: Record<RelayCheck, () => string> = {
+        ok: () => t('The relay answered. A device that cannot be reached directly connects through it.'),
+        auth: () => t('The relay refused the username or password.'),
+        error: () => t('The relay answered but declined to relay. Check the account and its plan.'),
+        unreachable: () => t('The relay did not answer from this network.'),
       }
       const runCheck = async () => {
         const servers = activeRelay()
         if (!servers) return
         const seq = ++checkSeq
         turnCheck.setAttribute('disabled', '')
-        say('Checking the relay...')
+        say(t('Checking the relay...'))
         const r = await checkRelay(servers)
         if (seq !== checkSeq) return
         turnCheck.removeAttribute('disabled')
-        say(CHECK_SAYS[r], r !== 'ok')
+        say(CHECK_SAYS[r](), r !== 'ok')
       }
       const saveRelay = async () => {
         const r = parseIceServers(turnIn.value)
@@ -254,51 +276,61 @@ const tool: ToolModule = {
       acChk.checked = await getCloseGuard()
       acChk.addEventListener('change', () => void setCloseGuard(acChk.checked))
       container.append(
-        el('div', { class: 'group-label', text: 'Console proactivity' }),
-        el('label', { class: 'row small' }, [el('span', { text: 'Text in images you paste or attach (OCR):' }), ocrSel]),
-        el('label', { class: 'row small' }, [el('span', { text: 'Image text in another language:' }), trSel]),
-        el('label', { class: 'row small' }, [ccChk, el('span', { text: 'Live-caption my microphone with on-device Whisper whenever I share it' })]),
-        el('div', { class: 'group-label', text: 'Presence' }),
+        el('div', { class: 'group-label', text: t('Console proactivity') }),
+        el('label', { class: 'row small' }, [el('span', { text: t('Text in images you paste or attach (OCR):') }), ocrSel]),
+        el('label', { class: 'row small' }, [el('span', { text: t('Image text in another language:') }), trSel]),
+        el('label', { class: 'row small' }, [ccChk, el('span', { text: t('Live-caption my microphone with on-device Whisper whenever I share it') })]),
+        el('div', { class: 'group-label', text: t('Presence') }),
         el('label', { class: 'row small' }, [
           nbChk,
           el('span', {
-            text: `Nearby discovery: devices on this network find each other automatically. Turn it off to stay invisible outside your rooms.${relayOnlyAtLoad() ? ' Off while relay only is on.' : ''}`,
+            text: relayOnlyAtLoad()
+              ? t('Nearby discovery: devices on this network find each other automatically. Turn it off to stay invisible outside your rooms. Off while relay only is on.')
+              : t('Nearby discovery: devices on this network find each other automatically. Turn it off to stay invisible outside your rooms.'),
           }),
         ]),
         el('label', { class: 'row small' }, [
           prChk,
           el('span', {
-            text: 'Online list. See everyone else using the app right now, and let them see you. Presence only: no messages, files or media travel over it.',
+            text: t('Online list. See everyone else using the app right now, and let them see you. Presence only: no messages, files or media travel over it.'),
           }),
         ]),
-        el('div', { class: 'group-label', text: 'Screen sharing' }),
+        el('div', { class: 'group-label', text: t('Screen sharing') }),
         el('label', { class: 'row small' }, [
           cvChk,
           el('span', {
-            text: 'Hide video from people outside my own devices until I press Show, so a stranger who joins from a room link seen on a stream stays off my stage. Add ?private to a room link to skip this in that room.',
+            text: t(
+              'Hide video from people outside my own devices until I press Show, so a stranger who joins from a room link seen on a stream stays off my stage. Add ?private to a room link to skip this in that room.',
+            ),
           }),
         ]),
-        el('div', { class: 'group-label', text: 'Relay server (TURN)' }),
+        el('div', { class: 'group-label', text: t('Relay server (TURN)') }),
         turnStatus,
         turnIn,
-        el('div', { class: 'row' }, [button('Save', () => void saveRelay(), 'primary', 'Check and save this relay on this device'), turnCheck, turnRemove]),
+        el('div', { class: 'row' }, [button(t('Save'), () => void saveRelay(), 'primary', t('Check and save this relay on this device')), turnCheck, turnRemove]),
         turnMsg,
         el('label', { class: 'row small' }, [
           roChk,
           el('span', {
-            text: 'Relay only: connect through the relay every time, never directly, so no peer sees this device’s IP addresses. It also keeps nearby off, since the nearby room is named after this network’s public IP. Takes effect on the next load. Needs a relay above, and every byte then counts toward its allowance.',
+            text: t(
+              'Relay only: connect through the relay every time, never directly, so no peer sees this device’s IP addresses. It also keeps nearby off, since the nearby room is named after this network’s public IP. Takes effect on the next load. Needs a relay above, and every byte then counts toward its allowance.',
+            ),
           }),
         ]),
         roApply,
         el('p', {
           class: 'muted small',
-          text: "Used only when a direct connection fails. The relay carries traffic that is already encrypted, and sees both devices' addresses. Kept on this device and never sent to peers. A free plan's monthly allowance runs out quickly under video: Metered counts every relayed byte in and out, so its free 500 MB is roughly 15 to 30 minutes of screen sharing.",
+          text: t(
+            "Used only when a direct connection fails. The relay carries traffic that is already encrypted, and sees both devices' addresses. Kept on this device and never sent to peers. A free plan's monthly allowance runs out quickly under video: Metered counts every relayed byte in and out, so its free 500 MB is roughly 15 to 30 minutes of screen sharing.",
+          ),
         }),
-        el('div', { class: 'group-label', text: 'This tab' }),
+        el('div', { class: 'group-label', text: t('This tab') }),
         el('label', { class: 'row small' }, [
           acChk,
           el('span', {
-            text: 'Ask when closing tab, sharing asks anyway while it runs. The browser shows its own generic confirmation, only after you have interacted with the page, and the wording cannot be changed.',
+            text: t(
+              'Ask when closing tab, sharing asks anyway while it runs. The browser shows its own generic confirmation, only after you have interacted with the page, and the wording cannot be changed.',
+            ),
           }),
         ]),
       )
@@ -307,9 +339,11 @@ const tool: ToolModule = {
       // destroys the vault key and the device identity, so every other setting above it
       // is gone with it.
       const wipeBtn = button(
-        'Delete everything on this device',
+        t('Delete everything on this device'),
         () => {
-          if (!confirm('Delete everything stored on this device? Stored messages, this device identity and its pairing, and saved preferences are erased. This cannot be undone.'))
+          if (
+            !confirm(t('Delete everything stored on this device? Stored messages, this device identity and its pairing, and saved preferences are erased. This cannot be undone.'))
+          )
             return
           wipeBtn.setAttribute('disabled', '')
           void wipeAll()
@@ -319,17 +353,19 @@ const tool: ToolModule = {
             })
             .catch((e: unknown) => {
               wipeBtn.removeAttribute('disabled')
-              toast(`Failed: ${(e as Error).message}`)
+              toast(t('Failed: {why}', { why: (e as Error).message }))
             })
         },
         'danger',
-        'Erase stored messages, this device identity and pairing, and saved preferences',
+        t('Erase stored messages, this device identity and pairing, and saved preferences'),
       )
       container.append(
-        el('div', { class: 'group-label', text: 'This device' }),
+        el('div', { class: 'group-label', text: t('This device') }),
         el('p', {
           class: 'muted',
-          text: 'Erases stored messages, cached blocklists, this device identity and its pairing, and every saved preference. Paired devices stop recognising this one until you pair again. The app reloads as if it had never been opened here.',
+          text: t(
+            'Erases stored messages, cached blocklists, this device identity and its pairing, and every saved preference. Paired devices stop recognising this one until you pair again. The app reloads as if it had never been opened here.',
+          ),
         }),
         el('div', { class: 'row' }, [wipeBtn]),
       )

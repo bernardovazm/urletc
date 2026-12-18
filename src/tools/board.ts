@@ -13,6 +13,7 @@
 // launchTool caches this module, so a module-level canvas or timer would let a second
 // card clobber the first.
 
+import { t, tp } from '../core/i18n'
 import { getAllSessions, type RoomSession } from '../p2p/session'
 import type { ToolModule } from '../shell/registry'
 import { button, el } from '../shell/ui'
@@ -48,13 +49,13 @@ const MAX_WIDTH = 0.05
 const MIN_SIZE = 0.01
 const MAX_SIZE = 0.2
 
-const COLORS: Array<{ name: string; hex: string }> = [
-  { name: 'White', hex: '#ffffff' },
-  { name: 'Red', hex: '#ff3b30' },
-  { name: 'Orange', hex: '#ff9500' },
-  { name: 'Yellow', hex: '#ffcc00' },
-  { name: 'Green', hex: '#34c759' },
-  { name: 'Blue', hex: '#0a84ff' },
+const COLORS: Array<{ name: () => string; hex: string }> = [
+  { name: () => t('White'), hex: '#ffffff' },
+  { name: () => t('Red'), hex: '#ff3b30' },
+  { name: () => t('Orange'), hex: '#ff9500' },
+  { name: () => t('Yellow'), hex: '#ffcc00' },
+  { name: () => t('Green'), hex: '#34c759' },
+  { name: () => t('Blue'), hex: '#0a84ff' },
 ]
 // One background for every viewer whatever their theme: a stroke is stored as a colour,
 // and a white stroke drawn on a dark board would vanish on a peer with a light one.
@@ -388,31 +389,31 @@ const tool: ToolModule = {
     const seen = new Set<string>()
 
     const status = el('div', { class: 'muted small' })
-    const penBtn = button('Pen', () => setMode('pen'), '', 'Draw strokes')
-    const textBtn = button('Text', () => setMode('text'), '', 'Write text on the board')
+    const penBtn = button(t('Pen'), () => setMode('pen'), '', t('Draw strokes'))
+    const textBtn = button(t('Text'), () => setMode('text'), '', t('Write text on the board'))
     const swatches = COLORS.map((c) => {
-      const b = button('', () => setColor(c.hex), 'icon board-swatch', c.name)
+      const b = button('', () => setColor(c.hex), 'icon board-swatch', c.name())
       b.style.backgroundColor = c.hex
       return b
     })
-    const sizeSel = el('select', { 'aria-label': 'Stroke size' }, [
-      el('option', { value: 'thin', text: 'Thin' }),
-      el('option', { value: 'medium', text: 'Medium' }),
-      el('option', { value: 'thick', text: 'Thick' }),
+    const sizeSel = el('select', { 'aria-label': t('Stroke size') }, [
+      el('option', { value: 'thin', text: t('Thin') }),
+      el('option', { value: 'medium', text: t('Medium') }),
+      el('option', { value: 'thick', text: t('Thick') }),
     ]) as HTMLSelectElement
     sizeSel.value = sizeKey
     const undoBtn = button(
-      'Undo',
+      t('Undo'),
       () => {
         disarmClear()
         undoOwn()
       },
       '',
-      'Undo your last mark',
+      t('Undo your last mark'),
     )
-    const clearBtn = button('Clear board', () => onClear(), '', 'Clear the board for everyone')
+    const clearBtn = button(t('Clear board'), () => onClear(), '', t('Clear the board for everyone'))
     clearBtn.setAttribute('aria-pressed', 'false')
-    const saveBtn = button('Save PNG', () => onSave(), '', 'Save the board as a PNG file')
+    const saveBtn = button(t('Save PNG'), () => onSave(), '', t('Save the board as a PNG file'))
     const tools = el('div', { class: 'board-tools' }, [penBtn, textBtn, ...swatches, sizeSel, undoBtn, clearBtn, saveBtn])
     const canvas = el('canvas', { class: 'board' }) as HTMLCanvasElement
     const wrap = el('div', { class: 'board-wrap' }, [canvas])
@@ -498,7 +499,7 @@ const tool: ToolModule = {
 
     const refreshStatus = () => {
       const n = peers().length
-      status.textContent = n > 0 ? `Shared with ${n} ${n === 1 ? 'device' : 'devices'}` : 'Not connected to anyone yet. Marks you make are shared when someone joins.'
+      status.textContent = n > 0 ? tp(n, 'Shared with {n} device', 'Shared with {n} devices') : t('Not connected to anyone yet. Marks you make are shared when someone joins.')
     }
 
     const tick = () => {
@@ -563,7 +564,7 @@ const tool: ToolModule = {
 
     const openText = (x: number, y: number) => {
       if (textInput) return
-      const input = el('input', { class: 'board-text-input', type: 'text', maxlength: String(MAX_TEXT), 'aria-label': 'Board text' }) as HTMLInputElement
+      const input = el('input', { class: 'board-text-input', type: 'text', maxlength: String(MAX_TEXT), 'aria-label': t('Board text') }) as HTMLInputElement
       input.dataset.bx = String(x)
       input.dataset.by = String(y)
       input.style.left = `${x * 100}%`
@@ -593,7 +594,7 @@ const tool: ToolModule = {
       armed = false
       if (armTimer) window.clearTimeout(armTimer)
       armTimer = 0
-      clearBtn.textContent = 'Clear board'
+      clearBtn.textContent = t('Clear board')
       clearBtn.classList.remove('armed')
       clearBtn.setAttribute('aria-pressed', 'false')
     }
@@ -601,7 +602,7 @@ const tool: ToolModule = {
     const onClear = () => {
       if (!armed) {
         armed = true
-        clearBtn.textContent = 'Click again to clear'
+        clearBtn.textContent = t('Click again to clear')
         clearBtn.classList.add('armed')
         clearBtn.setAttribute('aria-pressed', 'true')
         if (armTimer) window.clearTimeout(armTimer)

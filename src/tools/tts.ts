@@ -1,3 +1,4 @@
+import { t, tp } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, el, toast } from '../shell/ui'
 
@@ -41,11 +42,11 @@ export function speechChunks(text: string): string[] {
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
     if (!('speechSynthesis' in window)) {
-      container.append(el('p', { class: 'muted', text: 'SpeechSynthesis is not supported in this browser.' }))
+      container.append(el('p', { class: 'muted', text: t('SpeechSynthesis is not supported in this browser.') }))
       return
     }
 
-    const input = el('textarea', { placeholder: 'Text to speak' }) as HTMLTextAreaElement
+    const input = el('textarea', { placeholder: t('Text to speak') }) as HTMLTextAreaElement
     const voiceSel = el('select') as HTMLSelectElement
     const rate = el('input', { type: 'range', min: '0.5', max: '2', step: '0.1', value: '1' }) as HTMLInputElement
     const note = el('div', { class: 'muted small' })
@@ -58,14 +59,22 @@ const tool: ToolModule = {
       const all = speechSynthesis.getVoices()
       const local = all.filter((v) => v.localService)
       shownVoices = cloudChk.checked ? all : local
-      voiceSel.replaceChildren(...shownVoices.map((v, i) => el('option', { value: String(i), text: `${v.name} (${v.lang}${v.localService ? '' : ', cloud'})` })))
+      voiceSel.replaceChildren(
+        ...shownVoices.map((v, i) =>
+          el('option', { value: String(i), text: v.localService ? `${v.name} (${v.lang})` : t('{name} ({lang}, cloud)', { name: v.name, lang: v.lang }) }),
+        ),
+      )
       note.textContent = shownVoices.length
         ? cloudChk.checked
-          ? `${shownVoices.length} voice(s). Cloud voices send the text to the browser vendor to synthesize.`
-          : `${shownVoices.length} on-device voice(s). Text never leaves this device.`
+          ? tp(
+              shownVoices.length,
+              '{n} voice(s). Cloud voices send the text to the browser vendor to synthesize.',
+              '{n} voice(s). Cloud voices send the text to the browser vendor to synthesize.',
+            )
+          : tp(shownVoices.length, '{n} on-device voice(s). Text never leaves this device.', '{n} on-device voice(s). Text never leaves this device.')
         : local.length === 0 && all.length > 0
-          ? 'This platform has no on-device voices. Tick Show cloud voices to use the browser-vendor ones.'
-          : 'No voices found yet. Voice lists load asynchronously and appear in a moment.'
+          ? t('This platform has no on-device voices. Tick Show cloud voices to use the browser-vendor ones.')
+          : t('No voices found yet. Voice lists load asynchronously and appear in a moment.')
     }
     fillVoices()
     speechSynthesis.addEventListener('voiceschanged', fillVoices)
@@ -80,7 +89,7 @@ const tool: ToolModule = {
         u.rate = Number(rate.value)
         // Stop and a new Speak cancel the queue, and every queued part reports that.
         u.onerror = (e) => {
-          if (e.error !== 'interrupted' && e.error !== 'canceled') toast('Speech failed')
+          if (e.error !== 'interrupted' && e.error !== 'canceled') toast(t('Speech failed'))
         }
         speechSynthesis.speak(u)
       }
@@ -91,23 +100,23 @@ const tool: ToolModule = {
         input.value = await ctx.clipboard.readText()
         speak()
       } catch {
-        toast('Clipboard read blocked')
+        toast(t('Clipboard read blocked'))
       }
     }
 
     container.append(
       input,
       el('div', { class: 'row' }, [
-        el('label', { class: 'row' }, [el('span', { text: 'Voice' }), voiceSel]),
-        el('label', { class: 'row' }, [el('span', { text: 'Rate' }), rate]),
-        el('label', { class: 'row small' }, [cloudChk, el('span', { text: 'Show cloud voices' })]),
+        el('label', { class: 'row' }, [el('span', { text: t('Voice') }), voiceSel]),
+        el('label', { class: 'row' }, [el('span', { text: t('Rate') }), rate]),
+        el('label', { class: 'row small' }, [cloudChk, el('span', { text: t('Show cloud voices') })]),
       ]),
       el('div', { class: 'row' }, [
-        button('Speak', speak, 'primary', 'Speak the text above'),
-        button('Paste & speak', () => void pasteAndSpeak(), 'ghost', 'Read the clipboard and speak it'),
-        button('Pause', () => speechSynthesis.pause(), 'ghost'),
-        button('Resume', () => speechSynthesis.resume(), 'ghost'),
-        button('Stop', () => speechSynthesis.cancel(), 'ghost'),
+        button(t('Speak'), speak, 'primary', t('Speak the text above')),
+        button(t('Paste & speak'), () => void pasteAndSpeak(), 'ghost', t('Read the clipboard and speak it')),
+        button(t('Pause'), () => speechSynthesis.pause(), 'ghost'),
+        button(t('Resume'), () => speechSynthesis.resume(), 'ghost'),
+        button(t('Stop'), () => speechSynthesis.cancel(), 'ghost'),
       ]),
       note,
     )

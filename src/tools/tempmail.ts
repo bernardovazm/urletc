@@ -25,6 +25,7 @@
 // and a free third-party service will be down or rate limiting sometimes, so every failure
 // path ends in a sentence in the status line instead.
 
+import { locale, t } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyButton, el } from '../shell/ui'
 import { stripHtml } from './html-strip'
@@ -37,9 +38,9 @@ const BODY_MAX = 20_000
 const LIST_MAX = 25
 const KEY = 'account'
 
-const DOWN = 'The mail service did not answer. The next check waits longer, or use Refresh now.'
-const LIMITED = 'The mail service is rate limiting, so the next check waits longer.'
-const UNSAVED = 'This address is not being saved, so a reload will claim a different one.'
+const DOWN = () => t('The mail service did not answer. The next check waits longer, or use Refresh now.')
+const LIMITED = () => t('The mail service is rate limiting, so the next check waits longer.')
+const UNSAVED = () => t('This address is not being saved, so a reload will claim a different one.')
 
 interface Account {
   address: string
@@ -145,7 +146,7 @@ function bodyText(m: Full): string {
 
 function when(v: unknown): string {
   const d = new Date(str(v))
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString()
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(locale())
 }
 
 async function login(address: string, password: string, signal: AbortSignal): Promise<{ token: string; status: number }> {
@@ -155,7 +156,7 @@ async function login(address: string, password: string, signal: AbortSignal): Pr
 }
 
 const fail = (status: number, message = ''): { ok: false; outcome: Outcome; message: string } =>
-  status === 429 ? { ok: false, outcome: 'limited', message: LIMITED } : { ok: false, outcome: 'down', message: message || DOWN }
+  status === 429 ? { ok: false, outcome: 'limited', message: LIMITED() } : { ok: false, outcome: 'down', message: message || DOWN() }
 
 /**
  * Claim a fresh address on a live domain.
@@ -168,7 +169,7 @@ async function issue(signal: AbortSignal): Promise<{ ok: true; account: Account 
   const d = await req<unknown>('/domains', { signal })
   if (!d.ok) return fail(d.status)
   const domain = members<{ domain?: unknown; isActive?: unknown }>(d.data).find((x) => x.isActive === true && str(x.domain))?.domain
-  if (!str(domain)) return fail(-1, 'The mail service has no active domain right now.')
+  if (!str(domain)) return fail(-1, t('The mail service has no active domain right now.'))
   const password = randomText(20, ALNUM)
   // A collision on a 10-character local part is very unlikely, but 422 is the provider's
   // "address taken" and retrying is cheaper than asking for another click.
@@ -183,10 +184,10 @@ async function issue(signal: AbortSignal): Promise<{ ok: true; account: Account 
     // Failing the token exchange here used to throw it away and claim a second one, which
     // orphaned a live inbox on every transient blip. Hand back the credentials with an
     // empty token instead and let the caller log in on its next pass.
-    const t = await login(address, password, signal)
-    return { ok: true, account: { address, password, token: t.token } }
+    const auth = await login(address, password, signal)
+    return { ok: true, account: { address, password, token: auth.token } }
   }
-  return fail(-1, 'Every generated address was already taken. Use New address to retry.')
+  return fail(-1, t('Every generated address was already taken. Use New address to retry.'))
 }
 
 // Per-card teardown keyed by the container. launchTool shares one cached module instance
@@ -213,20 +214,20 @@ const tool: ToolModule = {
     // write into a container the console has already torn down.
     let dead = false
 
-    const status = el('div', { class: 'muted small tm-status', text: 'Claiming an address...' })
+    const status = el('div', { class: 'muted small tm-status', text: t('Claiming an address...') })
     const addr = el('input', {
       class: 'mono-input full tm-addr',
       readonly: 'readonly',
       spellcheck: 'false',
-      'aria-label': 'Disposable address',
-      placeholder: 'no address yet',
+      'aria-label': t('Disposable address'),
+      placeholder: t('no address yet'),
     }) as HTMLInputElement
     const listEl = el('div', { class: 'stack tm-list' })
     const bodyHead = el('div', { class: 'group-label tm-subject' })
     const bodyEl = el('pre', { class: 'tm-body', translate: 'yes' }) // a mail body is prose
 
-    const setStatus = (t: string) => {
-      status.textContent = t
+    const setStatus = (text: string) => {
+      status.textContent = text
     }
 
     // ctx.storage is the gated facade and the vault can be locked behind a passphrase, so
@@ -281,38 +282,38 @@ const tool: ToolModule = {
     const openMessage = async (id: string) => {
       if (!account || dead) return
       openId = id
-      bodyHead.textContent = 'Opening...'
+      bodyHead.textContent = t('Opening...')
       bodyEl.textContent = ''
       const r = await req<Full>(`/messages/${encodeURIComponent(id)}`, { token: account.token, signal })
       if (dead || openId !== id) return
       if (!r.ok) {
         bodyHead.textContent = ''
-        bodyEl.textContent = r.status === 0 ? DOWN : `That message could not be opened (${r.status}).`
+        bodyEl.textContent = r.status === 0 ? DOWN() : t('That message could not be opened ({status}).', { status: r.status })
         return
       }
-      bodyHead.textContent = `${addressOf(r.data.from) || 'unknown sender'}: ${str(r.data.subject) || '(no subject)'}`
-      bodyEl.textContent = bodyText(r.data) || 'This message carries no readable text.'
+      bodyHead.textContent = `${addressOf(r.data.from) || t('unknown sender')}: ${str(r.data.subject) || t('(no subject)')}`
+      bodyEl.textContent = bodyText(r.data) || t('This message carries no readable text.')
     }
 
     const renderList = (rows: Row[]) => {
       if (!rows.length) {
-        listEl.replaceChildren(el('div', { class: 'muted small', text: 'No mail yet. Send something to the address above.' }))
+        listEl.replaceChildren(el('div', { class: 'muted small', text: t('No mail yet. Send something to the address above.') }))
         return
       }
       const items = rows.slice(0, LIST_MAX).map((m) => {
         const id = str(m.id)
-        const label = `${addressOf(m.from) || 'unknown sender'}: ${str(m.subject) || '(no subject)'}`
+        const label = `${addressOf(m.from) || t('unknown sender')}: ${str(m.subject) || t('(no subject)')}`
         const stamp = when(m.createdAt)
         // Sender and subject are attacker-controlled and go in as button text, which
         // button() sets with textContent.
         return el('div', { class: 'row' }, [
           el('span', { class: m.seen === true ? 'dot' : 'dot on' }),
-          button(label, () => void openMessage(id), 'ghost tm-msg', stamp || 'Open this message'),
+          button(label, () => void openMessage(id), 'ghost tm-msg', stamp || t('Open this message')),
           el('span', { class: 'spacer' }),
           el('span', { class: 'muted small', text: stamp }),
         ])
       })
-      listEl.replaceChildren(el('div', { class: 'group-label', text: `Inbox (${rows.length})` }), ...items)
+      listEl.replaceChildren(el('div', { class: 'group-label', text: t('Inbox ({n})', { n: rows.length }) }), ...items)
     }
 
     /**
@@ -359,7 +360,7 @@ const tool: ToolModule = {
       let message = ''
       try {
         if (!account) {
-          setStatus('Claiming an address...')
+          setStatus(t('Claiming an address...'))
           addr.value = ''
           listEl.replaceChildren()
           bodyHead.textContent = ''
@@ -390,7 +391,7 @@ const tool: ToolModule = {
         await forget()
         if (dead) return
         outcome = 'down'
-        message = 'That inbox expired. Claiming another one shortly.'
+        message = t('That inbox expired. Claiming another one shortly.')
       }
       if (outcome === 'ok') pollMs = POLL_MS
       else pollMs = Math.min(MAX_POLL_MS, pollMs * 2)
@@ -398,8 +399,8 @@ const tool: ToolModule = {
       // "while this card is open" is load-bearing wording. Polling stops when the card is
       // collapsed, scrolled out of the feed or in a background tab, so a status claiming an
       // unconditional 15-second check would be false in all three.
-      const ready = `Inbox ready, checking every ${secs} seconds while this card is open.`
-      setStatus(`${outcome === 'ok' ? ready : outcome === 'limited' ? LIMITED : message || DOWN}${persists ? '' : ` ${UNSAVED}`}`)
+      const ready = t('Inbox ready, checking every {secs} seconds while this card is open.', { secs })
+      setStatus(`${outcome === 'ok' ? ready : outcome === 'limited' ? LIMITED() : message || DOWN()}${persists ? '' : ` ${UNSAVED()}`}`)
       schedule()
     }
 
@@ -434,9 +435,9 @@ const tool: ToolModule = {
     container.append(
       el('div', { class: 'row' }, [addr, copyButton(() => addr.value, ctx.clipboard.write)]),
       el('div', { class: 'row' }, [
-        button('Refresh', () => void tick(), 'primary', 'Check for new mail now'),
+        button(t('Refresh'), () => void tick(), 'primary', t('Check for new mail now')),
         button(
-          'New address',
+          t('New address'),
           () => {
             account = null
             window.clearTimeout(timer)
@@ -445,13 +446,13 @@ const tool: ToolModule = {
             void forget().then(() => (dead ? undefined : tick()))
           },
           'ghost',
-          'Throw this inbox away and claim another',
+          t('Throw this inbox away and claim another'),
         ),
       ]),
       status,
       el('div', {
         class: 'muted small',
-        text: 'Anyone who knows this address can read it and a third party runs the server, so keep it for signup noise and never for anything private.',
+        text: t('Anyone who knows this address can read it and a third party runs the server, so keep it for signup noise and never for anything private.'),
       }),
       listEl,
       bodyHead,
@@ -464,7 +465,7 @@ const tool: ToolModule = {
       if (saved) {
         account = saved
         addr.value = saved.address
-        setStatus('Restoring your inbox...')
+        setStatus(t('Restoring your inbox...'))
       }
       await tick()
     })()

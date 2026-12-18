@@ -32,8 +32,9 @@ import {
   type Quote,
 } from '../core/market-data'
 import { ArrowLeft, ArrowRight, Star } from 'lucide'
+import { t } from '../core/i18n'
 import { MARKET_PINS_EVENT, MAX_PINS, loadMarketPrefs, marketPrefs, movePin, onFocusRequest, setQuote, takeFocus, takePinHint, togglePin } from '../core/market-pins'
-import { Poller, formatTime, setCardPolling, type Failure, type PollOutcome } from '../core/poll'
+import { Poller, failureReason, formatTime, setCardPolling, type PollOutcome } from '../core/poll'
 import { icon } from '../shell/icons'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyText, el, toast } from '../shell/ui'
@@ -42,13 +43,7 @@ type Filter = 'all' | 'crypto' | 'fiat'
 
 const CRYPTO_KEYS = ITEMS.filter((i) => i.kind === 'crypto').map((i) => i.key)
 const PRIMARY: Record<MarketKind, string> = { crypto: 'CoinGecko', fiat: 'Frankfurter' }
-const WHAT: Record<MarketKind, string> = { crypto: 'Crypto prices', fiat: 'Currency rates' }
-const REASON: Record<Failure, string> = {
-  limited: 'is rate limiting',
-  down: 'did not answer',
-  bad: 'sent an answer that could not be read',
-  offline: 'cannot be reached while offline',
-}
+const unavailable = (source: string): string => t('{source} is unavailable', { source })
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -100,7 +95,7 @@ const tool: ToolModule = {
     const quote = () => marketPrefs().quote
 
     // ---------- header ----------
-    const quoteSel = el('select', { class: 'mk-quote', 'aria-label': 'Quote currency' }) as HTMLSelectElement
+    const quoteSel = el('select', { class: 'mk-quote', 'aria-label': t('Quote currency') }) as HTMLSelectElement
     quoteSel.replaceChildren(...FIAT_CODES.map((c) => el('option', { value: c, text: `${c} · ${currencyName(c)}` })))
     quoteSel.value = quote()
     // Arrow keys on a focused select fire one change per press. The quote is committed once
@@ -118,16 +113,16 @@ const tool: ToolModule = {
         // is the quote; said once, here, rather than letting the chip vanish.
         const hides = q !== quote() && marketPrefs().pins.includes(`f:${q}`)
         void setQuote(q).then(() => {
-          if (hides && !dead) toast(`${currencyName(q)} is off the top bar while prices are in ${q}.`, 5000)
+          if (hides && !dead) toast(t('{name} is off the top bar while prices are in {code}.', { name: currencyName(q), code: q }), 5000)
         })
       }, 400)
     })
 
     const segButtons = (
       [
-        ['all', 'All'],
-        ['crypto', 'Crypto'],
-        ['fiat', 'Currencies'],
+        ['all', t('All')],
+        ['crypto', t('Crypto')],
+        ['fiat', t('Currencies')],
       ] as const
     ).map(([value, label]) => {
       const b = button(label, () => {
@@ -144,8 +139,8 @@ const tool: ToolModule = {
     const search = el('input', {
       type: 'search',
       class: 'mk-search',
-      placeholder: 'Search',
-      'aria-label': 'Search markets',
+      placeholder: t('Search'),
+      'aria-label': t('Search markets'),
       spellcheck: 'false',
       autocomplete: 'off',
     }) as HTMLInputElement
@@ -158,12 +153,12 @@ const tool: ToolModule = {
     const lists = el('div', { class: 'mk-lists' })
     const sourcesEl = el('p', { class: 'mk-sources' })
     const updatedEl = el('span', { class: 'mk-updated' })
-    const refreshBtn = button('Refresh', () => void poller.poke(true), 'ghost', 'Fetch prices now')
+    const refreshBtn = button(t('Refresh'), () => void poller.poke(true), 'ghost', t('Fetch prices now'))
 
     container.append(
       el('div', { class: 'mk-head' }, [
-        el('label', { class: 'mk-quote-label' }, [el('span', { class: 'muted small', text: 'Prices in' }), quoteSel]),
-        el('div', { class: 'mk-seg', role: 'group', 'aria-label': 'Show' }, segButtons),
+        el('label', { class: 'mk-quote-label' }, [el('span', { class: 'muted small', text: t('Prices in') }), quoteSel]),
+        el('div', { class: 'mk-seg', role: 'group', 'aria-label': t('Show') }, segButtons),
         search,
       ]),
       statusEl,
@@ -175,18 +170,18 @@ const tool: ToolModule = {
     const onPin = async (item: MarketItem) => {
       const r = await togglePin(item.id)
       if (r === 'full') {
-        toast(`Up to ${MAX_PINS} prices can be pinned. Unpin one first.`, 4000)
+        toast(t('Up to {max} prices can be pinned. Unpin one first.', { max: MAX_PINS }), 4000)
         return
       }
       if (r === 'pinned' && (await takePinHint())) {
-        toast('Pinned prices refresh only while this tab is visible: crypto from CoinGecko every 2 minutes, currencies from Frankfurter hourly.', 8000)
+        toast(t('Pinned prices refresh only while this tab is visible: crypto from CoinGecko every 2 minutes, currencies from Frankfurter hourly.'), 8000)
       }
     }
 
     /** Symbol badge over a name, one line on a wide card and two on a phone (tokens.css). */
     const identity = (sym: string, label: string, title: string, pairCode: boolean, stable = false): HTMLElement => {
       const labelEl = el('span', { class: 'mk-label', text: label })
-      if (stable) labelEl.append(el('span', { class: 'mk-tag', text: 'stable' }))
+      if (stable) labelEl.append(el('span', { class: 'mk-tag', text: t('stable') }))
       return el('span', { class: 'mk-id', title }, [el('span', { class: `mk-sym${pairCode ? ' pair' : ''}`, text: sym }), labelEl])
     }
 
@@ -206,8 +201,8 @@ const tool: ToolModule = {
         {
           class: 'mk-pin',
           type: 'button',
-          title: pinned ? 'Unpin' : 'Pin to the top bar',
-          'aria-label': `Pin ${said}`,
+          title: pinned ? t('Unpin') : t('Pin to the top bar'),
+          'aria-label': t('Pin {name}', { name: said }),
           'aria-pressed': String(pinned),
         },
         [icon(Star, pinned ? 'filled' : '')],
@@ -223,8 +218,8 @@ const tool: ToolModule = {
             {
               class: 'mk-step',
               type: 'button',
-              title: by < 0 ? 'Move left in the top bar' : 'Move right in the top bar',
-              'aria-label': `Move ${said} ${by < 0 ? 'left' : 'right'} in the top bar`,
+              title: by < 0 ? t('Move left in the top bar') : t('Move right in the top bar'),
+              'aria-label': by < 0 ? t('Move {name} left in the top bar', { name: said }) : t('Move {name} right in the top bar', { name: said }),
             },
             [icon(by < 0 ? ArrowLeft : ArrowRight)],
           ) as HTMLButtonElement
@@ -241,7 +236,7 @@ const tool: ToolModule = {
           pin,
           name,
           el('span', { class: 'mk-spark-gap' }),
-          el('span', { class: 'mk-note', text: `hidden while prices are in ${qt}` }),
+          el('span', { class: 'mk-note', text: t('hidden while prices are in {code}', { code: qt }) }),
         ])
         r.dataset.market = item.id
         return r
@@ -255,8 +250,16 @@ const tool: ToolModule = {
         // there was '$' for five different currencies. It copies as the whole sentence.
         const text = pair ? formatPrice(pair.rate, pair.counter, 'plain', 'fiat', false) : formatPrice(q.price, qt, 'symbol', 'crypto')
         const copy = pair ? pairSentence(pair) : text
-        const when = pair ? `reference rate of ${formatDay(q.asOf)}` : `${SOURCE_NAME[q.source]}, updated ${formatTime(q.fetchedAt)}`
-        price = el('button', { class: 'mk-price', type: 'button', text, title: `Copy ${copy} (${when})`, 'aria-label': `Copy ${copy}, ${when}` })
+        const when = pair
+          ? t('reference rate of {day}', { day: formatDay(q.asOf) })
+          : t('{source}, updated {time}', { source: SOURCE_NAME[q.source], time: formatTime(q.fetchedAt) })
+        price = el('button', {
+          class: 'mk-price',
+          type: 'button',
+          text,
+          title: t('Copy {value} ({when})', { value: copy, when }),
+          'aria-label': t('Copy {value}, {when}', { value: copy, when }),
+        })
         price.dataset.part = 'price'
         price.addEventListener('click', () => void copyText(copy, ctx.clipboard.write))
         const d = direction(change, 2)
@@ -265,10 +268,10 @@ const tool: ToolModule = {
           text: formatChange(change, 2, ' '),
           title:
             d === 'na'
-              ? `${SOURCE_NAME[q.source]} does not publish this change`
+              ? t('{source} does not publish this change', { source: SOURCE_NAME[q.source] })
               : item.kind === 'crypto'
-                ? 'Change over 24 hours'
-                : 'Change against the previous ECB reference day',
+                ? t('Change over 24 hours')
+                : t('Change against the previous ECB reference day'),
         })
       } else {
         price = el('span', { class: 'mk-price none', text: '–' })
@@ -286,14 +289,14 @@ const tool: ToolModule = {
         el('span', { class: 'mk-pin-gap' }),
         el('span', { class: 'mk-name' }, [identity(code, currencyName(code), currencyName(code), false)]),
         el('span', { class: 'mk-spark-gap' }),
-        el('span', { class: 'mk-note', text: `prices are in ${code}` }),
+        el('span', { class: 'mk-note', text: t('prices are in {code}', { code }) }),
       ])
 
     /** "Crypto · 7-day chart · 24h change": the periods of the chart and the change, which differ by section. The chart part hides with the chart on a phone. */
     const sectionLabel = (kind: MarketKind, asOf: string): HTMLElement => {
-      const chart = el('span', { class: 'mk-chart-note', text: kind === 'crypto' ? ' · 7-day chart' : ' · 30-day chart' })
-      const tail = kind === 'crypto' ? ' · 24h change' : ` · change vs previous ECB day${asOf ? ` · as of ${formatDay(asOf)}` : ''}`
-      return el('div', { class: 'group-label' }, [kind === 'crypto' ? 'Crypto' : 'Currencies', chart, tail])
+      const chart = el('span', { class: 'mk-chart-note', text: ` · ${kind === 'crypto' ? t('7-day chart') : t('30-day chart')}` })
+      const tail = kind === 'crypto' ? ` · ${t('24h change')}` : ` · ${t('change vs previous ECB day')}${asOf ? ` · ${t('as of {day}', { day: formatDay(asOf) })}` : ''}`
+      return el('div', { class: 'group-label' }, [kind === 'crypto' ? t('Crypto') : t('Currencies'), chart, tail])
     }
 
     // ---------- status ----------
@@ -302,27 +305,43 @@ const tool: ToolModule = {
     const statusLines = (): string[] => {
       if (offline) {
         const at = lastFetch()
-        return [at ? `Offline. These prices are from ${formatTime(at)} and refresh when the connection returns.` : 'Offline. Prices load when the connection returns.']
+        return [
+          at
+            ? t('Offline. These prices are from {time} and refresh when the connection returns.', { time: formatTime(at) })
+            : t('Offline. Prices load when the connection returns.'),
+        ]
       }
       const out: string[] = []
       for (const kind of ['crypto', 'fiat'] as const) {
         const r = result[kind]
         const have = lastFetch(kind) > 0
         if (!r) {
-          if (!have) out.push(`Loading ${WHAT[kind].toLowerCase()}...`)
+          if (!have) out.push(kind === 'crypto' ? t('Loading crypto prices...') : t('Loading currency rates...'))
           continue
         }
-        const why = r.primaryFailure ? `${PRIMARY[kind]} ${REASON[r.primaryFailure]}` : ''
+        const why = r.primaryFailure ? failureReason(PRIMARY[kind], r.primaryFailure) : unavailable(PRIMARY[kind])
         if (r.ok && r.source && r.source !== 'coingecko' && r.source !== 'frankfurter') {
+          const source = SOURCE_NAME[r.source]
           out.push(
             kind === 'crypto'
-              ? `${why || 'CoinGecko is unavailable'}, so crypto prices come from ${SOURCE_NAME[r.source]}, without the 24h change.`
-              : `${why || 'Frankfurter is unavailable'}, so currency rates come from ${SOURCE_NAME[r.source]}, without the daily change.`,
+              ? t('{why}, so crypto prices come from {source}, without the 24h change.', { why, source })
+              : t('{why}, so currency rates come from {source}, without the daily change.', { why, source }),
           )
         } else if (!r.ok) {
-          const fb = kind === 'crypto' ? 'Coinbase' : 'currency-api'
-          if (have) out.push(`${why || `${PRIMARY[kind]} is unavailable`}. Showing ${WHAT[kind].toLowerCase()} from ${formatTime(lastFetch(kind))}; retrying later.`)
-          else out.push(`${WHAT[kind]} could not be loaded: ${why || `${PRIMARY[kind]} is unavailable`}, and ${fb} ${REASON[r.failure ?? 'down']}. Retrying later, or use Refresh.`)
+          const fallback = failureReason(kind === 'crypto' ? 'Coinbase' : 'currency-api', r.failure ?? 'down')
+          const time = formatTime(lastFetch(kind))
+          if (have)
+            out.push(
+              kind === 'crypto'
+                ? t('{why}. Showing crypto prices from {time}; retrying later.', { why, time })
+                : t('{why}. Showing currency rates from {time}; retrying later.', { why, time }),
+            )
+          else
+            out.push(
+              kind === 'crypto'
+                ? t('Crypto prices could not be loaded: {why}, and {fallback}. Retrying later, or use Refresh.', { why, fallback })
+                : t('Currency rates could not be loaded: {why}, and {fallback}. Retrying later, or use Refresh.', { why, fallback }),
+            )
         }
       }
       return out
@@ -335,13 +354,15 @@ const tool: ToolModule = {
       const fiat = ITEMS.filter((i) => i.kind === 'fiat')
         .map((i) => knownQuote(quote(), i.id))
         .filter((q): q is Quote => !!q)
-      const cryptoLine = crypto?.source === 'coinbase' ? 'Crypto prices from Coinbase while CoinGecko is unavailable.' : 'Prices from CoinGecko, about 1-2 min delay.'
+      const cryptoLine = crypto?.source === 'coinbase' ? t('Crypto prices from Coinbase while CoinGecko is unavailable.') : t('Prices from CoinGecko, about 1-2 min delay.')
       const fiatLine =
-        fiat[0]?.source === 'currency-api' ? 'Currency rates via currency-api while Frankfurter is unavailable, daily.' : 'ECB reference rates via Frankfurter, daily.'
-      const link = el('a', { href: 'https://www.coingecko.com', target: '_blank', rel: 'noopener noreferrer', text: 'CoinGecko' })
-      sourcesEl.replaceChildren(`${cryptoLine} ${fiatLine} Data provided by `, link, '.')
+        fiat[0]?.source === 'currency-api' ? t('Currency rates via currency-api while Frankfurter is unavailable, daily.') : t('ECB reference rates via Frankfurter, daily.')
+      const link = el('a', { href: 'https://www.coingecko.com', target: '_blank', rel: 'noopener noreferrer', text: 'CoinGecko' }) // i18n-ignore
+      // The attribution sentence is split at its link, so a translation can place it.
+      const [before, after = ''] = t('Data provided by {link}.').split('{link}')
+      sourcesEl.replaceChildren(`${cryptoLine} ${fiatLine} ${before}`, link, after)
       const at = lastFetch()
-      updatedEl.textContent = at ? `Updated ${formatTime(at)}` : 'Not updated yet'
+      updatedEl.textContent = at ? t('Updated {time}', { time: formatTime(at) }) : t('Not updated yet')
     }
 
     // ---------- lists ----------
@@ -373,7 +394,7 @@ const tool: ToolModule = {
       if (pins.length && !needle) {
         parts.push(
           el('div', { class: 'mk-sec', 'data-sec': 'pinned' }, [
-            el('div', { class: 'group-label', text: 'On the top bar, left to right' }),
+            el('div', { class: 'group-label', text: t('On the top bar, left to right') }),
             ...pins.map((i, n) => row(i, 'pinned', n, pins.length)),
           ]),
         )
@@ -394,11 +415,11 @@ const tool: ToolModule = {
           ? shown.map((i) => row(i, 'list'))
           : needle
             ? []
-            : [el('div', { class: 'mk-empty muted small', text: result[kind] ? 'No prices to show.' : 'Loading...' })]
+            : [el('div', { class: 'mk-empty muted small', text: result[kind] ? t('No prices to show.') : t('Loading...') })]
         if (showQuote) body.unshift(quoteRow(qt))
         parts.push(el('div', { class: 'mk-sec', 'data-sec': kind }, [sectionLabel(kind, newest), ...body]))
       }
-      if (needle && !matched) parts.push(el('div', { class: 'mk-empty muted small', text: `Nothing matches "${query.trim()}".` }))
+      if (needle && !matched) parts.push(el('div', { class: 'mk-empty muted small', text: t('Nothing matches "{query}".', { query: query.trim() }) }))
       lists.replaceChildren(...parts)
 
       if (was?.id && was.part) {
@@ -414,7 +435,7 @@ const tool: ToolModule = {
       if (dead) return
       quoteSel.value = pendingQuote ?? quote()
       const lines = statusLines()
-      statusEl.replaceChildren(...lines.map((t) => el('div', { text: t })))
+      statusEl.replaceChildren(...lines.map((line) => el('div', { text: line })))
       statusEl.classList.toggle('hidden', !lines.length)
       renderLists()
       renderFooter()

@@ -9,6 +9,7 @@
 // size. Game state is transport-encrypted by the room password, like media, and carries no
 // secrets.
 
+import { t } from '../core/i18n'
 import { getAllSessions, type RoomSession } from '../p2p/session'
 import type { ToolModule } from '../shell/registry'
 import { button, el } from '../shell/ui'
@@ -26,7 +27,7 @@ type Msg =
   | { t: 'state'; x: number; y: number; vx: number; vy: number; sh: number; sg: number }
   | { t: 'chat'; text: string }
 
-const QUICK_CHAT = ['👋', 'gg', 'nice!', '😂', '😅', '🔥', 'rematch?']
+const quickChat = () => ['👋', t('gg'), t('nice!'), '😂', '😅', '🔥', t('rematch?')]
 const CHAT_MAX = 80
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
@@ -60,21 +61,21 @@ const tool: ToolModule = {
     const lobbyEl = el('div', { class: 'pong-lobby stack' })
     const scoreEl = el('div', { class: 'pong-score' })
     const canvas = el('canvas', { class: 'pong', width: '640', height: '400' }) as HTMLCanvasElement
-    const leaveBtn = button('Leave game', () => leaveGame(), 'ghost', 'Return to the opponent list')
-    const rematchBtn = button('Rematch', () => rematch(), 'primary', 'Reset the score and serve again')
+    const leaveBtn = button(t('Leave game'), () => leaveGame(), 'ghost', t('Return to the opponent list'))
+    const rematchBtn = button(t('Rematch'), () => rematch(), 'primary', t('Reset the score and serve again'))
     const chatLog = el('div', { class: 'pong-chat-log' })
-    const chatInput = el('input', { type: 'text', class: 'full', placeholder: 'Quick message', maxlength: String(CHAT_MAX) }) as HTMLInputElement
+    const chatInput = el('input', { type: 'text', class: 'full', placeholder: t('Quick message'), maxlength: String(CHAT_MAX) }) as HTMLInputElement
     const quickRow = el(
       'div',
       { class: 'row pong-quick' },
-      QUICK_CHAT.map((q) => button(q, () => sendChat(q), 'ghost', `Send "${q}"`)),
+      quickChat().map((q) => button(q, () => sendChat(q), 'ghost', t('Send "{text}"', { text: q }))),
     )
     const gameEl = el('div', { class: 'stack hidden' }, [
       scoreEl,
       canvas,
       el('div', { class: 'row' }, [leaveBtn, rematchBtn]),
-      el('div', { class: 'muted small', text: 'Move with the mouse or a touch on the board, or the arrow keys and W/S once it is focused. First to 7.' }),
-      el('div', { class: 'group-label', text: 'Quick chat' }),
+      el('div', { class: 'muted small', text: t('Move with the mouse or a touch on the board, or the arrow keys and W/S once it is focused. First to 7.') }),
+      el('div', { class: 'group-label', text: t('Quick chat') }),
       chatLog,
       quickRow,
       chatInput,
@@ -113,16 +114,16 @@ const tool: ToolModule = {
         for (const p of s.roster()) {
           if (!p.ready || p.peerId === mySelf() || seen.has(p.peerId)) continue
           seen.add(p.peerId)
-          out.push({ peerId: p.peerId, name: p.name || 'peer' })
+          out.push({ peerId: p.peerId, name: p.name || t('peer') })
         }
       }
       return out
     }
-    const nameOf = (peerId: string) => allPeers().find((p) => p.peerId === peerId)?.name ?? incoming.get(peerId) ?? 'peer'
+    const nameOf = (peerId: string) => allPeers().find((p) => p.peerId === peerId)?.name ?? incoming.get(peerId) ?? t('peer')
     const sessionFor = (peerId: string) => getAllSessions().find((s) => s.roster().some((p) => p.peerId === peerId && p.ready)) ?? null
     const sendTo = (peerId: string, m: Msg) => sessionFor(peerId)?.sendGame(m, peerId)
-    const setStatus = (t: string) => {
-      status.textContent = t
+    const setStatus = (text: string) => {
+      status.textContent = text
     }
 
     // In-match quick chat over the same `game` channel (opponent-scoped, ephemeral).
@@ -136,7 +137,7 @@ const tool: ToolModule = {
       const text = raw.trim().slice(0, CHAT_MAX)
       if (!text || !opp) return
       sendTo(opp, { t: 'chat', text })
-      addChat('You', text)
+      addChat(t('You'), text)
     }
 
     // --- views ---
@@ -149,9 +150,9 @@ const tool: ToolModule = {
     }
     const renderLobby = () => {
       const peers = allPeers()
-      const rows: HTMLElement[] = [el('div', { class: 'group-label', text: 'Choose an opponent' })]
+      const rows: HTMLElement[] = [el('div', { class: 'group-label', text: t('Choose an opponent') })]
       if (!peers.length) {
-        rows.push(el('div', { class: 'muted small', text: 'No one connected yet. Open Connect to share a code or pair a device, then invite them here.' }))
+        rows.push(el('div', { class: 'muted small', text: t('No one connected yet. Open Connect to share a code or pair a device, then invite them here.') }))
       }
       for (const p of peers) {
         rows.push(
@@ -160,20 +161,20 @@ const tool: ToolModule = {
             el('span', { text: p.name }),
             el('span', { class: 'spacer' }),
             pendingOut === p.peerId
-              ? button('Cancel', () => cancelOutgoing(), 'ghost', 'Cancel the invite')
-              : button('Invite', () => invite(p.peerId), 'primary', 'Challenge this peer to Pong'),
+              ? button(t('Cancel'), () => cancelOutgoing(), 'ghost', t('Cancel the invite'))
+              : button(t('Invite'), () => invite(p.peerId), 'primary', t('Challenge this peer to Pong')),
           ]),
         )
       }
       if (incoming.size) {
-        rows.push(el('div', { class: 'group-label', text: 'Invites' }))
+        rows.push(el('div', { class: 'group-label', text: t('Invites') }))
         for (const [id, name] of incoming) {
           rows.push(
             el('div', { class: 'row' }, [
-              el('span', { text: `${name} invited you` }),
+              el('span', { text: t('{name} invited you', { name }) }),
               el('span', { class: 'spacer' }),
-              button('Accept', () => acceptIncoming(id), 'primary'),
-              button('Decline', () => declineIncoming(id), 'ghost'),
+              button(t('Accept'), () => acceptIncoming(id), 'primary'),
+              button(t('Decline'), () => declineIncoming(id), 'ghost'),
             ]),
           )
         }
@@ -186,7 +187,7 @@ const tool: ToolModule = {
       if (opp) return
       pendingOut = peerId
       sendTo(peerId, { t: 'invite' })
-      setStatus(`Waiting for ${nameOf(peerId)} to accept...`)
+      setStatus(t('Waiting for {name} to accept...', { name: nameOf(peerId) }))
       renderLobby()
     }
     const cancelOutgoing = () => {
@@ -222,8 +223,14 @@ const tool: ToolModule = {
     const setScore = () => {
       const me = host ? sh : sg
       const them = host ? sg : sh
-      const tag = over ? (me > them ? ', you win 🏓' : ', you lose') : ''
-      scoreEl.textContent = opp ? `You ${me}, ${oppName} ${them}${tag}` : ''
+      const v = { me, name: oppName, them }
+      scoreEl.textContent = !opp
+        ? ''
+        : !over
+          ? t('You {me}, {name} {them}', v)
+          : me > them
+            ? t('You {me}, {name} {them}, you win 🏓', v)
+            : t('You {me}, {name} {them}, you lose', v)
     }
     const startGame = (peerId: string, asHost: boolean) => {
       opp = peerId
@@ -239,7 +246,7 @@ const tool: ToolModule = {
       myY = 0.5
       oppY = 0.5
       if (host) serve(Math.random() < 0.5)
-      setStatus(`Playing vs ${oppName}. You are the ${host ? 'left (host)' : 'right'} paddle.`)
+      setStatus(host ? t('Playing vs {name}. You are the left (host) paddle.', { name: oppName }) : t('Playing vs {name}. You are the right paddle.', { name: oppName }))
       setScore()
       showView()
     }
@@ -354,7 +361,7 @@ const tool: ToolModule = {
         g.font = '600 20px system-ui, sans-serif'
         g.textAlign = 'center'
         g.textBaseline = 'middle'
-        g.fillText((host ? sh : sg) > (host ? sg : sh) ? 'You win 🏓' : 'You lose', W / 2, H / 2)
+        g.fillText((host ? sh : sg) > (host ? sg : sh) ? t('You win 🏓') : t('You lose'), W / 2, H / 2)
         g.textAlign = 'start'
         g.textBaseline = 'alphabetic'
       }
@@ -387,7 +394,7 @@ const tool: ToolModule = {
         case 'decline':
           if (pendingOut === from) {
             pendingOut = null
-            setStatus(`${nameOf(from)} declined.`)
+            setStatus(t('{name} declined.', { name: nameOf(from) }))
             renderLobby()
           }
           return
@@ -422,7 +429,7 @@ const tool: ToolModule = {
           if (opp === from && typeof m.text === 'string') addChat(oppName, m.text.slice(0, CHAT_MAX))
           return
         case 'bye':
-          if (opp === from) endGame(`${oppName} left the game.`)
+          if (opp === from) endGame(t('{name} left the game.', { name: oppName }))
           return
       }
     }
@@ -495,7 +502,7 @@ const tool: ToolModule = {
       syncHandlers()
       const peers = allPeers()
       if (opp && !peers.some((p) => p.peerId === opp)) {
-        endGame(`${oppName} disconnected.`)
+        endGame(t('{name} disconnected.', { name: oppName }))
         return
       }
       if (pendingOut && !peers.some((p) => p.peerId === pendingOut)) {

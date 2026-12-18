@@ -63,6 +63,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   with no network.
 - Local data is encrypted in IndexedDB under a non-extractable device key, or under a
   passphrase you set in Settings, which also holds the proactivity switches.
+- The interface is in English, Brazilian Portuguese or Spanish, following the browser's
+  language unless Settings names one; dates, numbers and currency names follow it too.
 
 ## Develop
 
@@ -79,6 +81,7 @@ npm run preview    # serve dist/ under the full production CSP
 npm run typecheck    # the build does not type check
 npm run lint         # ESLint, including the machine-enforced security invariants
 npm run format:check # Prettier
+npm run i18n:check   # every interface text is wrapped and has a pt and an es entry
 npm run e2e          # build, preview, room log checks, Playwright console suite
 node scripts/room-log-smoke.mjs  # live write/read/delete on the real log relays (not in CI)
 ```

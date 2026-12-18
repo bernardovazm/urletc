@@ -6,12 +6,22 @@
 // Nothing here writes to the console: these services do fail, and the e2e suite treats
 // console errors as failures.
 
+import { locale, t } from './i18n'
+
 const TIMEOUT_MS = 10_000
 const MAX_BYTES = 1_000_000
 
 /** 'limited' is a 429, 'down' a 5xx or no answer, 'bad' an answer that did not parse. */
 export type Failure = 'limited' | 'down' | 'offline' | 'bad'
 export type Res = { ok: true; data: unknown; at: number } | { ok: false; why: Failure }
+
+/** Why a source gave nothing, as a clause that starts with its name: "CoinGecko is rate limiting". */
+export function failureReason(source: string, why: Failure): string {
+  if (why === 'limited') return t('{source} is rate limiting', { source })
+  if (why === 'down') return t('{source} did not answer', { source })
+  if (why === 'bad') return t('{source} sent an answer that could not be read', { source })
+  return t('{source} cannot be reached while offline', { source })
+}
 
 const cache = new Map<string, { at: number; data: unknown }>()
 const inflight = new Map<string, Promise<Res>>()
@@ -194,16 +204,17 @@ export class Poller<K extends string> {
   }
 }
 
-const clock = (() => {
+const clock = () => {
   try {
-    return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
+    return new Intl.DateTimeFormat(locale(), { hour: '2-digit', minute: '2-digit' })
   } catch {
     return null
   }
-})()
+}
 
 /** hh:mm in the reader's own clock and format. */
 export function formatTime(ms: number): string {
   const d = new Date(ms)
-  return clock ? clock.format(d) : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const f = clock()
+  return f ? f.format(d) : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }

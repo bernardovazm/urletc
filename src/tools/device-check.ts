@@ -1,4 +1,5 @@
 import { Camera, Circle, CircleStop, Download, Mic, RefreshCw, Volume2 } from 'lucide'
+import { t } from '../core/i18n'
 import { icon } from '../shell/icons'
 import type { ToolModule } from '../shell/registry'
 import { button, el, setLabel, toast } from '../shell/ui'
@@ -28,23 +29,23 @@ const tool: ToolModule = {
     const video = el('video', { class: 'preview mirror', autoplay: '', playsinline: '' }) as HTMLVideoElement
     video.muted = true
     const meterFill = el('div', { class: 'meter-fill' })
-    const meter = el('div', { class: 'meter', title: 'Mic level' }, [meterFill])
-    const status = el('div', { class: 'muted small', text: 'Everything runs on this device; nothing is uploaded.' })
+    const meter = el('div', { class: 'meter', title: t('Mic level') }, [meterFill])
+    const status = el('div', { class: 'muted small', text: t('Everything runs on this device; nothing is uploaded.') })
     const info = el('div', { class: 'muted small row gap' })
-    const camSel = el('select', { title: 'Camera' }) as HTMLSelectElement
-    const micSel = el('select', { title: 'Microphone' }) as HTMLSelectElement
+    const camSel = el('select', { title: t('Camera') }) as HTMLSelectElement
+    const micSel = el('select', { title: t('Microphone') }) as HTMLSelectElement
     const results = el('div', { class: 'stack' })
 
     const fillDevices = async () => {
       try {
         const devs = await navigator.mediaDevices.enumerateDevices()
-        const fill = (kind: MediaDeviceKind, sel: HTMLSelectElement, label: string) => {
+        const fill = (kind: MediaDeviceKind, sel: HTMLSelectElement, label: (n: number) => string) => {
           const cur = sel.value
-          sel.replaceChildren(...devs.filter((d) => d.kind === kind).map((d, i) => el('option', { value: d.deviceId, text: d.label || `${label} ${i + 1}` })))
+          sel.replaceChildren(...devs.filter((d) => d.kind === kind).map((d, i) => el('option', { value: d.deviceId, text: d.label || label(i + 1) })))
           if (cur) sel.value = cur
         }
-        fill('videoinput', camSel, 'Camera')
-        fill('audioinput', micSel, 'Microphone')
+        fill('videoinput', camSel, (n) => t('Camera {n}', { n }))
+        fill('audioinput', micSel, (n) => t('Microphone {n}', { n }))
       } catch {
         /* enumeration blocked until permission is granted */
       }
@@ -71,18 +72,18 @@ const tool: ToolModule = {
         void ac.close()
         ac = null
       }
-      stream?.getTracks().forEach((t) => t.stop())
+      stream?.getTracks().forEach((tr) => tr.stop())
       stream = null
       video.srcObject = null
       video.classList.add('hidden')
       meterFill.style.width = '0%'
-      startBtn.textContent = 'Start test'
+      startBtn.textContent = t('Start test')
     }
 
     const start = async () => {
       stopAll()
       const my = gen
-      status.textContent = 'Requesting camera and microphone...'
+      status.textContent = t('Requesting camera and microphone...')
       const audio: MediaStreamConstraints['audio'] = micSel.value ? { deviceId: { exact: micSel.value } } : true
       const videoC: MediaStreamConstraints['video'] = camSel.value ? { deviceId: { exact: camSel.value } } : true
       let got: MediaStream
@@ -94,16 +95,16 @@ const tool: ToolModule = {
           got = await navigator.mediaDevices.getUserMedia({ audio })
           micOnly = true
         } catch {
-          if (my === gen) status.textContent = 'Microphone/camera denied or unavailable. Check the browser permission prompt.'
+          if (my === gen) status.textContent = t('Microphone/camera denied or unavailable. Check the browser permission prompt.')
           return
         }
       }
       if (my !== gen) {
-        got.getTracks().forEach((t) => t.stop())
+        got.getTracks().forEach((tr) => tr.stop())
         return
       }
       stream = got
-      if (micOnly) toast('Camera unavailable. Testing the mic only')
+      if (micOnly) toast(t('Camera unavailable. Testing the mic only'))
       await fillDevices() // device labels only appear after permission
       if (my !== gen) return // stopAll ran meanwhile and already stopped this stream
       const vt = stream.getVideoTracks()[0]
@@ -116,9 +117,13 @@ const tool: ToolModule = {
       info.replaceChildren(
         el('span', { class: 'with-icon' }, [
           icon(Camera),
-          vt ? `${vt.label || 'camera'} (${vs?.width ?? '?'}x${vs?.height ?? '?'}${vs?.frameRate ? ` @ ${Math.round(vs.frameRate)} fps` : ''})` : 'no camera',
+          vt
+            ? vs?.frameRate
+              ? t('{label} ({width}x{height} @ {rate} fps)', { label: vt.label || t('camera'), width: vs?.width ?? '?', height: vs?.height ?? '?', rate: Math.round(vs.frameRate) })
+              : t('{label} ({width}x{height})', { label: vt.label || t('camera'), width: vs?.width ?? '?', height: vs?.height ?? '?' })
+            : t('no camera'),
         ]),
-        el('span', { class: 'with-icon' }, [icon(Mic), at ? at.label || 'microphone' : 'no microphone']),
+        el('span', { class: 'with-icon' }, [icon(Mic), at ? at.label || t('microphone') : t('no microphone')]),
       )
       if (at) {
         ac = new AudioContext()
@@ -137,11 +142,11 @@ const tool: ToolModule = {
         }
         tick()
       }
-      status.textContent = 'Live. Speak, and the level bar should move. If the picture and the bar look right, you are meeting-ready.'
-      setLabel(startBtn, [icon(RefreshCw), 'Restart'])
+      status.textContent = t('Live. Speak, and the level bar should move. If the picture and the bar look right, you are meeting-ready.')
+      setLabel(startBtn, [icon(RefreshCw), t('Restart')])
     }
 
-    const startBtn = button('Start test', () => void start(), 'primary', 'Turn the camera and microphone on locally; nothing is shared')
+    const startBtn = button(t('Start test'), () => void start(), 'primary', t('Turn the camera and microphone on locally; nothing is shared'))
 
     // Loopback routes the mic to the speakers a beat later, so the delay separates the
     // echo from your own voice. Needs headphones, or it feeds back.
@@ -149,7 +154,7 @@ const tool: ToolModule = {
     loopChk.addEventListener('change', () => {
       if (!ac || !stream?.getAudioTracks().length) {
         loopChk.checked = false
-        toast('Start the test first')
+        toast(t('Start the test first'))
         return
       }
       if (loopChk.checked) {
@@ -168,7 +173,7 @@ const tool: ToolModule = {
 
     const record = () => {
       if (!stream) {
-        toast('Start the test first')
+        toast(t('Start the test first'))
         return
       }
       if (recorder) return
@@ -181,24 +186,24 @@ const tool: ToolModule = {
       }
       r.onstop = () => {
         recorder = null
-        setLabel(recBtn, [icon(Circle, 'rec'), 'Record 5s sample'])
+        setLabel(recBtn, [icon(Circle, 'rec'), t('Record 5s sample')])
         const blob = new Blob(chunks, { type: chunks[0]?.type || (isVideo ? 'video/webm' : 'audio/webm') })
         if (lastUrl) URL.revokeObjectURL(lastUrl)
         lastUrl = URL.createObjectURL(blob)
         const media = el(isVideo ? 'video' : 'audio', { controls: '', class: isVideo ? 'preview' : '' }) as HTMLMediaElement
         media.src = lastUrl
         results.replaceChildren(
-          el('div', { class: 'muted small', text: 'Play it back. This is exactly what others would get.' }),
+          el('div', { class: 'muted small', text: t('Play it back. This is exactly what others would get.') }),
           media,
-          el('a', { href: lastUrl, download: `device-check-${Date.now()}.webm`, class: 'small with-icon' }, [icon(Download), 'Download recording']),
+          el('a', { href: lastUrl, download: `device-check-${Date.now()}.webm`, class: 'small with-icon' }, [icon(Download), t('Download recording')]),
         )
       }
       r.start()
       let left = 5
-      setLabel(recBtn, [icon(CircleStop), `Recording ${left}s`])
+      setLabel(recBtn, [icon(CircleStop), t('Recording {s}s', { s: left })])
       recInterval = window.setInterval(() => {
         left--
-        setLabel(recBtn, [icon(CircleStop), `Recording ${left}s`])
+        setLabel(recBtn, [icon(CircleStop), t('Recording {s}s', { s: left })])
         if (left <= 0) {
           window.clearInterval(recInterval)
           recInterval = 0
@@ -206,7 +211,7 @@ const tool: ToolModule = {
         }
       }, 1000)
     }
-    const recBtn = button([icon(Circle, 'rec'), 'Record 5s sample'], record, 'ghost', 'Record the mic and camera, then play it back or download it')
+    const recBtn = button([icon(Circle, 'rec'), t('Record 5s sample')], record, 'ghost', t('Record the mic and camera, then play it back or download it'))
 
     // Speaker check, a short beep through the default output.
     const tone = () => {
@@ -220,7 +225,7 @@ const tool: ToolModule = {
       osc.start()
       osc.stop(a.currentTime + 0.6)
       if (!ac) osc.onended = () => void a.close()
-      toast('Playing a beep; if you hear it, output works')
+      toast(t('Playing a beep; if you hear it, output works'))
     }
 
     for (const sel of [camSel, micSel]) {
@@ -234,25 +239,25 @@ const tool: ToolModule = {
       el('div', { class: 'row' }, [
         startBtn,
         button(
-          [icon(CircleStop), 'Stop'],
+          [icon(CircleStop), t('Stop')],
           () => {
             stopAll()
-            status.textContent = 'Stopped. Camera and microphone are off.'
+            status.textContent = t('Stopped. Camera and microphone are off.')
           },
           'ghost',
-          'Turn the camera and microphone off',
+          t('Turn the camera and microphone off'),
         ),
-        button([icon(Volume2), 'Test speakers'], tone, 'ghost', 'Play a short beep through the default output'),
+        button([icon(Volume2), t('Test speakers')], tone, 'ghost', t('Play a short beep through the default output')),
         recBtn,
       ]),
       el('div', { class: 'row' }, [
-        el('label', { class: 'row small' }, [el('span', { text: 'Camera' }), camSel]),
-        el('label', { class: 'row small' }, [el('span', { text: 'Mic' }), micSel]),
+        el('label', { class: 'row small' }, [el('span', { text: t('Camera') }), camSel]),
+        el('label', { class: 'row small' }, [el('span', { text: t('Mic') }), micSel]),
       ]),
       status,
       video,
       meter,
-      el('label', { class: 'row small' }, [loopChk, el('span', { text: 'Hear myself, delayed by a quarter second. Wear headphones, open speakers will feed back' })]),
+      el('label', { class: 'row small' }, [loopChk, el('span', { text: t('Hear myself, delayed by a quarter second. Wear headphones, open speakers will feed back') })]),
       info,
       results,
     )

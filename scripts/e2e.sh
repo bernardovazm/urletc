@@ -14,6 +14,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# The suites read the interface in English; the page follows the browser's language, which
+# Playwright takes from the environment. scripts/e2e-i18n.py sets its own per context.
+export LANG=en_US.UTF-8 LANGUAGE=en
+
 PORT="${E2E_PORT:-5199}"
 BASE="${E2E_BASE:-http://localhost:$PORT}"
 VENV="${E2E_VENV:-.venv-e2e}"
@@ -91,8 +95,14 @@ run_suite node scripts/metrics-check.mjs
 # 4d. Terminal core and agent rules: values, links, rooms, the sealed channel, no network.
 run_suite node scripts/term-check.mjs
 
+# 4e. Translations: every interface text has a Portuguese and a Spanish entry.
+run_suite node scripts/i18n-check.mjs
+
 # 5. Run the suite.
 run_suite "$PY" scripts/e2e-console.py
+
+# 5b. Interface language: Portuguese and Spanish browsers, and the choice in Settings.
+run_suite "$PY" scripts/e2e-i18n.py
 
 # 6. Two-context history replay. Its own harness because it needs a second browser
 #    context and real rendezvous between them, which the single-page suite above is not

@@ -9,6 +9,7 @@
 
 import { z } from '../core/zod'
 import { b64ToBytes, bytesToB64, hexToBytes, sha256, signEd25519, toHex, verifyEd25519 } from '../core/crypto'
+import { t } from '../core/i18n'
 import type { DeviceIdentity } from '../core/identity'
 import { StepSchema } from './automation'
 
@@ -116,18 +117,18 @@ const BODY_KIND = { automation: 'rules', script: 'script', html: 'html' } as con
 
 /** Validate integrity (hashes) and authenticity (signature) of an untrusted manifest. */
 export async function verifyManifest(m: Manifest): Promise<{ ok: boolean; reason?: string }> {
-  if (BODY_KIND[m.type] !== m.body?.kind) return { ok: false, reason: 'type / body mismatch' }
-  if ((await hashOf(m.body)) !== m.contentHash) return { ok: false, reason: 'content hash mismatch' }
+  if (BODY_KIND[m.type] !== m.body?.kind) return { ok: false, reason: t('type / body mismatch') }
+  if ((await hashOf(m.body)) !== m.contentHash) return { ok: false, reason: t('content hash mismatch') }
   const expectId = await hashOf({ name: m.name, version: m.version, type: m.type, permissions: m.permissions, contentHash: m.contentHash })
-  if (expectId !== m.id) return { ok: false, reason: 'id / content mismatch' }
-  if (!m.author.pubkey.startsWith('ed25519:') || !m.sig.startsWith('ed25519:')) return { ok: false, reason: 'unsigned' }
+  if (expectId !== m.id) return { ok: false, reason: t('id / content mismatch') }
+  if (!m.author.pubkey.startsWith('ed25519:') || !m.sig.startsWith('ed25519:')) return { ok: false, reason: t('unsigned') }
   try {
     const pub = hexToBytes(m.author.pubkey.slice('ed25519:'.length))
     const sig = b64ToBytes(m.sig.slice('ed25519:'.length))
     const ok = await verifyEd25519(pub, sig, enc.encode(canonicalJSON(signedMetaOf(m))))
-    return ok ? { ok: true } : { ok: false, reason: 'bad signature' }
+    return ok ? { ok: true } : { ok: false, reason: t('bad signature') }
   } catch {
-    return { ok: false, reason: 'malformed key/signature' }
+    return { ok: false, reason: t('malformed key/signature') }
   }
 }
 

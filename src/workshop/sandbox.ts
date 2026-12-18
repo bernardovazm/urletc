@@ -14,6 +14,8 @@
 // QuickJS-WASM is the planned upgrade, for preemptive interruption and interpreter
 // isolation.
 
+import { t } from '../core/i18n'
+
 export interface SandboxPermissions {
   clipboardRead: boolean
   clipboardWrite: boolean
@@ -103,7 +105,7 @@ export function runInSandbox(source: string, perms: SandboxPermissions, cb: Sand
       iframe.remove()
       resolve(r)
     }
-    const timer = setTimeout(() => finish({ ok: false, error: 'timed out (30s): sandbox destroyed' }), timeoutMs)
+    const timer = setTimeout(() => finish({ ok: false, error: t('timed out ({secs}s): sandbox destroyed', { secs: timeoutMs / 1000 }) }), timeoutMs)
 
     const post = (msg: unknown) => iframe.contentWindow?.postMessage(msg, '*')
 

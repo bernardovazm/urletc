@@ -25,6 +25,7 @@ import {
   type MarketKind,
   type Quote,
 } from '../core/market-data'
+import { t } from '../core/i18n'
 import { MARKET_PINS_EVENT, activePins, loadMarketPrefs, marketPrefs, readSnapshot, reloadMarketPrefs, requestFocus, unpin, writeSnapshot, dropSnapshot } from '../core/market-pins'
 import { Poller, cardIsPolling, formatTime, type PollOutcome } from '../core/poll'
 import type { SourceHost, TickerItem, TickerSource } from './tickers'
@@ -66,12 +67,12 @@ export function marketTickers(): TickerSource {
       unpin: () => void unpin(id),
     }
     if (!q) {
-      return { ...base, value: '–', chg: null, stale: true, label: `${it.name}, no price yet`, title: offline ? 'No price yet, offline' : 'No price yet' }
+      return { ...base, value: '–', chg: null, stale: true, label: t('{name}, no price yet', { name: it.name }), title: offline ? t('No price yet, offline') : t('No price yet') }
     }
     // A restored snapshot paints at once but stays dimmed until this page has refreshed it.
     const stale = offline || isStale(q, it.kind) || !!q.restored
     const at = formatTime(q.fetchedAt)
-    const status = stale ? `Updated ${at}, ${offline ? 'offline' : failing[it.kind] ? 'unreachable' : 'refreshing'}` : ''
+    const status = !stale ? '' : offline ? t('Updated {at}, offline', { at }) : failing[it.kind] ? t('Updated {at}, unreachable', { at }) : t('Updated {at}, refreshing', { at })
     if (it.kind === 'fiat') {
       // A currency reads as a pair, USD/BRL 5.93: 1 dollar in reais, whichever of the two
       // is the quote currency (fiatPair).
@@ -87,8 +88,8 @@ export function marketTickers(): TickerSource {
         chg: d === 'na' ? null : { text: formatChange(pair.change, 1), dir: d },
         stale,
         at: q.fetchedAt,
-        label: `${pairSentence(pair, true)}, ${phrase}${stale ? `, updated ${at}` : ''}`,
-        title: stale ? status : `${pairSentence(pair)}, ${phrase}; reference rate of ${formatDay(q.asOf)}. Opens Markets.`,
+        label: stale ? t('{pair}, {change}, updated {at}', { pair: pairSentence(pair, true), change: phrase, at }) : `${pairSentence(pair, true)}, ${phrase}`,
+        title: stale ? status : t('{pair}, {change}; reference rate of {day}. Opens Markets.', { pair: pairSentence(pair), change: phrase, day: formatDay(q.asOf) }),
       }
     }
     const d = direction(q.change, 1)
@@ -100,8 +101,8 @@ export function marketTickers(): TickerSource {
       chg: d === 'na' ? null : { text: formatChange(q.change, 1), dir: d },
       stale,
       at: q.fetchedAt,
-      label: `${it.name}, ${value} ${quote}, ${phrase}${stale ? `, updated ${at}` : ''}`,
-      title: stale ? status : `${it.name} in ${quote}, ${phrase}; updated ${at}. Opens Markets.`,
+      label: stale ? t('{name}, {value} {quote}, {change}, updated {at}', { name: it.name, value, quote, change: phrase, at }) : `${it.name}, ${value} ${quote}, ${phrase}`,
+      title: stale ? status : t('{name} in {quote}, {change}; updated {at}. Opens Markets.', { name: it.name, quote, change: phrase, at }),
     }
   }
 

@@ -8,6 +8,7 @@
 // a browser.
 
 import { Download } from 'lucide'
+import { locale, t, tp } from '../core/i18n'
 import { icon } from '../shell/icons'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyButton, el } from '../shell/ui'
@@ -65,7 +66,7 @@ export function formatTimestamp(ms: number, sep: ',' | '.'): string {
 /** Human duration for the report, e.g. "1h 04m 12s" or "8.4s". */
 export function humanDuration(ms: number): string {
   const t = Math.max(0, ms)
-  if (t < 60_000) return `${(t / 1000).toFixed(1)}s`
+  if (t < 60_000) return `${new Intl.NumberFormat(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(t / 1000)}s`
   const s = Math.round(t / 1000)
   const h = Math.floor(s / 3600)
   const m = Math.floor(s / 60) % 60
@@ -107,7 +108,7 @@ export function parseSubtitles(input: string): Parsed {
   for (let i = head; i < lines.length; i++) if (lines[i].includes(SEP)) times.push(i)
   if (!times.length) {
     if (input.trim()) {
-      issues.push({ line: head + 1, reason: 'no cue timings found, so this is neither SRT nor WebVTT', raw: (lines[head] ?? '').slice(0, 60) })
+      issues.push({ line: head + 1, reason: t('no cue timings found, so this is neither SRT nor WebVTT'), raw: (lines[head] ?? '').slice(0, 60) })
     }
     return { format, cues, issues }
   }
@@ -117,35 +118,35 @@ export function parseSubtitles(input: string): Parsed {
   const idAt = (t: number) => (t - 1 >= head && lines[t - 1].trim() !== '' && !lines[t - 1].includes(SEP) ? lines[t - 1].trim() : '')
 
   for (let k = 0; k < times.length; k++) {
-    const t = times[k]
-    const idRaw = idAt(t)
+    const at = times[k]
+    const idRaw = idAt(at)
 
     if (k === 0) {
-      const junk = lines.slice(head, t - (idRaw ? 1 : 0)).filter((l) => l.trim() !== '')
-      if (junk.length) issues.push({ line: head + 1, reason: 'text before the first cue, ignored', raw: junk[0].slice(0, 60) })
+      const junk = lines.slice(head, at - (idRaw ? 1 : 0)).filter((l) => l.trim() !== '')
+      if (junk.length) issues.push({ line: head + 1, reason: t('text before the first cue, ignored'), raw: junk[0].slice(0, 60) })
     }
 
-    const [rawStart, ...restParts] = lines[t].split(SEP)
+    const [rawStart, ...restParts] = lines[at].split(SEP)
     const rest = restParts.join(SEP).trim()
     const endMatch = /^(\S+)(?:\s+(.*))?$/.exec(rest)
     const start = parseTimestamp(rawStart)
     const end = endMatch ? parseTimestamp(endMatch[1]) : null
     if (start == null || end == null) {
-      issues.push({ line: t + 1, reason: 'unreadable timestamp, cue dropped', raw: lines[t].trim().slice(0, 60) })
+      issues.push({ line: at + 1, reason: t('unreadable timestamp, cue dropped'), raw: lines[at].trim().slice(0, 60) })
       continue
     }
 
     // The text runs to the next timing line, minus that cue's own identifier line.
     let stop = k + 1 < times.length ? times[k + 1] : lines.length
     if (k + 1 < times.length && idAt(times[k + 1])) stop -= 1
-    const body = lines.slice(t + 1, Math.max(t + 1, stop))
+    const body = lines.slice(at + 1, Math.max(at + 1, stop))
     while (body.length && body[body.length - 1].trim() === '') body.pop()
     const text = body.join('\n').trim()
 
-    if (!text) issues.push({ line: t + 1, reason: 'cue has no text', raw: lines[t].trim().slice(0, 60) })
-    if (end < start) issues.push({ line: t + 1, reason: 'cue ends before it starts', raw: lines[t].trim().slice(0, 60) })
+    if (!text) issues.push({ line: at + 1, reason: t('cue has no text'), raw: lines[at].trim().slice(0, 60) })
+    if (end < start) issues.push({ line: at + 1, reason: t('cue ends before it starts'), raw: lines[at].trim().slice(0, 60) })
     const prev = cues[cues.length - 1]
-    if (prev && start < prev.start) issues.push({ line: t + 1, reason: 'cue starts before the previous one', raw: lines[t].trim().slice(0, 60) })
+    if (prev && start < prev.start) issues.push({ line: at + 1, reason: t('cue starts before the previous one'), raw: lines[at].trim().slice(0, 60) })
 
     cues.push({
       // A bare number is SRT sequencing, not an identifier, so it is discarded and rewritten.
@@ -251,19 +252,25 @@ type Fmt = 'srt' | 'vtt' | 'txt'
 const EXT: Record<Fmt, string> = { srt: 'srt', vtt: 'vtt', txt: 'txt' }
 const MIME: Record<Fmt, string> = { srt: 'application/x-subrip', vtt: 'text/vtt', txt: 'text/plain' }
 
-// label, source fps, target fps. A file authored for `src` and played against `dst` runs
-// at src/dst of its original rate, so that ratio is the factor.
-const RATES: Array<[string, number, number]> = [
-  ['Keep the timings as they are', 1, 1],
-  ['23.976 fps file, 25 fps video', 23.976, 25],
-  ['25 fps file, 23.976 fps video', 25, 23.976],
-  ['24 fps file, 25 fps video', 24, 25],
-  ['25 fps file, 24 fps video', 25, 24],
-  ['23.976 fps file, 24 fps video', 23.976, 24],
-  ['24 fps file, 23.976 fps video', 24, 23.976],
-  ['29.97 fps file, 30 fps video', 29.97, 30],
-  ['30 fps file, 29.97 fps video', 30, 29.97],
+// Source fps, target fps. A file authored for `src` and played against `dst` runs at src/dst
+// of its original rate, so that ratio is the factor.
+const RATES: Array<[number, number]> = [
+  [1, 1],
+  [23.976, 25],
+  [25, 23.976],
+  [24, 25],
+  [25, 24],
+  [23.976, 24],
+  [24, 23.976],
+  [29.97, 30],
+  [30, 29.97],
 ]
+
+function rateLabel([src, dst]: [number, number]): string {
+  if (src === dst) return t('Keep the timings as they are')
+  const fps = new Intl.NumberFormat(locale(), { maximumFractionDigits: 3 })
+  return t('{src} fps file, {dst} fps video', { src: fps.format(src), dst: fps.format(dst) })
+}
 
 // Per-card state, keyed by the container. launchTool shares one cached ToolModule across
 // every open card, so a module-level object URL would be revoked by whichever card closed
@@ -276,14 +283,14 @@ const tool: ToolModule = {
     const own = { url: null as string | null }
     state.set(container, own)
 
-    const input = el('textarea', { class: 'full subs-in', rows: '8', placeholder: 'Paste an SRT or WebVTT file here, or load one from disk' }) as HTMLTextAreaElement
+    const input = el('textarea', { class: 'full subs-in', rows: '8', placeholder: t('Paste an SRT or WebVTT file here, or load one from disk') }) as HTMLTextAreaElement
     const file = el('input', { type: 'file', class: 'hidden subs-file', accept: '.srt,.vtt,.txt,text/plain,text/vtt' }) as HTMLInputElement
 
-    const fmt = el('select', { class: 'subs-format', title: 'Output format' }) as HTMLSelectElement
+    const fmt = el('select', { class: 'subs-format', title: t('Output format') }) as HTMLSelectElement
     fmt.append(
-      el('option', { value: 'srt', text: 'SubRip (.srt)' }),
-      el('option', { value: 'vtt', text: 'WebVTT (.vtt)' }),
-      el('option', { value: 'txt', text: 'Plain transcript (.txt)' }),
+      el('option', { value: 'srt', text: 'SubRip (.srt)' }), // i18n-ignore
+      el('option', { value: 'vtt', text: 'WebVTT (.vtt)' }), // i18n-ignore
+      el('option', { value: 'txt', text: t('Plain transcript (.txt)') }),
     )
 
     const offset = el('input', {
@@ -291,19 +298,19 @@ const tool: ToolModule = {
       step: '0.001',
       value: '0',
       class: 'mono-input subs-offset',
-      title: 'Seconds to add to every cue, negative to pull earlier',
+      title: t('Seconds to add to every cue, negative to pull earlier'),
     }) as HTMLInputElement
-    const rate = el('select', { class: 'subs-rate', title: 'Frame-rate mismatch preset' }) as HTMLSelectElement
-    rate.append(...RATES.map(([label], i) => el('option', { value: String(i), text: label })))
-    const factor = el('input', { type: 'number', step: '0.000001', value: '1', class: 'mono-input subs-factor', title: 'Multiply every timing by this' }) as HTMLInputElement
+    const rate = el('select', { class: 'subs-rate', title: t('Frame-rate mismatch preset') }) as HTMLSelectElement
+    rate.append(...RATES.map((r, i) => el('option', { value: String(i), text: rateLabel(r) })))
+    const factor = el('input', { type: 'number', step: '0.000001', value: '1', class: 'mono-input subs-factor', title: t('Multiply every timing by this') }) as HTMLInputElement
 
     const stripBox = el('input', { type: 'checkbox', class: 'subs-strip' }) as HTMLInputElement
     const mergeBox = el('input', { type: 'checkbox', class: 'subs-merge' }) as HTMLInputElement
 
-    const report = el('div', { class: 'muted small subs-report', text: 'Load or paste a file, then convert.' })
+    const report = el('div', { class: 'muted small subs-report', text: t('Load or paste a file, then convert.') })
     const issues = el('div', { class: 'stack subs-issues' })
-    const out = el('textarea', { class: 'full subs-out', rows: '10', readonly: 'readonly', placeholder: 'The converted file appears here' }) as HTMLTextAreaElement
-    const dl = el('a', { class: 'small hidden subs-download with-icon', download: 'subtitles.srt' }, [icon(Download), 'Download']) as HTMLAnchorElement
+    const out = el('textarea', { class: 'full subs-out', rows: '10', readonly: 'readonly', placeholder: t('The converted file appears here') }) as HTMLTextAreaElement
+    const dl = el('a', { class: 'small hidden subs-download with-icon', download: 'subtitles.srt' }, [icon(Download), t('Download')]) as HTMLAnchorElement
     let base = 'subtitles' // file name stem, taken from a loaded file
 
     const setDownload = (text: string, kind: Fmt) => {
@@ -337,15 +344,24 @@ const tool: ToolModule = {
 
       const last = cues.reduce((m, c) => Math.max(m, c.end), 0)
       const spoken = cues.reduce((s, c) => s + Math.max(0, c.end - c.start), 0)
-      const src = parsed.format === 'vtt' ? 'WebVTT' : parsed.format === 'srt' ? 'SubRip' : 'unrecognised'
+      const src = parsed.format === 'vtt' ? 'WebVTT' : parsed.format === 'srt' ? 'SubRip' : t('unrecognised')
       report.textContent = cues.length
-        ? `${cues.length} cues read as ${src}. Ends at ${formatTimestamp(last, '.')}, ${humanDuration(spoken)} of cue time.`
-        : `No cues found. Read as ${src}.`
+        ? tp(cues.length, '{n} cues read as {format}. Ends at {end}, {duration} of cue time.', '{n} cues read as {format}. Ends at {end}, {duration} of cue time.', {
+            format: src,
+            end: formatTimestamp(last, '.'),
+            duration: humanDuration(spoken),
+          })
+        : t('No cues found. Read as {format}.', { format: src })
       issues.replaceChildren(
         ...(parsed.issues.length
           ? [
-              el('div', { class: 'group-label', text: `${parsed.issues.length} problem${parsed.issues.length === 1 ? '' : 's'} in the source` }),
-              ...parsed.issues.slice(0, 25).map((i) => el('div', { class: 'small subs-issue', text: `line ${i.line}: ${i.reason}${i.raw ? ` (${i.raw})` : ''}` })),
+              el('div', { class: 'group-label', text: tp(parsed.issues.length, '{n} problem in the source', '{n} problems in the source') }),
+              ...parsed.issues.slice(0, 25).map((i) =>
+                el('div', {
+                  class: 'small subs-issue',
+                  text: i.raw ? t('line {line}: {reason} ({raw})', { line: i.line, reason: i.reason, raw: i.raw }) : t('line {line}: {reason}', { line: i.line, reason: i.reason }),
+                }),
+              ),
             ]
           : []),
       )
@@ -361,49 +377,49 @@ const tool: ToolModule = {
           base = f.name.replace(/\.[^.]+$/, '') || 'subtitles'
           run()
         } catch (e) {
-          report.textContent = `Could not read the file: ${(e as Error).message}`
+          report.textContent = t('Could not read the file: {message}', { message: (e as Error).message })
         }
       })()
     })
     rate.addEventListener('change', () => {
-      const [, src, dst] = RATES[Number(rate.value)] ?? RATES[0]
+      const [src, dst] = RATES[Number(rate.value)] ?? RATES[0]
       factor.value = String(Number((src / dst).toFixed(6)))
       run()
     })
     for (const c of [fmt, offset, factor, stripBox, mergeBox]) c.addEventListener('change', run)
 
     container.append(
-      el('div', { class: 'group-label', text: 'Source' }),
+      el('div', { class: 'group-label', text: t('Source') }),
       input,
       el('div', { class: 'row' }, [
-        button('Load a file', () => file.click(), 'ghost', 'Read an SRT or WebVTT file from this device'),
+        button(t('Load a file'), () => file.click(), 'ghost', t('Read an SRT or WebVTT file from this device')),
         button(
-          'Clear',
+          t('Clear'),
           () => {
             input.value = ''
             out.value = ''
             base = 'subtitles'
             setDownload('', fmt.value as Fmt)
             issues.replaceChildren()
-            report.textContent = 'Load or paste a file, then convert.'
+            report.textContent = t('Load or paste a file, then convert.')
           },
           'ghost',
-          'Empty both boxes',
+          t('Empty both boxes'),
         ),
         file,
       ]),
-      el('div', { class: 'group-label', text: 'Output' }),
+      el('div', { class: 'group-label', text: t('Output') }),
       el('div', { class: 'row' }, [
-        el('label', { class: 'row' }, [el('span', { class: 'small', text: 'Format' }), fmt]),
-        el('label', { class: 'row' }, [el('span', { class: 'small', text: 'Shift (s)' }), offset]),
-        el('label', { class: 'row' }, [el('span', { class: 'small', text: 'Factor' }), factor]),
+        el('label', { class: 'row' }, [el('span', { class: 'small', text: t('Format') }), fmt]),
+        el('label', { class: 'row' }, [el('span', { class: 'small', text: t('Shift (s)') }), offset]),
+        el('label', { class: 'row' }, [el('span', { class: 'small', text: t('Factor') }), factor]),
       ]),
-      el('div', { class: 'row' }, [el('label', { class: 'row' }, [el('span', { class: 'small', text: 'Frame rate' }), rate])]),
+      el('div', { class: 'row' }, [el('label', { class: 'row' }, [el('span', { class: 'small', text: t('Frame rate') }), rate])]),
       el('div', { class: 'row' }, [
-        el('label', { class: 'row' }, [stripBox, el('span', { class: 'small', text: 'Strip formatting tags' })]),
-        el('label', { class: 'row' }, [mergeBox, el('span', { class: 'small', text: 'Merge cues split mid-sentence' })]),
+        el('label', { class: 'row' }, [stripBox, el('span', { class: 'small', text: t('Strip formatting tags') })]),
+        el('label', { class: 'row' }, [mergeBox, el('span', { class: 'small', text: t('Merge cues split mid-sentence') })]),
       ]),
-      el('div', { class: 'row' }, [button('Convert', run, 'primary', 'Parse, retime and rewrite'), copyButton(() => out.value, ctx.clipboard.write), dl]),
+      el('div', { class: 'row' }, [button(t('Convert'), run, 'primary', t('Parse, retime and rewrite')), copyButton(() => out.value, ctx.clipboard.write), dl]),
       report,
       issues,
       out,

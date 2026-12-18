@@ -1,5 +1,6 @@
 import { detectItems, detectText, kindIcon, kindLabel, type Detected } from '../../core/clipboard'
 import { toHex } from '../../core/crypto'
+import { locale, t, tp } from '../../core/i18n'
 import { OCR_MODE_EVENT, getOcrMode, setOcrMode } from '../../core/prefs'
 import { icon } from '../../shell/icons'
 import type { ToolContext, ToolModule } from '../../shell/registry'
@@ -66,7 +67,7 @@ const tool: ToolModule = {
       watch.checked = false
     }
     watch.addEventListener('change', () => {
-      void ctx.storage.set(WATCH_KEY, watch.checked).catch(() => ctx.toast('Could not save that preference'))
+      void ctx.storage.set(WATCH_KEY, watch.checked).catch(() => ctx.toast(t('Could not save that preference')))
     })
 
     // Auto-OCR lives in Settings as a three-way (off / read / read and copy), and the
@@ -79,7 +80,7 @@ const tool: ToolModule = {
     const autoCopy = el('input', { type: 'checkbox' }) as HTMLInputElement
     autoCopy.checked = (await getOcrMode()) === 'copy'
     autoCopy.addEventListener('change', () => {
-      void setOcrMode(autoCopy.checked ? 'copy' : 'show').catch(() => ctx.toast('Could not save that preference'))
+      void setOcrMode(autoCopy.checked ? 'copy' : 'show').catch(() => ctx.toast(t('Could not save that preference')))
     })
     const onOcrMode = (e: Event) => {
       autoCopy.checked = (e as CustomEvent<'off' | 'show' | 'copy'>).detail === 'copy'
@@ -101,15 +102,15 @@ const tool: ToolModule = {
       shown = ''
       void signature(items).then((sig) => (shown = sig))
       results.replaceChildren(...items.map((d) => renderItem(d, ctx, () => (shown = ''))))
-      status.textContent = items.length ? '' : 'Clipboard is empty or holds an unsupported type.'
+      status.textContent = items.length ? '' : t('Clipboard is empty or holds an unsupported type.')
     }
 
     const scan = async () => {
-      status.textContent = 'Reading clipboard...'
+      status.textContent = t('Reading clipboard...')
       try {
         render(await detectItems(await ctx.clipboard.read()))
       } catch {
-        status.textContent = 'Clipboard read blocked. Press Ctrl/Cmd+V to paste here, or click Scan clipboard.'
+        status.textContent = t('Clipboard read blocked. Press Ctrl/Cmd+V to paste here, or click Scan clipboard.')
       }
     }
 
@@ -141,11 +142,11 @@ const tool: ToolModule = {
 
     container.append(
       el('div', { class: 'row' }, [
-        button('Scan clipboard', () => void scan(), 'primary'),
-        el('label', { class: 'row' }, [watch, el('span', { text: 'Re-scan the clipboard when this tab regains focus' })]),
-        el('label', { class: 'row' }, [autoCopy, el('span', { text: 'Replace my clipboard with text found in images (OCR)' })]),
+        button(t('Scan clipboard'), () => void scan(), 'primary'),
+        el('label', { class: 'row' }, [watch, el('span', { text: t('Re-scan the clipboard when this tab regains focus') })]),
+        el('label', { class: 'row' }, [autoCopy, el('span', { text: t('Replace my clipboard with text found in images (OCR)') })]),
       ]),
-      el('p', { class: 'muted', text: 'Auto-reads on supported browsers once permission is granted; otherwise paste or scan.' }),
+      el('p', { class: 'muted', text: t('Auto-reads on supported browsers once permission is granted; otherwise paste or scan.') }),
       status,
       results,
     )
@@ -157,7 +158,7 @@ const tool: ToolModule = {
     // attempted; the Scan button is the one that may ask, since a click is the asking.
     const preread = await readClipboardIfGranted(ctx.clipboard.read)
     if (preread.length) render(preread)
-    else status.textContent = 'Press Ctrl/Cmd+V to paste here, or click Scan clipboard.'
+    else status.textContent = t('Press Ctrl/Cmd+V to paste here, or click Scan clipboard.')
   },
 
   deactivate(container: HTMLElement) {
@@ -197,36 +198,36 @@ function renderItem(d: Detected, ctx: ToolContext, failed: () => void): HTMLElem
 async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, failed: () => void): Promise<void> {
   switch (d.kind) {
     case 'image': {
-      const img = el('img', { class: 'preview', alt: 'clipboard image' }) as HTMLImageElement
+      const img = el('img', { class: 'preview', alt: t('clipboard image') }) as HTMLImageElement
       if (d.blob) {
         const u = URL.createObjectURL(d.blob)
         img.src = u
         img.onload = () => URL.revokeObjectURL(u)
         img.onerror = () => URL.revokeObjectURL(u) // revoke even if the image fails to decode
       }
-      const out = el('pre', { class: 'muted', text: 'Reading text...' })
+      const out = el('pre', { class: 'muted', text: t('Reading text...') })
       const run = async (copyAfter: boolean) => {
         out.classList.add('muted')
-        out.textContent = 'Reading text...'
+        out.textContent = t('Reading text...')
         try {
           const { recognizeImage, offerTranslation } = await import('../ocr')
           const { text, confidence } = await recognizeImage(d.blob as Blob, (p) => {
-            out.textContent = `Recognizing... ${Math.round(p * 100)}%`
+            out.textContent = t('Recognizing... {pct}%', { pct: Math.round(p * 100) })
           })
           const clean = text.trim()
           out.classList.remove('muted')
-          out.textContent = clean || '(no text found)'
+          out.textContent = clean || t('(no text found)')
           offerTranslation(out, clean, confidence)
           if (clean && copyAfter) {
             try {
               await ctx.clipboard.write(clean)
-              ctx.toast('Image text copied')
+              ctx.toast(t('Image text copied'))
             } catch {
               failed() // clipboard blocked, often by the tab losing focus; the text is on the card
             }
           }
         } catch (e) {
-          out.textContent = `OCR failed: ${(e as Error).message}`
+          out.textContent = t('OCR failed: {message}', { message: (e as Error).message })
           failed()
         }
       }
@@ -236,8 +237,8 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
       const mode = await getOcrMode()
       const actions = el('div', { class: 'row' }, [copyButton(() => out.textContent ?? '', ctx.clipboard.write)])
       if (mode === 'off') {
-        out.textContent = 'OCR is off in Settings.'
-        actions.prepend(button('Run OCR', () => void run(false), 'primary'))
+        out.textContent = t('OCR is off in Settings.')
+        actions.prepend(button(t('Run OCR'), () => void run(false), 'primary'))
       }
       body.append(img, actions, out)
       if (mode !== 'off') void run(mode === 'copy')
@@ -246,7 +247,7 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
     case 'html': {
       const { stripHtml } = await import('../html-strip')
       const out = el('pre', { text: stripHtml(d.text ?? '') })
-      body.append(el('div', { class: 'muted', text: 'Tags stripped:' }), out, el('div', { class: 'row' }, [copyButton(() => out.textContent ?? '', ctx.clipboard.write)]))
+      body.append(el('div', { class: 'muted', text: t('Tags stripped:') }), out, el('div', { class: 'row' }, [copyButton(() => out.textContent ?? '', ctx.clipboard.write)]))
       break
     }
     case 'json': {
@@ -268,7 +269,7 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
       // the URL Check tool, meaning blocklist result, structural read, then the parts.
       const { parseUrl, partsBlock, renderPasteVerdict } = await import('../url-safety')
       const raw = d.text ?? ''
-      const verdict = el('div', { class: 'stack url-check-card' }, [el('div', { class: 'muted small', text: 'Checking blocklist feeds...' })])
+      const verdict = el('div', { class: 'stack url-check-card' }, [el('div', { class: 'muted small', text: t('Checking blocklist feeds...') })])
       const parts = parseUrl(raw)
       body.append(verdict, ...(parts ? [partsBlock(parts)] : []), el('div', { class: 'row' }, [copyButton(() => raw, ctx.clipboard.write)]))
       // Never fetches the URL itself; the feeds are downloaded and matched locally.
@@ -283,7 +284,14 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
       // copied prose arrived as a measurement of itself. The count stays, below the text.
       body.append(
         out,
-        el('div', { class: 'muted', text: `${s.words} words, ${s.chars} chars, ${s.lines} lines` }),
+        el('div', {
+          class: 'muted',
+          text: new Intl.ListFormat(locale(), { type: 'unit' }).format([
+            tp(s.words, '{n} words', '{n} words'),
+            tp(s.chars, '{n} chars', '{n} chars'),
+            tp(s.lines, '{n} lines', '{n} lines'),
+          ]),
+        }),
         el('div', { class: 'row' }, [copyButton(() => d.text ?? '', ctx.clipboard.write)]),
       )
       break

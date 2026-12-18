@@ -1,3 +1,4 @@
+import { locale, t, tp } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyButton, el } from '../shell/ui'
 
@@ -39,10 +40,10 @@ const CLASS: Record<DiffTag, string> = { '+': 'diff-add', '-': 'diff-del', ' ': 
 
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
-    const a = el('textarea', { placeholder: 'Original', rows: '6' }) as HTMLTextAreaElement
-    const b = el('textarea', { placeholder: 'Changed', rows: '6' }) as HTMLTextAreaElement
+    const a = el('textarea', { placeholder: t('Original'), rows: '6' }) as HTMLTextAreaElement
+    const b = el('textarea', { placeholder: t('Changed'), rows: '6' }) as HTMLTextAreaElement
     const stat = el('div', { class: 'muted small' })
-    const out = el('pre', { class: 'diff muted', text: 'line diff appears here' })
+    const out = el('pre', { class: 'diff muted', text: t('line diff appears here') })
     let plain = '' // block-per-line divs have no newlines in textContent; keep a copy-able version
 
     const run = () => {
@@ -50,7 +51,7 @@ const tool: ToolModule = {
       const lb = b.value.split('\n')
       if (la.length > MAX_LINES || lb.length > MAX_LINES) {
         out.classList.remove('muted')
-        out.textContent = `Too many lines to diff (max ${MAX_LINES} per side).`
+        out.textContent = t('Too many lines to diff (max {max} per side).', { max: MAX_LINES })
         return
       }
       const lines = diffLines(la, lb)
@@ -59,15 +60,16 @@ const tool: ToolModule = {
       out.replaceChildren(...lines.map((l) => el('div', { class: CLASS[l.tag], text: `${l.tag} ${l.text}` })))
       const add = lines.filter((l) => l.tag === '+').length
       const del = lines.filter((l) => l.tag === '-').length
-      stat.textContent = add || del ? `+${add} added, -${del} removed` : 'Identical'
+      stat.textContent =
+        add || del ? new Intl.ListFormat(locale(), { type: 'unit' }).format([tp(add, '+{n} added', '+{n} added'), tp(del, '-{n} removed', '-{n} removed')]) : t('Identical')
     }
 
     container.append(
-      el('div', { class: 'muted small', text: 'Original' }),
+      el('div', { class: 'muted small', text: t('Original') }),
       a,
-      el('div', { class: 'muted small', text: 'Changed' }),
+      el('div', { class: 'muted small', text: t('Changed') }),
       b,
-      el('div', { class: 'row' }, [button('Diff', run, 'primary'), copyButton(() => plain, ctx.clipboard.write)]),
+      el('div', { class: 'row' }, [button(t('Diff'), run, 'primary'), copyButton(() => plain, ctx.clipboard.write)]),
       stat,
       out,
     )

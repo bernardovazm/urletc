@@ -1,3 +1,4 @@
+import { locale, t, tp } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyButton, el, toast } from '../shell/ui'
 
@@ -25,13 +26,18 @@ const titleCase = (s: string) => s.replace(/([\p{L}\p{N}_])(\S*)/gu, (_, first: 
 
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
-    const input = el('textarea', { placeholder: 'Paste or type text' }) as HTMLTextAreaElement
+    const input = el('textarea', { placeholder: t('Paste or type text') }) as HTMLTextAreaElement
     const stats = el('div', { class: 'muted' })
     const out = el('pre', { text: '' })
 
     const showStats = () => {
       const s = textStats(input.value)
-      stats.textContent = `${s.words} words, ${s.chars} chars (${s.charsNoSpaces} without spaces), ${s.lines} lines, ${s.sentences} sentences`
+      stats.textContent = new Intl.ListFormat(locale(), { type: 'unit' }).format([
+        tp(s.words, '{n} words', '{n} words'),
+        t('{chars} ({n} without spaces)', { chars: tp(s.chars, '{n} chars', '{n} chars'), n: s.charsNoSpaces }),
+        tp(s.lines, '{n} lines', '{n} lines'),
+        tp(s.sentences, '{n} sentences', '{n} sentences'),
+      ])
     }
     input.addEventListener('input', showStats)
 
@@ -41,13 +47,13 @@ const tool: ToolModule = {
       out.textContent = result
       void ctx.clipboard
         .write(result)
-        .then(() => toast('Transformed & copied'))
-        .catch(() => toast('Transformed, but the copy was blocked'))
+        .then(() => toast(t('Transformed & copied')))
+        .catch(() => toast(t('Transformed, but the copy was blocked')))
     }
 
     // NLP via compromise, lazy-loaded only when used (keeps the base bundle small).
     const nlp = async () => {
-      out.textContent = 'Analyzing...'
+      out.textContent = t('Analyzing...')
       try {
         const { default: nlp } = await import('compromise')
         const doc = nlp(input.value)
@@ -61,7 +67,7 @@ const tool: ToolModule = {
           2,
         )
       } catch (e) {
-        out.textContent = `NLP failed: ${(e as Error).message}`
+        out.textContent = t('NLP failed: {message}', { message: (e as Error).message })
       }
     }
 
@@ -69,11 +75,11 @@ const tool: ToolModule = {
       input,
       stats,
       el('div', { class: 'row' }, [
-        button('UPPER', () => transform((s) => s.toUpperCase()), 'ghost', 'Uppercase + copy'),
-        button('lower', () => transform((s) => s.toLowerCase()), 'ghost', 'Lowercase + copy'),
-        button('Title', () => transform(titleCase), 'ghost', 'Title Case + copy'),
+        button(t('UPPER'), () => transform((s) => s.toUpperCase()), 'ghost', t('Uppercase + copy')),
+        button(t('lower'), () => transform((s) => s.toLowerCase()), 'ghost', t('Lowercase + copy')),
+        button(t('Title'), () => transform(titleCase), 'ghost', t('Title Case + copy')),
         button(
-          'Trim lines',
+          t('Trim lines'),
           () =>
             transform((s) =>
               s
@@ -82,10 +88,10 @@ const tool: ToolModule = {
                 .join('\n'),
             ),
           'ghost',
-          'Trim each line + copy',
+          t('Trim each line + copy'),
         ),
-        button('Entities', () => void nlp(), 'ghost', 'Extract people, places and organizations'),
-        copyButton(() => out.textContent ?? '', ctx.clipboard.write, 'Copy', 'ghost'),
+        button(t('Entities'), () => void nlp(), 'ghost', t('Extract people, places and organizations')),
+        copyButton(() => out.textContent ?? '', ctx.clipboard.write, t('Copy'), 'ghost'),
       ]),
       out,
     )

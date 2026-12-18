@@ -11,6 +11,7 @@
 // 560px and below the bar has no room for any, so they move to a scrollable rail under it,
 // a sibling of .topbar rather than a child, which keeps the bar's own fit unchanged.
 
+import { t, tp } from '../core/i18n'
 import type { Direction } from '../core/market-data'
 import { formatTime } from '../core/poll'
 import { icon, type IconNode } from './icons'
@@ -79,7 +80,7 @@ const RAIL_QUERY = '(max-width: 560px)'
 const symbol = (it: TickerItem): (string | Node)[] => (it.icon ? [it.sym, icon(it.icon)] : [it.sym])
 
 export function mountTickers(o: Options): TickerBar {
-  const host = el('div', { class: 'tickers hidden', role: 'group', 'aria-label': 'Pinned to the top bar' })
+  const host = el('div', { class: 'tickers hidden', role: 'group', 'aria-label': t('Pinned to the top bar') })
   // A disclosure, not a menu: the list is a group of ordinary buttons reached with Tab.
   const more = el('button', { class: 'ticker-more tk-off', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'ticker-menu' })
   // Said in words while any chip is stale, "offline · 05:12" or "as of 05:12"; the dimming
@@ -184,8 +185,8 @@ export function mountTickers(o: Options): TickerBar {
       more.textContent = `+${hidden}`
       if (fits()) break
     }
-    more.setAttribute('aria-label', `${hidden} more pinned ${hidden === 1 ? 'item' : 'items'}`)
-    more.title = 'Everything pinned to the top bar'
+    more.setAttribute('aria-label', tp(hidden, '{n} more pinned item', '{n} more pinned items'))
+    more.title = t('Everything pinned to the top bar')
     // Not even "+N" fits: the bar's own controls take the whole width. The stale note goes
     // first, then "+N"; the cards still hold every pin.
     if (!fits()) note.classList.add('tk-off')
@@ -246,7 +247,7 @@ export function mountTickers(o: Options): TickerBar {
       return b
     }
     menu.replaceChildren(
-      el('div', { class: 'group-label', text: note.textContent ? `Pinned to the top bar · ${note.textContent}` : 'Pinned to the top bar' }),
+      el('div', { class: 'group-label', text: note.textContent ? t('Pinned to the top bar · {note}', { note: note.textContent }) : t('Pinned to the top bar') }),
       ...items.map((it) =>
         el('div', { class: `tk-menu-row${it.stale ? ' stale' : ''}`, 'data-key': it.key }, [
           el('span', { class: 'tk-sym' }, symbol(it)),
@@ -254,11 +255,11 @@ export function mountTickers(o: Options): TickerBar {
           el('span', { class: `tk-chg ${it.chg?.dir ?? ''}`, text: it.chg?.text ?? '' }),
           el('span', { class: 'spacer' }),
           part(
-            button('Open', () => it.open(), 'ghost', `Open ${it.name}`),
+            button(t('Open'), () => it.open(), 'ghost', t('Open {name}', { name: it.name })),
             'open',
           ),
           part(
-            button('Unpin', () => it.unpin(), 'ghost', `Take ${it.name} off the top bar`),
+            button(t('Unpin'), () => it.unpin(), 'ghost', t('Take {name} off the top bar', { name: it.name })),
             'unpin',
           ),
         ]),
@@ -283,7 +284,7 @@ export function mountTickers(o: Options): TickerBar {
       closeMenu()
       return
     }
-    menu = el('div', { class: 'menu ticker-menu', id: 'ticker-menu', role: 'group', 'aria-label': 'Pinned to the top bar' })
+    menu = el('div', { class: 'menu ticker-menu', id: 'ticker-menu', role: 'group', 'aria-label': t('Pinned to the top bar') })
     fillMenu()
     document.body.append(menu)
     o.placeMenu(menu, more.getBoundingClientRect())
@@ -300,8 +301,8 @@ export function mountTickers(o: Options): TickerBar {
     if (!stale.length) return ''
     const at = Math.min(...stale.map((it) => it.at ?? Infinity))
     const when = Number.isFinite(at) ? formatTime(at) : ''
-    if (!navigator.onLine) return when ? `offline · ${when}` : 'offline'
-    return when ? `as of ${when}` : ''
+    if (!navigator.onLine) return when ? t('offline · {time}', { time: when }) : t('offline')
+    return when ? t('as of {time}', { time: when }) : ''
   }
 
   const render = () => {

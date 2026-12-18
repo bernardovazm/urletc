@@ -9,6 +9,7 @@
 
 import { createStore, get, set } from 'idb-keyval'
 import { probeCrypto, sha256, toHex } from './crypto'
+import { t } from './i18n'
 
 const keyStore = createStore('wt-keys', 'kv')
 const SIGN_ID = 'identity:sign:v1'
@@ -23,7 +24,7 @@ export interface DeviceIdentity {
 
 export class CryptoUnsupportedError extends Error {
   constructor() {
-    super('This browser lacks native Ed25519/X25519 WebCrypto. P2P & Workshop features are disabled; please update your browser. Local tools still work.')
+    super(t('This browser lacks native Ed25519/X25519 WebCrypto. P2P & Workshop features are disabled; please update your browser. Local tools still work.'))
     this.name = 'CryptoUnsupportedError'
   }
 }

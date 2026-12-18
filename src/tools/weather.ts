@@ -9,7 +9,8 @@
 // only while it is open, on screen and in a visible tab, and never in stage view.
 
 import { House, Star } from 'lucide'
-import { Poller, formatTime, setCardPolling, type Failure, type PollOutcome } from '../core/poll'
+import { t } from '../core/i18n'
+import { Poller, failureReason, formatTime, setCardPolling, type Failure, type PollOutcome } from '../core/poll'
 import {
   WEATHER_MS,
   compass,
@@ -51,12 +52,7 @@ import type { ToolModule } from '../shell/registry'
 import { icon } from '../shell/icons'
 import { button, el, toast } from '../shell/ui'
 
-const REASON: Record<Failure, string> = {
-  limited: 'Open-Meteo is rate limiting',
-  down: 'Open-Meteo did not answer',
-  bad: 'Open-Meteo sent an answer that could not be read',
-  offline: 'Open-Meteo cannot be reached while offline',
-}
+const reason = (why: Failure) => failureReason('Open-Meteo', why)
 
 const isStageView = () => document.documentElement.classList.contains('stage-view')
 
@@ -86,31 +82,33 @@ const tool: ToolModule = {
     const isSaved = (p: Place | null) => !!p && weatherPrefs().places.some((x) => x.id === p.id)
 
     // ---------- place picker ----------
-    const placesEl = el('div', { class: 'wx-places', role: 'group', 'aria-label': 'Saved places' })
+    const placesEl = el('div', { class: 'wx-places', role: 'group', 'aria-label': t('Saved places') })
     const search = el('input', {
       type: 'search',
       class: 'wx-search',
-      placeholder: 'Search a place',
-      'aria-label': 'Search a place by name',
+      placeholder: t('Search a place'),
+      'aria-label': t('Search a place by name'),
       spellcheck: 'false',
       autocomplete: 'off',
     }) as HTMLInputElement
-    const results = el('div', { class: 'wx-results hidden', role: 'group', 'aria-label': 'Places found' })
-    const geoBtn = button('Use my location', () => void locate(), 'ghost wx-geo', 'Ask the browser for your position once; it is rounded to about 1 km before it is used')
+    const results = el('div', { class: 'wx-results hidden', role: 'group', 'aria-label': t('Places found') })
+    const geoBtn = button(t('Use my location'), () => void locate(), 'ghost wx-geo', t('Ask the browser for your position once; it is rounded to about 1 km before it is used'))
     const note = el('p', {
       class: 'wx-note muted small',
-      text: 'Only the place name you type and your interface language, or your coordinates rounded to about 1 km, are sent to Open-Meteo.',
+      text: t('Only the place name you type and your interface language, or your coordinates rounded to about 1 km, are sent to Open-Meteo.'),
     })
     const statusEl = el('div', { class: 'wx-status small hidden', role: 'status' })
     const nowEl = el('div', { class: 'wx-now-wrap' })
     const hoursEl = el('div', { class: 'wx-sec' })
     const daysEl = el('div', { class: 'wx-sec' })
     const updatedEl = el('span', { class: 'wx-updated' })
-    const refreshBtn = button('Refresh', () => void poller.poke(true), 'ghost', 'Fetch the forecast now')
+    const refreshBtn = button(t('Refresh'), () => void poller.poke(true), 'ghost', t('Fetch the forecast now'))
+    // Split at its link, so a translation can place it.
+    const [before, after = ''] = t('Weather data by {link}, free for non-commercial use. Times are local to the place.').split('{link}')
     const attribution = el('p', { class: 'wx-sources' }, [
-      'Weather data by ',
-      el('a', { href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener noreferrer', text: 'Open-Meteo.com' }),
-      ', free for non-commercial use. Times are local to the place.',
+      before,
+      el('a', { href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener noreferrer', text: 'Open-Meteo.com' }), // i18n-ignore
+      after,
     ])
 
     container.append(
@@ -137,7 +135,7 @@ const tool: ToolModule = {
     const choose = async (p: Place) => {
       clearSearch()
       const r = await addPlace(p)
-      if (r === 'full') toast(`${MAX_PLACES} places are saved already. Remove one to keep ${p.name}.`, 5000)
+      if (r === 'full') toast(t('{max} places are saved already. Remove one to keep {place}.', { max: MAX_PLACES, place: p.name }), 5000)
       view(p)
     }
 
@@ -162,15 +160,15 @@ const tool: ToolModule = {
         showResults([])
         return
       }
-      showResults([el('div', { class: 'muted small wx-res-note', text: 'Searching...' })])
+      showResults([el('div', { class: 'muted small wx-res-note', text: t('Searching...') })])
       const r = await searchPlaces(q)
       if (dead || seq !== searchSeq) return
       if (!r.ok) {
-        showResults([el('div', { class: 'muted small wx-res-note', text: `${REASON[r.why]}. Try again in a moment.` })])
+        showResults([el('div', { class: 'muted small wx-res-note', text: t('{why}. Try again in a moment.', { why: reason(r.why) }) })])
         return
       }
       if (!r.places.length) {
-        showResults([el('div', { class: 'muted small wx-res-note', text: `No place matches "${q.slice(0, 40)}".` })])
+        showResults([el('div', { class: 'muted small wx-res-note', text: t('No place matches "{query}".', { query: q.slice(0, 40) }) })])
         return
       }
       showResults(
@@ -213,7 +211,7 @@ const tool: ToolModule = {
     const locate = async () => {
       if (geoBusy) return
       geoBusy = true
-      geoNote = 'Asking the browser for your location...'
+      geoNote = t('Asking the browser for your location...')
       render()
       const pos = await new Promise<GeolocationPosition | GeolocationPositionError>((resolve) =>
         navigator.geolocation.getCurrentPosition(resolve, resolve, { enableHighAccuracy: false, timeout: 15_000, maximumAge: 10 * 60_000 }),
@@ -223,16 +221,16 @@ const tool: ToolModule = {
       if (!('coords' in pos)) {
         geoNote =
           pos.code === 1
-            ? 'Location access is blocked for this site. Search for a place instead.'
+            ? t('Location access is blocked for this site. Search for a place instead.')
             : pos.code === 3
-              ? 'Your location could not be found in time. Try again, or search for a place.'
-              : 'Your location is unavailable right now. Search for a place instead.'
+              ? t('Your location could not be found in time. Try again, or search for a place.')
+              : t('Your location is unavailable right now. Search for a place instead.')
         render()
         return
       }
       const lat = Math.round(pos.coords.latitude * 100) / 100
       const lon = Math.round(pos.coords.longitude * 100) / 100
-      const p = makePlace(`Near ${lat.toFixed(2)}, ${lon.toFixed(2)}`, '', '', lat, lon, true)
+      const p = makePlace(t('Near {lat}, {lon}', { lat: lat.toFixed(2), lon: lon.toFixed(2) }), '', '', lat, lon, true)
       geoNote = ''
       if (p) await choose(p)
       else render()
@@ -254,16 +252,16 @@ const tool: ToolModule = {
             class: 'wx-place',
             type: 'button',
             'aria-pressed': String(p.id === viewed?.id),
-            title: isDefault ? `${placeLabel(p)}. Default place: opens first and is the one pinned to the top bar.` : placeLabel(p),
+            title: isDefault ? t('{place}. Default place: opens first and is the one pinned to the top bar.', { place: placeLabel(p) }) : placeLabel(p),
           },
           [...(isDefault ? [icon(House, 'wx-home')] : []), el('span', { class: 'wx-place-name', text: p.name })],
         )
-        if (isDefault) b.setAttribute('aria-label', `${p.name}, default place`)
+        if (isDefault) b.setAttribute('aria-label', t('{place}, default place', { place: p.name }))
         b.addEventListener('click', () => view(p))
         return keep(b, `place:${p.id}`)
       })
       if (viewed && !isSaved(viewed)) {
-        chips.push(el('span', { class: 'wx-place unsaved', text: viewed.name, title: 'Not saved' }))
+        chips.push(el('span', { class: 'wx-place unsaved', text: viewed.name, title: t('Not saved') }))
       }
       // Empty collapses the row: the status line already says how to choose a place.
       placesEl.replaceChildren(...chips)
@@ -273,14 +271,17 @@ const tool: ToolModule = {
       const out: string[] = []
       if (geoNote) out.push(geoNote)
       if (!viewed) {
-        if (!geoNote) out.push('Search for a place by name, or use your location, to see its weather.')
+        if (!geoNote) out.push(t('Search for a place by name, or use your location, to see its weather.'))
         return out
       }
       const at = f ? formatTime(f.fetchedAt) : ''
-      if (offline) out.push(f ? `Offline. This forecast is from ${at} and refreshes when the connection returns.` : 'Offline. The forecast loads when the connection returns.')
-      else if (lastFailure && f) out.push(`${REASON[lastFailure]}. Showing the forecast from ${at}; retrying later.`)
-      else if (lastFailure) out.push(`The forecast could not be loaded: ${REASON[lastFailure]}. Retrying later, or use Refresh.`)
-      else if (!f || !f.hours.length) out.push(`Loading the forecast for ${viewed.name}...`)
+      if (offline)
+        out.push(
+          f ? t('Offline. This forecast is from {time} and refreshes when the connection returns.', { time: at }) : t('Offline. The forecast loads when the connection returns.'),
+        )
+      else if (lastFailure && f) out.push(t('{why}. Showing the forecast from {time}; retrying later.', { why: reason(lastFailure), time: at }))
+      else if (lastFailure) out.push(t('The forecast could not be loaded: {why}. Retrying later, or use Refresh.', { why: reason(lastFailure) }))
+      else if (!f || !f.hours.length) out.push(t('Loading the forecast for {place}...', { place: viewed.name }))
       return out
     }
 
@@ -294,16 +295,16 @@ const tool: ToolModule = {
       const cond = condition(c.code, c.isDay)
       const today = f.days[0]
       const facts: Array<[string, string]> = []
-      if (c.feels !== null) facts.push(['Feels like', formatTemp(c.feels, u)])
-      if (c.humidity !== null) facts.push(['Humidity', `${c.humidity}%`])
-      if (c.wind !== null) facts.push(['Wind', `${formatWind(c.wind, u)}${c.windDir !== null && c.wind >= 1 ? ` ${compass(c.windDir)}` : ''}`])
-      if (c.precip !== null) facts.push(['Precipitation', formatPrecip(c.precip, u)])
-      if (today?.sunrise) facts.push(['Sunrise', formatClock(today.sunrise)])
-      if (today?.sunset) facts.push(['Sunset', formatClock(today.sunset)])
+      if (c.feels !== null) facts.push([t('Feels like'), formatTemp(c.feels, u)])
+      if (c.humidity !== null) facts.push([t('Humidity'), `${c.humidity}%`])
+      if (c.wind !== null) facts.push([t('Wind'), `${formatWind(c.wind, u)}${c.windDir !== null && c.wind >= 1 ? ` ${compass(c.windDir)}` : ''}`])
+      if (c.precip !== null) facts.push([t('Precipitation'), formatPrecip(c.precip, u)])
+      if (today?.sunrise) facts.push([t('Sunrise'), formatClock(today.sunrise)])
+      if (today?.sunset) facts.push([t('Sunset'), formatClock(today.sunset)])
 
       const unitSeg = el(
         'div',
-        { class: 'wx-units', role: 'group', 'aria-label': 'Units' },
+        { class: 'wx-units', role: 'group', 'aria-label': t('Units') },
         (
           [
             ['metric', '°C, km/h'],
@@ -326,39 +327,39 @@ const tool: ToolModule = {
       const actions: HTMLElement[] = []
       if (def && here.id === def.id) {
         const pin = button(
-          pinned ? [icon(Star, 'filled'), 'On the top bar'] : [icon(Star), 'Pin to the top bar'],
+          pinned ? [icon(Star, 'filled'), t('On the top bar')] : [icon(Star), t('Pin to the top bar')],
           () => void togglePin(),
           'ghost wx-pin',
-          pinned ? `Take ${here.name} off the top bar` : `Show the weather for ${here.name} on the top bar`,
+          pinned ? t('Take {name} off the top bar', { name: here.name }) : t('Show the weather for {place} on the top bar', { place: here.name }),
         )
         pin.setAttribute('aria-pressed', String(pinned))
         actions.push(keep(pin, 'pin'))
       } else if (pinned && def) {
-        actions.push(el('span', { class: 'wx-bar-note', text: `Top bar shows ${def.name}` }))
+        actions.push(el('span', { class: 'wx-bar-note', text: t('Top bar shows {place}', { place: def.name }) }))
         if (saved)
           actions.push(
             keep(
               button(
-                `Show ${here.name} on the top bar`,
+                t('Show {place} on the top bar', { place: here.name }),
                 () => void setDefaultPlace(here.id),
                 'ghost wx-show',
-                `Make ${here.name} the default place: it opens first and the top bar shows it`,
+                t('Make {place} the default place: it opens first and the top bar shows it', { place: here.name }),
               ),
               'show',
             ),
           )
       } else if (saved) {
         const pin = button(
-          [icon(Star), `Pin ${here.name} to the top bar`],
+          [icon(Star), t('Pin {place} to the top bar', { place: here.name })],
           () => void pinPlace(here.id),
           'ghost wx-pin',
-          `Make ${here.name} the default place and show its weather on the top bar`,
+          t('Make {place} the default place and show its weather on the top bar', { place: here.name }),
         )
         pin.setAttribute('aria-pressed', 'false')
         actions.push(keep(pin, 'pin'))
         actions.push(
           keep(
-            button('Make default', () => void setDefaultPlace(here.id), 'ghost', 'Open on this place first'),
+            button(t('Make default'), () => void setDefaultPlace(here.id), 'ghost', t('Open on this place first')),
             'default',
           ),
         )
@@ -366,14 +367,19 @@ const tool: ToolModule = {
       if (saved)
         actions.push(
           keep(
-            button(`Forget ${here.located ? 'this location' : here.name}`, () => void removePlace(here.id), 'ghost wx-forget', `Remove ${here.name} from saved places`),
+            button(
+              here.located ? t('Forget this location') : t('Forget {place}', { place: here.name }),
+              () => void removePlace(here.id),
+              'ghost wx-forget',
+              t('Remove {place} from saved places', { place: here.name }),
+            ),
             'remove',
           ),
         )
       else
         actions.push(
           keep(
-            button('Save place', () => void choose(here), 'ghost', `Keep ${here.name} in saved places`),
+            button(t('Save place'), () => void choose(here), 'ghost', t('Keep {place} in saved places', { place: here.name })),
             'save',
           ),
         )
@@ -403,7 +409,7 @@ const tool: ToolModule = {
       }
       const u = units()
       hoursEl.replaceChildren(
-        el('div', { class: 'group-label', text: 'Next 24 hours · % chance of rain' }),
+        el('div', { class: 'group-label', text: t('Next 24 hours · % chance of rain') }),
         el(
           'div',
           { class: 'wx-hours', role: 'list' },
@@ -413,11 +419,11 @@ const tool: ToolModule = {
             const now = i === 0 && f ? f.current : null
             const cond = now ? condition(now.code, now.isDay) : condition(h.code, !isNight(f as Forecast, h.time))
             return el('div', { class: 'wx-hour', role: 'listitem' }, [
-              el('span', { class: 'wx-h-time', text: now ? 'Now' : formatHour(h.time) }),
+              el('span', { class: 'wx-h-time', text: now ? t('Now') : formatHour(h.time) }),
               icon(cond.icon, 'wx-h-icon'),
               el('span', { class: 'sr-only', text: cond.word }),
               el('span', { class: 'wx-h-temp', text: formatTemp(now ? now.temp : h.temp, u) }),
-              el('span', { class: `wx-h-pop${(h.pop ?? 0) >= 30 ? ' wet' : ''}`, text: h.pop === null ? '' : `${h.pop}%`, title: 'Chance of rain' }),
+              el('span', { class: `wx-h-pop${(h.pop ?? 0) >= 30 ? ' wet' : ''}`, text: h.pop === null ? '' : `${h.pop}%`, title: t('Chance of rain') }),
             ])
           }),
         ),
@@ -434,13 +440,13 @@ const tool: ToolModule = {
       const lo = Math.min(...days.map((d) => d.min))
       const span = Math.max(...days.map((d) => d.max)) - lo || 1
       daysEl.replaceChildren(
-        el('div', { class: 'group-label', text: '7 days' }),
+        el('div', { class: 'group-label', text: t('7 days') }),
         el('div', { class: 'wx-days' }, [
           // Column heads on the same grid: the percentage alone read as humidity.
           el('div', { class: 'wx-dhead', 'aria-hidden': 'true' }, [
-            el('span', { class: 'wx-dh-pop', text: 'Rain' }),
-            el('span', { class: 'wx-dh-min', text: 'Low' }),
-            el('span', { class: 'wx-dh-max', text: 'High' }),
+            el('span', { class: 'wx-dh-pop', text: t('Rain') }),
+            el('span', { class: 'wx-dh-min', text: t('Low') }),
+            el('span', { class: 'wx-dh-max', text: t('High') }),
           ]),
           ...days.map((d, i) => {
             const cond = condition(d.code)
@@ -449,18 +455,18 @@ const tool: ToolModule = {
             fill.style.left = `${(((d.min - lo) / span) * 100).toFixed(1)}%`
             fill.style.width = `${Math.max(4, ((d.max - d.min) / span) * 100).toFixed(1)}%`
             return el('div', { class: 'wx-day' }, [
-              el('span', { class: 'wx-d-name', text: i === 0 ? 'Today' : formatWeekday(d.date), title: formatWeekday(d.date, true) }),
+              el('span', { class: 'wx-d-name', text: i === 0 ? t('Today') : formatWeekday(d.date), title: formatWeekday(d.date, true) }),
               icon(cond.icon, 'wx-d-icon'),
               el('span', { class: 'wx-d-word', text: cond.word }),
               el('span', {
                 class: `wx-d-pop${(d.pop ?? 0) >= 30 ? ' wet' : ''}`,
                 text: d.pop === null ? '' : `${d.pop}%`,
-                title: 'Chance of rain',
-                'aria-label': d.pop === null ? '' : `${d.pop}% chance of rain`,
+                title: t('Chance of rain'),
+                'aria-label': d.pop === null ? '' : t('{pct}% chance of rain', { pct: d.pop }),
               }),
-              el('span', { class: 'wx-d-min', text: formatTemp(d.min, u), 'aria-label': `low ${formatTemp(d.min, u)}` }),
+              el('span', { class: 'wx-d-min', text: formatTemp(d.min, u), 'aria-label': t('low {temp}', { temp: formatTemp(d.min, u) }) }),
               el('span', { class: 'wx-range', 'aria-hidden': 'true' }, [fill]),
-              el('span', { class: 'wx-d-max', text: formatTemp(d.max, u), 'aria-label': `high ${formatTemp(d.max, u)}` }),
+              el('span', { class: 'wx-d-max', text: formatTemp(d.max, u), 'aria-label': t('high {temp}', { temp: formatTemp(d.max, u) }) }),
             ])
           }),
         ]),
@@ -474,20 +480,20 @@ const tool: ToolModule = {
       const f = viewed ? knownForecast(viewed.id) : undefined
       renderPlaces()
       const lines = statusLines(f)
-      statusEl.replaceChildren(...lines.map((t) => el('div', { text: t })))
+      statusEl.replaceChildren(...lines.map((line) => el('div', { text: line })))
       statusEl.classList.toggle('hidden', !lines.length)
-      geoBtn.textContent = geoBusy ? 'Locating...' : 'Use my location'
+      geoBtn.textContent = geoBusy ? t('Locating...') : t('Use my location')
       ;(geoBtn as HTMLButtonElement).disabled = geoBusy
       renderNow(f)
       renderHours(f)
       renderDays(f)
-      updatedEl.textContent = f ? `Updated ${formatTime(f.fetchedAt)}` : ''
+      updatedEl.textContent = f ? t('Updated {time}', { time: formatTime(f.fetchedAt) }) : ''
       refreshBtn.classList.toggle('hidden', !viewed)
       if (focusKey) container.querySelector<HTMLElement>(`[data-k="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true })
     }
 
     const pinHint = async () => {
-      if (await takeWeatherPinHint()) toast('Pinned weather refreshes from Open-Meteo every 15 minutes, only while this tab is visible.', 7000)
+      if (await takeWeatherPinHint()) toast(t('Pinned weather refreshes from Open-Meteo every 15 minutes, only while this tab is visible.'), 7000)
     }
     const togglePin = async () => {
       const on = !weatherPrefs().pinned

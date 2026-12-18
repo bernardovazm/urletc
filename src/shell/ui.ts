@@ -5,6 +5,7 @@
 // bundled, so no helper here may grow an HTML sink.
 
 import { TriangleExclamationPoint } from 'lucide'
+import { t } from '../core/i18n'
 import { icon } from './icons'
 import type { TrustTier } from './registry'
 
@@ -69,31 +70,31 @@ export function toast(message: string, ms = 2500): void {
 export async function copyText(text: string, write: (t: string) => Promise<void> = (t) => navigator.clipboard.writeText(t)): Promise<boolean> {
   try {
     await write(text)
-    toast('Copied')
+    toast(t('Copied'))
     return true
   } catch {
-    toast('Copy blocked')
+    toast(t('Copy blocked'))
     return false
   }
 }
 
 /** A "Copy" button wired to {@link copyText}. `get` is read at click time. */
-export function copyButton(get: () => string, write?: (t: string) => Promise<void>, label = 'Copy', cls = 'ghost'): HTMLElement {
-  return button(label, () => void copyText(get(), write), cls, 'Copy to clipboard')
+export function copyButton(get: () => string, write?: (t: string) => Promise<void>, label = t('Copy'), cls = 'ghost'): HTMLElement {
+  return button(label, () => void copyText(get(), write), cls, t('Copy to clipboard'))
 }
 
 // Classes must match tokens.css (.badge.ok/.warn/.danger); the colour carries the trust signal.
-const TIER_LABEL: Record<TrustTier, [string, string]> = {
-  builtin: ['ok', 'built-in'],
-  trusted: ['ok', 'peer-vouched'],
-  self: ['warn', 'self-authored'],
-  unverified: ['warn', 'unverified'],
-  unsigned: ['danger', 'unsigned'],
+const TIER_LABEL: Record<TrustTier, [string, () => string]> = {
+  builtin: ['ok', () => t('built-in')],
+  trusted: ['ok', () => t('peer-vouched')],
+  self: ['warn', () => t('self-authored')],
+  unverified: ['warn', () => t('unverified')],
+  unsigned: ['danger', () => t('unsigned')],
 }
 
 export function badge(tier: TrustTier): HTMLElement {
   const [cls, label] = TIER_LABEL[tier]
-  return el('span', { class: `badge ${cls}`, text: label })
+  return el('span', { class: `badge ${cls}`, text: label() })
 }
 
 // summary included: a disclosure inside a dialog (the consent gate's Source) is the one way
@@ -174,30 +175,30 @@ export function consent(o: ConsentOptions): Promise<boolean> {
     // Escape and the scrim cancel, and Tab stays inside, so focus cannot wander to the page
     // behind this security gate.
     let run = false
-    const m = openModal(`Consent required: ${o.title}`, { onClose: () => resolve(run) })
+    const m = openModal(t('Consent required: {title}', { title: o.title }), { onClose: () => resolve(run) })
 
     const head = el('div', { class: 'row' }, [el('strong', { class: 'with-icon' }, [icon(TriangleExclamationPoint), o.title])])
     if (o.version) head.append(el('span', { class: 'muted', text: `v${o.version}` }))
     if (o.tier) head.append(badge(o.tier))
 
-    const perms = el('ul', {}, o.permissions.length ? o.permissions.map((p) => el('li', { text: p })) : [el('li', { class: 'muted', text: 'none' })])
+    const perms = el('ul', {}, o.permissions.length ? o.permissions.map((p) => el('li', { text: p })) : [el('li', { class: 'muted', text: t('none') })])
 
     const body: (Node | string)[] = [head]
-    if (o.author) body.push(el('div', { class: 'muted', text: `by ${o.author}` }))
-    if (o.hash) body.push(el('div', { class: 'muted', text: `SHA-256: ${o.hash}` }))
-    body.push(el('div', { text: 'Capabilities requested:' }), perms)
+    if (o.author) body.push(el('div', { class: 'muted', text: t('by {author}', { author: o.author }) }))
+    if (o.hash) body.push(el('div', { class: 'muted', text: t('SHA-256: {hash}', { hash: o.hash }) }))
+    body.push(el('div', { text: t('Capabilities requested:') }), perms)
     if (o.source != null) {
-      body.push(el('details', {}, [el('summary', { text: 'Source' }), el('pre', { text: o.source })]))
+      body.push(el('details', {}, [el('summary', { text: t('Source') }), el('pre', { text: o.source })]))
     }
     const runBtn = button(
-      o.runLabel ?? 'Run once',
+      o.runLabel ?? t('Run once'),
       () => {
         run = true
         m.close()
       },
       'primary',
     )
-    const cancelBtn = button('Cancel', m.close)
+    const cancelBtn = button(t('Cancel'), m.close)
     body.push(el('div', { class: 'row' }, [el('span', { class: 'spacer' }), cancelBtn, runBtn]))
     m.box.append(...body)
     // Focus starts on Cancel: on Run, a repeated or held Enter from the click that opened

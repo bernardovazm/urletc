@@ -1,6 +1,8 @@
 import { Circle, CircleStop } from 'lucide'
+import { locale, t } from '../../core/i18n'
 import { getItem, setItem } from '../../core/store'
 import { holdUpdateWhile } from '../../core/update-hold'
+import { workerError } from '../../core/worker-error'
 import { icon } from '../../shell/icons'
 import type { ToolContext, ToolModule } from '../../shell/registry'
 import { button, consent, el, setLabel, toast } from '../../shell/ui'
@@ -13,9 +15,9 @@ import { button, consent, el, setLabel, toast } from '../../shell/ui'
 
 // Download sizes are the pinned files' total (stt-assets.ts FILES).
 const MODELS = [
-  { id: 'Xenova/whisper-base', label: 'whisper-base: balanced, 80 MB' },
-  { id: 'Xenova/whisper-small', label: 'whisper-small: most accurate, slower, 252 MB' },
-  { id: 'Xenova/whisper-tiny', label: 'whisper-tiny: fastest, least accurate, 44 MB' },
+  { id: 'Xenova/whisper-base', label: () => t('whisper-base: balanced, 80 MB') },
+  { id: 'Xenova/whisper-small', label: () => t('whisper-small: most accurate, slower, 252 MB') },
+  { id: 'Xenova/whisper-tiny', label: () => t('whisper-tiny: fastest, least accurate, 44 MB') },
 ]
 const DEFAULT_MODEL = 'Xenova/whisper-base'
 /** The model last picked in an STT card, also used for audio pasted on the feed. */
@@ -33,36 +35,60 @@ export interface Transcript {
   detected: boolean
 }
 
-/** "Portuguese", from a Whisper code, for the line under a transcript. */
-export function languageName(code: string | null): string {
-  if (!code) return ''
-  // A language chosen by hand comes back as Whisper's name for it ('portuguese').
-  const named = LANGS.find((l) => l.v === code)
-  if (named) return named.label
+/** A language's name in the page's language, as it reads inside a sentence ("Portuguese",
+ *  "português"). */
+function displayName(code: string): string {
   try {
-    return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code
+    return new Intl.DisplayNames([locale()], { type: 'language' }).of(code) ?? code
   } catch {
     return code
   }
 }
 
+/** "Portuguese", from a Whisper code, for the line under a transcript. */
+export function languageName(code: string | null): string {
+  if (!code) return ''
+  // A language chosen by hand comes back as Whisper's name for it ('portuguese').
+  const named = LANGS.find((l) => l.v === code)
+  return displayName(named ? named.bcp.split('-')[0] : code)
+}
+
+// Whisper's name for each language, and the tag the live (cloud) path asks the browser for.
+// `label` is the name as a list shows it, read when rendered so it is in the page's language.
 export const LANGS: Array<{ v: string; label: string; bcp: string }> = [
-  { v: '', label: 'Auto-detect', bcp: 'en-US' },
-  { v: 'english', label: 'English', bcp: 'en-US' },
-  { v: 'portuguese', label: 'Portuguese', bcp: 'pt-BR' },
-  { v: 'spanish', label: 'Spanish', bcp: 'es-ES' },
-  { v: 'french', label: 'French', bcp: 'fr-FR' },
-  { v: 'german', label: 'German', bcp: 'de-DE' },
-  { v: 'italian', label: 'Italian', bcp: 'it-IT' },
-  { v: 'dutch', label: 'Dutch', bcp: 'nl-NL' },
-  { v: 'polish', label: 'Polish', bcp: 'pl-PL' },
-  { v: 'russian', label: 'Russian', bcp: 'ru-RU' },
-  { v: 'turkish', label: 'Turkish', bcp: 'tr-TR' },
-  { v: 'japanese', label: 'Japanese', bcp: 'ja-JP' },
-  { v: 'chinese', label: 'Chinese', bcp: 'zh-CN' },
-  { v: 'korean', label: 'Korean', bcp: 'ko-KR' },
-  { v: 'hindi', label: 'Hindi', bcp: 'hi-IN' },
-  { v: 'arabic', label: 'Arabic', bcp: 'ar-SA' },
+  {
+    v: '',
+    bcp: 'en-US',
+    get label() {
+      return t('Auto-detect')
+    },
+  },
+  ...(
+    [
+      ['english', 'en-US'],
+      ['portuguese', 'pt-BR'],
+      ['spanish', 'es-ES'],
+      ['french', 'fr-FR'],
+      ['german', 'de-DE'],
+      ['italian', 'it-IT'],
+      ['dutch', 'nl-NL'],
+      ['polish', 'pl-PL'],
+      ['russian', 'ru-RU'],
+      ['turkish', 'tr-TR'],
+      ['japanese', 'ja-JP'],
+      ['chinese', 'zh-CN'],
+      ['korean', 'ko-KR'],
+      ['hindi', 'hi-IN'],
+      ['arabic', 'ar-SA'],
+    ] as const
+  ).map(([v, bcp]) => ({
+    v,
+    bcp,
+    get label() {
+      const name = displayName(bcp.split('-')[0])
+      return name.charAt(0).toLocaleUpperCase(locale()) + name.slice(1)
+    },
+  })),
 ]
 export const MODEL_SMALL = 'Xenova/whisper-small'
 export const modelLabel = (id: string): string => id.replace(/^Xenova\//, '')
@@ -87,12 +113,12 @@ function getWorker(): Worker {
 async function askConsent(): Promise<boolean> {
   if (consented) return true
   consented = await consent({
-    title: 'Download speech model',
+    title: t('Download speech model'),
     permissions: [
-      'Download a Whisper model from huggingface.co (44 to 252 MB, depending on the model chosen in Speech to text), cached after the first use',
-      'Run speech-to-text fully on your device',
+      t('Download a Whisper model from huggingface.co (44 to 252 MB, depending on the model chosen in Speech to text), cached after the first use'),
+      t('Run speech-to-text fully on your device'),
     ],
-    runLabel: 'Download & transcribe',
+    runLabel: t('Download & transcribe'),
   })
   return consented
 }
@@ -122,16 +148,16 @@ export async function transcribeFile(blob: Blob, onStatus: (s: string) => void, 
   // A reload would drop the transcript being made, so an update waits for it.
   releaseFeedHold ??= holdUpdateWhile(() => feedRuns > 0)
   try {
-    onStatus('Decoding audio...')
+    onStatus(t('Decoding audio...'))
     let audio: Float32Array
     try {
       audio = await decodeToMono16k(blob)
     } catch {
-      throw new Error('this browser cannot read the audio in this file')
+      throw new Error(t('this browser cannot read the audio in this file'))
     }
     const model = opts.model && MODELS.some((m) => m.id === opts.model) ? opts.model : await chosenModel()
-    const t = await transcribe(audio, model, opts.language ?? '', onStatus) // '' = detect the language
-    return { ...t, text: t.text.trim() }
+    const res = await transcribe(audio, model, opts.language ?? '', onStatus) // '' = detect the language
+    return { ...res, text: res.text.trim() }
   } finally {
     if (--feedRuns === 0) {
       releaseFeedHold?.()
@@ -160,6 +186,13 @@ async function decodeToMono16k(file: Blob): Promise<Float32Array> {
   return rendered.getChannelData(0).slice()
 }
 
+// The worker has no catalog: it names the step and the text is worded here.
+const STEPS: Record<string, () => string> = {
+  load: () => t('Loading model. First run downloads and caches it...'),
+  detect: () => t('Detecting the language...'),
+  transcribe: () => t('Transcribing...'),
+}
+
 function transcribe(audio: Float32Array, model: string, language: string, onStatus: (s: string) => void): Promise<Transcript> {
   const id = ++reqSeq
   return new Promise((resolve, reject) => {
@@ -167,10 +200,11 @@ function transcribe(audio: Float32Array, model: string, language: string, onStat
     const onMsg = (e: MessageEvent) => {
       const m = e.data
       if (m.id !== id) return // a different in-flight request
-      if (m.type === 'status') onStatus(m.text)
+      if (m.type === 'status') onStatus(STEPS[m.step]?.() ?? m.text)
       else if (m.type === 'progress') {
         if (m.data?.status === 'progress' && typeof m.data.progress === 'number') {
-          onStatus(`Downloading ${m.data.file ?? 'model'}... ${Math.round(m.data.progress)}%`)
+          const pct = Math.round(m.data.progress)
+          onStatus(m.data.file ? t('Downloading {file}... {pct}%', { file: m.data.file, pct }) : t('Downloading model... {pct}%', { pct }))
         }
       } else if (m.type === 'result') {
         w.removeEventListener('message', onMsg)
@@ -190,7 +224,7 @@ const tool: ToolModule = {
     liveInstances++
     let torn = false // set on deactivate; teardown must not transcribe or respawn the worker
     const modelSel = el('select') as HTMLSelectElement
-    modelSel.append(...MODELS.map((m) => el('option', { value: m.id, text: m.label })))
+    modelSel.append(...MODELS.map((m) => el('option', { value: m.id, text: m.label() })))
     void chosenModel().then((m) => (modelSel.value = m))
     modelSel.addEventListener('change', () => void setItem('stt-model', modelSel.value).catch(() => {}))
     const langSel = el('select') as HTMLSelectElement
@@ -206,7 +240,7 @@ const tool: ToolModule = {
     const runAudio = async (blob: Blob, append: boolean) => {
       if (torn) return // deactivated before or while this fired, so never respawn or prompt
       if (!(await ensureConsent())) return
-      status.textContent = 'Decoding audio...'
+      status.textContent = t('Decoding audio...')
       transcribing++
       try {
         let audio: Float32Array
@@ -215,18 +249,18 @@ const tool: ToolModule = {
         } catch {
           // The browser decodes the audio track of common video files (MP4, WebM) as well;
           // what it cannot read, nothing here can.
-          status.textContent = 'Could not read audio from this file. Try an audio file or an MP4 or WebM video.'
+          status.textContent = t('Could not read audio from this file. Try an audio file or an MP4 or WebM video.')
           return
         }
         if (torn) return // closed while decoding: transcribing now would respawn the worker
-        const t = await transcribe(audio, modelSel.value, langSel.value, (s) => {
+        const res = await transcribe(audio, modelSel.value, langSel.value, (s) => {
           status.textContent = s
         })
-        const clean = t.text.trim() || '(no speech detected)'
+        const clean = res.text.trim() || t('(no speech detected)')
         out.textContent = append && out.textContent ? `${out.textContent}\n${clean}` : clean
-        status.textContent = t.detected && t.language ? `Done. Detected language: ${languageName(t.language)}.` : 'Done.'
+        status.textContent = res.detected && res.language ? t('Done. Detected language: {language}.', { language: languageName(res.language) }) : t('Done.')
       } catch (e) {
-        status.textContent = `Failed: ${(e as Error).message}`
+        status.textContent = t('Failed: {message}', { message: workerError((e as Error).message) })
       } finally {
         transcribing--
       }
@@ -235,7 +269,7 @@ const tool: ToolModule = {
     const runFile = () => {
       const f = fileInput.files?.[0]
       if (!f) {
-        toast('Choose an audio/video file')
+        toast(t('Choose an audio/video file'))
         return
       }
       void runAudio(f, false)
@@ -247,7 +281,7 @@ const tool: ToolModule = {
     // Set while the mic permission prompt is up. A second click then would start a second
     // recorder whose stream nothing could stop, and a card closed meanwhile has no Stop.
     let arming = false
-    const recBtn = button([icon(Circle, 'rec'), 'Record'], () => void toggleRecord(), 'ghost', 'Record the mic, transcribe on-device')
+    const recBtn = button([icon(Circle, 'rec'), t('Record')], () => void toggleRecord(), 'ghost', t('Record the mic, transcribe on-device'))
     async function toggleRecord() {
       if (recorder && recorder.state === 'recording') {
         recorder.stop()
@@ -268,15 +302,15 @@ const tool: ToolModule = {
         }
         recorder.onstop = () => {
           stream.getTracks().forEach((t) => t.stop())
-          setLabel(recBtn, [icon(Circle, 'rec'), 'Record'])
+          setLabel(recBtn, [icon(Circle, 'rec'), t('Record')])
           if (torn) return // stopped by teardown rather than by a click, so do not transcribe
           const blob = new Blob(chunks, { type: chunks[0]?.type || 'audio/webm' })
           void runAudio(blob, true)
         }
         recorder.start()
-        setLabel(recBtn, [icon(CircleStop), 'Stop & transcribe'])
+        setLabel(recBtn, [icon(CircleStop), t('Stop & transcribe')])
       } catch {
-        toast('Microphone blocked')
+        toast(t('Microphone blocked'))
       } finally {
         arming = false
       }
@@ -286,17 +320,17 @@ const tool: ToolModule = {
     const SR = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }
     const SpeechRec = (SR.SpeechRecognition ?? SR.webkitSpeechRecognition) as (new () => SpeechRecognitionLike) | undefined
     let recognition: SpeechRecognitionLike | null = null
-    const liveBtn = button('Live (cloud)', toggleLive, 'ghost', 'Real-time via the browser speech service, which sends audio to a third party')
+    const liveBtn = button(t('Live (cloud)'), toggleLive, 'ghost', t('Real-time via the browser speech service, which sends audio to a third party'))
     function toggleLive() {
       if (recognition) {
         recognition.stop()
         return
       }
       if (!SpeechRec) {
-        toast('Live recognition not supported here')
+        toast(t('Live recognition not supported here'))
         return
       }
-      if (!confirm('Live transcription uses your browser speech service, which sends audio to a third party such as Google on Chrome. Continue?')) return
+      if (!confirm(t('Live transcription uses your browser speech service, which sends audio to a third party such as Google on Chrome. Continue?'))) return
       const r = new SpeechRec()
       recognition = r
       r.continuous = true
@@ -314,32 +348,32 @@ const tool: ToolModule = {
       }
       r.onend = () => {
         recognition = null
-        liveBtn.textContent = 'Live (cloud)'
+        liveBtn.textContent = t('Live (cloud)')
       }
-      r.onerror = () => toast('Live recognition error')
+      r.onerror = () => toast(t('Live recognition error'))
       r.start()
-      setLabel(liveBtn, [icon(CircleStop), 'Stop live'])
+      setLabel(liveBtn, [icon(CircleStop), t('Stop live')])
     }
 
     const copy = async () => {
       try {
         await ctx.clipboard.write(out.textContent ?? '')
-        toast('Copied')
+        toast(t('Copied'))
       } catch {
-        toast('Copy blocked')
+        toast(t('Copy blocked'))
       }
     }
 
     container.append(
       el('div', { class: 'row' }, [
-        el('label', { class: 'row' }, [el('span', { text: 'Model' }), modelSel]),
-        el('label', { class: 'row' }, [el('span', { text: 'Language' }), langSel]),
+        el('label', { class: 'row' }, [el('span', { text: t('Model') }), modelSel]),
+        el('label', { class: 'row' }, [el('span', { text: t('Language') }), langSel]),
       ]),
-      el('div', { class: 'row gap' }, [fileInput, button('Transcribe file', runFile, 'primary', 'Transcribe the chosen file on-device')]),
-      el('div', { class: 'row gap' }, [recBtn, liveBtn, button('Copy', copy, 'ghost', 'Copy the transcript')]),
+      el('div', { class: 'row gap' }, [fileInput, button(t('Transcribe file'), runFile, 'primary', t('Transcribe the chosen file on-device'))]),
+      el('div', { class: 'row gap' }, [recBtn, liveBtn, button(t('Copy'), copy, 'ghost', t('Copy the transcript'))]),
       el('p', {
         class: 'muted',
-        text: 'Files and recordings transcribe privately on your device with Whisper. Live (cloud) uses the browser speech service and sends audio to a third party.',
+        text: t('Files and recordings transcribe privately on your device with Whisper. Live (cloud) uses the browser speech service and sends audio to a third party.'),
       }),
       status,
       out,

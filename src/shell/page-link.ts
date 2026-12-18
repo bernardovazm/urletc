@@ -3,6 +3,7 @@
 // demand from the room's controls.
 
 import { X } from 'lucide'
+import { t, tp } from '../core/i18n'
 import { getItem, setItem } from '../core/store'
 import { MAX_TTL_S, TTL_CHOICES, mintPageFor, publishEvents, stopEvents, utcMinute, type PageMessage } from '../p2p/page-core.mjs'
 import { icon } from './icons'
@@ -42,17 +43,18 @@ const forget = async (token: string) => saveLinks((await loadLinks()).filter((x)
  * progress; its outcome then comes as a toast.
  */
 export function openPageLinkDialog(o: { room: string; messages: () => PageMessage[] }): void {
-  const { back, box: content, close } = openModal('Page link', { cls: 'modal stack page-link' })
+  const { back, box: content, close } = openModal(t('Page link'), { cls: 'modal stack page-link' })
   let busy = false
   /** The page shown under Create, left out of the list below it. */
   let shown = ''
 
   const ttl = el('select') as HTMLSelectElement
-  for (const c of TTL_CHOICES) ttl.append(el('option', { value: String(c.s), text: c.label }))
+  const ttlLabel = (c: { label: string; s: number }) => (c.s === 3600 ? t('1 hour') : c.s === 86400 ? t('1 day') : c.s === 7 * 86400 ? t('1 week') : c.label)
+  for (const c of TTL_CHOICES) ttl.append(el('option', { value: String(c.s), text: ttlLabel(c) }))
   ttl.value = '86400'
   const status = el('div', { class: 'muted small page-link-status', role: 'status' })
   // Progress is shown, not announced: the status line says when the save starts and ends.
-  const bar = el('progress', { class: 'page-link-progress', max: '100', value: '0', 'aria-label': 'Saving the page' }) as HTMLProgressElement
+  const bar = el('progress', { class: 'page-link-progress', max: '100', value: '0', 'aria-label': t('Saving the page') }) as HTMLProgressElement
   bar.hidden = true
   const result = el('div', { class: 'stack page-link-result' })
   const list = el('div', { class: 'stack page-link-list' })
@@ -65,20 +67,30 @@ export function openPageLinkDialog(o: { room: string; messages: () => PageMessag
   const linkRow = (l: PageLink) => {
     const url = pageUrl(l.token)
     const when = `${utcMinute(l.made)} UTC`
-    const field = el('input', { type: 'text', class: 'log-link-input full', readonly: 'readonly', value: url, 'aria-label': `Page link made ${when}`, spellcheck: 'false' })
-    const copy = button('Copy', () => void copyText(url), 'ghost', 'Copy the page link')
-    copy.setAttribute('aria-label', `Copy the page link made ${when}`)
-    const stop = button('Stop', () => void stopLink(l), 'ghost', 'Stop this page. Within 5 minutes the link shows nothing')
-    stop.setAttribute('aria-label', `Stop the page made ${when}`)
+    const field = el('input', {
+      type: 'text',
+      class: 'log-link-input full',
+      readonly: 'readonly',
+      value: url,
+      'aria-label': t('Page link made {when}', { when }),
+      spellcheck: 'false',
+    })
+    const copy = button(t('Copy'), () => void copyText(url), 'ghost', t('Copy the page link'))
+    copy.setAttribute('aria-label', t('Copy the page link made {when}', { when }))
+    const stop = button(t('Stop'), () => void stopLink(l), 'ghost', t('Stop this page. Within 5 minutes the link shows nothing'))
+    stop.setAttribute('aria-label', t('Stop the page made {when}', { when }))
     return el('div', { class: 'log-link stack page-link-item' }, [
-      el('div', { class: 'small', text: `${l.count} message${l.count === 1 ? '' : 's'}, made ${when}, works until ${utcMinute(l.exp * 1000)} UTC` }),
+      el('div', {
+        class: 'small',
+        text: tp(l.count, '{n} message, made {when}, works until {until} UTC', '{n} messages, made {when}, works until {until} UTC', { when, until: utcMinute(l.exp * 1000) }),
+      }),
       el('div', { class: 'row' }, [field, copy, stop]),
     ])
   }
 
   const renderList = async () => {
     const mine = (await loadLinks()).filter((l) => l.room === o.room && l.token !== shown)
-    list.replaceChildren(...(mine.length ? [el('div', { class: 'group-label', text: 'Pages you made from this room' }), ...mine.map(linkRow)] : []))
+    list.replaceChildren(...(mine.length ? [el('div', { class: 'group-label', text: t('Pages you made from this room') }), ...mine.map(linkRow)] : []))
   }
 
   const setBusy = (on: boolean) => {
@@ -89,14 +101,14 @@ export function openPageLinkDialog(o: { room: string; messages: () => PageMessag
 
   async function stopLink(l: PageLink): Promise<void> {
     if (busy) {
-      status.textContent = 'Wait for the current step to finish.'
+      status.textContent = t('Wait for the current step to finish.')
       return
     }
     setBusy(true)
-    status.textContent = 'Stopping the page...'
+    status.textContent = t('Stopping the page...')
     try {
       const r = await publishEvents(await stopEvents({ sk: l.sk, ids: l.ids, exp: l.exp }))
-      if (!r.saved) return say(`Only ${r.ok} of ${r.total} relays took the stop, so the page may still open. Try again.`)
+      if (!r.saved) return say(t('Only {ok} of {total} relays took the stop, so the page may still open. Try again.', { ok: r.ok, total: r.total }))
       await forget(l.token)
       // The Stop button goes with its row: keep focus in the dialog.
       if (content.contains(document.activeElement) && document.activeElement !== create) create.focus()
@@ -105,9 +117,9 @@ export function openPageLinkDialog(o: { room: string; messages: () => PageMessag
         result.replaceChildren()
       }
       await renderList()
-      say('Stopped. Within 5 minutes the link shows nothing. Anyone who already opened it keeps what they saw.')
+      say(t('Stopped. Within 5 minutes the link shows nothing. Anyone who already opened it keeps what they saw.'))
     } catch (e) {
-      say(`Could not stop the page: ${(e as Error).message}`)
+      say(t('Could not stop the page: {error}', { error: (e as Error).message }))
     } finally {
       setBusy(false)
     }
@@ -115,15 +127,15 @@ export function openPageLinkDialog(o: { room: string; messages: () => PageMessag
 
   async function makePage(): Promise<void> {
     const messages = o.messages()
-    if (!messages.length) return say('There are no messages to put on a page yet.')
+    if (!messages.length) return say(t('There are no messages to put on a page yet.'))
     const live = await loadLinks()
-    if (live.length >= MAX_LIVE) return say(`This device has ${MAX_LIVE} pages that still work, the most it keeps. Stop one, here or in its room, to make another.`)
-    status.textContent = 'Sealing the messages...'
+    if (live.length >= MAX_LIVE) return say(t('This device has {max} pages that still work, the most it keeps. Stop one, here or in its room, to make another.', { max: MAX_LIVE }))
+    status.textContent = t('Sealing the messages...')
     const m = await mintPageFor(messages, { ttlS: Number(ttl.value) })
     const link: PageLink = { token: m.token, sk: m.sk, ids: m.events.map((e) => e.id), exp: m.exp, made: m.payload.made, count: m.payload.messages.length, room: o.room }
     // The key is kept before anything is published, so whatever reaches a relay can be stopped.
     await saveLinks([...(await loadLinks()), link])
-    status.textContent = 'Saving the page on the relays...'
+    status.textContent = t('Saving the page on the relays...')
     bar.value = 0
     bar.hidden = false
     const r = await publishEvents(m.events, { onProgress: (done, total) => (bar.value = Math.round((done / total) * 100)) }).finally(() => (bar.hidden = true))
@@ -133,49 +145,60 @@ export function openPageLinkDialog(o: { room: string; messages: () => PageMessag
       const s = await publishEvents(await stopEvents({ sk: m.sk, ids: link.ids, exp: m.exp })).catch(() => null)
       if (s?.saved) {
         await forget(link.token)
-        return say(`Only ${r.ok} of ${r.total} relays took every part of the page, and 3 are needed, so it was withdrawn. Try again later.`)
+        return say(t('Only {ok} of {total} relays took every part of the page, and 3 are needed, so it was withdrawn. Try again later.', { ok: r.ok, total: r.total }))
       }
       await renderList()
-      return say(`Only ${r.ok} of ${r.total} relays took every part of the page, and 3 are needed. Parts of it may still open: stop it below once the relays answer again.`)
+      return say(
+        t('Only {ok} of {total} relays took every part of the page, and 3 are needed. Parts of it may still open: stop it below once the relays answer again.', {
+          ok: r.ok,
+          total: r.total,
+        }),
+      )
     }
     shown = link.token
     const left = m.payload.omitted
     result.replaceChildren(linkRow(link))
     await renderList()
-    say(`Page ready: ${link.count} message${link.count === 1 ? '' : 's'}${left ? `, the ${left} oldest left out to fit` : ''}.`)
+    say(
+      left
+        ? tp(link.count, 'Page ready: {n} message, the {left} oldest left out to fit.', 'Page ready: {n} messages, the {left} oldest left out to fit.', { left })
+        : tp(link.count, 'Page ready: {n} message.', 'Page ready: {n} messages.'),
+    )
     if (back.isConnected) result.querySelector('input')?.focus()
   }
 
   // Not disabled while busy: the button keeps focus, and a press then says to wait.
   const create = button(
-    'Create page link',
+    t('Create page link'),
     () => {
       if (busy) {
-        status.textContent = 'Wait for the current step to finish.'
+        status.textContent = t('Wait for the current step to finish.')
         return
       }
       setBusy(true)
       result.replaceChildren()
       makePage()
-        .catch((e) => say(`Could not make the page: ${(e as Error).message}`))
+        .catch((e) => say(t('Could not make the page: {error}', { error: (e as Error).message })))
         .finally(() => setBusy(false))
     },
     'primary',
-    'Seal the messages shown now into a page and save it on the relays',
+    t('Seal the messages shown now into a page and save it on the relays'),
   )
 
   content.append(
-    el('div', { class: 'row modal-head' }, [el('h4', { text: 'Page link' }), el('span', { class: 'spacer' }), button(icon(X), close, 'icon sm', 'Close')]),
+    el('div', { class: 'row modal-head' }, [el('h4', { text: t('Page link') }), el('span', { class: 'spacer' }), button(icon(X), close, 'icon sm', t('Close'))]),
     el('p', {
       class: 'small',
-      text: 'A plain web page with the messages shown now, for anyone you send the link to. It opens in any browser or app that reads web pages, with no urletc and no JavaScript. Messages sent later are not added.',
+      text: t(
+        'A plain web page with the messages shown now, for anyone you send the link to. It opens in any browser or app that reads web pages, with no urletc and no JavaScript. Messages sent later are not added.',
+      ),
     }),
     el('ul', { class: 'log-warnings small' }, [
-      el('li', { text: 'Anyone with the link can read the page until it expires or you stop it.' }),
-      el('li', { text: 'urletc’s page server reads the messages to show them. The copy is stored encrypted on the same 5 relays as the room.' }),
-      el('li', { text: 'Links to this room inside messages are left out of the page.' }),
+      el('li', { text: t('Anyone with the link can read the page until it expires or you stop it.') }),
+      el('li', { text: t('urletc’s page server reads the messages to show them. The copy is stored encrypted on the same 5 relays as the room.') }),
+      el('li', { text: t('Links to this room inside messages are left out of the page.') }),
     ]),
-    el('div', { class: 'row' }, [el('label', { class: 'row small' }, [el('span', { text: 'Keep it for' }), ttl]), el('span', { class: 'spacer' }), create]),
+    el('div', { class: 'row' }, [el('label', { class: 'row small' }, [el('span', { text: t('Keep it for') }), ttl]), el('span', { class: 'spacer' }), create]),
     status,
     bar,
     result,

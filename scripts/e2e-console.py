@@ -3,6 +3,7 @@ TTS, collapsible cards + sidebar groups, feed deletion (mouse plus real taps in 
 context), the visual-viewport keyboard inset, code chip, theme, connect modal,
 every text tool driven with real input, and the service worker precache install."""
 import base64
+import glob
 import hashlib
 import io
 import json
@@ -4665,7 +4666,7 @@ with sync_playwright() as p:
           '%d screen tiles' % spg.locator('.tiles .stage-tile.kind-screen').count())
     check('the top bar says how many screens are shared and that it opens a choice',
           TOP_SCREEN.inner_text() == 'Sharing 2 screens' and TOP_SCREEN.get_attribute('aria-haspopup') == 'menu'
-          and TOP_SCREEN.locator('svg.ico').count() == 1,
+          and TOP_SCREEN.locator('svg.ico').count() == 2,
           f"{TOP_SCREEN.inner_text()!r} haspopup={TOP_SCREEN.get_attribute('aria-haspopup')!r}")
     stops = spg.eval_on_selector_all('.stage-tile.own-screen button.share-stop', 'els => els.map(e => e.title)')
     # Numbered from 1 once there are two: a lone "screen" beside "screen 2" read as the only one.
@@ -5821,7 +5822,7 @@ with sync_playwright() as p:
     tk_label = tk.get_attribute('aria-label') or ''
     check('markets: the ticker reads its name, price and change aloud, and is not a live region',
           'Bitcoin' in tk_label and '60,815' in tk_label and 'up 1.2% in 24 hours' in tk_label
-          and mkp.locator('.topbar [aria-live]').count() == 0, tk_label)
+          and mkp.locator('.topbar .tickers [aria-live]').count() == 0 and tk.get_attribute('aria-live') is None, tk_label)
     check('markets: the ticker names its quote currency and shows price and a ▲ change',
           tk.inner_text().replace('\n', ' ').split() == ['BTC/USD', '60,815', '▲1.2%'], tk.inner_text())
     check('markets: the ticker title says what period the change covers', 'up 1.2% in 24 hours' in (tk.get_attribute('title') or ''),
@@ -5997,8 +5998,12 @@ with sync_playwright() as p:
           rl.locator('.mk-lists').evaluate("e => getComputedStyle(e).overflowY + ' ' + getComputedStyle(e).maxHeight") == 'visible none')
     rl.close()
 
-    # Words follow the interface language (English), numbers the reader's locale: a pt-BR
-    # browser gets English names, comma decimals and a numeric day-first date.
+    # A pt-BR browser gets the interface in Portuguese: currency names in Portuguese, worded
+    # by the catalog, comma decimals and a numeric day-first date.
+    pt_cat = {}
+    for _f in sorted(glob.glob(os.path.join(os.path.dirname(__file__), '..', 'src', 'locales', 'pt', '*.json'))):
+        pt_cat.update(json.load(open(_f, encoding='utf-8')))
+    pt_pair = pt_cat.get('{item} in {counter}', '{item} in {counter}').format(item='Dólar americano', counter='Real brasileiro')
     ptc = browser.new_context(locale='pt-BR', permissions=['clipboard-read', 'clipboard-write'])
     route_markets(ptc, [])
     route_weather(ptc, [])
@@ -6008,12 +6013,12 @@ with sync_playwright() as p:
     poll_page(ptp, lambda: pt.locator('.mk-sec[data-sec="fiat"] .mk-row').count() > 0, 15)
     pt_usd = pt.locator('.mk-sec[data-sec="fiat"] .mk-row[data-market="f:USD"]')
     pt_price = pt_usd.locator('.mk-price').inner_text().strip() if pt_usd.count() else ''
-    check('markets: in pt-BR the names stay English and the numbers are local',
-          pt_usd.locator('.mk-sym').inner_text() == 'USD/BRL' and pt_usd.locator('.mk-label').inner_text() == 'US Dollar in Brazilian Real'
-          and bool(re.fullmatch(r'5,9\d{3}', pt_price)) and 'BRL · Brazilian Real' in pt.locator('select.mk-quote').inner_text(),
+    check('markets: in pt-BR the names are Portuguese and the numbers are local',
+          pt_usd.locator('.mk-sym').inner_text() == 'USD/BRL' and pt_usd.locator('.mk-label').inner_text() == pt_pair
+          and bool(re.fullmatch(r'5,9\d{3}', pt_price)) and 'BRL · Real brasileiro' in pt.locator('select.mk-quote').inner_text(),
           f"{pt_usd.inner_text() if pt_usd.count() else 'no row'!r}")
     check('markets: in pt-BR the reference date is day first',
-          pt.locator('.mk-sec[data-sec="fiat"] .group-label').inner_text().lower().endswith('as of 22/11/2026'),
+          pt.locator('.mk-sec[data-sec="fiat"] .group-label').inner_text().endswith(' 22/11/2026'),
           pt.locator('.mk-sec[data-sec="fiat"] .group-label').inner_text())
     pt_usd.locator('.mk-price').click()
     pt_clip = clip_after(ptp, lambda t: t.startswith('1 USD'))

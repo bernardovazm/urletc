@@ -156,12 +156,16 @@ check(
 )
 check(
   'room input: a #/join/ or #/shell/ link, or the code typed with spaces, dashes or capitals, gives the code',
-  [`${ORIGIN}/#/join/${CODE.toUpperCase()}`, `#/join/${CODE}?p=1&private`, byId, byName, roomOnly, 'V5NP WA47', 'v5np-wa47', ` ${CODE}\n`].every((s) => core.parseRoomInput(s) === CODE),
+  [`${ORIGIN}/#/join/${CODE.toUpperCase()}`, `#/join/${CODE}?p=1&private`, byId, byName, roomOnly, 'V5NP WA47', 'v5np-wa47', ` ${CODE}\n`].every(
+    (s) => core.parseRoomInput(s) === CODE,
+  ),
   json([`#/join/${CODE}?p=1&private`, 'V5NP WA47'].map(core.parseRoomInput)),
 )
 check(
   "room input: a persistent room's #/r/ link, a short code, an old shell link or other text is none",
-  [`${ORIGIN}/#/r/${'A'.repeat(22)}`, 'abc', `#/join/abc`, oldLinks[0], 'https://example.com/page', 'not a code at all!', '', undefined].every((s) => core.parseRoomInput(s) === null),
+  [`${ORIGIN}/#/r/${'A'.repeat(22)}`, 'abc', `#/join/abc`, oldLinks[0], 'https://example.com/page', 'not a code at all!', '', undefined].every(
+    (s) => core.parseRoomInput(s) === null,
+  ),
   json([`${ORIGIN}/#/r/${'A'.repeat(22)}`, 'abc', oldLinks[0], 'https://example.com/page'].map(core.parseRoomInput)),
 )
 check(
@@ -180,7 +184,7 @@ check(
 const base = await core.deriveShellRoom(CODE)
 const again = await core.deriveShellRoom(CODE)
 check(
-  "rooms: a code derives the same shell room, SDP password and key every time",
+  'rooms: a code derives the same shell room, SDP password and key every time',
   base.roomId === again.roomId && base.password === again.password && eq(base.psk, again.psk) && /^shell3-[A-Za-z0-9_-]{22}$/.test(base.roomId) && base.psk.length === 32,
   base.roomId,
 )
@@ -316,7 +320,6 @@ check(
     core.decodeSize(new Uint8Array(3)) === null,
 )
 
-
 // ---------- arguments ----------
 const d = parseArgs([])
 check(
@@ -325,10 +328,16 @@ check(
   JSON.stringify(d),
 )
 const s = parseArgs(['--room', `${ORIGIN}/#/join/V5NPWA47`, '--name', 'Ana PC', '--lan', '--allow-root'])
-check('args: options alone start, normalized, and --room takes a #/join/ link', s.cmd === 'start' && s.room === CODE && s.name === 'ana-pc' && s.lan && s.allowRoot, JSON.stringify(s))
+check(
+  'args: options alone start, normalized, and --room takes a #/join/ link',
+  s.cmd === 'start' && s.room === CODE && s.name === 'ana-pc' && s.lan && s.allowRoot,
+  JSON.stringify(s),
+)
 check(
   'args: --room takes the code as typed or a #/shell/ link, on start and agent',
-  parseArgs(['start', '--room', 'V5NP-WA47']).room === CODE && parseArgs(['agent', '--room', byName]).room === CODE && parseArgs(['agent', '--room', roomOnly, '--no-tray']).room === CODE,
+  parseArgs(['start', '--room', 'V5NP-WA47']).room === CODE &&
+    parseArgs(['agent', '--room', byName]).room === CODE &&
+    parseArgs(['agent', '--room', roomOnly, '--no-tray']).room === CODE,
 )
 const badRoom = parseArgs(['start', '--room', 'abc'])
 check(
@@ -400,13 +409,30 @@ check(
   check(
     'usage: names the commands, access and room, and how to keep a link out of shell history',
     help.status === 0 &&
-      ['start', 'agent', 'status', 'stop', 'access on|off', 'room <code|link|->', 'connect', 'run', '--room', '--no-tray', '--allow-root', '--timeout', 'Tools > Shells', 'URLETC_TERM_LINK'].every((w) =>
-        help.stdout.includes(w),
-      ) &&
+      [
+        'start',
+        'agent',
+        'status',
+        'stop',
+        'access on|off',
+        'room <code|link|->',
+        'connect',
+        'run',
+        '--room',
+        '--no-tray',
+        '--allow-root',
+        '--timeout',
+        'Tools > Shells',
+        'URLETC_TERM_LINK',
+      ].every((w) => help.stdout.includes(w)) &&
       /shell\s+history/.test(help.stdout),
     help.stdout + help.stderr,
   )
-  check('usage: no new-password command; the password is the optional one, set with password on', !help.stdout.includes('new-password') && /password on\|off\|new\|show/.test(help.stdout), help.stdout)
+  check(
+    'usage: no new-password command; the password is the optional one, set with password on',
+    !help.stdout.includes('new-password') && /password on\|off\|new\|show/.test(help.stdout),
+    help.stdout,
+  )
   const bad = cli(['share'])
   const removed = cli(['new-password'])
   check(
@@ -737,9 +763,12 @@ check(
     !carriesTermLink(`${ORIGIN}/shell/${CODE}`) &&
     !carriesTermLink(`${ORIGIN}/shell/${CODE}/ana-pc`) &&
     ['/more', '.html', '_v2', '%2Fmore'].every((tail) => !carriesTermLink(`https://example.com/shell/${CODE}/${AID}${tail}`)) &&
-    ['https://example.com/shell/scripts', 'https://example.com/shell/scripts/bin/install-sh', 'https://example.com/shell/commands/install', 'https://example.com/shell/scripts/deploy/standard-setup'].every(
-      (u) => !carriesKeyLink(u),
-    ),
+    [
+      'https://example.com/shell/scripts',
+      'https://example.com/shell/scripts/bin/install-sh',
+      'https://example.com/shell/commands/install',
+      'https://example.com/shell/scripts/deploy/standard-setup',
+    ].every((u) => !carriesKeyLink(u)),
 )
 check(
   'key links: the bare #/shell form, a code too short to be one and a room link are not terminal links',
@@ -787,10 +816,7 @@ check(
     'windows: an absent or empty Run key, with or without its header, and one holding only urletc have the same rest',
     ['', '\r\n', empty, `${empty}\r\n`].every((t) => splitOwnRun(t)[0] === '' && String(splitOwnRun(`${empty}${own[0]}\r\n\r\n`)) === String(['', own[0]])),
   )
-  check(
-    'windows: a urletc in a subkey stays in the rest even when the key itself has no header',
-    String(splitOwnRun(sub)) === String([sub.trim().replace(/\r\n/g, '\n'), '']),
-  )
+  check('windows: a urletc in a subkey stays in the rest even when the key itself has no header', String(splitOwnRun(sub)) === String([sub.trim().replace(/\r\n/g, '\n'), '']))
   check(
     'windows: another value, one in a subkey, or one whose name only starts with urletc stays in the rest of the Run key',
     [`${head}    urletc-x    REG_SZ    y\r\n`, `${head}\r\n${sub}`].every((t) => {

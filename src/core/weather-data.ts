@@ -12,6 +12,7 @@
 // capped and rendered as text, and the hourly and daily arrays are length-capped.
 
 import { Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, CircleDashed, Moon, Sun, type IconNode } from 'lucide'
+import { currentLang, locale, t, tc } from './i18n'
 import { finite, getJson, text, type Failure } from './poll'
 
 export interface Place {
@@ -64,43 +65,45 @@ const RAIN = CloudRain
 const SNOW = CloudSnow
 const STORM = CloudLightning
 
-const WMO: Record<number, [string, IconNode]> = {
-  0: ['Clear', SUN],
-  1: ['Mostly clear', SUN],
-  2: ['Partly cloudy', PART],
-  3: ['Overcast', CLOUD],
-  45: ['Fog', FOG],
-  48: ['Rime fog', FOG],
-  51: ['Light drizzle', DRIZZLE],
-  53: ['Drizzle', DRIZZLE],
-  55: ['Heavy drizzle', DRIZZLE],
-  56: ['Freezing drizzle', DRIZZLE],
-  57: ['Freezing drizzle', DRIZZLE],
-  61: ['Light rain', RAIN],
-  63: ['Rain', RAIN],
-  65: ['Heavy rain', RAIN],
-  66: ['Freezing rain', RAIN],
-  67: ['Freezing rain', RAIN],
-  71: ['Light snow', SNOW],
-  73: ['Snow', SNOW],
-  75: ['Heavy snow', SNOW],
-  77: ['Snow grains', SNOW],
-  80: ['Light showers', RAIN],
-  81: ['Showers', RAIN],
-  82: ['Heavy showers', RAIN],
-  85: ['Snow showers', SNOW],
-  86: ['Snow showers', SNOW],
-  95: ['Thunderstorm', STORM],
-  96: ['Thunderstorm, hail', STORM],
-  99: ['Thunderstorm, hail', STORM],
+// Each word is a function, as the table is built before the catalog loads, and has a context:
+// "Clear" the sky is not "Clear" the button.
+const WMO: Record<number, [() => string, IconNode]> = {
+  0: [() => tc('weather', 'Clear'), SUN],
+  1: [() => tc('weather', 'Mostly clear'), SUN],
+  2: [() => tc('weather', 'Partly cloudy'), PART],
+  3: [() => tc('weather', 'Overcast'), CLOUD],
+  45: [() => tc('weather', 'Fog'), FOG],
+  48: [() => tc('weather', 'Rime fog'), FOG],
+  51: [() => tc('weather', 'Light drizzle'), DRIZZLE],
+  53: [() => tc('weather', 'Drizzle'), DRIZZLE],
+  55: [() => tc('weather', 'Heavy drizzle'), DRIZZLE],
+  56: [() => tc('weather', 'Freezing drizzle'), DRIZZLE],
+  57: [() => tc('weather', 'Freezing drizzle'), DRIZZLE],
+  61: [() => tc('weather', 'Light rain'), RAIN],
+  63: [() => tc('weather', 'Rain'), RAIN],
+  65: [() => tc('weather', 'Heavy rain'), RAIN],
+  66: [() => tc('weather', 'Freezing rain'), RAIN],
+  67: [() => tc('weather', 'Freezing rain'), RAIN],
+  71: [() => tc('weather', 'Light snow'), SNOW],
+  73: [() => tc('weather', 'Snow'), SNOW],
+  75: [() => tc('weather', 'Heavy snow'), SNOW],
+  77: [() => tc('weather', 'Snow grains'), SNOW],
+  80: [() => tc('weather', 'Light showers'), RAIN],
+  81: [() => tc('weather', 'Showers'), RAIN],
+  82: [() => tc('weather', 'Heavy showers'), RAIN],
+  85: [() => tc('weather', 'Snow showers'), SNOW],
+  86: [() => tc('weather', 'Snow showers'), SNOW],
+  95: [() => tc('weather', 'Thunderstorm'), STORM],
+  96: [() => tc('weather', 'Thunderstorm, hail'), STORM],
+  99: [() => tc('weather', 'Thunderstorm, hail'), STORM],
 }
 
 export function condition(code: number, isDay = true): { word: string; icon: IconNode } {
   const hit = WMO[code]
-  if (!hit) return { word: 'Unknown', icon: CircleDashed }
+  if (!hit) return { word: tc('weather', 'Unknown'), icon: CircleDashed }
   // At night a clear or partly cloudy sky draws the moon where the day icon has the sun.
   const night = !isDay && (hit[1] === SUN ? Moon : hit[1] === PART ? CloudMoon : null)
-  return { word: hit[0], icon: night || hit[1] }
+  return { word: hit[0](), icon: night || hit[1] }
 }
 
 // ---------- forecast ----------
@@ -289,16 +292,10 @@ export async function loadForecast(p: Place, force = false): Promise<ForecastRes
   return { ok: true }
 }
 
-// The base language subtag only (pt, not pt-BR), sent with every search for localized names.
-const uiLang = (() => {
-  const l = (navigator.language ?? 'en').split('-')[0].toLowerCase()
-  return /^[a-z]{2}$/.test(l) ? l : 'en'
-})()
-
 /** Places matching a typed name, localised to the interface language. */
 export async function searchPlaces(query: string): Promise<{ ok: true; places: Place[] } | { ok: false; why: Failure }> {
   const name = query.trim().slice(0, 80)
-  const r = await getJson(`${GEOCODE}?name=${encodeURIComponent(name)}&count=8&language=${uiLang}&format=json`, 10 * 60_000)
+  const r = await getJson(`${GEOCODE}?name=${encodeURIComponent(name)}&count=8&language=${currentLang()}&format=json`, 10 * 60_000)
   if (!r.ok) return r
   const out: Place[] = []
   for (const row of arr(r.data, 'results', 20)) {
@@ -325,23 +322,41 @@ const toF = (c: number) => (c * 9) / 5 + 32
 /** Whole degrees: "23°". */
 export const formatTemp = (c: number, u: Units): string => `${Math.round(u === 'imperial' ? toF(c) : c)}°`
 export const tempUnit = (u: Units): string => (u === 'imperial' ? '°F' : '°C')
-export const formatWind = (kmh: number, u: Units): string => (u === 'imperial' ? `${Math.round(kmh / 1.609344)} mph` : `${Math.round(kmh)} km/h`)
+export const formatWind = (kmh: number, u: Units): string => (u === 'imperial' ? t('{n} mph', { n: Math.round(kmh / 1.609344) }) : t('{n} km/h', { n: Math.round(kmh) }))
 const decimals = (n: number) => {
   try {
-    return new Intl.NumberFormat(undefined, { minimumFractionDigits: n, maximumFractionDigits: n })
+    return new Intl.NumberFormat(locale(), { minimumFractionDigits: n, maximumFractionDigits: n })
   } catch {
     return null
   }
 }
-const oneDecimal = decimals(1)
-const twoDecimals = decimals(2)
+const oneDecimal = () => decimals(1)
+const twoDecimals = () => decimals(2)
 /** In the reader's number format (0,2 mm in pt-BR), like every other figure on the card. */
 export const formatPrecip = (mm: number, u: Units): string =>
-  u === 'imperial' ? `${twoDecimals?.format(mm / 25.4) ?? (mm / 25.4).toFixed(2)} in` : `${oneDecimal?.format(mm) ?? mm.toFixed(1)} mm`
+  u === 'imperial' ? t('{n} in', { n: twoDecimals()?.format(mm / 25.4) ?? (mm / 25.4).toFixed(2) }) : t('{n} mm', { n: oneDecimal()?.format(mm) ?? mm.toFixed(1) })
 
-const POINTS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
+// Compass letters are words in short: east is L in Portuguese, west is O in both.
+const points = () => [
+  tc('compass', 'N'),
+  tc('compass', 'NNE'),
+  tc('compass', 'NE'),
+  tc('compass', 'ENE'),
+  tc('compass', 'E'),
+  tc('compass', 'ESE'),
+  tc('compass', 'SE'),
+  tc('compass', 'SSE'),
+  tc('compass', 'S'),
+  tc('compass', 'SSW'),
+  tc('compass', 'SW'),
+  tc('compass', 'WSW'),
+  tc('compass', 'W'),
+  tc('compass', 'WNW'),
+  tc('compass', 'NW'),
+  tc('compass', 'NNW'),
+]
 /** 16-point compass name of the direction the wind blows from. */
-export const compass = (deg: number): string => POINTS[Math.round((((deg % 360) + 360) % 360) / 22.5) % 16]
+export const compass = (deg: number): string => points()[Math.round((((deg % 360) + 360) % 360) / 22.5) % 16]
 
 function utcFormat(opts: Intl.DateTimeFormatOptions, locale?: string): Intl.DateTimeFormat | null {
   try {
@@ -355,11 +370,14 @@ function utcFormat(opts: Intl.DateTimeFormatOptions, locale?: string): Intl.Date
 const hourFmt = utcFormat({ hour: 'numeric' })
 const clockFmt = utcFormat({ hour: '2-digit', minute: '2-digit' })
 // Weekday names are words, so they follow the interface language next to "Today"; times
-// are numbers and follow the reader's locale.
-const dayFmt = utcFormat({ weekday: 'short' }, 'en')
-const longDayFmt = utcFormat({ weekday: 'long' }, 'en')
+// are numbers and follow the reader's locale. Made on first use, once the language is chosen.
+let dayFmts: Record<'short' | 'long', Intl.DateTimeFormat | null> | null = null
+const weekdayFmt = (long: boolean) => {
+  dayFmts ??= { short: utcFormat({ weekday: 'short' }, locale()), long: utcFormat({ weekday: 'long' }, locale()) }
+  return dayFmts[long ? 'long' : 'short']
+}
 const asUtc = (local: string) => new Date(`${local.length === 10 ? `${local}T12:00` : local}:00Z`)
 
 export const formatHour = (local: string): string => hourFmt?.format(asUtc(local)) ?? local.slice(11, 13)
 export const formatClock = (local: string): string => (local ? (clockFmt?.format(asUtc(local)) ?? local.slice(11, 16)) : '')
-export const formatWeekday = (date: string, long = false): string => (long ? longDayFmt : dayFmt)?.format(asUtc(date)) ?? date
+export const formatWeekday = (date: string, long = false): string => weekdayFmt(long)?.format(asUtc(date)) ?? date

@@ -164,8 +164,8 @@ const QUESTION = [
 const WHY = {
   'this window runs as administrator': { pt: 'esta janela está rodando como administrador', es: 'esta ventana se ejecuta como administrador' },
   'the account is an administrator that Windows elevates without asking': {
-    pt: 'a conta é de administrador e o Windows a eleva sem perguntar',
-    es: 'la cuenta es de administrador y Windows la eleva sin preguntar',
+    pt: 'a conta é de um administrador que o Windows eleva sem perguntar',
+    es: 'la cuenta es de un administrador que Windows eleva sin preguntar',
   },
   'whether this account is an administrator could not be read (whoami /groups gave no groups)': {
     pt: 'não foi possível saber se esta conta é de administrador (o whoami /groups não mostrou grupos)',

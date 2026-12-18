@@ -20,6 +20,7 @@
 
 import { clear, createStore, del, get, getMany, keys, set } from 'idb-keyval'
 import { aesGcmDecrypt, aesGcmEncrypt, randomBytes, type AesGcmBlob } from './crypto'
+import { t } from './i18n'
 import type { ToolStorage } from '../shell/registry'
 
 const keyStore = createStore('wt-keys', 'kv')
@@ -176,7 +177,7 @@ async function finishSwitch(target: StoreMode, toKey: CryptoKey, fromKey: Crypto
         await aesGcmDecrypt(toKey, blob)
         continue // already re-wrapped under the target key
       } catch {
-        if (!fromKey) throw new Error('store migration is unrecoverable (missing source key)')
+        if (!fromKey) throw new Error(t('store migration is unrecoverable (missing source key)'))
       }
       try {
         pt = await aesGcmDecrypt(fromKey, blob)
@@ -205,7 +206,7 @@ export function isLocked(): boolean {
 }
 
 function requireKey(): CryptoKey {
-  if (locked || !wrapKey) throw new Error('store is locked')
+  if (locked || !wrapKey) throw new Error(t('store is locked'))
   return wrapKey
 }
 
@@ -232,7 +233,7 @@ async function verifies(ppKey: CryptoKey): Promise<boolean> {
 
 async function unlockStore(passphrase: string): Promise<boolean> {
   const salt = await get<Uint8Array<ArrayBuffer>>(SALT_ID, keyStore)
-  if (!salt || !(await get(VERIFIER_ID, keyStore))) throw new Error('no passphrase configured')
+  if (!salt || !(await get(VERIFIER_ID, keyStore))) throw new Error(t('no passphrase configured'))
   const ppKey = await deriveKey(passphrase, salt)
   if (!(await verifies(ppKey))) return false
 
@@ -302,7 +303,7 @@ async function switchToPassphrase(passphrase: string): Promise<void> {
   const ppKey = await deriveKey(passphrase, salt)
 
   if (pendingSalt) {
-    if (!(await verifies(ppKey))) throw new Error('an interrupted switch is pending; enter the passphrase used for it')
+    if (!(await verifies(ppKey))) throw new Error(t('an interrupted switch is pending; enter the passphrase used for it'))
   } else {
     await set(MIGRATION_ID, 'passphrase', keyStore) // mark in-flight (device key still selectable)
     await set(VERIFIER_ID, await aesGcmEncrypt(ppKey, encoder.encode(VERIFIER_TOKEN)), keyStore)
@@ -474,7 +475,7 @@ export function toolStorage(toolId: string): ToolStorage {
         // A write that does not grow the namespace always passes, so data stored before key
         // bytes were counted can still be overwritten even when the recount is over.
         if (incoming > released && (await namespaceBytes(ns)) - released + incoming > TOOL_QUOTA_BYTES) {
-          throw new Error('tool storage quota exceeded (1 MiB)')
+          throw new Error(t('tool storage quota exceeded (1 MiB)'))
         }
         await setItem(ns + k, v)
       }

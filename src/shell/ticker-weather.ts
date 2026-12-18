@@ -2,6 +2,7 @@
 // card. Refreshes every 15 minutes while the tab is visible, through the same cache and
 // backoff as the card, so an open card showing that place costs no extra request.
 
+import { t } from '../core/i18n'
 import { Poller, cardIsPolling, formatTime, type PollOutcome } from '../core/poll'
 import { WEATHER_MS, condition, formatTemp, isStaleForecast, knownForecast, loadForecast, onForecast, seedForecast, tempUnit } from '../core/weather-data'
 import {
@@ -34,7 +35,7 @@ export function weatherTicker(): TickerSource {
     const base = {
       key: 'weather',
       attr: ['weather', place.id] as [string, string],
-      name: `the weather for ${place.name}`,
+      name: t('the weather for {place}', { place: place.name }),
       open: () => {
         host?.openCard('weather')
         showDefaultPlace()
@@ -44,23 +45,37 @@ export function weatherTicker(): TickerSource {
     }
     // The chip names its place and unit ("São Paulo", a cloud, "21°C"); a condition icon and
     // "21°" alone said neither where nor which scale.
-    const where = place.located ? 'Here' : place.name.length > 12 ? `${place.name.slice(0, 11).trimEnd()}…` : place.name
+    const where = place.located ? t('Here') : place.name.length > 12 ? `${place.name.slice(0, 11).trimEnd()}…` : place.name
     if (!f)
-      return { ...base, sym: where, value: '–', stale: true, label: `Weather in ${place.name}, not loaded yet`, title: offline ? 'No forecast yet, offline' : 'No forecast yet' }
+      return {
+        ...base,
+        sym: where,
+        value: '–',
+        stale: true,
+        label: t('Weather in {place}, not loaded yet', { place: place.name }),
+        title: offline ? t('No forecast yet, offline') : t('No forecast yet'),
+      }
     const c = condition(f.current.code, f.current.isDay)
     // The stored snapshot carries no hours: it paints at once, dimmed until refreshed.
     const stale = offline || isStaleForecast(f) || !f.hours.length
     const at = formatTime(f.fetchedAt)
-    const t = formatTemp(f.current.temp, units).replace('°', tempUnit(units))
+    const temp = formatTemp(f.current.temp, units).replace('°', tempUnit(units))
+    const said = { place: place.name, temp: temp.replace('°', ' °'), condition: c.word.toLowerCase(), at }
     return {
       ...base,
       sym: where,
       icon: c.icon,
-      value: t,
+      value: temp,
       stale,
       at: f.fetchedAt,
-      label: `Weather in ${place.name}: ${t.replace('°', ' °')}, ${c.word.toLowerCase()}${stale ? `, updated ${at}` : ''}`,
-      title: stale ? `Updated ${at}, ${offline ? 'offline' : failing ? 'unreachable' : 'refreshing'}` : `${place.name}: ${c.word}, ${t}, updated ${at}. Opens Weather.`,
+      label: stale ? t('Weather in {place}: {temp}, {condition}, updated {at}', said) : t('Weather in {place}: {temp}, {condition}', said),
+      title: stale
+        ? offline
+          ? t('Updated {at}, offline', { at })
+          : failing
+            ? t('Updated {at}, unreachable', { at })
+            : t('Updated {at}, refreshing', { at })
+        : t('{place}: {condition}, {temp}, updated {at}. Opens Weather.', { place: place.name, condition: c.word, temp, at }),
     }
   }
 

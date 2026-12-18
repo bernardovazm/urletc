@@ -182,6 +182,45 @@ runner), and the guest documents are `public/sandbox/script.html` and
 never built, so the proof-of-work in section 5.5 is a specification with no implementation,
 while the PBKDF2 passphrase wrapping that does exist runs in `src/core/store.ts`.
 
+### 2.1 Interface language
+
+The interface is English, Brazilian Portuguese or Spanish (`src/core/i18n.ts`). The English
+text is the key: `t('Sent to {name}.', { name })` returns it filled in for English and looks
+it up otherwise; `tc(context, text)` separates two meanings of one word (the key is
+`context\u0004text`), and `tp(count, one, other)` picks the plural form with
+`Intl.PluralRules`, keyed by `other`. Catalogs are flat JSON per source area in
+`src/locales/<lang>/*.json`, merged into one chunk per language by `import.meta.glob`, so
+English costs no download and a second language one chunk.
+
+- `initI18n()` runs in `boot()` before anything renders, the unlock prompt included: it reads
+  the choice from `localStorage` (`urletc-lang`: `en`, `pt`, `es` or absent for automatic),
+  otherwise takes the first of `navigator.languages` with a catalog, loads that chunk and
+  sets `<html lang>`. A failed chunk load leaves English. Settings > Appearance > Language
+  writes the choice and reloads; no text is re-rendered in place.
+- `t()` must not run at module top level, where the catalog is not loaded yet: tables of
+  labels are functions or getters (the tool registry's `name` and `description` are getters).
+- Numbers, dates and currency names use `Intl` with `locale()`, the language's BCP 47 tag,
+  so they follow the interface language rather than the browser's.
+- What is sent to another device stays language-neutral: a stream's label on the wire is
+  English, and each receiver names sources from its own roster in its own language. Workers
+  have no catalog: they post a step id or an English message that the page words
+  (`src/core/worker-error.ts`).
+- `scripts/i18n-check.mjs` (CI step Translations, and `e2e.sh`) parses `src/` with the
+  TypeScript compiler and fails on a non-literal key, a `t()` at module top level, a text in
+  an interface position (element text, `title`, `aria-label`, `placeholder`, toasts, system
+  lines, dialogs) not passed through `t()`, a key missing from a catalog, a placeholder or
+  plural shape that differs from the key, a key with two different values across one
+  language's files, and unused catalog entries. `// i18n-ignore` on a line exempts it
+  (product names, codes, commands). `--skeleton <lang> <files>` prints the missing keys of
+  those files as JSON to fill in.
+- `scripts/e2e-i18n.py` opens the app in pt-BR and es-ES browsers and fails on any visible
+  text, `title`, `aria-label` or `placeholder` that equals an English key the catalog words
+  differently, across the main page, Tools, Connect, Settings, Shells and Download App; it
+  also covers the Settings choice and the English fallback. The other suites run in English
+  (`LANG=en_US.UTF-8` in `e2e.sh`).
+- The Windows tray and the agent's root prompt pick English, Portuguese or Spanish from the
+  OS UI culture on their own (section 5.8); the agent's command-line output is English.
+
 ---
 
 ## 3. The Pluggable Tool Model

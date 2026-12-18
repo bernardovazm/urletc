@@ -1,3 +1,4 @@
+import { t } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { getItem } from '../core/store'
 import { mountShellList } from '../term/shells'
@@ -9,8 +10,8 @@ import { el } from '../shell/ui'
 // console keeps running here. The card follows the console's room ('room' permission) and
 // leaves the shell room when it closes or the device changes room.
 
-const NO_ROOM = 'Join a room first. Computers running urletc in it show here.'
-const ROOMS_OFF = 'Rooms are off on this device. Turn them on in Connect and join a room to see its computers.'
+const noRoom = () => t('Join a room first. Computers running urletc in it show here.')
+const roomsOff = () => t('Rooms are off on this device. Turn them on in Connect and join a room to see its computers.')
 
 const cards = new WeakMap<HTMLElement, () => void>()
 
@@ -29,11 +30,11 @@ const tool: ToolModule = {
       const relayOnly = (await getItem<boolean>('relay-only')) ?? false
       if (mine !== seq) return
       if (!code || off) {
-        body.replaceChildren(el('p', { class: 'muted', text: off ? ROOMS_OFF : NO_ROOM }))
+        body.replaceChildren(el('p', { class: 'muted', text: off ? roomsOff() : noRoom() }))
         return
       }
       const list = el('div', { class: 'stack' })
-      body.replaceChildren(el('p', { class: 'shell-room', text: `Computers in ${code.toUpperCase()}` }), list)
+      body.replaceChildren(el('p', { class: 'shell-room', text: t('Computers in {code}', { code: code.toUpperCase() }) }), list)
       stop = mountShellList(list, code, relayOnly, {
         open: (a) => window.open(`/#/shell/${code}/${a.id}`, '_blank', 'noopener'),
         write: ctx.clipboard.write,

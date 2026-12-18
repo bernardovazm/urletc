@@ -9,6 +9,7 @@
 // `gen-region`, so they cannot disagree.
 
 import { RefreshCw } from 'lucide'
+import { locale, t } from '../core/i18n'
 import { getItem, setItem } from '../core/store'
 import { icon } from '../shell/icons'
 import type { ToolContext, ToolModule } from '../shell/registry'
@@ -272,7 +273,7 @@ function postal(region: Region): string {
       return String(10000 + rnd(89999))
   }
 }
-const postalLabel = (region: Region) => (region === 'br' ? 'CEP' : region === 'us' ? 'ZIP' : region === 'uk' ? 'Postcode' : 'Postal code')
+const postalLabel = (region: Region) => (region === 'br' ? 'CEP' : region === 'us' ? 'ZIP' : region === 'uk' ? t('Postcode') : t('Postal code'))
 
 // --- universal dev values ---
 /** A uniform index below n from the CSPRNG. Rejection sampling: `b % n` over bytes favours
@@ -349,24 +350,24 @@ export function generatorsFor(region: Region): Generator[] {
   const list: Generator[] = []
   for (const [r, ids] of NATIONAL_IDS) if (r === region) list.push(...ids)
   list.push(
-    { label: 'Name', gen: () => fullName(region) },
-    { label: 'Email', gen: () => email(region) },
-    { label: 'Username', gen: () => username(region) },
-    { label: 'Phone', gen: () => phone(region) },
+    { label: t('Name'), gen: () => fullName(region) },
+    { label: t('Email'), gen: () => email(region) },
+    { label: t('Username'), gen: () => username(region) },
+    { label: t('Phone'), gen: () => phone(region) },
     { label: postalLabel(region), gen: () => postal(region) },
   )
   list.push(
-    { label: 'Password', gen: () => password(16) },
+    { label: t('Password'), gen: () => password(16) },
     { label: 'PIN', gen: pin },
     { label: 'UUID', gen: () => crypto.randomUUID() },
-    { label: 'Credit card', gen: creditCard },
-    { label: 'Company', gen: company },
-    { label: 'IPv4', gen: ipv4 },
+    { label: t('Credit card'), gen: creditCard },
+    { label: t('Company'), gen: company },
+    { label: 'IPv4', gen: ipv4 }, // i18n-ignore
     { label: 'MAC', gen: mac },
-    { label: 'Hex color', gen: hexColor },
-    { label: 'Lorem', gen: () => lorem(12) },
-    { label: 'Timestamp', gen: () => String(Date.now()) },
-    { label: 'ISO date', gen: () => new Date().toISOString() },
+    { label: t('Hex color'), gen: hexColor },
+    { label: 'Lorem', gen: () => lorem(12) }, // i18n-ignore
+    { label: t('Timestamp'), gen: () => String(Date.now()) },
+    { label: t('ISO date'), gen: () => new Date().toISOString() },
   )
   // Off-region IDs come last and carry their flag, so the selected region's own IDs stay
   // the prominent, unqualified ones.
@@ -374,38 +375,38 @@ export function generatorsFor(region: Region): Generator[] {
   return list
 }
 
-// Intl.DisplayNames localises all ~250 country names into the user's own language with no
+// Intl.DisplayNames localises all ~250 country names into the interface language with no
 // shipped data. It is guarded because it is absent on older engines, where the bare ISO
 // code stands in as the label.
-const displayNames = (() => {
-  try {
-    return new Intl.DisplayNames([navigator.language], { type: 'region' })
-  } catch {
-    return null
-  }
-})()
-
-function nameOf(region: Region): string {
+function nameOf(region: Region, names: Intl.DisplayNames | null): string {
   const code = isoOf(region)
   try {
-    return displayNames?.of(code) ?? code
+    return names?.of(code) ?? code
   } catch {
     return code
   }
 }
 
 function buildRegions(): Array<[Region, string]> {
-  const collator = new Intl.Collator(navigator.language)
+  let names: Intl.DisplayNames | null = null
+  try {
+    names = new Intl.DisplayNames([locale()], { type: 'region' })
+  } catch {
+    // older engine: ISO codes
+  }
+  const collator = new Intl.Collator(locale())
   const countries = CURATED.filter((c) => c !== 'intl')
-    .map((code) => [code, nameOf(code)] as const)
+    .map((code) => [code, nameOf(code, names)] as const)
     .sort((a, b) => collator.compare(a[1], b[1]))
     .map(([code, name]): [Region, string] => [code, `${flagOf(code)} ${name}`])
   const home = regionFromLocale()
-  return [['intl', '🌍 International'], ...countries.filter(([v]) => v === home), ...countries.filter(([v]) => v !== home)]
+  return [['intl', `🌍 ${t('International')}`], ...countries.filter(([v]) => v === home), ...countries.filter(([v]) => v !== home)]
 }
 
-/** `[value, label]` for every selectable region, localised, detected region pinned first. */
-export const REGIONS: Array<[Region, string]> = buildRegions()
+let regions: Array<[Region, string]> | null = null
+/** `[value, label]` for every selectable region, localised, detected region pinned first. Built
+ *  on first use, once the interface language is known. */
+const regionOptions = (): Array<[Region, string]> => (regions ??= buildRegions())
 
 const REGION_KEY = 'gen-region'
 
@@ -449,13 +450,13 @@ export interface GenRow {
 /** One generator row: label, click-to-copy value, per-row refresh. `write` gates the copy. */
 export function generatorRow(g: Generator, write?: (t: string) => Promise<void>): GenRow {
   let value = g.gen()
-  const valueBtn = el('button', { class: 'gen-value', text: value, title: `Copy ${g.label}` })
+  const valueBtn = el('button', { class: 'gen-value', text: value, title: t('Copy {label}', { label: g.label }) })
   valueBtn.addEventListener('click', () => void copyText(value, write))
   const set = () => {
     value = g.gen()
     valueBtn.textContent = value
   }
-  const refresh = button(icon(RefreshCw), set, 'icon sm', `New ${g.label}`)
+  const refresh = button(icon(RefreshCw), set, 'icon sm', t('New {label}', { label: g.label }))
   return {
     el: el('div', { class: 'gen-row' }, [el('span', { class: 'gen-label', text: g.label }), valueBtn, refresh]),
     regenerate: set,
@@ -466,8 +467,8 @@ export function generatorRow(g: Generator, write?: (t: string) => Promise<void>)
 /** The region control both surfaces use. Persists the pick to the shared store before
  *  calling `onPick`. Styling is by class, `full` where the control owns its whole line. */
 function regionPicker(region: Region, onPick: (r: Region) => void, cls?: string): HTMLSelectElement {
-  const sel = el('select', { class: cls, 'aria-label': 'Region' }) as HTMLSelectElement
-  sel.replaceChildren(...REGIONS.map(([v, label]) => el('option', { value: v, text: label })))
+  const sel = el('select', { class: cls, 'aria-label': t('Region') }) as HTMLSelectElement
+  sel.replaceChildren(...regionOptions().map(([v, label]) => el('option', { value: v, text: label })))
   sel.value = region
   sel.addEventListener('change', () => {
     saveRegion(sel.value)
@@ -505,12 +506,12 @@ const tool: ToolModule = {
       const rows = defs.map((g) => generatorRow(g, ctx.clipboard.write))
       list.replaceChildren(
         el('div', { class: 'row' }, [
-          button([icon(RefreshCw), 'Regenerate all'], () => rows.forEach((r) => r.regenerate()), 'ghost', 'Refresh every value'),
+          button([icon(RefreshCw), t('Regenerate all')], () => rows.forEach((r) => r.regenerate()), 'ghost', t('Refresh every value')),
           button(
-            'Copy all',
+            t('Copy all'),
             () => void copyText(rows.map((r, i) => `${defs[i].label}: ${r.current()}`).join('\n'), ctx.clipboard.write),
             'ghost',
-            'Copy every value as "label: value"',
+            t('Copy every value as "label: value"'),
           ),
         ]),
         ...rows.map((r) => r.el),
@@ -521,7 +522,7 @@ const tool: ToolModule = {
       build()
     })
 
-    container.append(el('div', { class: 'row gap' }, [el('label', { class: 'row' }, [el('span', { text: 'Region' }), picker])]), list)
+    container.append(el('div', { class: 'row gap' }, [el('label', { class: 'row' }, [el('span', { text: t('Region') }), picker])]), list)
     build()
   },
 }

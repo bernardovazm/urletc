@@ -1,5 +1,6 @@
 import { delMany } from 'idb-keyval'
 import { createWorker, OEM, PSM } from 'tesseract.js'
+import { t } from '../../core/i18n'
 import type { ToolContext, ToolModule } from '../../shell/registry'
 import { button, copyButton, el, toast } from '../../shell/ui'
 import { prepareForOcr } from './preprocess'
@@ -232,8 +233,8 @@ const tool: ToolModule = {
     window.clearTimeout(idleTimer)
     const file = el('input', { type: 'file', accept: 'image/*' }) as HTMLInputElement
     const status = el('div', { class: 'muted' })
-    const preview = el('img', { class: 'preview', alt: 'OCR input preview' }) as HTMLImageElement
-    const out = el('pre', { class: 'muted', text: 'extracted text' })
+    const preview = el('img', { class: 'preview', alt: t('OCR input preview') }) as HTMLImageElement
+    const out = el('pre', { class: 'muted', text: t('extracted text') })
     let previewUrl = ''
 
     const run = async (src: Blob) => {
@@ -243,18 +244,18 @@ const tool: ToolModule = {
       preview.src = url
       preview.onload = () => URL.revokeObjectURL(url)
       preview.onerror = () => URL.revokeObjectURL(url) // decode failure would otherwise leak the URL
-      status.textContent = 'Loading the OCR engine and language. The first run downloads the model.'
+      status.textContent = t('Loading the OCR engine and language. The first run downloads the model.')
       try {
         const { text, confidence } = await recognizeImage(src, (p) => {
-          status.textContent = `Recognizing... ${Math.round(p * 100)}%`
+          status.textContent = t('Recognizing... {pct}%', { pct: Math.round(p * 100) })
         })
         const clean = text.trim()
         out.classList.remove('muted')
-        out.textContent = clean || '(no text found)'
-        status.textContent = 'Done.'
+        out.textContent = clean || t('(no text found)')
+        status.textContent = t('Done.')
         offerTranslation(out, clean, confidence)
       } catch (e) {
-        status.textContent = `OCR failed: ${(e as Error).message}`
+        status.textContent = t('OCR failed: {message}', { message: (e as Error).message })
       }
     }
 
@@ -267,23 +268,23 @@ const tool: ToolModule = {
       try {
         const items = await ctx.clipboard.read()
         for (const it of items) {
-          const t = it.types.find((x) => x.startsWith('image/'))
-          if (t) {
-            void run(await it.getType(t))
+          const type = it.types.find((x) => x.startsWith('image/'))
+          if (type) {
+            void run(await it.getType(type))
             return
           }
         }
-        toast('No image in clipboard')
+        toast(t('No image in clipboard'))
       } catch {
-        toast('Clipboard image read blocked')
+        toast(t('Clipboard image read blocked'))
       }
     }
 
     container.append(
-      el('div', { class: 'row' }, [file, button('Use clipboard image', () => void fromClipboard())]),
+      el('div', { class: 'row' }, [file, button(t('Use clipboard image'), () => void fromClipboard())]),
       status,
       preview,
-      el('div', { class: 'row' }, [copyButton(() => out.textContent ?? '', ctx.clipboard.write, 'Copy text')]),
+      el('div', { class: 'row' }, [copyButton(() => out.textContent ?? '', ctx.clipboard.write, t('Copy text'))]),
       out,
     )
   },

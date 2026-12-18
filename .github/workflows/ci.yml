@@ -49,6 +49,10 @@ jobs:
       - name: Format check
         run: npm run format:check
 
+      # Every interface text in English, Portuguese and Spanish (src/core/i18n.ts).
+      - name: Translations
+        run: node scripts/i18n-check.mjs
+
       # The e2e step runs against this build, so it gets a rendezvous namespace of its own:
       # concurrent runs on one runner host would otherwise pair through the nearby room.
       - name: Build

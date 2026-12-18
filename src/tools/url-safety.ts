@@ -24,6 +24,7 @@
 // input, null on failure).
 
 import { createStore, del, get, set } from 'idb-keyval'
+import { t, tp } from '../core/i18n'
 import { getItem, setItem } from '../core/store'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyButton, el, toast } from '../shell/ui'
@@ -45,6 +46,9 @@ export interface Report {
 
 const WEIGHT: Record<Severity, number> = { high: 34, medium: 14, low: 5 }
 const BADGE: Record<Severity, string> = { high: 'danger', medium: 'warn', low: 'ok' }
+
+const severityText = (s: Severity): string => (s === 'high' ? t('high') : s === 'medium' ? t('medium') : t('low'))
+const scriptList = (scripts: string[]): string => scripts.join(` ${t('and')} `)
 
 // ---------------------------------------------------------------- punycode
 
@@ -428,10 +432,10 @@ export function splitHost(hostname: string): { labels: string[]; sld: string; tl
 // ---------------------------------------------------------------- analysis
 
 function verdictFor(score: number): string {
-  if (score === 0) return 'Nothing structurally suspicious'
-  if (score <= 15) return 'Minor structural notes'
-  if (score <= 44) return 'Several structural warning signs'
-  return 'Strong structural warning signs'
+  if (score === 0) return t('Nothing structurally suspicious')
+  if (score <= 15) return t('Minor structural notes')
+  if (score <= 44) return t('Several structural warning signs')
+  return t('Strong structural warning signs')
 }
 
 function finish(raw: string, u: URL, findings: Finding[]): Report {
@@ -462,14 +466,14 @@ export function parseUrl(input: string): UrlPart[] | null {
     return null
   }
   const parts: UrlPart[] = [
-    { label: 'protocol', value: u.protocol },
-    { label: 'host', value: u.host },
-    { label: 'hostname', value: u.hostname },
-    { label: 'port', value: u.port || '(default)' },
-    { label: 'path', value: u.pathname },
-    { label: 'hash', value: u.hash || '(none)' },
+    { label: t('protocol'), value: u.protocol },
+    { label: t('host'), value: u.host },
+    { label: t('hostname'), value: u.hostname },
+    { label: t('port'), value: u.port || t('(default)') },
+    { label: t('path'), value: u.pathname },
+    { label: t('hash'), value: u.hash || t('(none)') },
   ]
-  for (const [k, v] of u.searchParams) parts.push({ label: `query ${k}`, value: v })
+  for (const [k, v] of u.searchParams) parts.push({ label: t('query {key}', { key: k }), value: v })
   return parts
 }
 
@@ -499,16 +503,18 @@ export function analyzeUrl(input: string): Report | null {
   if (scheme !== 'http' && scheme !== 'https') {
     add(
       'high',
-      `Not a web link (${scheme}:)`,
-      'This does not open a web page. Schemes like javascript:, data: and file: run or load something locally, and a link that presents itself as a site while using one of them is hostile by design.',
+      t('Not a web link ({scheme}:)', { scheme }),
+      t(
+        'This does not open a web page. Schemes like javascript:, data: and file: run or load something locally, and a link that presents itself as a site while using one of them is hostile by design.',
+      ),
     )
     return finish(raw, u, f)
   }
   if (scheme === 'http') {
     add(
       'medium',
-      'Plain http, not https',
-      'The connection is unencrypted, so anyone on the path can read and rewrite the page. Real login and payment pages stopped shipping over http years ago.',
+      t('Plain http, not https'),
+      t('The connection is unencrypted, so anyone on the path can read and rewrite the page. Real login and payment pages stopped shipping over http years ago.'),
     )
   }
 
@@ -518,8 +524,11 @@ export function analyzeUrl(input: string): Report | null {
   if (userinfo) {
     add(
       'high',
-      'Login credentials in the URL',
-      `Everything before the @ is login data for the site, not the destination. This link goes to "${u.hostname}", while "${userinfo}" is parked in front of it so the address reads like somewhere else.`,
+      t('Login credentials in the URL'),
+      t(
+        'Everything before the @ is login data for the site, not the destination. This link goes to "{host}", while "{userinfo}" is parked in front of it so the address reads like somewhere else.',
+        { host: u.hostname, userinfo },
+      ),
     )
   }
 
@@ -530,8 +539,10 @@ export function analyzeUrl(input: string): Report | null {
   if (isV4 || isV6) {
     add(
       'high',
-      'The host is a raw IP address',
-      'There is no domain name, so there is no registrar, no certificate name and nothing to recognise. Services are reached by name; a bare IP standing in for a site is typical of a compromised or throwaway machine.',
+      t('The host is a raw IP address'),
+      t(
+        'There is no domain name, so there is no registrar, no certificate name and nothing to recognise. Services are reached by name; a bare IP standing in for a site is typical of a compromised or throwaway machine.',
+      ),
     )
   } else {
     const { labels, sld, tld, suffixLen } = splitHost(host)
@@ -545,20 +556,29 @@ export function analyzeUrl(input: string): Report | null {
       if (scripts.includes('Latin') && confusable) {
         add(
           'high',
-          'Mixed-script host (homograph attack)',
-          `The host displays as "${shown}" but resolves as "${host}". It mixes ${scripts.join(' and ')} letters inside one name, which is only ever done so characters like Cyrillic a and o can stand in for their Latin twins.`,
+          t('Mixed-script host (homograph attack)'),
+          t(
+            'The host displays as "{shown}" but resolves as "{host}". It mixes {scripts} letters inside one name, which is only ever done so characters like Cyrillic a and o can stand in for their Latin twins.',
+            { shown, host, scripts: scriptList(scripts) },
+          ),
         )
       } else if (confusable) {
         add(
           'high',
-          'Host written in a lookalike script',
-          `The host displays as "${shown}" but resolves as "${host}". Every letter comes from ${scripts.join(' and ')}, a script whose letters are visually identical to Latin ones, so the name can imitate a familiar brand exactly.`,
+          t('Host written in a lookalike script'),
+          t(
+            'The host displays as "{shown}" but resolves as "{host}". Every letter comes from {scripts}, a script whose letters are visually identical to Latin ones, so the name can imitate a familiar brand exactly.',
+            { shown, host, scripts: scriptList(scripts) },
+          ),
         )
       } else {
         add(
           'low',
-          'Internationalised (punycode) host',
-          `The host is stored as "${host}" and displays as "${shown}". Normal for a non-English domain, but worth knowing that what you read is not what is resolved.`,
+          t('Internationalised (punycode) host'),
+          t('The host is stored as "{host}" and displays as "{shown}". Normal for a non-English domain, but worth knowing that what you read is not what is resolved.', {
+            host,
+            shown,
+          }),
         )
       }
     } else if (NON_ASCII.test(host)) {
@@ -566,8 +586,11 @@ export function analyzeUrl(input: string): Report | null {
       if (scripts.length > 1) {
         add(
           'high',
-          'Mixed-script host (homograph attack)',
-          `"${host}" mixes ${scripts.join(' and ')} letters inside one name. That is the standard way to make a fake domain render identically to a real one.`,
+          t('Mixed-script host (homograph attack)'),
+          t('"{host}" mixes {scripts} letters inside one name. That is the standard way to make a fake domain render identically to a real one.', {
+            host,
+            scripts: scriptList(scripts),
+          }),
         )
       }
     }
@@ -577,14 +600,18 @@ export function analyzeUrl(input: string): Report | null {
     if (depth >= 5) {
       add(
         'high',
-        `${depth} levels of subdomain`,
-        'A stack of subdomains pushes the only part that matters, the registrable domain, off the right edge of a phone address bar. The reader is left looking at whatever word the author chose to put first.',
+        t('{n} levels of subdomain', { n: depth }),
+        t(
+          'A stack of subdomains pushes the only part that matters, the registrable domain, off the right edge of a phone address bar. The reader is left looking at whatever word the author chose to put first.',
+        ),
       )
     } else if (depth >= 3) {
       add(
         'medium',
-        `${depth} levels of subdomain`,
-        'Deep subdomains bury the real domain behind reassuring words. Read a host from the right: the labels just before the first slash are the ones somebody actually bought.',
+        t('{n} levels of subdomain', { n: depth }),
+        t(
+          'Deep subdomains bury the real domain behind reassuring words. Read a host from the right: the labels just before the first slash are the ones somebody actually bought.',
+        ),
       )
     }
 
@@ -606,8 +633,11 @@ export function analyzeUrl(input: string): Report | null {
     if (combo) {
       add(
         'medium',
-        `Brand "${combo}" inside a different domain`,
-        `"${domain}" is not a domain this check knows belongs to ${combo}. Words added around a brand's name are a registration anyone can make, and a common way to borrow the brand's trust.`,
+        t('Brand "{brand}" inside a different domain', { brand: combo }),
+        t(
+          '"{domain}" is not a domain this check knows belongs to {brand}. Words added around a brand\'s name are a registration anyone can make, and a common way to borrow the brand\'s trust.',
+          { domain, brand: combo },
+        ),
       )
     }
     for (const brand of BRANDS) {
@@ -616,16 +646,22 @@ export function analyzeUrl(input: string): Report | null {
       if (front.includes(brand)) {
         add(
           'high',
-          `Brand "${brand}" sits in a subdomain, not the domain`,
-          `The registrable domain is "${domain}", and that is who this link belongs to. "${brand}" appears only in front of it, where anyone can put any word for free. This is the paypal.com.evil.tld pattern.`,
+          t('Brand "{brand}" sits in a subdomain, not the domain', { brand }),
+          t(
+            'The registrable domain is "{domain}", and that is who this link belongs to. "{brand}" appears only in front of it, where anyone can put any word for free. This is the paypal.com.evil.tld pattern.',
+            { domain, brand },
+          ),
         )
         break
       }
       if (rest.includes(brand)) {
         add(
           'low',
-          `Brand "${brand}" appears outside the domain`,
-          `"${brand}" is in the path or query while the site is "${domain}". Common and often innocent; noted because it makes an unfamiliar domain read like a familiar one.`,
+          t('Brand "{brand}" appears outside the domain', { brand }),
+          t('"{brand}" is in the path or query while the site is "{domain}". Common and often innocent; noted because it makes an unfamiliar domain read like a familiar one.', {
+            brand,
+            domain,
+          }),
         )
         break
       }
@@ -634,52 +670,60 @@ export function analyzeUrl(input: string): Report | null {
     if (SHORTENERS.has(domain.toLowerCase())) {
       add(
         'medium',
-        'Known link shortener',
-        `"${domain}" hides the real destination behind a redirect, so nothing past this point can be judged from the link itself. Expand it before trusting it.`,
+        t('Known link shortener'),
+        t('"{domain}" hides the real destination behind a redirect, so nothing past this point can be judged from the link itself. Expand it before trusting it.', { domain }),
       )
     }
 
-    const t = tld.toLowerCase()
-    if (TLD_LOOKALIKE.has(t)) {
+    const tldLower = tld.toLowerCase()
+    if (TLD_LOOKALIKE.has(tldLower)) {
       add(
         'medium',
-        `.${t} looks like a file extension`,
-        `A ".${t}" domain reads exactly like a filename, so "invoice.${t}" is a website while the reader believes it is an attachment.`,
+        t('.{tld} looks like a file extension', { tld: tldLower }),
+        t('A ".{tld}" domain reads exactly like a filename, so "invoice.{tld}" is a website while the reader believes it is an attachment.', { tld: tldLower }),
       )
-    } else if (TLD_FREE.has(t)) {
+    } else if (TLD_FREE.has(tldLower)) {
       add(
         'medium',
-        `.${t} is a free-registration domain`,
-        `Names under .${t} cost nothing and need no verification, so they are registered in bulk and abandoned after a campaign. Established services rarely use them.`,
+        t('.{tld} is a free-registration domain', { tld: tldLower }),
+        t('Names under .{tld} cost nothing and need no verification, so they are registered in bulk and abandoned after a campaign. Established services rarely use them.', {
+          tld: tldLower,
+        }),
       )
-    } else if (TLD_CHEAP.has(t)) {
+    } else if (TLD_CHEAP.has(tldLower)) {
       add(
         'low',
-        `.${t} is a high-abuse registry`,
-        `Plenty of legitimate sites use .${t}; it is listed only because the low price makes it heavily over-represented in phishing. On its own this means very little.`,
+        t('.{tld} is a high-abuse registry', { tld: tldLower }),
+        t('Plenty of legitimate sites use .{tld}; it is listed only because the low price makes it heavily over-represented in phishing. On its own this means very little.', {
+          tld: tldLower,
+        }),
       )
     }
 
     if (host.length > 70) {
       add(
         'medium',
-        `Very long host (${host.length} characters)`,
-        'A host this long cannot be read at a glance and will be truncated in most address bars, which is usually the point of it.',
+        t('Very long host ({n} characters)', { n: host.length }),
+        t('A host this long cannot be read at a glance and will be truncated in most address bars, which is usually the point of it.'),
       )
     } else if (host.length > 45) {
-      add('low', `Long host (${host.length} characters)`, 'Long enough to be cut off on a narrow screen, so check the end of the name rather than the start.')
+      add('low', t('Long host ({n} characters)', { n: host.length }), t('Long enough to be cut off on a narrow screen, so check the end of the name rather than the start.'))
     }
   }
 
   if (u.port) {
     const dev = ['8080', '8443', '8000', '3000', '5000']
     if (dev.includes(u.port)) {
-      add('low', `Non-standard port ${u.port}`, `Web traffic uses 80 and 443. Port ${u.port} is ordinary for a development server and unusual for a public site.`)
+      add(
+        'low',
+        t('Non-standard port {port}', { port: u.port }),
+        t('Web traffic uses 80 and 443. Port {port} is ordinary for a development server and unusual for a public site.', { port: u.port }),
+      )
     } else {
       add(
         'medium',
-        `Non-standard port ${u.port}`,
-        `Public sites answer on 80 and 443. A service parked on ${u.port} is usually running outside the hosting a real company would use.`,
+        t('Non-standard port {port}', { port: u.port }),
+        t('Public sites answer on 80 and 443. A service parked on {port} is usually running outside the hosting a real company would use.', { port: u.port }),
       )
     }
   }
@@ -688,26 +732,30 @@ export function analyzeUrl(input: string): Report | null {
   if (/%25/.test(raw)) {
     add(
       'medium',
-      'Double percent-encoding',
-      'A "%25" is an encoded percent sign, so this URL is encoded twice. That is a standard way to slip a payload past a filter that decodes only once.',
+      t('Double percent-encoding'),
+      t('A "%25" is an encoded percent sign, so this URL is encoded twice. That is a standard way to slip a payload past a filter that decodes only once.'),
     )
   }
   if (escapes >= 8) {
     add(
       'medium',
-      `Heavy percent-encoding (${escapes} escapes)`,
-      'This much encoding makes the URL unreadable to a person while resolving normally for the browser, which is the entire reason to do it.',
+      t('Heavy percent-encoding ({n} escapes)', { n: escapes }),
+      t('This much encoding makes the URL unreadable to a person while resolving normally for the browser, which is the entire reason to do it.'),
     )
   } else if (escapes >= 4) {
-    add('low', `Percent-encoding (${escapes} escapes)`, 'Some encoding is normal for spaces and accents. Listed so you can decode the link and read what it actually says.')
+    add(
+      'low',
+      t('Percent-encoding ({n} escapes)', { n: escapes }),
+      t('Some encoding is normal for spaces and accents. Listed so you can decode the link and read what it actually says.'),
+    )
   }
 
   const ext = u.pathname.toLowerCase().match(/\.([a-z0-9]{2,4})$/)?.[1]
   if (ext && RISKY_EXT.includes(ext)) {
     add(
       'medium',
-      `Path ends in .${ext}`,
-      'The link points straight at an executable or installer rather than a page. Downloading is the whole interaction, and the URL vouches for nothing about the file.',
+      t('Path ends in .{ext}', { ext }),
+      t('The link points straight at an executable or installer rather than a page. Downloading is the whole interaction, and the URL vouches for nothing about the file.'),
     )
   }
 
@@ -734,7 +782,7 @@ export interface FeedSpec {
   /** Bulk feeds are megabytes, so they are opt in, downloaded once and cached. */
   bulk: boolean
   ttlMs: number
-  size: string
+  size: () => string
 }
 
 const HOUR = 3_600_000
@@ -747,7 +795,7 @@ export const FEEDS: FeedSpec[] = [
     kind: 'urls',
     bulk: false,
     ttlMs: HOUR / 2,
-    size: 'about 300 live URLs, 15 KB',
+    size: () => t('about 300 live URLs, 15 KB'),
   },
   {
     id: 'phishing-database',
@@ -756,7 +804,7 @@ export const FEEDS: FeedSpec[] = [
     kind: 'hosts',
     bulk: true,
     ttlMs: 24 * HOUR,
-    size: 'about 390000 hostnames, 3.6 MB compressed',
+    size: () => t('about 390000 hostnames, 3.6 MB compressed'),
   },
   {
     id: 'blocklistproject',
@@ -765,7 +813,7 @@ export const FEEDS: FeedSpec[] = [
     kind: 'hosts',
     bulk: true,
     ttlMs: 24 * HOUR,
-    size: 'about 190000 hostnames, 5.6 MB',
+    size: () => t('about 190000 hostnames, 5.6 MB'),
   },
 ]
 
@@ -913,17 +961,17 @@ export async function refreshFeed(spec: FeedSpec): Promise<FeedState> {
   }
   const job = (async (): Promise<FeedState | null> => {
     const res = await fetch(spec.url, { cache: 'no-store' })
-    if (!res.ok) throw new Error(`${spec.name} returned HTTP ${res.status}`)
+    if (!res.ok) throw new Error(t('{feed} returned HTTP {status}', { feed: spec.name, status: res.status }))
     const body = await res.text()
     const cached: CachedFeed = { text: cleanFeed(body, spec.kind), fetchedAt: Date.now(), bytes: body.length }
-    if (!cached.text) throw new Error(`${spec.name} returned nothing usable`)
+    if (!cached.text) throw new Error(t('{feed} returned nothing usable', { feed: spec.name }))
     await set(spec.id, cached, feedStore)
     return buildIndex(spec, cached)
   })()
   inflight.set(spec.id, job)
   try {
     const out = await job
-    if (!out) throw new Error(`${spec.name} could not be indexed`)
+    if (!out) throw new Error(t('{feed} could not be indexed', { feed: spec.name }))
     return out
   } finally {
     inflight.delete(spec.id)
@@ -1009,11 +1057,11 @@ export async function checkFeeds(input: string): Promise<FeedOutcome> {
 
 export function ageText(ts: number): string {
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000))
-  if (s < 90) return `${s}s old`
+  if (s < 90) return tp(s, '{n}s old', '{n}s old')
   const m = Math.round(s / 60)
-  if (m < 90) return `${m} min old`
+  if (m < 90) return tp(m, '{n} min old', '{n} min old')
   const h = Math.round(m / 60)
-  return h < 48 ? `${h}h old` : `${Math.round(h / 24)} days old`
+  return h < 48 ? tp(h, '{n}h old', '{n}h old') : tp(Math.round(h / 24), '{n} days old', '{n} days old')
 }
 
 export function sizeText(bytes: number): string {
@@ -1022,14 +1070,11 @@ export function sizeText(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-const MATCH_WORD: Record<MatchKind, string> = {
-  url: 'this exact URL is listed',
-  host: 'this hostname is listed',
-  domain: 'the registrable domain is listed',
-}
+const matchWord = (kind: MatchKind): string =>
+  kind === 'url' ? t('this exact URL is listed') : kind === 'host' ? t('this hostname is listed') : t('the registrable domain is listed')
 
 export function hitText(h: FeedHit): string {
-  return `Listed by ${h.feed}: ${MATCH_WORD[h.match]}. Feed ${ageText(h.fetchedAt)}, ${h.entries} entries.`
+  return t('Listed by {feed}: {match}. Feed {age}, {entries} entries.', { feed: h.feed, match: matchWord(h.match), age: ageText(h.fetchedAt), entries: h.entries })
 }
 
 /** One line for the top of a card, drawn from the feed layer and never the heuristic one. */
@@ -1039,29 +1084,30 @@ export function feedHeadline(o: FeedOutcome): { cls: string; text: string } {
     const strong = top.match === 'url'
     return {
       cls: strong ? 'danger' : 'warn',
-      text: strong ? `Known bad, listed by ${top.feed}` : `Related listing in ${top.feed}`,
+      text: strong ? t('Known bad, listed by {feed}', { feed: top.feed }) : t('Related listing in {feed}', { feed: top.feed }),
     }
   }
-  if (!o.consulted.length) return { cls: 'warn', text: 'No feed answered' }
+  if (!o.consulted.length) return { cls: 'warn', text: t('No feed answered') }
   const oldest = o.consulted.reduce((a, b) => (a.fetchedAt < b.fetchedAt ? a : b))
-  const where = o.consulted.length === 1 ? o.consulted[0].spec.name : `${o.consulted.length} feeds`
+  const where = o.consulted.length === 1 ? o.consulted[0].spec.name : t('{n} feeds', { n: o.consulted.length })
   // A stale copy answering "clean" never gets the green badge. The age is in the text
   // either way, but the colour must not vouch for it.
   const fresh = o.consulted.some((c) => !c.stale)
-  return { cls: fresh ? 'ok' : 'warn', text: `Not on ${where}, ${ageText(oldest.fetchedAt)}${fresh ? '' : ', not refreshed'}` }
+  const age = ageText(oldest.fetchedAt)
+  return { cls: fresh ? 'ok' : 'warn', text: fresh ? t('Not on {where}, {age}', { where, age }) : t('Not on {where}, {age}, not refreshed', { where, age }) }
 }
 
 /** Plain-text version of a report, for the copy button. */
 export function reportToText(r: Report, o?: FeedOutcome): string {
   const lines = [r.url]
   if (o) {
-    lines.push('', o.hits.length ? o.hits.map(hitText).join('\n') : `Feeds: ${feedHeadline(o).text}`)
-    for (const e of o.errors) lines.push(`${e.feed} unavailable: ${e.message}`)
-    for (const a of o.absent) lines.push(`${a.name} not downloaded, so it was not consulted.`)
+    lines.push('', o.hits.length ? o.hits.map(hitText).join('\n') : t('Feeds: {text}', { text: feedHeadline(o).text }))
+    for (const e of o.errors) lines.push(t('{feed} unavailable: {message}', { feed: e.feed, message: e.message }))
+    for (const a of o.absent) lines.push(t('{name} not downloaded, so it was not consulted.', { name: a.name }))
   }
-  lines.push('', `Structural risk ${r.score}/100, ${r.verdict}`)
-  for (const x of r.findings) lines.push('', `[${x.severity}] ${x.title}`, x.reason)
-  lines.push('', 'A listing is a dated report from a feed. The score reads the URL text only.')
+  lines.push('', t('Structural risk {score}/100, {verdict}', { score: r.score, verdict: r.verdict }))
+  for (const x of r.findings) lines.push('', t('[{severity}] {title}', { severity: severityText(x.severity), title: x.title }), x.reason)
+  lines.push('', t('A listing is a dated report from a feed. The score reads the URL text only.'))
   return lines.join('\n')
 }
 
@@ -1090,15 +1136,22 @@ export async function setPasteCheckEnabled(on: boolean): Promise<void> {
 export function feedBlock(o: FeedOutcome): HTMLElement {
   const head = feedHeadline(o)
   const box = el('div', { class: 'stack url-check-feedresult' }, [
-    el('div', { class: 'row' }, [el('span', { class: `badge ${head.cls}`, text: 'feeds' }), el('strong', { text: head.text })]),
+    el('div', { class: 'row' }, [el('span', { class: `badge ${head.cls}`, text: t('feeds') }), el('strong', { text: head.text })]),
   ])
   for (const h of o.hits) box.append(el('div', { class: 'small url-check-hit', text: hitText(h) }))
   if (!o.hits.length && o.consulted.length) {
-    box.append(el('div', { class: 'muted small', text: o.consulted.map((c) => `${c.spec.name} (${c.entries} entries, ${ageText(c.fetchedAt)})`).join(', ') }))
+    box.append(
+      el('div', {
+        class: 'muted small',
+        text: o.consulted.map((c) => t('{feed} ({entries} entries, {age})', { feed: c.spec.name, entries: c.entries, age: ageText(c.fetchedAt) })).join(', '),
+      }),
+    )
   }
-  for (const e of o.errors) box.append(el('div', { class: 'muted small url-check-feederror', text: `${e.feed} unavailable: ${e.message}` }))
+  for (const e of o.errors) box.append(el('div', { class: 'muted small url-check-feederror', text: t('{feed} unavailable: {message}', { feed: e.feed, message: e.message }) }))
   if (o.absent.length) {
-    box.append(el('div', { class: 'muted small', text: `Not consulted, not downloaded: ${o.absent.map((a) => a.name).join(', ')}. Open URL Check to add them.` }))
+    box.append(
+      el('div', { class: 'muted small', text: t('Not consulted, not downloaded: {feeds}. Open URL Check to add them.', { feeds: o.absent.map((a) => a.name).join(', ') }) }),
+    )
   }
   return box
 }
@@ -1108,9 +1161,9 @@ export function feedBlock(o: FeedOutcome): HTMLElement {
  * goes below the verdict rather than competing with it for the top of the card.
  */
 export function partsBlock(parts: UrlPart[]): HTMLElement {
-  const box = el('div', { class: 'stack url-check-parts' }, [el('div', { class: 'group-label', text: 'How the link is put together' })])
+  const box = el('div', { class: 'stack url-check-parts' }, [el('div', { class: 'group-label', text: t('How the link is put together') })])
   for (const p of parts) {
-    box.append(el('div', { class: 'row small' }, [el('span', { class: 'muted', text: `${p.label}:` }), el('span', { text: p.value })]))
+    box.append(el('div', { class: 'row small' }, [el('span', { class: 'muted', text: t('{label}:', { label: p.label }) }), el('span', { text: p.value })]))
   }
   return box
 }
@@ -1126,12 +1179,12 @@ export function structuralBlock(r: Report): HTMLElement {
   for (const x of r.findings) {
     box.append(
       el('div', { class: 'stack url-check-finding' }, [
-        el('div', { class: 'row' }, [el('span', { class: `badge ${BADGE[x.severity]}`, text: x.severity }), el('strong', { text: x.title })]),
+        el('div', { class: 'row' }, [el('span', { class: `badge ${BADGE[x.severity]}`, text: severityText(x.severity) }), el('strong', { text: x.title })]),
         el('div', { class: 'muted small', text: x.reason }),
       ]),
     )
   }
-  if (!r.findings.length) box.append(el('div', { class: 'muted small', text: 'No structural warning signs in the shape of this link.' }))
+  if (!r.findings.length) box.append(el('div', { class: 'muted small', text: t('No structural warning signs in the shape of this link.') }))
   return box
 }
 
@@ -1145,20 +1198,20 @@ export async function renderPasteVerdict(url: string, out: HTMLElement): Promise
   const report = analyzeUrl(url)
   if (!report) return
   if (!(await pasteCheckEnabled())) {
-    out.replaceChildren(button('Check this link', () => void runPasteVerdict(report, out), 'ghost'))
+    out.replaceChildren(button(t('Check this link'), () => void runPasteVerdict(report, out), 'ghost'))
     return
   }
   await runPasteVerdict(report, out)
 }
 
 async function runPasteVerdict(report: Report, out: HTMLElement): Promise<void> {
-  const pending = el('div', { class: 'muted small url-check-pending', text: 'Checking blocklist feeds...' })
+  const pending = el('div', { class: 'muted small url-check-pending', text: t('Checking blocklist feeds...') })
   out.replaceChildren(structuralBlock(report), pending)
   let outcome: FeedOutcome
   try {
     outcome = await checkFeeds(report.url)
   } catch (e) {
-    pending.textContent = `Feeds unavailable: ${(e as Error).message}`
+    pending.textContent = t('Feeds unavailable: {message}', { message: (e as Error).message })
     return
   }
   if (!out.isConnected) return
@@ -1170,7 +1223,7 @@ async function runPasteVerdict(report: Report, out: HTMLElement): Promise<void> 
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
     container.replaceChildren()
-    const input = el('input', { type: 'text', class: 'full', placeholder: 'https://example.com/path', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement
+    const input = el('input', { type: 'text', class: 'full', placeholder: 'https://example.com/path', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement // i18n-ignore
     const out = el('div', { class: 'stack url-check-out' })
     const feeds = el('div', { class: 'stack url-check-feeds' })
     // Per-card state: this closure runs once per container, so nothing here is shared
@@ -1181,16 +1234,18 @@ const tool: ToolModule = {
     const paint = () => {
       const r = current
       if (!r) {
-        out.replaceChildren(el('div', { class: 'muted url-check-score', text: 'Not a valid URL' }))
+        out.replaceChildren(el('div', { class: 'muted url-check-score', text: t('Not a valid URL') }))
         return
       }
       const parts = parseUrl(r.url)
       out.replaceChildren(
-        ...(outcome ? [feedBlock(outcome)] : [el('div', { class: 'muted small url-check-pending', text: 'Checking blocklist feeds...' })]),
+        ...(outcome ? [feedBlock(outcome)] : [el('div', { class: 'muted small url-check-pending', text: t('Checking blocklist feeds...') })]),
         structuralBlock(r),
         el('div', {
           class: 'muted small',
-          text: 'A listing is a reported fact with a date. The structural score is a heuristic reading of the URL text and not of the site behind it, so a clean score is not a promise that the destination is safe.',
+          text: t(
+            'A listing is a reported fact with a date. The structural score is a heuristic reading of the URL text and not of the site behind it, so a clean score is not a promise that the destination is safe.',
+          ),
         }),
         // Merged in from URL Inspector, and last on purpose, because it answers "what is
         // in this link", which is only worth reading after "is it safe".
@@ -1216,38 +1271,40 @@ const tool: ToolModule = {
         })
         .catch((e: Error) => {
           if (current?.url !== target || !out.isConnected) return
-          outcome = { hits: [], consulted: [], absent: [], errors: [{ feed: 'feeds', message: e.message }] }
+          outcome = { hits: [], consulted: [], absent: [], errors: [{ feed: t('feeds'), message: e.message }] }
           paint()
         })
     }
 
     async function renderFeeds(): Promise<void> {
-      feeds.replaceChildren(el('div', { class: 'group-label', text: 'Blocklist feeds' }))
+      feeds.replaceChildren(el('div', { class: 'group-label', text: t('Blocklist feeds') }))
       for (const spec of FEEDS) {
         const row = el('div', { class: 'stack url-check-feed-row' })
         const status = el('div', { class: 'muted small url-check-feed-status' })
         const actions = el('div', { class: 'row' })
         const state = await loadFeed(spec)
         status.textContent = state
-          ? `${state.entries} entries, ${sizeText(state.bytes)}, fetched ${ageText(state.fetchedAt)}${state.stale ? ', stale' : ''}`
+          ? state.stale
+            ? t('{entries} entries, {size}, fetched {age}, stale', { entries: state.entries, size: sizeText(state.bytes), age: ageText(state.fetchedAt) })
+            : t('{entries} entries, {size}, fetched {age}', { entries: state.entries, size: sizeText(state.bytes), age: ageText(state.fetchedAt) })
           : spec.bulk
-            ? `Not downloaded. ${spec.size}.`
-            : `Fetched automatically when you run a check. ${spec.size}.`
+            ? t('Not downloaded. {size}.', { size: spec.size() })
+            : t('Fetched automatically when you run a check. {size}.', { size: spec.size() })
         const busy = (label: string, job: () => Promise<unknown>) =>
           button(
             label,
             () => {
-              status.textContent = `${label}...`
+              status.textContent = t('{label}...', { label })
               void job()
                 .catch((e: Error) => toast(e.message))
                 .then(() => void renderFeeds())
             },
             'ghost',
           )
-        actions.append(busy(state ? 'Refresh' : 'Download', () => refreshFeed(spec)))
-        if (state) actions.append(busy('Delete', () => deleteFeed(spec)))
+        actions.append(busy(state ? t('Refresh') : t('Download'), () => refreshFeed(spec)))
+        if (state) actions.append(busy(t('Delete'), () => deleteFeed(spec)))
         row.append(
-          el('div', { class: 'row' }, [el('strong', { text: spec.name }), el('span', { class: 'badge', text: spec.kind === 'urls' ? 'URLs' : 'hostnames' })]),
+          el('div', { class: 'row' }, [el('strong', { text: spec.name }), el('span', { class: 'badge', text: spec.kind === 'urls' ? 'URLs' : t('hostnames') })]),
           status,
           actions,
         )
@@ -1264,16 +1321,18 @@ const tool: ToolModule = {
     container.append(
       input,
       el('div', { class: 'row' }, [
-        button('Check', render, 'primary'),
-        copyButton(() => (current ? reportToText(current, outcome ?? undefined) : ''), ctx.clipboard.write, 'Copy report', 'ghost'),
-        copyButton(() => decodedUrl(input.value), ctx.clipboard.write, 'Copy decoded', 'ghost'),
+        button(t('Check'), render, 'primary'),
+        copyButton(() => (current ? reportToText(current, outcome ?? undefined) : ''), ctx.clipboard.write, t('Copy report'), 'ghost'),
+        copyButton(() => decodedUrl(input.value), ctx.clipboard.write, t('Copy decoded'), 'ghost'),
       ]),
       el('p', {
         class: 'muted small',
-        text: 'The structural read is local and never fetches the link. Feed lookups compare the address against published phishing lists downloaded here; the link itself is still never opened.',
+        text: t(
+          'The structural read is local and never fetches the link. Feed lookups compare the address against published phishing lists downloaded here; the link itself is still never opened.',
+        ),
       }),
       out,
-      el('label', { class: 'row small url-check-auto' }, [auto, el('span', { text: 'Check links pasted into the feed automatically' })]),
+      el('label', { class: 'row small url-check-auto' }, [auto, el('span', { text: t('Check links pasted into the feed automatically') })]),
       feeds,
     )
     input.addEventListener('keydown', (e) => {

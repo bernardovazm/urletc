@@ -4,6 +4,7 @@
 // apply only to text/plain, capped at the first 10 KB.
 
 import { Braces, CodeXml, Image as ImageIcon, Link, Type, type IconNode } from 'lucide'
+import { t } from './i18n'
 
 export type DetectedKind = 'image' | 'html' | 'json' | 'url' | 'text'
 
@@ -68,13 +69,13 @@ function isJson(s: string): boolean {
   }
 }
 
-const KINDS: Record<DetectedKind, [string, IconNode]> = {
-  image: ['Image', ImageIcon],
-  html: ['HTML', CodeXml],
-  json: ['JSON', Braces],
-  url: ['URL', Link],
-  text: ['Text', Type],
+const KINDS: Record<DetectedKind, [() => string, IconNode]> = {
+  image: [() => t('Image'), ImageIcon],
+  html: [() => t('HTML'), CodeXml],
+  json: [() => t('JSON'), Braces],
+  url: [() => t('URL'), Link],
+  text: [() => t('Text'), Type],
 }
 
-export const kindLabel = (kind: DetectedKind): string => KINDS[kind][0]
+export const kindLabel = (kind: DetectedKind): string => KINDS[kind][0]()
 export const kindIcon = (kind: DetectedKind): IconNode => KINDS[kind][1]

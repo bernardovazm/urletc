@@ -5,6 +5,7 @@
 // runs in a worker with a hard wall-clock timeout that terminates the worker on overrun.
 // That is why declarative tools get a lower consent barrier.
 
+import { t } from '../core/i18n'
 import { z } from '../core/zod'
 import { isRawJson, parseJson } from '../tools/json-lossless'
 
@@ -48,18 +49,18 @@ function safeRegexReplace(input: string, pattern: string, flags: string, replace
     const w = new Worker(new URL('../workers/re-engine.worker.ts', import.meta.url), { type: 'module' })
     const timer = setTimeout(() => {
       w.terminate()
-      reject(new Error('regex timed out (possible ReDoS), pattern rejected'))
+      reject(new Error(t('regex timed out (possible ReDoS), pattern rejected')))
     }, REGEX_TIMEOUT_MS)
     w.onmessage = (e) => {
       clearTimeout(timer)
       w.terminate()
       if (!e.data.ok) {
-        reject(new Error(String(e.data.error)))
+        reject(new Error(e.data.error === 'regex output too large' ? t('regex output too large') : String(e.data.error)))
         return
       }
       const result = e.data.result as string
       if (typeof result === 'string' && result.length > MAX_INPUT) {
-        reject(new Error('regex output too large'))
+        reject(new Error(t('regex output too large')))
         return
       }
       resolve(result)
@@ -69,7 +70,7 @@ function safeRegexReplace(input: string, pattern: string, flags: string, replace
 }
 
 export async function runAutomation(steps: Step[], input: string): Promise<string> {
-  if (input.length > MAX_INPUT) throw new Error('input too large for automation')
+  if (input.length > MAX_INPUT) throw new Error(t('input too large for automation'))
   let value: unknown = input
   for (const step of steps) {
     switch (step.op) {
@@ -98,7 +99,7 @@ export async function runAutomation(steps: Step[], input: string): Promise<strin
     // Bound intermediate growth, such as replace amplification, so a step cannot build a
     // giant string that blocks the main thread on the next op or the structured clone.
     if (typeof value === 'string' && value.length > MAX_INPUT) {
-      throw new Error('intermediate value too large for automation')
+      throw new Error(t('intermediate value too large for automation'))
     }
   }
   return asString(value)

@@ -3,6 +3,7 @@ import { registerSW } from 'virtual:pwa-register'
 import { Lock } from 'lucide'
 
 import { probeCrypto, type CryptoCaps } from './core/crypto'
+import { initI18n, t } from './core/i18n'
 import { initStore, unlock } from './core/store'
 import { startMetrics } from './core/metrics'
 import { idleForReload } from './core/update-hold'
@@ -51,9 +52,9 @@ async function afterUnlock(app: HTMLElement, caps: CryptoCaps): Promise<void> {
       try {
         await importPersonalSecret(decodeURIComponent(s), () =>
           confirm(
-            'Pair this browser with the device that made this link? That device will receive your messages and earlier ' +
-              'history, your camera, mic and screen when you share them, and an auto-shared clipboard. ' +
-              'Devices paired with your current link disconnect until you pair them again.',
+            t(
+              'Pair this browser with the device that made this link? That device will receive your messages and earlier history, your camera, mic and screen when you share them, and an auto-shared clipboard. Devices paired with your current link disconnect until you pair them again.',
+            ),
           ),
         )
       } catch {
@@ -101,8 +102,8 @@ function showUpdateNotice(): void {
     .getElementById('toasts')
     ?.append(
       el('div', { class: 'toast update-ready' }, [
-        el('span', { text: 'Update ready. It loads once this tab is idle, or reload when you are done. ' }),
-        button('Reload', () => location.reload(), 'small'),
+        el('span', { text: t('Update ready. It loads once this tab is idle, or reload when you are done. ') }),
+        button(t('Reload'), () => location.reload(), 'small'),
       ]),
     )
 }
@@ -126,15 +127,15 @@ window.addEventListener('vite:preloadError', () => {
 
 function renderUnlock(app: HTMLElement, caps: CryptoCaps): void {
   app.replaceChildren()
-  const input = el('input', { type: 'password', class: 'full', placeholder: 'Vault passphrase', 'aria-label': 'Vault passphrase' }) as HTMLInputElement
+  const input = el('input', { type: 'password', class: 'full', placeholder: t('Vault passphrase'), 'aria-label': t('Vault passphrase') }) as HTMLInputElement
   const status = el('div', { class: 'muted' })
   const submit = async () => {
-    status.textContent = 'Unlocking...'
+    status.textContent = t('Unlocking...')
     try {
       if (await unlock(input.value)) await afterUnlock(app, caps)
-      else status.textContent = 'Wrong passphrase.'
+      else status.textContent = t('Wrong passphrase.')
     } catch (e) {
-      status.textContent = `Unlock failed: ${(e as Error).message}`
+      status.textContent = t('Unlock failed: {why}', { why: (e as Error).message })
     }
   }
   input.addEventListener('keydown', (e) => {
@@ -143,10 +144,10 @@ function renderUnlock(app: HTMLElement, caps: CryptoCaps): void {
   app.append(
     el('div', { class: 'feed' }, [
       el('div', { class: 'feed-inner stack' }, [
-        el('h3', { class: 'with-icon' }, [icon(Lock, 'md'), 'urletc is locked']),
-        el('div', { class: 'muted', text: 'Enter your vault passphrase to decrypt your on-device data.' }),
+        el('h3', { class: 'with-icon' }, [icon(Lock, 'md'), t('urletc is locked')]),
+        el('div', { class: 'muted', text: t('Enter your vault passphrase to decrypt your on-device data.') }),
         input,
-        el('div', { class: 'row' }, [button('Unlock', () => void submit(), 'primary')]),
+        el('div', { class: 'row' }, [button(t('Unlock'), () => void submit(), 'primary')]),
         status,
       ]),
     ]),
@@ -160,6 +161,7 @@ async function boot(): Promise<void> {
   // A terminal link's room code leaves the address bar before anything else shows, the unlock
   // prompt included.
   if (SHELL_ROUTE.test(location.hash)) (await import('./term/view')).takeShellLink()
+  await initI18n() // before the first text renders, the unlock prompt's included
   const caps = await probeCrypto()
   const { locked } = await initStore()
   if (locked) renderUnlock(app, caps)
@@ -169,5 +171,5 @@ async function boot(): Promise<void> {
 void boot().catch((e) => {
   const app = document.getElementById('app')
   if (!app) return
-  app.replaceChildren(el('pre', { text: `Boot failed:\n${(e as Error).stack ?? String(e)}` }))
+  app.replaceChildren(el('pre', { text: t('Boot failed:\n{error}', { error: (e as Error).stack ?? String(e) }) }))
 })

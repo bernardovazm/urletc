@@ -1,3 +1,4 @@
+import { t } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyButton, el } from '../shell/ui'
 
@@ -17,27 +18,27 @@ function decodeUtf8(b64: string): string {
 
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
-    const input = el('textarea', { placeholder: 'Text or Base64' }) as HTMLTextAreaElement
+    const input = el('textarea', { placeholder: t('Text or Base64') }) as HTMLTextAreaElement
     const out = el('pre', { text: '' })
 
     const enc = () => {
       try {
         out.textContent = encodeUtf8(input.value)
       } catch (e) {
-        out.textContent = `Error: ${(e as Error).message}`
+        out.textContent = t('Error: {message}', { message: (e as Error).message })
       }
     }
     const dec = () => {
       try {
         out.textContent = decodeUtf8(input.value)
       } catch {
-        out.textContent = 'Invalid Base64'
+        out.textContent = t('Invalid Base64')
       }
     }
 
     container.append(
       input,
-      el('div', { class: 'row' }, [button('Encode', enc, 'primary'), button('Decode', dec), copyButton(() => out.textContent ?? '', ctx.clipboard.write)]),
+      el('div', { class: 'row' }, [button(t('Encode'), enc, 'primary'), button(t('Decode'), dec), copyButton(() => out.textContent ?? '', ctx.clipboard.write)]),
       out,
     )
   },

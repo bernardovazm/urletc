@@ -11,6 +11,7 @@
 
 import type { Room } from 'trystero/nostr'
 import { Lock } from 'lucide'
+import { t } from '../core/i18n'
 import * as core from '../p2p/term-core.mjs'
 import { namedIcon } from '../shell/icons'
 import { button, copyText, el } from '../shell/ui'
@@ -196,7 +197,7 @@ function openWatch(code: string, relayOnly: boolean): Watch {
     }
   })().catch((e: unknown) => {
     if (closed) return
-    w.error = (e as Error).message || 'This room could not be joined.'
+    w.error = (e as Error).message || t('This room could not be joined.')
     for (const s of [...w.subs]) s.onError(w.error)
   })
   async function close(): Promise<void> {
@@ -240,12 +241,12 @@ export function watchShells(code: string, relayOnly: boolean, onChange: (list: S
 
 // ---------- the list ----------
 
-const OS_LABEL: Record<string, string> = { linux: 'Linux', windows: 'Windows' }
+const OS_LABEL: Record<string, string> = { linux: 'Linux', windows: 'Windows' } // i18n-ignore
 // Rendezvous takes seconds, so an empty list reads as "looking" for a while before it says the
 // room has no computer.
 const LOOK_MS = 12_000
-const LOOKING = 'Looking for computers in this room…'
-const EMPTY = 'No computer in this room has urletc running with terminal access on. Download App puts it there.'
+const looking = () => t('Looking for computers in this room…')
+const empty = () => t('No computer in this room has urletc running with terminal access on. Download App puts it there.')
 
 export interface ListOptions {
   /** Opens that computer's terminal. */
@@ -257,7 +258,7 @@ export interface ListOptions {
 /** Fills `host` with the computers in `code`'s shell room, each with Open and Copy link, until
  *  the returned stop is called; the stop resolves once the room is left. */
 export function mountShellList(host: HTMLElement, code: string, relayOnly: boolean, o: ListOptions): () => Promise<void> {
-  const status = el('p', { class: 'small shell-status muted', role: 'status', text: LOOKING })
+  const status = el('p', { class: 'small shell-status muted', role: 'status', text: looking() })
   const rows = el('div', { class: 'shell-list' })
   host.append(status, rows)
   let list: ShellAgent[] = []
@@ -269,7 +270,10 @@ export function mountShellList(host: HTMLElement, code: string, relayOnly: boole
   const open = async (a: ShellAgent, changed: boolean) => {
     if (changed) {
       const ok = confirm(
-        `${a.name} is not the computer this device opened under that name before. urletc may have been installed again there, or another computer took the name.\n\nOpen it and trust it under this name from now on?`,
+        t(
+          '{name} is not the computer this device opened under that name before. urletc may have been installed again there, or another computer took the name.\n\nOpen it and trust it under this name from now on?',
+          { name: a.name },
+        ),
       )
       if (!ok) return
       await pin(code, a.name, a.id, true).catch(() => {})
@@ -277,20 +281,20 @@ export function mountShellList(host: HTMLElement, code: string, relayOnly: boole
     if (!stopped) o.open(a)
   }
   const row = (a: ShellAgent, changed: boolean): HTMLElement => {
-    const openButton = button('Open', () => void open(a, changed), 'small')
-    openButton.setAttribute('aria-label', `Open ${a.name}`)
-    const copy = button('Copy link', () => void copyText(core.shellLink(location.origin, code, a.id), o.write), 'ghost small')
-    copy.setAttribute('aria-label', `Copy link to ${a.name}`)
+    const openButton = button(t('Open'), () => void open(a, changed), 'small')
+    openButton.setAttribute('aria-label', t('Open {name}', { name: a.name }))
+    const copy = button(t('Copy link'), () => void copyText(core.shellLink(location.origin, code, a.id), o.write), 'ghost small')
+    copy.setAttribute('aria-label', t('Copy link to {name}', { name: a.name }))
     return el('div', { class: 'shell-row' }, [
       el('strong', { class: 'shell-name', text: a.name }),
-      ...(a.pw ? [namedIcon(Lock, 'Needs a password', 'shell-lock')] : []),
+      ...(a.pw ? [namedIcon(Lock, t('Needs a password'), 'shell-lock')] : []),
       // The agent id's first 8 hex: `urletc status` and the tray's link show it in full.
       el('span', { class: 'muted small', text: `${OS_LABEL[a.os] ?? a.os} · ${a.id.slice(0, 8)}` }),
-      ...(a.ask ? [el('span', { class: 'muted small shell-ask', text: 'Asks first' })] : []),
+      ...(a.ask ? [el('span', { class: 'muted small shell-ask', text: t('Asks first') })] : []),
       el('span', { class: 'spacer' }),
       openButton,
       copy,
-      ...(changed ? [el('span', { class: 'shell-changed small', text: 'Not the computer that had this name before' })] : []),
+      ...(changed ? [el('span', { class: 'shell-changed small', text: t('Not the computer that had this name before') })] : []),
     ])
   }
   const render = async () => {
@@ -305,7 +309,7 @@ export function mountShellList(host: HTMLElement, code: string, relayOnly: boole
     rows.replaceChildren(...list.map((a, i) => row(a, changed[i])))
     status.classList.toggle('muted', !error)
     status.classList.toggle('term-error', !!error)
-    status.textContent = error || (list.length ? '' : waited ? EMPTY : LOOKING)
+    status.textContent = error || (list.length ? '' : waited ? empty() : looking())
   }
   const timer = setTimeout(() => {
     waited = true

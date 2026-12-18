@@ -5,6 +5,7 @@
 // share a tab, so the copy below is derived from a capability probe rather than from a
 // user-agent string.
 
+import { t } from '../core/i18n'
 import { el } from './ui'
 
 export interface ScreenShareSupport {
@@ -20,8 +21,8 @@ export interface ScreenShareSupport {
   detail: string[]
 }
 
-const PICKER = 'The list of screens, windows and tabs, its audio checkbox and the permission prompt all belong to the browser. Nothing in this app changes what it offers.'
-const SPLIT = 'Chrome, Edge and Brave capture the audio of a shared tab. Firefox and LibreWolf capture picture only.'
+const picker = () => t('The list of screens, windows and tabs, its audio checkbox and the permission prompt all belong to the browser. Nothing in this app changes what it offers.')
+const split = () => t('Chrome, Edge and Brave capture the audio of a shared tab. Firefox and LibreWolf capture picture only.')
 
 /**
  * What getDisplayMedia is asked for. Members a browser does not know are ignored.
@@ -53,26 +54,28 @@ export function screenShareSupport(): ScreenShareSupport {
   const capture = typeof md?.getDisplayMedia === 'function'
   const constraints = (md?.getSupportedConstraints?.() ?? {}) as Record<string, boolean | undefined>
   const audio = capture && constraints.suppressLocalAudioPlayback === true
-  if (!capture) return { capture, audio, line: 'This browser exposes no screen capture.', detail: [PICKER, SPLIT] }
+  if (!capture) return { capture, audio, line: t('This browser exposes no screen capture.'), detail: [picker(), split()] }
   if (audio) {
     return {
       capture,
       audio,
-      line: 'Your browser runs the picker, and this one can capture audio along with the picture.',
+      line: t('Your browser runs the picker, and this one can capture audio along with the picture.'),
       // Which surface carries the checkbox is settled inside the picker, and no API
       // reports it beforehand, so the copy says that instead of guessing.
       detail: [
-        PICKER,
-        'Audio is offered only where the browser allows it, and only when you tick the box there: a tab carries its own sound; from Chrome 141 a window can carry its own sound alone, such as a game without the voice call running beside it; an entire screen carries everything the computer plays, such as a call in another app, on the systems that offer it, apart from the sound of this tab. Which entries offer it is decided inside the picker, so it cannot be read here in advance.',
-        SPLIT,
+        picker(),
+        t(
+          'Audio is offered only where the browser allows it, and only when you tick the box there: a tab carries its own sound; from Chrome 141 a window can carry its own sound alone, such as a game without the voice call running beside it; an entire screen carries everything the computer plays, such as a call in another app, on the systems that offer it, apart from the sound of this tab. Which entries offer it is decided inside the picker, so it cannot be read here in advance.',
+        ),
+        split(),
       ],
     }
   }
   return {
     capture,
     audio,
-    line: 'Your browser runs the picker, and this one reports no audio capture, so picture only.',
-    detail: [PICKER, 'With no audio capture reported, a share carries picture only, and sound playing in the shared tab stays on this machine.', SPLIT],
+    line: t('Your browser runs the picker, and this one reports no audio capture, so picture only.'),
+    detail: [picker(), t('With no audio capture reported, a share carries picture only, and sound playing in the shared tab stays on this machine.'), split()],
   }
 }
 

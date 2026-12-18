@@ -7,6 +7,7 @@ import { getActiveSession } from '../../p2p/session'
 import type { ToolContext, ToolModule } from '../../shell/registry'
 import { badge, button, consent, el, toast } from '../../shell/ui'
 import { addGameHandler, addToolHandler } from '../room-handlers'
+import { t } from '../../core/i18n'
 
 // Per-card teardown keyed by container. The cached module is shared across open Workshop
 // cards, so the running-app handle and the session tool-handler unsubscribe must be
@@ -24,7 +25,7 @@ document.getElementById('b').onclick = () => host.room.send({ hello: Date.now() 
 </script>`
 
 function permLabel(p: Permission): string {
-  return typeof p === 'string' ? p : `net: ${p.net.join(', ')}`
+  return typeof p === 'string' ? p : t('net: {hosts}', { hosts: p.net.join(', ') })
 }
 
 /** Order two version strings part by part, numerically where both parts are numbers. */
@@ -64,7 +65,7 @@ const tool: ToolModule = {
     try {
       id = await loadOrCreateIdentity()
     } catch (e) {
-      container.append(el('p', { class: 'muted', text: e instanceof CryptoUnsupportedError ? e.message : 'Workshop needs a newer browser to sign tools.' }))
+      container.append(el('p', { class: 'muted', text: e instanceof CryptoUnsupportedError ? e.message : t('Workshop needs a newer browser to sign tools.') }))
       return
     }
     const selfHex = id.publicKeyHex
@@ -86,7 +87,7 @@ const tool: ToolModule = {
     let openAppId: string | null = null
     let clearToolHandler: (() => void) | null = null
     const incoming: Manifest[] = []
-    const out = el('pre', { class: 'muted', text: 'run output' })
+    const out = el('pre', { class: 'muted', text: t('run output') })
 
     // Every install and removal rewrites the whole list under one key, and the namespace
     // quota can refuse that write. The in-memory list then goes back to what is stored, so
@@ -97,7 +98,7 @@ const tool: ToolModule = {
         return true
       } catch (e) {
         undo()
-        toast(`${what} failed: ${(e as Error).message}`)
+        toast(t('{what} failed: {message}', { what, message: (e as Error).message }))
         return false
       }
     }
@@ -112,14 +113,14 @@ const tool: ToolModule = {
 
     const install = async (m: Manifest, tier: ReturnType<typeof trustTier>) => {
       const ok = await consent({
-        title: `Install: ${m.name}`,
+        title: t('Install: {name}', { name: m.name }),
         version: m.version,
         author: m.author.displayName,
         hash: m.contentHash,
         tier,
         permissions: m.permissions.map(permLabel),
         source: m.body.kind === 'rules' ? JSON.stringify(m.body.steps, null, 2) : m.body.source,
-        runLabel: 'Install',
+        runLabel: t('Install'),
       })
       if (!ok) return
       const before = installed.slice()
@@ -134,13 +135,27 @@ const tool: ToolModule = {
       if (
         other &&
         !confirm(
-          `"${m.name}" is already installed, signed by another key.\nfrom ${other.author.pubkey.slice(0, 28)}...\nto   ${m.author.pubkey.slice(0, 28)}...\nInstall this one beside it?`,
+          t('"{name}" is already installed, signed by another key.\nfrom {from}...\nto   {to}...\nInstall this one beside it?', {
+            name: m.name,
+            from: other.author.pubkey.slice(0, 28),
+            to: m.author.pubkey.slice(0, 28),
+          }),
         )
       )
         return
       if (same >= 0) {
         const c = cmpVersion(m.version, installed[same].version)
-        if (c < 0 && !confirm(`"${m.name}" ${m.version} is older than the installed ${installed[same].version}. Install the older version anyway?`)) return
+        if (
+          c < 0 &&
+          !confirm(
+            t('"{name}" {version} is older than the installed {installed}. Install the older version anyway?', {
+              name: m.name,
+              version: m.version,
+              installed: installed[same].version,
+            }),
+          )
+        )
+          return
         // Same author, another version: it replaces the installed one and takes its data.
         if (c !== 0) {
           migrateFrom = installed[same].id
@@ -154,7 +169,13 @@ const tool: ToolModule = {
         // requires an explicit override, so it can never overwrite silently.
         if (
           installed[i].author.pubkey !== m.author.pubkey &&
-          !confirm(`Author key changed for "${m.name}".\nfrom ${installed[i].author.pubkey.slice(0, 28)}...\nto   ${m.author.pubkey.slice(0, 28)}...\nReplace anyway?`)
+          !confirm(
+            t('Author key changed for "{name}".\nfrom {from}...\nto   {to}...\nReplace anyway?', {
+              name: m.name,
+              from: installed[i].author.pubkey.slice(0, 28),
+              to: m.author.pubkey.slice(0, 28),
+            }),
+          )
         ) {
           return
         }
@@ -162,7 +183,7 @@ const tool: ToolModule = {
       } else {
         installed.push(m)
       }
-      if (!(await persist(() => installed.splice(0, installed.length, ...before), 'Install'))) return
+      if (!(await persist(() => installed.splice(0, installed.length, ...before), t('Install')))) return
       if (migrateFrom) {
         // Data is keyed by the tool's id, which every version changes. Old copy out first, so
         // the move never holds both in a namespace near its quota.
@@ -174,26 +195,26 @@ const tool: ToolModule = {
       }
       verifiedMap.set(m.id, true) // install() inputs are verified: signed self, verified import or gossip
       renderList()
-      toast('Installed')
+      toast(t('Installed'))
     }
 
     const run = async (m: Manifest) => {
       // Re-verify on every run, both before display and before running.
       const v = await verifyManifest(m)
       if (!v.ok) {
-        toast(`Verification failed: ${v.reason}`)
+        toast(t('Verification failed: {reason}', { reason: String(v.reason) }))
         return
       }
       const tier = trustTier(m, selfHex, trusted, true)
       const ok = await consent({
-        title: `Run: ${m.name}`,
+        title: t('Run: {name}', { name: m.name }),
         version: m.version,
         author: m.author.displayName,
         hash: m.contentHash,
         tier,
         permissions: m.permissions.map(permLabel),
         source: m.body.kind === 'rules' ? JSON.stringify(m.body.steps, null, 2) : m.body.source,
-        runLabel: 'Run once',
+        runLabel: t('Run once'),
       })
       if (!ok) return
       out.classList.remove('muted')
@@ -213,14 +234,14 @@ const tool: ToolModule = {
         try {
           out.textContent = await runAutomation(m.body.steps, input)
         } catch (e) {
-          out.textContent = `Run failed: ${(e as Error).message}`
+          out.textContent = t('Run failed: {message}', { message: (e as Error).message })
         }
         return
       }
 
       // type:'script' runs in the null-origin sandbox behind the capability API. Never
       // autorun; the consent above is the gesture that authorises this run.
-      out.textContent = 'Running in sandbox...'
+      out.textContent = t('Running in sandbox...')
       const logs: string[] = []
       const res = await runInSandbox(m.body.source, sandboxPerms(m.permissions), {
         clipboardRead: () => ctx.clipboard.readText(),
@@ -232,7 +253,8 @@ const tool: ToolModule = {
           if (logs.length < 200) logs.push(msg)
         },
       })
-      out.textContent = (res.ok ? `Result: ${JSON.stringify(res.value, null, 2)}` : `Error: ${res.error}`) + (logs.length ? `\n\n--- logs ---\n${logs.join('\n')}` : '')
+      const result = res.ok ? t('Result: {value}', { value: JSON.stringify(res.value, null, 2) }) : t('Error: {error}', { error: String(res.error) })
+      out.textContent = result + (logs.length ? t('\n\n--- logs ---\n{logs}', { logs: logs.join('\n') }) : '')
     }
 
     // type:'html' opens a visible, persistent sandbox panel. One app at a time, with the
@@ -247,10 +269,10 @@ const tool: ToolModule = {
         el('strong', { text: m.name }),
         el('span', {
           class: 'muted small',
-          text: getActiveSession() ? 'sandboxed app, room relay on' : 'sandboxed app, no room joined',
+          text: getActiveSession() ? t('sandboxed app, room relay on') : t('sandboxed app, no room joined'),
         }),
         el('span', { class: 'spacer' }),
-        button('Close app', () => closeApp?.(), 'ghost'),
+        button(t('Close app'), () => closeApp?.(), 'ghost'),
       ])
       appBox.replaceChildren(head, mountRow)
       const appLog = (msg: string) => {
@@ -270,7 +292,7 @@ const tool: ToolModule = {
           // Tagged with the content hash, so peers only hear it inside the app with the
           // exact body they consented to, the same trust rule as install itself.
           roomSend: (data) => getActiveSession()?.sendGame({ ws: 1, id: m.contentHash, d: data }),
-          roomPeers: () => Promise.resolve((getActiveSession()?.roster() ?? []).filter((p) => p.ready).map((p) => ({ peerId: p.peerId, name: p.name || 'peer' }))),
+          roomPeers: () => Promise.resolve((getActiveSession()?.roster() ?? []).filter((p) => p.ready).map((p) => ({ peerId: p.peerId, name: p.name || t('peer') }))),
         },
         mountRow,
       )
@@ -293,20 +315,20 @@ const tool: ToolModule = {
 
     const renderList = () => {
       listBox.replaceChildren(
-        el('h3', { text: 'Installed' }),
-        ...(installed.length ? [] : [el('div', { class: 'muted', text: 'Nothing installed yet.' })]),
+        el('h3', { text: t('Installed') }),
+        ...(installed.length ? [] : [el('div', { class: 'muted', text: t('Nothing installed yet.') })]),
         ...installed.map((m) => {
           const tier = trustTier(m, selfHex, trusted, verifiedMap.get(m.id) ?? false)
           const pub = m.author.pubkey.replace(/^ed25519:/, '')
           const row = el('div', { class: 'card stack' }, [
             el('div', { class: 'row' }, [badge(tier), el('strong', { text: m.name }), el('span', { class: 'muted', text: `v${m.version}, ${m.type}` })]),
-            el('div', { class: 'muted', text: `by ${m.author.displayName}, ${pub.slice(0, 12)}...` }),
+            el('div', { class: 'muted', text: t('by {author}, {key}...', { author: m.author.displayName, key: pub.slice(0, 12) }) }),
           ])
           const actions = el('div', { class: 'row' }, [
-            button('Run', () => void run(m), 'primary'),
-            button('Export', () => download(`${m.name}.wtool.json`, JSON.stringify(m, null, 2))),
+            button(t('Run'), () => void run(m), 'primary'),
+            button(t('Export'), () => download(`${m.name}.wtool.json`, JSON.stringify(m, null, 2))),
             button(
-              'Remove',
+              t('Remove'),
               () => {
                 void (async () => {
                   const i = installed.findIndex((x) => x.id === m.id)
@@ -314,12 +336,12 @@ const tool: ToolModule = {
                   // Reinstalling the same manifest used to bring its data back, so deleting
                   // it is said out loud.
                   const keys = await dataKeys(m.id)
-                  if (keys.length && !confirm(`Remove "${m.name}" and the data it saved on this device?`)) return
+                  if (keys.length && !confirm(t('Remove "{name}" and the data it saved on this device?', { name: m.name }))) return
                   if (openAppId === m.id) closeApp?.()
                   const [gone] = installed.splice(i, 1)
                   // Data first: in a namespace at its quota, the shorter list is what fits after it.
                   for (const k of keys) await ctx.storage.remove(k).catch(() => {})
-                  if (await persist(() => installed.splice(i, 0, gone), 'Remove')) renderList()
+                  if (await persist(() => installed.splice(i, 0, gone), t('Remove'))) renderList()
                 })()
               },
               'danger',
@@ -327,7 +349,7 @@ const tool: ToolModule = {
           ])
           if (tier === 'unverified') {
             actions.append(
-              button('Trust author', () => {
+              button(t('Trust author'), () => {
                 trusted.add(pub)
                 void ctx.storage.set('trusted', [...trusted]).then(renderList)
               }),
@@ -335,9 +357,9 @@ const tool: ToolModule = {
           }
           if (sess) {
             actions.append(
-              button('Share to room', () => {
+              button(t('Share to room'), () => {
                 void sess.publishTool(m)
-                toast('Shared to room')
+                toast(t('Shared to room'))
               }),
             )
           }
@@ -350,14 +372,14 @@ const tool: ToolModule = {
 
     const renderIncoming = () => {
       incomingBox.replaceChildren(
-        ...(incoming.length ? [el('h3', { text: 'Shared by peers' })] : []),
+        ...(incoming.length ? [el('h3', { text: t('Shared by peers') })] : []),
         ...incoming.map((m) => {
           const tier = trustTier(m, selfHex, trusted, true)
           return el('div', { class: 'card row' }, [
             badge(tier),
             el('strong', { text: m.name }),
             el('span', { class: 'muted', text: `v${m.version}, ${m.type}` }),
-            button('Install', () => void install(m, tier), 'primary'),
+            button(t('Install'), () => void install(m, tier), 'primary'),
           ])
         }),
       )
@@ -373,25 +395,25 @@ const tool: ToolModule = {
     }
 
     // --- Create ---
-    const nameI = el('input', { type: 'text', class: 'full', placeholder: 'Tool name', value: 'JSON Sorter' }) as HTMLInputElement
-    const verI = el('input', { type: 'text', class: 'full', placeholder: 'Version', value: '0.1.0' }) as HTMLInputElement
-    const typeSel = el('select', { 'aria-label': 'Tool type' }) as HTMLSelectElement
+    const nameI = el('input', { type: 'text', class: 'full', placeholder: t('Tool name'), value: 'JSON Sorter' }) as HTMLInputElement
+    const verI = el('input', { type: 'text', class: 'full', placeholder: t('Version'), value: '0.1.0' }) as HTMLInputElement
+    const typeSel = el('select', { 'aria-label': t('Tool type') }) as HTMLSelectElement
     typeSel.append(
-      el('option', { value: 'automation', text: 'automation: bounded interpreter' }),
-      el('option', { value: 'script', text: 'script: sandboxed JS' }),
-      el('option', { value: 'html', text: 'html app: sandboxed and persistent' }),
+      el('option', { value: 'automation', text: t('automation: bounded interpreter') }),
+      el('option', { value: 'script', text: t('script: sandboxed JS') }),
+      el('option', { value: 'html', text: t('html app: sandboxed and persistent') }),
     )
-    const bodyI = el('textarea', { placeholder: 'Steps JSON' }) as HTMLTextAreaElement
+    const bodyI = el('textarea', { placeholder: t('Steps JSON') }) as HTMLTextAreaElement
     bodyI.value = EXAMPLE
     typeSel.addEventListener('change', () => {
       if (typeSel.value === 'script') {
-        bodyI.placeholder = 'JS source'
+        bodyI.placeholder = t('JS source')
         bodyI.value = 'const t = await host.clipboard.read();\nreturn t.toUpperCase();'
       } else if (typeSel.value === 'html') {
-        bodyI.placeholder = 'Self-contained HTML'
+        bodyI.placeholder = t('Self-contained HTML')
         bodyI.value = EXAMPLE_HTML
       } else {
-        bodyI.placeholder = 'Steps JSON'
+        bodyI.placeholder = t('Steps JSON')
         bodyI.value = EXAMPLE
       }
     })
@@ -403,7 +425,7 @@ const tool: ToolModule = {
         try {
           body = { kind: 'rules', steps: z.array(StepSchema).max(64).parse(JSON.parse(bodyI.value)) }
         } catch (e) {
-          toast(`Invalid steps: ${(e as Error).message}`)
+          toast(t('Invalid steps: {message}', { message: (e as Error).message }))
           return
         }
       } else if (type === 'html') {
@@ -430,12 +452,12 @@ const tool: ToolModule = {
           const m = ManifestSchema.parse(JSON.parse(await f.text()))
           const v = await verifyManifest(m)
           if (!v.ok) {
-            toast(`Rejected: ${v.reason}`)
+            toast(t('Rejected: {reason}', { reason: String(v.reason) }))
             return
           }
           await install(m, trustTier(m, selfHex, trusted, true))
         } catch (e) {
-          toast(`Invalid tool file: ${(e as Error).message}`)
+          toast(t('Invalid tool file: {message}', { message: (e as Error).message }))
         }
       })()
     })
@@ -443,19 +465,24 @@ const tool: ToolModule = {
     container.append(
       el('p', {
         class: 'muted',
-        text: 'Shareable, signed tools. Declarative automations run in a bounded, op-whitelisted interpreter; scripts and HTML apps run in a null-origin sandbox. Apps stay visible and persistent, with an opt-in room channel for shared state such as game maps and scores. You always see the source and approve every run, and nothing ever autoruns. Keep your browser updated: the sandbox is defence-in-depth, not a guarantee.',
+        text: t(
+          'Shareable, signed tools. Declarative automations run in a bounded, op-whitelisted interpreter; scripts and HTML apps run in a null-origin sandbox. Apps stay visible and persistent, with an opt-in room channel for shared state such as game maps and scores. You always see the source and approve every run, and nothing ever autoruns. Keep your browser updated: the sandbox is defence-in-depth, not a guarantee.',
+        ),
       }),
-      el('p', { class: 'muted', text: sess ? 'Connected to a room. Share to room gossips a tool to peers.' : 'Join a room in Messenger to share tools with peers over P2P.' }),
+      el('p', {
+        class: 'muted',
+        text: sess ? t('Connected to a room. Share to room gossips a tool to peers.') : t('Join a room in Messenger to share tools with peers over P2P.'),
+      }),
       listBox,
       incomingBox,
       appBox,
       out,
       el('hr'),
-      el('h3', { text: 'Create a tool' }),
+      el('h3', { text: t('Create a tool') }),
       el('div', { class: 'row' }, [nameI, verI, typeSel]),
       bodyI,
-      el('div', { class: 'row' }, [button('Sign & install', () => void createAndInstall(), 'primary')]),
-      el('h3', { text: 'Import a signed tool' }),
+      el('div', { class: 'row' }, [button(t('Sign & install'), () => void createAndInstall(), 'primary')]),
+      el('h3', { text: t('Import a signed tool') }),
       fileI,
     )
     teardowns.set(container, () => {

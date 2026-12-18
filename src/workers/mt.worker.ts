@@ -35,7 +35,8 @@ async function translatorFor(model, post) {
   const prev = loaded
   loaded = null
   if (prev) await Promise.resolve(prev.translator.dispose?.()).catch(() => {})
-  post({ type: 'status', text: 'Loading the translation model...' })
+  // The page words each step in its own language (tools/translate.ts).
+  post({ type: 'status', step: 'load' })
   const translator = await pipeline('translation', model, { dtype: 'q8', progress_callback: progress })
   loaded = { model, translator }
   return translator
@@ -116,7 +117,7 @@ async function serve({ id, model, texts, token, download }) {
     }
     const out = []
     for (const [i, text] of texts.entries()) {
-      post({ type: 'status', text: `Translating ${i + 1}/${texts.length}...` })
+      post({ type: 'status', step: 'translate', done: i + 1, total: texts.length })
       const parts = []
       for (const piece of pieces(text)) parts.push(await translateOne(translator, piece, typeof token === 'string' ? token : ''))
       out.push(parts.join(' ').trim())

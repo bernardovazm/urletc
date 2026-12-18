@@ -11,6 +11,7 @@
 // History is session-only and lives in the DOM of this card. No 'storage' permission is
 // declared, so the list of shortened links does not outlive the tab.
 
+import { t } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyButton, el } from '../shell/ui'
 import { carriesKeyLink } from '../core/key-links'
@@ -27,23 +28,25 @@ export type Validation = { url: string } | { error: string }
  */
 export function validateTarget(input: string): Validation {
   const raw = input.trim()
-  if (!raw) return { error: 'Paste a link first.' }
+  if (!raw) return { error: t('Paste a link first.') }
   let u: URL
   try {
     u = new URL(raw)
   } catch {
-    return { error: 'Not a URL. Include the scheme, for example https://example.com/page.' }
+    return { error: t('Not a URL. Include the scheme, for example https://example.com/page.') }
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    return { error: `Only http and https links can be shortened, not ${u.protocol.replace(':', '')}.` }
+    return { error: t('Only http and https links can be shortened, not {scheme}.', { scheme: u.protocol.replace(':', '') }) }
   }
   if (!u.hostname || (!u.hostname.includes('.') && u.hostname !== 'localhost')) {
-    return { error: 'That host does not look like a real domain.' }
+    return { error: t('That host does not look like a real domain.') }
   }
   // The whole URL is posted, fragment included, and a short link is public. The raw input is
   // checked, so a key link wrapped by a redirector, with its # as %23, is caught too.
   if (carriesKeyLink(raw)) {
-    return { error: 'This link holds a urletc room or pairing key. Short links are public and can be guessed, so anyone could open it. Share the full link instead.' }
+    return {
+      error: t('This link holds a urletc room or pairing key. Short links are public and can be guessed, so anyone could open it. Share the full link instead.'),
+    }
   }
   return { url: u.toString() }
 }
@@ -68,7 +71,7 @@ function readError(body: unknown, status: number): string {
       if (typeof v === 'string' && v.trim()) return v.trim()
     }
   }
-  return status ? `spoo.me refused the link (HTTP ${status}).` : 'spoo.me could not be reached.'
+  return status ? t('spoo.me refused the link (HTTP {status}).', { status }) : t('spoo.me could not be reached.')
 }
 
 /**
@@ -87,7 +90,7 @@ export async function shortenUrl(target: string, signal?: AbortSignal): Promise<
     })
   } catch {
     // Offline, DNS failure, blocked by an extension, or connect-src refusing the origin.
-    throw new Error('Could not reach spoo.me. Check the connection and try again.')
+    throw new Error(t('Could not reach spoo.me. Check the connection and try again.'))
   }
   const text = await res.text().catch(() => '')
   let body: unknown = null
@@ -111,16 +114,17 @@ const tool: ToolModule = {
     container.replaceChildren()
     let inflight: AbortController | null = null
 
+    // i18n-ignore
     const input = el('input', { type: 'url', class: 'full', placeholder: 'https://example.com/a/very/long/path', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement
     const status = el('div', { class: 'muted small shorten-status' })
     const result = el('div', { class: 'stack shorten-result hidden' })
     const historyBox = el('div', { class: 'stack shorten-history' })
-    const historyHead = el('div', { class: 'group-label hidden', text: 'This session' })
+    const historyHead = el('div', { class: 'group-label hidden', text: t('This session') })
 
     const showResult = (shortUrl: string, original: string) => {
       const link = el('a', { class: 'shorten-short', href: shortUrl, target: '_blank', rel: 'noopener noreferrer', text: shortUrl })
       result.replaceChildren(
-        el('div', { class: 'row' }, [link, copyButton(() => shortUrl, ctx.clipboard.write, 'Copy', 'ghost')]),
+        el('div', { class: 'row' }, [link, copyButton(() => shortUrl, ctx.clipboard.write, t('Copy'), 'ghost')]),
         el('div', { class: 'muted small', text: original }),
       )
       result.classList.remove('hidden')
@@ -130,13 +134,13 @@ const tool: ToolModule = {
           el('span', { class: 'shorten-short-code', text: shortUrl }),
           el('span', { class: 'muted small', text: original.length > 60 ? `${original.slice(0, 57)}...` : original }),
           el('span', { class: 'spacer' }),
-          copyButton(() => shortUrl, ctx.clipboard.write, 'Copy', 'ghost'),
+          copyButton(() => shortUrl, ctx.clipboard.write, t('Copy'), 'ghost'),
         ]),
       )
       while (historyBox.childElementCount > HISTORY_MAX) historyBox.lastElementChild?.remove()
     }
 
-    const go = button('Shorten', () => void run(), 'primary') as HTMLButtonElement
+    const go = button(t('Shorten'), () => void run(), 'primary') as HTMLButtonElement
 
     const run = async () => {
       const v = validateTarget(input.value)
@@ -149,17 +153,17 @@ const tool: ToolModule = {
       inflight = new AbortController()
       const mine = inflight
       go.disabled = true
-      status.textContent = 'Sending to spoo.me...'
+      status.textContent = t('Sending to spoo.me...')
       try {
         const short = await shortenUrl(v.url, mine.signal)
         if (mine.signal.aborted) return
-        status.textContent = 'Short link ready.'
+        status.textContent = t('Short link ready.')
         showResult(short, v.url)
       } catch (e) {
         if (mine.signal.aborted) return
         result.classList.add('hidden')
         // The message is rendered rather than logged; a failed provider is a UI state.
-        status.textContent = e instanceof Error ? e.message : 'Shortening failed.'
+        status.textContent = e instanceof Error ? e.message : t('Shortening failed.')
       } finally {
         if (inflight === mine) inflight = null
         go.disabled = false
@@ -174,7 +178,7 @@ const tool: ToolModule = {
       input,
       el('div', { class: 'row' }, [
         go,
-        button('Clear', () => {
+        button(t('Clear'), () => {
           input.value = ''
           status.textContent = ''
           result.replaceChildren()
@@ -183,7 +187,7 @@ const tool: ToolModule = {
       ]),
       el('p', {
         class: 'muted small',
-        text: 'The link you submit is sent to spoo.me, a third party, which creates and stores the short URL. Unlike the rest of this app, that leaves your device.',
+        text: t('The link you submit is sent to spoo.me, a third party, which creates and stores the short URL. Unlike the rest of this app, that leaves your device.'),
       }),
       status,
       result,

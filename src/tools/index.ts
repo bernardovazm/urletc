@@ -30,13 +30,18 @@ import {
   Toolbox,
   Type,
 } from 'lucide'
+import { t } from '../core/i18n'
 import { registry } from '../shell/registry'
 
 export function registerBuiltins(): void {
   registry.register({
     id: 'clipboard',
-    name: 'Clipboard',
-    description: 'Detect clipboard content and route it to the right action',
+    get name() {
+      return t('Clipboard')
+    },
+    get description() {
+      return t('Detect clipboard content and route it to the right action')
+    },
     category: 'clipboard',
     version: '0.2.0',
     icon: ClipboardIcon,
@@ -49,8 +54,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'generators',
-    name: 'Generators',
-    description: 'Test data by region: names, national IDs, cards, UUID',
+    get name() {
+      return t('Generators')
+    },
+    get description() {
+      return t('Test data by region: names, national IDs, cards, UUID')
+    },
     category: 'util',
     version: '0.4.0',
     icon: Dices,
@@ -61,8 +70,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'workshop',
-    name: 'Workshop',
-    description: 'Create, sign, share & run sandboxed tools',
+    get name() {
+      return t('Workshop')
+    },
+    get description() {
+      return t('Create, sign, share & run sandboxed tools')
+    },
     category: 'workshop',
     version: '0.1.0',
     icon: Toolbox,
@@ -73,8 +86,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'pong',
-    name: 'Pong',
-    description: 'Two-player Pong over P2P; open it on both devices in a room',
+    get name() {
+      return t('Pong')
+    },
+    get description() {
+      return t('Two-player Pong over P2P; open it on both devices in a room')
+    },
     category: 'p2p',
     version: '0.1.0',
     icon: TableTennis,
@@ -85,8 +102,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'board',
-    name: 'Whiteboard',
-    description: 'Draw and write on a board every connected device shares',
+    get name() {
+      return t('Whiteboard')
+    },
+    get description() {
+      return t('Draw and write on a board every connected device shares')
+    },
     category: 'p2p',
     version: '0.1.0',
     icon: PenLine,
@@ -98,8 +119,12 @@ export function registerBuiltins(): void {
   registry.register({
     // Formerly 'term-share' (FORMER_IDS in shell/registry.ts).
     id: 'download',
-    name: 'Download App',
-    description: "Get urletc for Windows or Linux, so any device in this room can open that computer's terminal",
+    get name() {
+      return t('Download App')
+    },
+    get description() {
+      return t("Get urletc for Windows or Linux, so any device in this room can open that computer's terminal")
+    },
     category: 'p2p',
     version: '0.3.0',
     icon: Download,
@@ -111,8 +136,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'shells',
-    name: 'Shells',
-    description: 'Open the terminal of a computer in this room',
+    get name() {
+      return t('Shells')
+    },
+    get description() {
+      return t('Open the terminal of a computer in this room')
+    },
     category: 'p2p',
     version: '0.1.0',
     icon: SquareTerminal,
@@ -124,8 +153,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'ocr',
-    name: 'OCR',
-    description: 'Extract text from an image with Tesseract',
+    get name() {
+      return t('OCR')
+    },
+    get description() {
+      return t('Extract text from an image with Tesseract')
+    },
     category: 'media',
     version: '0.1.0',
     icon: ScanText,
@@ -136,8 +169,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'stt',
-    name: 'Speech to Text',
-    description: 'Transcribe a file or the mic on-device with Whisper',
+    get name() {
+      return t('Speech to Text')
+    },
+    get description() {
+      return t('Transcribe a file or the mic on-device with Whisper')
+    },
     category: 'media',
     version: '0.1.0',
     icon: Mic,
@@ -148,8 +185,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'tts',
-    name: 'Text to Speech',
-    description: 'Speak text aloud with on-device voices',
+    get name() {
+      return t('Text to Speech')
+    },
+    get description() {
+      return t('Speak text aloud with on-device voices')
+    },
     category: 'media',
     version: '0.1.0',
     icon: Speech,
@@ -160,8 +201,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'html-strip',
-    name: 'HTML to Text',
-    description: 'Strip HTML tags to plain text',
+    get name() {
+      return t('HTML to Text')
+    },
+    get description() {
+      return t('Strip HTML tags to plain text')
+    },
     category: 'util',
     version: '0.1.0',
     icon: CodeXml,
@@ -172,8 +217,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'text-utils',
-    name: 'Text Utilities',
-    description: 'Stats, case transforms, entity extraction',
+    get name() {
+      return t('Text Utilities')
+    },
+    get description() {
+      return t('Stats, case transforms, entity extraction')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Type,
@@ -184,8 +233,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'json-format',
-    name: 'JSON Formatter',
-    description: 'Pretty-print or minify JSON',
+    get name() {
+      return t('JSON Formatter')
+    },
+    get description() {
+      return t('Pretty-print or minify JSON')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Braces,
@@ -196,8 +249,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'base64',
-    name: 'Base64',
-    description: 'Encode and decode Base64, UTF-8 safe',
+    get name() {
+      return t('Base64')
+    },
+    get description() {
+      return t('Encode and decode Base64, UTF-8 safe')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Binary,
@@ -208,8 +265,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'hash',
-    name: 'Hash',
-    description: 'SHA-1/256/384/512 of text or a file',
+    get name() {
+      return t('Hash')
+    },
+    get description() {
+      return t('SHA-1/256/384/512 of text or a file')
+    },
     category: 'util',
     version: '0.2.0',
     icon: Hash,
@@ -220,8 +281,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'diff',
-    name: 'Diff',
-    description: 'Line-by-line diff of two texts',
+    get name() {
+      return t('Diff')
+    },
+    get description() {
+      return t('Line-by-line diff of two texts')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Diff,
@@ -232,8 +297,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'epoch',
-    name: 'Timestamp',
-    description: 'Convert between epoch, ISO and local time',
+    get name() {
+      return t('Timestamp')
+    },
+    get description() {
+      return t('Convert between epoch, ISO and local time')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Clock,
@@ -244,8 +313,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'studio',
-    name: 'Studio',
-    description: 'Publish camera, mic or screen, arrange the stage, record, and copy an OBS link',
+    get name() {
+      return t('Studio')
+    },
+    get description() {
+      return t('Publish camera, mic or screen, arrange the stage, record, and copy an OBS link')
+    },
     category: 'p2p',
     version: '0.1.0',
     icon: Clapperboard,
@@ -256,8 +329,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'device-check',
-    name: 'Device Check',
-    description: 'Test mic, camera and speakers: preview, level meter, loopback, sample recording',
+    get name() {
+      return t('Device Check')
+    },
+    get description() {
+      return t('Test mic, camera and speakers: preview, level meter, loopback, sample recording')
+    },
     category: 'media',
     version: '0.1.0',
     icon: SlidersHorizontal,
@@ -268,8 +345,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'uptime',
-    name: 'Session Uptime',
-    description: 'How long this tab has been open, and when it was opened',
+    get name() {
+      return t('Session Uptime')
+    },
+    get description() {
+      return t('How long this tab has been open, and when it was opened')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Timer,
@@ -280,8 +361,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'tempmail',
-    name: 'Disposable Email',
-    description: 'A throwaway email address from mail.gw, received and read in the app',
+    get name() {
+      return t('Disposable Email')
+    },
+    get description() {
+      return t('A throwaway email address from mail.gw, received and read in the app')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Mail,
@@ -294,8 +379,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'shorten',
-    name: 'Link Shortener',
-    description: 'Shorten a link with spoo.me, which receives the link you submit',
+    get name() {
+      return t('Link Shortener')
+    },
+    get description() {
+      return t('Shorten a link with spoo.me, which receives the link you submit')
+    },
     category: 'util',
     version: '0.1.0',
     icon: LinkHorizontal,
@@ -306,8 +395,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'url-check',
-    name: 'URL Check',
-    description: 'Check a link against live phishing feeds, plus a local read of the URL itself',
+    get name() {
+      return t('URL Check')
+    },
+    get description() {
+      return t('Check a link against live phishing feeds, plus a local read of the URL itself')
+    },
     category: 'util',
     version: '0.2.0',
     icon: ShieldCheck,
@@ -318,8 +411,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'markets',
-    name: 'Markets',
-    description: 'Crypto prices from CoinGecko and currency rates from Frankfurter (ECB), with Coinbase and currency-api as fallbacks; pin any to the top bar',
+    get name() {
+      return t('Markets')
+    },
+    get description() {
+      return t('Crypto prices from CoinGecko and currency rates from Frankfurter (ECB), with Coinbase and currency-api as fallbacks; pin any to the top bar')
+    },
     category: 'util',
     version: '0.1.0',
     icon: ChartLine,
@@ -331,8 +428,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'weather',
-    name: 'Weather',
-    description: 'Current conditions, 24 hours and 7 days from Open-Meteo for a place you search or choose; pin it to the top bar',
+    get name() {
+      return t('Weather')
+    },
+    get description() {
+      return t('Current conditions, 24 hours and 7 days from Open-Meteo for a place you search or choose; pin it to the top bar')
+    },
     category: 'util',
     version: '0.1.0',
     icon: CloudSun,
@@ -345,8 +446,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'subtitles',
-    name: 'Subtitles',
-    description: 'Convert, retime and repair SRT and WebVTT files, all on-device',
+    get name() {
+      return t('Subtitles')
+    },
+    get description() {
+      return t('Convert, retime and repair SRT and WebVTT files, all on-device')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Captions,
@@ -357,8 +462,12 @@ export function registerBuiltins(): void {
 
   registry.register({
     id: 'settings',
-    name: 'Settings',
-    description: 'Passphrase lock, auto-OCR and live captions',
+    get name() {
+      return t('Settings')
+    },
+    get description() {
+      return t('Passphrase lock, auto-OCR and live captions')
+    },
     category: 'util',
     version: '0.2.0',
     icon: Settings,

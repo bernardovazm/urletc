@@ -120,7 +120,9 @@ self.onmessage = async (e) => {
     entry.users++
     // Every request waiting on a load hears about it, not only the one that started it.
     waiting.add(id)
-    if (!entry.settled) post({ type: 'status', text: 'Loading model. First run downloads and caches it...' })
+    // `step` is for a page that words the status in its own language (tools/stt); `text` is the
+    // English line for one that shows it as it is.
+    if (!entry.settled) post({ type: 'status', step: 'load', text: 'Loading model. First run downloads and caches it...' }) // i18n-ignore
     let transcriber
     try {
       transcriber = await entry.promise
@@ -130,11 +132,11 @@ self.onmessage = async (e) => {
     let lang = language || null
     let detected = false
     if (!lang) {
-      post({ type: 'status', text: 'Detecting the language...' })
+      post({ type: 'status', step: 'detect', text: 'Detecting the language...' }) // i18n-ignore
       lang = await detectLanguage(transcriber, audio).catch(() => null)
       detected = !!lang
     }
-    post({ type: 'status', text: 'Transcribing...' })
+    post({ type: 'status', step: 'transcribe', text: 'Transcribing...' }) // i18n-ignore
     const out = await transcriber(audio, {
       chunk_length_s: 30,
       stride_length_s: 5,

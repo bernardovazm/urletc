@@ -17,6 +17,7 @@
 // rather than from a response. Nothing here writes to the console; the e2e suite treats
 // console errors as failures and these services do fail.
 
+import { locale, t } from './i18n'
 import { backoffMs, finite, getJson, type Failure, type Res } from './poll'
 
 export type MarketKind = 'crypto' | 'fiat'
@@ -54,19 +55,21 @@ const CRYPTO: ReadonlyArray<readonly [string, string, string, boolean?]> = [
 /** Every code is in the ECB set Frankfurter publishes, so the primary covers all of them. */
 export const FIAT_CODES = ['USD', 'EUR', 'GBP', 'JPY', 'CNY', 'BRL', 'CAD', 'AUD', 'CHF', 'INR', 'MXN', 'KRW', 'HKD', 'SGD', 'SEK', 'NOK', 'ZAR', 'TRY'] as const
 
-// Words follow the interface language (English) and numbers follow the reader's locale.
-// Names from the browser's own language read as a half-translated page ("Real brasileiro"
-// next to "per US Dollar"), so they are English here.
-const currencyNames = (() => {
-  try {
-    return new Intl.DisplayNames(['en'], { type: 'currency' })
-  } catch {
-    return null
-  }
-})()
+// Words follow the interface language and numbers follow the reader's locale. Names in the
+// browser's own language read as a half-translated page ("Real brasileiro" next to "per US
+// Dollar"), so they come from the interface language, resolved on first use: ITEMS is built
+// before the language is chosen.
+let currencyNames: Intl.DisplayNames | null | undefined
 
 export function currencyName(code: string): string {
   try {
+    if (currencyNames === undefined) {
+      try {
+        currencyNames = new Intl.DisplayNames([locale()], { type: 'currency' })
+      } catch {
+        currencyNames = null
+      }
+    }
     return currencyNames?.of(code) ?? code
   } catch {
     return code
@@ -75,7 +78,16 @@ export function currencyName(code: string): string {
 
 export const ITEMS: readonly MarketItem[] = [
   ...CRYPTO.map(([key, sym, name, stable]): MarketItem => ({ id: `c:${key}`, kind: 'crypto', key, sym, name, stable: !!stable })),
-  ...FIAT_CODES.map((code): MarketItem => ({ id: `f:${code}`, kind: 'fiat', key: code, sym: code, name: currencyName(code), stable: false })),
+  ...FIAT_CODES.map((code): MarketItem => ({
+    id: `f:${code}`,
+    kind: 'fiat',
+    key: code,
+    sym: code,
+    get name() {
+      return currencyName(code)
+    },
+    stable: false,
+  })),
 ]
 const BY_ID = new Map(ITEMS.map((i) => [i.id, i]))
 
@@ -580,7 +592,9 @@ export function pairSentence(pair: FiatPair, compact = false): string {
  * own name comes first, so an ellipsis cuts the tail.
  */
 export function pairLabel(code: string, pair: FiatPair): string {
-  return code === pair.base ? `${currencyName(code)} in ${currencyName(pair.counter)}` : `${currencyName(code)} per ${currencyName(pair.base)}`
+  return code === pair.base
+    ? t('{item} in {counter}', { item: currencyName(code), counter: currencyName(pair.counter) })
+    : t('{item} per {base}', { item: currencyName(code), base: currencyName(pair.base) })
 }
 
 export type Direction = 'up' | 'down' | 'flat' | 'na'
@@ -595,18 +609,22 @@ export function direction(change: number | null, decimals: number): Direction {
 /** "▲ 1.2%", with the glyph carrying the sign so colour is never the only signal. */
 export function formatChange(change: number | null, decimals: number, gap = ''): string {
   const d = direction(change, decimals)
-  if (d === 'na' || change === null) return 'n/a'
+  if (d === 'na' || change === null) return t('n/a')
   const n = numberFormat(`pct|${decimals}`, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(Math.abs(change))
   return `${d === 'up' ? `▲${gap}` : d === 'down' ? `▼${gap}` : ''}${n}%`
 }
 
 /** How a change reads aloud: "up 1.2% in 24 hours". */
 export function changePhrase(change: number | null, kind: MarketKind): string {
-  const span = kind === 'crypto' ? 'in 24 hours' : 'since the previous reference day'
   const d = direction(change, 1)
-  if (d === 'na' || change === null) return kind === 'crypto' ? '24-hour change unavailable' : 'change unavailable'
-  if (d === 'flat') return `unchanged ${span}`
-  return `${d} ${formatChange(change, 1).replace(/^[▲▼]/, '')} ${span}`
+  if (d === 'na' || change === null) return kind === 'crypto' ? t('24-hour change unavailable') : t('change unavailable')
+  const pct = formatChange(change, 1).replace(/^[▲▼]/, '')
+  if (kind === 'crypto') return d === 'flat' ? t('unchanged in 24 hours') : d === 'up' ? t('up {pct} in 24 hours', { pct }) : t('down {pct} in 24 hours', { pct })
+  return d === 'flat'
+    ? t('unchanged since the previous reference day')
+    : d === 'up'
+      ? t('up {pct} since the previous reference day', { pct })
+      : t('down {pct} since the previous reference day', { pct })
 }
 
 export const intervalOf = (kind: MarketKind): number => INTERVALS[kind]

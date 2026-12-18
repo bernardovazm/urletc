@@ -1,3 +1,4 @@
+import { locale, t } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { copyText, el } from '../shell/ui'
 
@@ -13,7 +14,7 @@ export function formatUptime(ms: number): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   const clock = `${pad(Math.floor(total / 3600) % 24)}:${pad(Math.floor(total / 60) % 60)}:${pad(total % 60)}`
   const days = Math.floor(total / 86400)
-  return days ? `${days}d ${clock}` : clock
+  return days ? t('{days}d {clock}', { days, clock }) : clock
 }
 
 // Per-card teardown, keyed by container. launchTool shares one cached module across all
@@ -27,13 +28,13 @@ const tool: ToolModule = {
     const openedAt = new Date(performance.timeOrigin)
 
     const valueRow = (label: string) => {
-      const value = el('button', { class: 'gen-value', text: '-', title: 'Click to copy' })
+      const value = el('button', { class: 'gen-value', text: '-', title: t('Click to copy') })
       value.addEventListener('click', () => void copyText(value.textContent ?? '', ctx.clipboard.write))
       return { value, row: el('div', { class: 'gen-row' }, [el('span', { class: 'gen-label', text: label }), value]) }
     }
-    const openFor = valueRow('Open for')
-    const opened = valueRow('Opened at')
-    opened.value.textContent = openedAt.toLocaleString()
+    const openFor = valueRow(t('Open for'))
+    const opened = valueRow(t('Opened at'))
+    opened.value.textContent = openedAt.toLocaleString(locale())
 
     // Recomputed every tick rather than incremented, so a throttled or skipped interval in a
     // background tab cannot make the total drift.
@@ -49,7 +50,7 @@ const tool: ToolModule = {
     }
     document.addEventListener('visibilitychange', onVisible)
 
-    container.append(openFor.row, opened.row, el('div', { class: 'muted small', text: 'Reloading the tab starts a new count.' }))
+    container.append(openFor.row, opened.row, el('div', { class: 'muted small', text: t('Reloading the tab starts a new count.') }))
 
     detachers.set(container, () => {
       window.clearInterval(timer)

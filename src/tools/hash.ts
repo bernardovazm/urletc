@@ -1,5 +1,6 @@
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { toHex } from '../core/crypto'
+import { t } from '../core/i18n'
 import { button, copyButton, el } from '../shell/ui'
 
 // SHA family via native WebCrypto over text or file bytes, all on-device.
@@ -14,19 +15,21 @@ async function digestHex(algo: string, data: BufferSource): Promise<string> {
 
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
-    const algoSel = el('select', { title: 'Hash algorithm' }) as HTMLSelectElement
+    const algoSel = el('select', { title: t('Hash algorithm') }) as HTMLSelectElement
     algoSel.append(...ALGOS.map((a) => el('option', { value: a, text: a })))
-    const input = el('textarea', { placeholder: 'Text to hash' }) as HTMLTextAreaElement
+    const input = el('textarea', { placeholder: t('Text to hash') }) as HTMLTextAreaElement
     const fileInput = el('input', { type: 'file', class: 'hidden' }) as HTMLInputElement
-    const out = el('pre', { class: 'muted', text: 'hex digest' })
+    const out = el('pre', { class: 'muted', text: t('hex digest') })
     let source: 'text' | 'file' | null = null // file bytes are not retained, so only text re-hashes on an algo change
     // Only the latest hash may answer: a slow file hash landing after the algorithm changed
     // showed a digest under the wrong name.
     let seq = 0
+    let hashingFile = false // "Hashing <file>..." is on screen
 
     const show = (hex: string, from: 'text' | 'file', my: number) => {
       if (my !== seq) return
       source = from
+      hashingFile = false
       out.classList.remove('muted')
       out.textContent = hex
     }
@@ -40,36 +43,41 @@ const tool: ToolModule = {
       fileInput.value = ''
       if (!f) return
       const my = ++seq
+      hashingFile = false
       out.classList.remove('muted')
       if (f.size > HASH_FILE_MAX) {
-        out.textContent = `${f.name} is too large to hash in the browser (limit ${HASH_FILE_MAX / 2 ** 20} MiB).`
+        out.textContent = t('{name} is too large to hash in the browser (limit {limit} MiB).', { name: f.name, limit: HASH_FILE_MAX / 2 ** 20 })
         return
       }
       void (async () => {
-        out.textContent = `Hashing ${f.name}...`
+        hashingFile = true
+        out.textContent = t('Hashing {name}...', { name: f.name })
         try {
           show(await digestHex(algoSel.value, new Uint8Array(await f.arrayBuffer())), 'file', my)
         } catch (e) {
-          if (my === seq) out.textContent = `Failed: ${(e as Error).message}`
+          if (my !== seq) return
+          hashingFile = false
+          out.textContent = t('Failed: {message}', { message: (e as Error).message })
         }
       })()
     })
     algoSel.addEventListener('change', () => {
       if (source === 'text') void hashText()
-      else if (source === 'file' || out.textContent?.startsWith('Hashing ')) {
+      else if (source === 'file' || hashingFile) {
         seq++
         source = null
+        hashingFile = false
         out.classList.add('muted')
-        out.textContent = 'Algorithm changed: pick the file again to hash it.'
+        out.textContent = t('Algorithm changed: pick the file again to hash it.')
       }
     })
 
     container.append(
-      el('div', { class: 'row' }, [el('label', { class: 'row' }, [el('span', { text: 'Algorithm' }), algoSel])]),
+      el('div', { class: 'row' }, [el('label', { class: 'row' }, [el('span', { text: t('Algorithm') }), algoSel])]),
       input,
       el('div', { class: 'row' }, [
-        button('Hash text', () => void hashText(), 'primary'),
-        button('Hash a file', () => fileInput.click(), 'ghost', 'Hash the bytes of a file on-device'),
+        button(t('Hash text'), () => void hashText(), 'primary'),
+        button(t('Hash a file'), () => fileInput.click(), 'ghost', t('Hash the bytes of a file on-device')),
         copyButton(() => out.textContent ?? '', ctx.clipboard.write),
       ]),
       fileInput,

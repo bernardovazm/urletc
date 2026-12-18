@@ -1,3 +1,4 @@
+import { currentLang, locale, t } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyText, el } from '../shell/ui'
 
@@ -28,29 +29,33 @@ const UNITS: Array<[number, Intl.RelativeTimeFormatUnit]> = [
 
 export function relative(d: Date, now: number): string {
   const diff = d.getTime() - now
-  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
+  const rtf = new Intl.RelativeTimeFormat(locale(), { numeric: 'auto' })
   for (const [ms, unit] of UNITS) {
     if (Math.abs(diff) >= ms || unit === 'second') return rtf.format(Math.round(diff / ms), unit)
   }
-  return 'now'
+  return t('now')
 }
 
-const FIELDS: Array<{ label: string; get: (d: Date) => string }> = [
-  { label: 'Epoch (s)', get: (d) => String(Math.floor(d.getTime() / 1000)) },
-  { label: 'Epoch (ms)', get: (d) => String(d.getTime()) },
-  { label: 'ISO 8601 (UTC)', get: (d) => d.toISOString() },
-  { label: 'Local', get: (d) => d.toLocaleString() },
-  { label: 'UTC', get: (d) => d.toUTCString() },
-  { label: 'Relative', get: (d) => relative(d, Date.now()) },
+// Labels are functions so they are worded when the card renders. Epoch, ISO 8601 and UTC are
+// format names and read the same in every language.
+const FIELDS: Array<{ label: () => string; get: (d: Date) => string }> = [
+  { label: () => 'Epoch (s)', get: (d) => String(Math.floor(d.getTime() / 1000)) },
+  { label: () => 'Epoch (ms)', get: (d) => String(d.getTime()) },
+  { label: () => 'ISO 8601 (UTC)', get: (d) => d.toISOString() },
+  { label: () => t('Local'), get: (d) => d.toLocaleString(locale()) },
+  // toUTCString is the HTTP date format, English by definition; other languages get the same
+  // instant in their own format.
+  { label: () => 'UTC', get: (d) => (currentLang() === 'en' ? d.toUTCString() : d.toLocaleString(locale(), { timeZone: 'UTC', timeZoneName: 'short' })) },
+  { label: () => t('Relative'), get: (d) => relative(d, Date.now()) },
 ]
 
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
-    const input = el('input', { type: 'text', class: 'full mono-input', placeholder: 'Epoch or a date string' }) as HTMLInputElement
+    const input = el('input', { type: 'text', class: 'full mono-input', placeholder: t('Epoch or a date string') }) as HTMLInputElement
     const rows = FIELDS.map((f) => {
-      const value = el('button', { class: 'gen-value', text: '-', title: 'Click to copy' })
+      const value = el('button', { class: 'gen-value', text: '-', title: t('Click to copy') })
       value.addEventListener('click', () => void copyText(value.textContent ?? '', ctx.clipboard.write))
-      return { f, value, row: el('div', { class: 'gen-row' }, [el('span', { class: 'gen-label', text: f.label }), value]) }
+      return { f, value, row: el('div', { class: 'gen-row' }, [el('span', { class: 'gen-label', text: f.label() }), value]) }
     })
 
     const refresh = () => {
@@ -63,17 +68,17 @@ const tool: ToolModule = {
       el('div', { class: 'row' }, [
         input,
         button(
-          'Now',
+          t('Now'),
           () => {
             input.value = String(Date.now())
             refresh()
           },
           'ghost',
-          'Fill the current time',
+          t('Fill the current time'),
         ),
       ]),
       ...rows.map((r) => r.row),
-      el('div', { class: 'muted small', text: 'Numbers auto-detect seconds vs. milliseconds. Click any value to copy.' }),
+      el('div', { class: 'muted small', text: t('Numbers auto-detect seconds vs. milliseconds. Click any value to copy.') }),
     )
     input.value = String(Date.now())
     refresh()

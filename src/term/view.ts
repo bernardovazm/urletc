@@ -22,6 +22,7 @@ import { Terminal } from '@xterm/xterm'
 import { createStore, del, entries, get, set } from 'idb-keyval'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide'
 import type { Room } from 'trystero/nostr'
+import { t, tp } from '../core/i18n'
 import { getItem, setItem } from '../core/store'
 import { holdUpdateWhile } from '../core/update-hold'
 import * as core from '../p2p/term-core.mjs'
@@ -35,9 +36,9 @@ const TARGET_KEY = 'urletc-term-shell'
 const DEV_KEY = 'urletc-term-device'
 const HINT_MS = 30_000
 const MAX_SHELLS = 3 // the agent's limit, named in its busy message
-const OLD_LINK =
-  'This link was made by an earlier version of urletc and no longer works. Download the app again on that computer from the room you use; it then shows under Tools > Shells.'
-const NOT_A_ROOM = 'That is not a room link or code.'
+const oldLink = () =>
+  t('This link was made by an earlier version of urletc and no longer works. Download the app again on that computer from the room you use; it then shows under Tools > Shells.')
+const notARoom = () => t('That is not a room link or code.')
 
 /** What this tab opens: a room's list (id and name ''), or one computer in it. A set id admits
  *  that agent only, and the name is then what it was listed under. `password` is the
@@ -49,7 +50,8 @@ interface Target {
   password: string
 }
 
-const store = (t: Target) => sessionStorage.setItem(TARGET_KEY, JSON.stringify({ code: t.code, id: t.id, name: t.name, ...(t.password ? { password: t.password } : {}) }))
+const store = (target: Target) =>
+  sessionStorage.setItem(TARGET_KEY, JSON.stringify({ code: target.code, id: target.id, name: target.name, ...(target.password ? { password: target.password } : {}) }))
 
 /** Moves a #/shell/… link into this tab's sessionStorage and leaves #/shell in the address
  *  bar. A link from before shell rooms holds a password, so it leaves too, as a marker. */
@@ -177,7 +179,7 @@ type Frame = { bar: HTMLElement; note: HTMLElement; say: (text: string, hint?: s
 function frame(app: HTMLElement, body: HTMLElement): Frame {
   const status = el('span', { class: 'term-status' })
   const note = el('div', { class: 'term-note muted' })
-  const bar = el('div', { class: 'term-bar' }, [el('strong', { text: 'Terminal' }), status])
+  const bar = el('div', { class: 'term-bar' }, [el('strong', { text: t('Terminal') }), status])
   app.replaceChildren(el('div', { class: 'term-view' }, [bar, note, body]))
   const say = (text: string, hint = '') => {
     status.textContent = text
@@ -189,12 +191,17 @@ function frame(app: HTMLElement, body: HTMLElement): Frame {
 /** The device's Rooms off and relay settings, applied as the console applies them. Rooms off
  *  makes this page contact no one: it says so, offers to turn them on, and gives null; else
  *  whether relay only is on. */
-async function network(f: Frame, why: string): Promise<boolean | null> {
+async function network(f: Frame, where: 'list' | 'terminal'): Promise<boolean | null> {
   if ((await getItem<boolean>('p2p-off')) ?? false) {
-    f.say('Rooms are off')
+    f.say(t('Rooms are off'))
     f.note.replaceChildren(
-      el('span', { text: `Rooms are off on this device, so it contacts no one. Turn them on ${why}. ` }),
-      button('Turn rooms on', () => void setItem('p2p-off', false).then(() => location.reload()), 'small'),
+      el('span', {
+        text:
+          where === 'terminal'
+            ? t('Rooms are off on this device, so it contacts no one. Turn them on to open this terminal. ')
+            : t("Rooms are off on this device, so it contacts no one. Turn them on to see this room's computers. "),
+      }),
+      button(t('Turn rooms on'), () => void setItem('p2p-off', false).then(() => location.reload()), 'small'),
     )
     return null
   }
@@ -205,11 +212,11 @@ async function network(f: Frame, why: string): Promise<boolean | null> {
 
 export async function mountTerm(app: HTMLElement): Promise<void> {
   takeShellLink()
-  document.title = 'Terminal · urletc'
-  const t = storedTarget()
-  if (t === 'old' || !t) showField(app, t === 'old')
-  else if (t.id || t.name) await connect(app, t)
-  else await showList(app, t.code)
+  document.title = t('Terminal · urletc')
+  const target = storedTarget()
+  if (target === 'old' || !target) showField(app, target === 'old')
+  else if (target.id || target.name) await connect(app, target)
+  else await showList(app, target.code)
 }
 
 /** One field for a room's link or code. A link that names a computer opens it at once. */
@@ -217,25 +224,25 @@ function showField(app: HTMLElement, old: boolean): void {
   const input = el('input', { name: 'room', class: 'full', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }) as HTMLInputElement
   const error = el('p', { class: 'term-error small', role: 'alert' })
   const form = el('form', { class: 'term-form stack' }, [
-    ...(old ? [el('p', { class: 'term-elsewhere small', text: OLD_LINK })] : []),
-    el('label', { class: 'stack' }, [el('span', { text: 'Room link or code' }), input]),
-    el('p', { class: 'muted small', text: "Paste the link of the room the computer is in, or type the room's code." }),
+    ...(old ? [el('p', { class: 'term-elsewhere small', text: oldLink() })] : []),
+    el('label', { class: 'stack' }, [el('span', { text: t('Room link or code') }), input]),
+    el('p', { class: 'muted small', text: t("Paste the link of the room the computer is in, or type the room's code.") }),
     error,
-    el('div', { class: 'row' }, [el('button', { type: 'submit', class: 'primary', text: 'Show computers' })]),
+    el('div', { class: 'row' }, [el('button', { type: 'submit', class: 'primary', text: t('Show computers') })]),
   ])
   form.addEventListener('submit', (e) => {
     e.preventDefault()
     const shell = core.parseShellLink(input.value)
     const code = shell?.code ?? core.parseRoomInput(input.value)
     if (!code) {
-      error.textContent = core.isOldShellLink(input.value) ? OLD_LINK : NOT_A_ROOM
+      error.textContent = core.isOldShellLink(input.value) ? oldLink() : notARoom()
       input.focus()
       return
     }
     store({ ...(shell ?? { code, id: '', name: '' }), password: '' })
     void mountTerm(app)
   })
-  frame(app, form).say('Open a computer')
+  frame(app, form).say(t('Open a computer'))
   input.focus()
 }
 
@@ -244,7 +251,7 @@ function showField(app: HTMLElement, old: boolean): void {
 async function showList(app: HTMLElement, code: string): Promise<void> {
   const body = el('div', { class: 'term-form term-list stack' })
   const f = frame(app, body)
-  f.say(`Computers in ${code.toUpperCase()}`)
+  f.say(t('Computers in {code}', { code: code.toUpperCase() }))
   let stop = async (): Promise<void> => {}
   let gone = false
   const change = () => {
@@ -253,8 +260,8 @@ async function showList(app: HTMLElement, code: string): Promise<void> {
     sessionStorage.removeItem(TARGET_KEY)
     showField(app, false)
   }
-  f.bar.append(el('span', { class: 'spacer' }), button('Change room', change, 'ghost small'))
-  const relayOnly = await network(f, "to see this room's computers")
+  f.bar.append(el('span', { class: 'spacer' }), button(t('Change room'), change, 'ghost small'))
+  const relayOnly = await network(f, 'list')
   if (relayOnly === null || gone) return
   stop = mountShellList(body, code, relayOnly, {
     open: (a) => {
@@ -269,33 +276,33 @@ async function showList(app: HTMLElement, code: string): Promise<void> {
   })
 }
 
-async function connect(app: HTMLElement, t: Target): Promise<void> {
+async function connect(app: HTMLElement, target: Target): Promise<void> {
   const screen = el('div', { class: 'term-screen' })
   const f = frame(app, screen)
   const { bar, note, say } = f
-  let label = t.name || `the computer ${t.id.slice(0, 8)}`
-  const looking = () => `Looking for ${label}…`
+  let label = target.name || t('the computer {id}', { id: target.id.slice(0, 8) })
+  const looking = () => t('Looking for {name}…', { name: label })
   // Leaving is open from the start: a computer that never answers is left without waiting.
-  let onLeave = () => backToList(t.code)
-  const leaveButton = button('Leave', () => onLeave(), 'ghost small')
+  let onLeave = () => backToList(target.code)
+  const leaveButton = button(t('Leave'), () => onLeave(), 'ghost small')
   bar.append(el('span', { class: 'spacer' }), leaveButton)
   say(looking())
 
-  const relayOnly = await network(f, 'to open this terminal')
-  if (relayOnly === null) return void setLabel(leaveButton, 'Back to the list')
+  const relayOnly = await network(f, 'terminal')
+  if (relayOnly === null) return void setLabel(leaveButton, t('Back to the list'))
   const engine = await import('../p2p/session')
-  const derived = await shellRoom(t.code)
+  const derived = await shellRoom(target.code)
   const dev = await deviceKey()
   const mark = await core.deviceCode(dev.pub)
   // By id, that agent only. By name, the agent pinned under that name in this room, or else
   // the first of that name to complete.
-  const required = t.id || (await pinnedId(t.code, t.name))
+  const required = target.id || (await pinnedId(target.code, target.name))
   let room: Room
   try {
     room = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
   } catch (e) {
-    say('Not connected', (e as Error).message)
-    setLabel(leaveButton, 'Back to the list')
+    say(t('Not connected'), (e as Error).message)
+    setLabel(leaveButton, t('Back to the list'))
     return
   }
 
@@ -318,7 +325,7 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
   // The password of a computer that requires one: kept from this tab's storage, or typed here
   // when its hello says pw. The hello waits in `held` meanwhile, since the join it gets has to
   // be sealed under the password.
-  let password = t.password
+  let password = target.password
   let held: { h: Hello; id: string } | null = null
   let asking = false
   const pwInput = el('input', { name: 'password', class: 'full', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }) as HTMLInputElement
@@ -327,17 +334,17 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
   const pwForm = el('form', { class: 'term-form stack hidden' }, [
     el('label', { class: 'stack' }, [pwLabel, pwInput]),
     pwError,
-    el('div', { class: 'row' }, [el('button', { type: 'submit', class: 'primary', text: 'Connect' })]),
+    el('div', { class: 'row' }, [el('button', { type: 'submit', class: 'primary', text: t('Connect') })]),
   ])
   screen.before(pwForm)
   const askPassword = (name: string, error: string) => {
     if (!asking) pwInput.value = ''
     asking = true
-    pwLabel.textContent = `Password for ${name}`
+    pwLabel.textContent = t('Password for {name}', { name })
     pwError.textContent = error
     pwForm.classList.remove('hidden')
     screen.classList.add('hidden')
-    say(`${name} requires a password`)
+    say(t('{name} requires a password', { name }))
     pwInput.focus()
   }
   const hidePassword = () => {
@@ -386,15 +393,15 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
     ended = true
     say(text, hint)
     term.options.disableStdin = true
-    setLabel(leaveButton, 'Back to the list')
+    setLabel(leaveButton, t('Back to the list'))
     left = room.leave().catch(() => {})
   }
   const refused = () => {
     otherKey = true
     if (!agentPeer && !ended)
       say(
-        `${t.name} here is not the computer this device opened under that name before.`,
-        "If urletc was installed again there, open it from this room's list, which asks before trusting it.",
+        t('{name} here is not the computer this device opened under that name before.', { name: target.name }),
+        t("If urletc was installed again there, open it from this room's list, which asks before trusting it."),
       )
   }
   const sendSize = () => {
@@ -412,10 +419,10 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
     // From a terminal, a link to this app could pair a device or join a room (any `cat` of
     // a file can print one), so it is never followed from here.
     if (u.origin === location.origin) {
-      note.textContent = 'A link to urletc printed in the terminal was not opened.'
+      note.textContent = t('A link to urletc printed in the terminal was not opened.')
       return
     }
-    if ((u.protocol === 'https:' || u.protocol === 'http:') && confirm(`Open this link from the terminal?\n\n${u.host}\n${u.href}`))
+    if ((u.protocol === 'https:' || u.protocol === 'http:') && confirm(t('Open this link from the terminal?\n\n{host}\n{href}', { host: u.host, href: u.href })))
       window.open(u.href, '_blank', 'noopener,noreferrer')
   }
 
@@ -430,12 +437,13 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
     if (ended || agentPeer || peers.has(id) || answering.has(id)) return
     const h = await readHello(data, room.getPeers()[id], derived.roomId)
     if (!h || ended || agentPeer || peers.has(id) || answering.has(id)) return
-    if (t.id ? h.id !== t.id : h.name !== t.name) return
+    if (target.id ? h.id !== target.id : h.name !== target.name) return
     const want = agentId || required
     if (want && h.id !== want) return refused()
     if (!want) {
       candidates.add(h.id)
-      if (candidates.size > 1) return end(`Two computers answer to ${t.name} in this room: use the link with its id.`, "This room's list has a link for each, under Copy link.")
+      if (candidates.size > 1)
+        return end(t('Two computers answer to {name} in this room: use the link with its id.', { name: target.name }), t("This room's list has a link for each, under Copy link."))
     }
     if (h.pw && !password) {
       held = { h, id }
@@ -477,12 +485,12 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
     e.preventDefault()
     const pw = core.normPassword(pwInput.value)
     if (!pw) {
-      pwError.textContent = 'The password is 12 letters and digits.'
+      pwError.textContent = t('The password is 12 letters and digits.')
       pwInput.focus()
       return
     }
     password = pw
-    store({ ...t, password })
+    store({ ...target, password })
     hidePassword()
     const waiting = held
     held = null
@@ -499,8 +507,8 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
     close(id)
     if (ended || agentPeer) return
     password = ''
-    store({ ...t, password: '' })
-    askPassword(name, 'Wrong password.')
+    store({ ...target, password: '' })
+    askPassword(name, t('Wrong password.'))
   }
 
   tf.onMessage = async (data, ctx) => {
@@ -513,7 +521,7 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
     try {
       f = await p.channel.open(data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer))
     } catch {
-      if (id === agentPeer) return end('Ended', 'The connection failed a security check and was closed.')
+      if (id === agentPeer) return end(t('Ended'), t('The connection failed a security check and was closed.'))
       if (!p.opened && p.pw) return wrongPassword(id, p.name)
       return close(id)
     }
@@ -527,10 +535,10 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
       void touch(dev.id).catch(() => {})
       // The name opens this computer alone from now on, unless another was pinned under it
       // first; and a reload of this tab reaches this agent only.
-      void pin(t.code, p.name, p.id).catch(() => {})
-      store({ code: t.code, id: p.id, name: p.name, password: p.pw })
+      void pin(target.code, p.name, p.id).catch(() => {})
+      store({ code: target.code, id: p.id, name: p.name, password: p.pw })
       // The agent names this device by the same code, so the two can be compared.
-      connectedAs = `${p.name} · this device shows there as ${mark}`
+      connectedAs = t('{name} · this device shows there as {mark}', { name: p.name, mark })
       say(connectedAs)
       // The first frame asks for a shell; the agent replays its output on a reattach.
       sendSize()
@@ -546,7 +554,7 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
     else if (f.type === core.F.WAIT) {
       // The tray's question names this device in capitals.
       approval = true
-      say(`Waiting for someone at ${label} to allow this device. It shows there as ${mark.toUpperCase()}.`)
+      say(t('Waiting for someone at {label} to allow this device. It shows there as {mark}.', { label, mark: mark.toUpperCase() }))
     } else if (f.type === core.F.BYE) {
       let reason = ''
       try {
@@ -554,8 +562,8 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
       } catch {
         // shown without one
       }
-      if (reason === 'busy') end(`${label} already has ${MAX_SHELLS} devices connected.`)
-      else end('Ended', reason || 'The other side ended the session.')
+      if (reason === 'busy') end(tp(MAX_SHELLS, '{name} already has {n} device connected.', '{name} already has {n} devices connected.', { name: label }))
+      else end(t('Ended'), reason || t('The other side ended the session.'))
     }
   }
 
@@ -565,7 +573,7 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
     if (id !== agentPeer || ended) return
     agentPeer = ''
     approval = false
-    say(looking(), 'The connection dropped. The shell there waits 2 minutes for this tab to come back.')
+    say(looking(), t('The connection dropped. The shell there waits 2 minutes for this tab to come back.'))
   }
 
   const input = (b: Uint8Array) => {
@@ -574,6 +582,7 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
   // A phone keyboard has no Esc, Tab, Ctrl or arrows, which a shell cannot do without, so a
   // touch screen gets a row of them. Ctrl applies to the next key typed.
   let ctrl = false
+  // i18n-ignore
   const ctrlKey = button('Ctrl', () => setCtrl(!ctrl), 'ghost small term-key')
   const setCtrl = (on: boolean) => {
     ctrl = on
@@ -591,6 +600,7 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
   term.onBinary((d) => input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)))
   if (matchMedia('(pointer: coarse)').matches) {
     const arrow = (k: string) => () => input(new TextEncoder().encode(`\x1b${term.modes.applicationCursorKeysMode ? 'O' : '['}${k}`))
+    // i18n-ignore: keyboard keys
     const keys: Array<[Label, () => void, string]> = [
       ['Esc', () => input(Uint8Array.of(0x1b)), 'Escape'],
       ['Tab', () => input(Uint8Array.of(0x09)), 'Tab'],
@@ -628,17 +638,18 @@ async function connect(app: HTMLElement, t: Target): Promise<void> {
   // which leaving at once would drop with the connection.
   onLeave = () => {
     // Ended already (shell exited, busy, access turned off): nothing is left to tell the agent.
-    if (ended) return void left.then(() => backToList(t.code))
+    if (ended) return void left.then(() => backToList(target.code))
     send(core.F.BYE, core.encodeJson({ reason: 'left' }))
     void sendQ.then(() =>
       setTimeout(() => {
-        end('Ended', agentPeer ? 'You left. The shell there has ended.' : 'You left.')
-        void left.then(() => backToList(t.code))
+        end(t('Ended'), agentPeer ? t('You left. The shell there has ended.') : t('You left.'))
+        void left.then(() => backToList(target.code))
       }, 200),
     )
   }
-  leaveButton.before(button('Copy selection', copySelection, 'ghost small'))
+  leaveButton.before(button(t('Copy selection'), copySelection, 'ghost small'))
   setTimeout(() => {
-    if (!agentPeer && !ended && !otherKey && !asking) say(`Still looking for ${label}.`, 'urletc has to be running on that computer, in this room, with terminal access on.')
+    if (!agentPeer && !ended && !otherKey && !asking)
+      say(t('Still looking for {name}.', { name: label }), t('urletc has to be running on that computer, in this room, with terminal access on.'))
   }, HINT_MS)
 }

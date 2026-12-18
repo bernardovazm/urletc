@@ -1,3 +1,4 @@
+import { t } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, copyButton, el } from '../shell/ui'
 
@@ -131,15 +132,15 @@ export function stripHtml(html: string): string {
 
 const tool: ToolModule = {
   activate(container: HTMLElement, ctx: ToolContext) {
-    const input = el('textarea', { placeholder: 'Paste HTML' }) as HTMLTextAreaElement
-    const out = el('pre', { class: 'muted', text: 'plain text output' })
+    const input = el('textarea', { placeholder: t('Paste HTML') }) as HTMLTextAreaElement
+    const out = el('pre', { class: 'muted', text: t('plain text output') })
 
     const run = () => {
       out.classList.remove('muted')
-      out.textContent = stripHtml(input.value) || '(empty)'
+      out.textContent = stripHtml(input.value) || t('(empty)')
     }
 
-    container.append(input, el('div', { class: 'row' }, [button('Strip to text', run, 'primary'), copyButton(() => out.textContent ?? '', ctx.clipboard.write)]), out)
+    container.append(input, el('div', { class: 'row' }, [button(t('Strip to text'), run, 'primary'), copyButton(() => out.textContent ?? '', ctx.clipboard.write)]), out)
   },
 }
 

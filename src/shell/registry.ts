@@ -3,6 +3,7 @@
 // `source`/trust level and load path. Heavy code lives behind `load()` (a dynamic
 // import) so it is fetched only on activation.
 
+import { t } from '../core/i18n'
 import type { IconNode } from './icons'
 
 export type TrustTier = 'builtin' | 'trusted' | 'self' | 'unverified' | 'unsigned'
@@ -78,10 +79,10 @@ class Registry {
     // Storage-namespace invariant: ids must be delimiter-free so `tool:<id>:<key>`
     // prefixes can never collide across tools (store.ts).
     if (!/^[A-Za-z0-9_-]+$/.test(manifest.id)) {
-      throw new Error(`invalid tool id (allowed: A-Z a-z 0-9 _ -): ${manifest.id}`)
+      throw new Error(t('invalid tool id (allowed: A-Z a-z 0-9 _ -): {id}', { id: manifest.id }))
     }
     if (this.tools.has(manifest.id)) {
-      throw new Error(`duplicate tool id: ${manifest.id}`)
+      throw new Error(t('duplicate tool id: {id}', { id: manifest.id }))
     }
     this.tools.set(manifest.id, manifest)
   }

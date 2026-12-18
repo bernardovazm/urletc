@@ -1,22 +1,33 @@
 #!/usr/bin/env node
-// Terminal access (ARCHITECTURE section 5.8): while this program runs, this computer's terminal
-// can be used from anywhere with a room, a name and a password, or one link holding them,
-// end-to-end encrypted over WebRTC with no server in between. Linux and Windows, Node 22+. The
-// app serves it as one file at /urletc.mjs (scripts/term-bundle.mjs inlines its dependencies)
-// and inside urletc.exe for Windows (scripts/term-exe.mjs); from a checkout it runs after
-// `npm ci`.
+// Terminal access (ARCHITECTURE section 5.8): while this program runs with terminal access on,
+// this computer's terminal can be used from devices in one room of the app, end-to-end
+// encrypted over WebRTC with no server in between. Linux and Windows, Node 22+. The app serves
+// it as one file at /urletc.mjs (scripts/term-bundle.mjs inlines its dependencies) and inside
+// urletc.exe for Windows (scripts/term-exe.mjs); from a checkout it runs after `npm ci`.
 //
-//   urletc [start] [--room R] [--name N] [--lan] [--allow-root]
-//   urletc status | new-password | stop
+//   urletc [start] [--room <code|link>] [--name N] [--lan] [--allow-root]
+//   urletc status | stop | access on|off | room <code|link|->
+//   urletc ask on|off | password on|off|new|show | idle <minutes>|never | name <name>
+//   urletc allow <device> | deny <device>
 //   urletc agent [--no-tray] [options]           the agent in the foreground
 //   urletc connect [<link> | -]                   another computer's terminal, here
 //   urletc run [<link> | -] -- <command…>         one command there
 //
-// `start` runs `agent` in the background. On Windows the agent shows an icon in the
-// notification area (scripts/term-tray.cs); on Linux `start` prints the values. Whoever holds
-// them gets a shell as this account with nobody approving, so:
-//   - The password is always generated (term-core says why), and new-password ends every shell
-//     and command at once, then makes the old values stop working.
+// `start` runs `agent` in the background. The agent sits in the shell room of an app room's
+// join code under this computer's name, and the room's Tools > Shells lists it. On Windows it
+// shows an icon in the notification area (scripts/term-tray.cs). A room's 8-character code
+// behind one fixed-salt PBKDF2 can be tabled once for every room, so the code alone does not
+// open a shell:
+//   - Before a device's first shell or command, someone at this computer allows that device
+//     (ask, on by default): the tray asks on Windows, `allow` and `deny` answer anywhere. A key
+//     allowed stays allowed until access turns off, the room or password changes, or the agent
+//     stops.
+//   - An optional generated password salts the channel key, so a holder of the code without it
+//     cannot open the agent's first sealed frame; joins that never open a frame count as wrong
+//     passwords, and 5 in 10 minutes refuse every join for a minute.
+//   - `access off` (or the tray's Terminal access) ends every shell and command at once and
+//     leaves the room; a room or password change does the same first. Access turns itself off
+//     after `idle` minutes (60 by default) with nothing running and nobody waiting.
 //   - Shells and commands get an allow-listed environment: no ssh-agent, display, D-Bus or
 //     tokens.
 //   - Ending a shell or command kills everything it started, setsid and nohup jobs included (on
@@ -27,9 +38,9 @@
 //     compared, and what changed goes to the audit log and the tray.
 //   - No local network addresses reach the other side (host ICE candidates are dropped and IPv6
 //     is off) unless --lan.
-//   - On an account that can become root or administrator without a password, start (and on
-//     Windows the agent with its tray) asks before going on, and a yes is saved; where nobody
-//     can answer, it is refused unless --allow-root.
+//   - On an account that can become root or administrator without a password, start, `access
+//     on` and on Windows the agent with its tray ask before going on, and a yes is saved; where
+//     nobody can answer, it is refused unless --allow-root.
 //
 // Write access is everything this account can do, and whoever has it can hide their tracks from
 // this process; the checks above catch the common cases, not a determined one.
@@ -101,6 +112,39 @@ const MAX_INBOUND_RATE = 1024 * 1024 // bytes per second per connection, counted
 const HANDSHAKE_MS = 15_000
 const LINGER_MS = 2 * 60_000
 const MAX_SHELLS = 3
+// Peers that got a hello and never joined: a Tools > Shells list watching the room stays
+// connected for as long as it is open, so these are capped rather than timed out.
+const MAX_WATCHERS = 32
+const NOTIFY_MS = 10 * 60_000 // one "opened a terminal" balloon per device in this time
+/** Terminal access when agent.json does not say: on, so a fresh install is reachable from the
+ *  room it was downloaded in. */
+export const ACCESS_DEFAULT = true
+/** Ask before each connection when agent.json does not say: the room's code alone must not open
+ *  a shell on a computer somebody is sitting at. */
+export const ASK_DEFAULT = true
+/** Minutes with no shell, command or question before terminal access turns itself off; 0 is
+ *  never. */
+export const IDLE_DEFAULT = 60
+export const IDLE_MAX = 7 * 24 * 60
+// Tests only: an idle minute lasts this many seconds.
+const IDLE_UNIT_MS = Number(process.env.URLETC_TERM_IDLE_SECONDS) > 0 ? Number(process.env.URLETC_TERM_IDLE_SECONDS) * 1000 : 60_000
+const ASK_MS = 120_000 // a question nobody answers in this time is a no
+const MAX_QUESTIONS = 3
+// Wrong passwords: this many joins that never opened a frame in PW_WINDOW_MS refuse every join
+// for PW_LOCK_MS.
+const PW_TRIES = 5
+const PW_WINDOW_MS = 10 * 60_000
+const PW_LOCK_MS = 60_000
+// What a device is told when its session ends for a reason at this computer.
+export const BYE = {
+  denied: 'Someone at that computer said no.',
+  noAnswer: 'Nobody at that computer answered.',
+  accessOff: 'Terminal access was turned off on that computer.',
+  moved: 'That computer moved to another room.',
+  password: "That computer's password changed.",
+  locked: 'Too many wrong passwords. Try again in a minute.',
+  stopped: 'urletc stopped on that computer.',
+}
 const CHECK_MS = 30_000
 const CLOCK_JUMP_MS = 60_000
 const START_WAIT_MS = 20_000
@@ -111,33 +155,98 @@ export const DECLINED = 4
 // Set on the agent start spawns: start asked already, before its wait began, so the agent
 // refuses instead of asking while start waits.
 const NO_ASK = 'URLETC_TERM_NO_ASK'
-const USAGE = `usage: ${RUN} [start] [--room R] [--name N] [--lan] [--allow-root]${WIN ? ' [--hidden]' : ''}
-       ${RUN} status | new-password | stop
-       ${RUN} agent [--no-tray] [--room R] [--name N] [--lan] [--allow-root]
+const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--lan] [--allow-root]${WIN ? ' [--hidden]' : ''}
+       ${RUN} status | stop | access on|off | room <code|link|->
+       ${RUN} ask on|off | password on|off|new|show | idle <minutes>|never | name <name>
+       ${RUN} allow <device> | deny <device>
+       ${RUN} agent [--no-tray] [--room <code|link>] [--name N] [--lan] [--allow-root]
        ${RUN} connect [<link> | -] [--lan] [--timeout S]
        ${RUN} run [<link> | -] [--lan] [--timeout S] -- <command…>
 
-start keeps this computer's terminal reachable in the background${WIN ? ', with an icon in the notification area' : ' and prints its room, name, password and link'}.
-Whoever has them can run commands here as this account; new-password cuts everyone off.
-Options given to start are saved; agent's apply to that run only.${WIN ? ' --hidden starts it without opening its window, as Windows does at sign-in.' : ''}
-On an account that can become root or administrator without a password, start asks before
-going on (No exits ${DECLINED}); a yes, or --allow-root, is saved.
+start keeps this computer's terminal reachable in the background, in the room whose code or
+link --room gives, under this computer's name${WIN ? ', with an icon in the notification area' : ''}. While terminal access is on,
+devices in that room find it under Tools > Shells and can run commands here as this account;
+access off cuts everyone off, and room moves it to another room. Options given to start are
+saved; agent's apply to that run only.${WIN ? ' --hidden starts it without a word, as Windows does at sign-in.' : ''}
+Before a device's first shell or command, someone here allows it (ask on, the default):${WIN ? ' the tray asks, and' : ''}
+allow or deny answers the device code status lists. password on makes devices give this
+computer's password too; show prints it, new replaces it. idle turns terminal access off after
+that many minutes with nothing running (60 by default). Each of these is saved.
+On an account that can become root or administrator without a password, start and access on
+ask before going on (No exits ${DECLINED}); a yes, or start's --allow-root, is saved.
 
 connect opens another computer's terminal here (Ctrl+] then q leaves); run runs one command
-there and exits with its exit code, or 255 when no agent answered within --timeout (60 s),
-which is also what a wrong password looks like. A link on the command line is visible to other
-users of this computer and stays in shell history: put it in URLETC_TERM_LINK or give "-" and
-paste it on standard input. URLETC_TERM_ROOM, _NAME and _PASSWORD work as well.${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
+there and exits with its exit code, or 255 when no agent answered within --timeout (60 s) or
+the agent refused. Their link is …/#/shell/<code>/<computer>, the computer named by its name
+or its agent id; a computer's password comes from URLETC_TERM_PASSWORD, or is asked for on a
+terminal. A link on the command line is visible to other users of this computer and stays in
+shell history: put it in URLETC_TERM_LINK or give "-" and paste it on standard input.${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
 
-const COMMANDS = ['start', 'agent', 'status', 'new-password', 'stop', 'connect', 'run']
+const COMMANDS = ['start', 'agent', 'status', 'stop', 'access', 'room', 'ask', 'password', 'idle', 'name', 'allow', 'deny', 'connect', 'run']
+/** The one-line reason a room given on the command line is refused with. */
+export const BAD_ROOM = "That is not a room link or code: give the room's link, or its code of 8 to 32 letters and digits."
+export const BAD_NAME = 'A name is 1 to 32 letters, digits and dashes.'
+const DEVICE_CODE = /^[0-9a-f]{8}$/
 
+/** The command and its options, or {error} (printed with the usage) or {error, brief} (alone). */
 export function parseArgs(argv) {
   const cmd = !argv.length || argv[0].startsWith('-') ? 'start' : argv[0]
   if (!COMMANDS.includes(cmd)) return { error: `unknown command ${cmd}` }
-  const o = { cmd, room: '', name: '', lan: false, allowRoot: false, tray: true, hidden: false, link: '', timeout: 60_000, command: [] }
+  const o = {
+    cmd,
+    room: '',
+    roomStdin: false,
+    access: null,
+    ask: null,
+    password: '',
+    idle: null,
+    device: '',
+    name: '',
+    lan: false,
+    allowRoot: false,
+    tray: true,
+    hidden: false,
+    link: '',
+    timeout: 60_000,
+    command: [],
+  }
   const client = cmd === 'connect' || cmd === 'run'
   const configures = cmd === 'start' || cmd === 'agent'
-  for (let i = cmd === argv[0] ? 1 : 0; i < argv.length; i++) {
+  let i = cmd === argv[0] ? 1 : 0
+  if (cmd === 'access' || cmd === 'ask') {
+    if (argv.length !== 2 || !['on', 'off'].includes(argv[1])) return { error: `${cmd} takes on or off` }
+    o[cmd] = argv[1] === 'on'
+    return o
+  }
+  if (cmd === 'password') {
+    if (argv.length !== 2 || !['on', 'off', 'new', 'show'].includes(argv[1])) return { error: 'password takes on, off, new or show' }
+    o.password = argv[1]
+    return o
+  }
+  if (cmd === 'idle') {
+    const v = argv[1]
+    const n = /^\d{1,6}$/.test(v ?? '') ? Number(v) : v === 'never' ? 0 : -1
+    if (argv.length !== 2 || n < 0 || n > IDLE_MAX) return { error: `idle takes minutes, 1 to ${IDLE_MAX}, or never` }
+    o.idle = n
+    return o
+  }
+  if (cmd === 'name') {
+    if (argv.length !== 2) return { error: 'name takes the name this computer shows in its room' }
+    if (!(o.name = core.normName(argv[1]) ?? '')) return { error: BAD_NAME, brief: true }
+    return o
+  }
+  if (cmd === 'allow' || cmd === 'deny') {
+    o.device = String(argv[1] ?? '').toLowerCase()
+    if (argv.length !== 2 || !DEVICE_CODE.test(o.device)) return { error: `${cmd} takes the 8-character code of a device waiting, as status lists it` }
+    return o
+  }
+  if (cmd === 'room') {
+    if (argv.length !== 2) return { error: 'room takes a room link or code, or "-" to read one from standard input' }
+    if (argv[1] === '-') o.roomStdin = true
+    else if (!(o.room = core.parseRoomInput(argv[1]) ?? '')) return { error: BAD_ROOM, brief: true }
+    return o
+  }
+  for (; i < argv.length; i++) {
     const a = argv[i]
     if (cmd === 'run' && a === '--') {
       o.command = argv.slice(i + 1)
@@ -145,10 +254,12 @@ export function parseArgs(argv) {
     }
     if (a === '--lan' && (client || configures)) o.lan = true
     else if (configures && a === '--allow-root') o.allowRoot = true
-    else if (configures && (a === '--room' || a === '--name')) {
-      const v = a === '--room' ? core.normRoom(argv[++i]) : core.normName(argv[++i])
-      if (!v) return { error: `${a} takes ${a === '--room' ? 4 : 1} to 32 letters, digits and dashes` }
-      o[a.slice(2)] = v
+    else if (configures && a === '--room') {
+      o.room = core.parseRoomInput(argv[++i]) ?? ''
+      if (!o.room) return { error: BAD_ROOM, brief: true }
+    } else if (configures && a === '--name') {
+      o.name = core.normName(argv[++i]) ?? ''
+      if (!o.name) return { error: '--name takes 1 to 32 letters, digits and dashes' }
     } else if (cmd === 'agent' && a === '--no-tray') o.tray = false
     else if (cmd === 'start' && a === '--hidden') o.hidden = true
     else if (client && a === '--timeout') {
@@ -160,6 +271,15 @@ export function parseArgs(argv) {
   }
   if (cmd === 'run' && !o.command.join(' ').trim()) return { error: 'run takes a command after --' }
   return o
+}
+
+/** The room in a clipboard that Windows start reads when nothing is saved: only a whole
+ *  `<origin>/#/shell/<code>…` link, which is what Download App copies, so an ordinary invite
+ *  link copied for sharing never puts a fresh install in a room. */
+export function clipboardRoom(text, origin = ORIGIN) {
+  const t = String(text ?? '').trim()
+  if (!t.startsWith(`${origin.replace(/\/+$/, '')}/#/shell/`)) return null
+  return core.parseShellLink(t)?.code ?? null
 }
 
 /** The shell's environment: what a login shell needs, and nothing that reaches other
@@ -205,14 +325,16 @@ export function rootAction({ why, allowRoot, cmd, win, tray, tty, noAsk }) {
   return cmd === 'agent' && win && tray ? 'ask' : 'refuse'
 }
 
-/** What the values give on such an account: one sentence, after the reason. */
-export const rootRisk = (why) => `${why}, so whoever has the room, name and password could take over this whole computer, not just this account.`
+/** What terminal access gives on such an account: one sentence, after the reason. */
+export const rootRisk = (why) => `${why}, so anyone in the room this computer joins could take over this whole computer, not just this account.`
 
-/** The question, as the Windows dialog and the terminal show it. */
-export function rootQuestion(why, tty = false) {
+const START_ANYWAY = 'Start anyway?'
+/** The question, as the Windows dialog and the terminal show it; `act` is what Yes does. */
+export function rootQuestion(why, tty = false, act = START_ANYWAY) {
   const risk = rootRisk(why)
-  return `${risk[0].toUpperCase()}${risk.slice(1)}${tty ? '\nStart anyway? [y/N] ' : '\n\nStart anyway?'}`
+  return `${risk[0].toUpperCase()}${risk.slice(1)}${tty ? `\n${act} [y/N] ` : `\n\n${act}`}`
 }
+const ACCESS_ANYWAY = 'Turn terminal access on anyway?'
 
 /** An answer typed at "Start anyway? [y/N]": y or yes in any case; anything else is No. */
 export const isYes = (line) => /^\s*y(es)?\s*$/i.test(String(line ?? ''))
@@ -359,32 +481,76 @@ function machineId() {
   return ''
 }
 
+const CONFIG_VERSION = 3
+
 function saveConfig(c) {
-  const { v, machine, room, name, password, lan, allowRoot, key } = c
-  writePrivate(statePath('agent.json'), `${JSON.stringify({ v, machine, room, name, password, lan, allowRoot, key }, null, 2)}\n`)
+  const { machine, code, name, lan, allowRoot, access, ask, password, idle, key } = c
+  writePrivate(
+    statePath('agent.json'),
+    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, lan, allowRoot, access, ask, password: password || null, idle, key }, null, 2)}\n`,
+  )
 }
 
-/** agent.json, made again when it is missing, broken or was written on another computer: a home
- *  folder shared between computers must not make two agents answer to one password. */
+/**
+ * agent.json as {v, machine, code, name, lan, allowRoot, access, ask, password, idle, key}; code
+ * is '' when no room is known and password null when none is required. A file of the version
+ * before shell rooms (v 1) keeps its name, options and key, so the pins devices hold and the
+ * control pipe's name stay; its room and password reach nothing now and are dropped, and the
+ * settings it did not have take their defaults. A file that is missing, broken or was written
+ * on another computer is made again with a fresh key and no room: a home folder shared between
+ * computers must not make two agents answer with one key.
+ */
 async function loadConfig() {
   const c = readJson(statePath('agent.json'))
   const machine = machineId()
-  const same = c?.v === 1 && c.machine === machine
-  if (same && core.normRoom(c.room) === c.room && core.normName(c.name) === c.name && core.normPassword(c.password) === c.password && typeof c.key === 'string') return c
-  const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])
-  const key = Buffer.from(await crypto.subtle.exportKey('pkcs8', pair.privateKey)).toString('base64')
-  const fresh = {
-    v: 1,
+  const known = (c?.v === 1 || c?.v === CONFIG_VERSION) && c.machine === machine && typeof c.key === 'string'
+  let key = known ? c.key : ''
+  try {
+    if (key) await agentKeys(key)
+  } catch {
+    key = ''
+  }
+  if (!key) {
+    const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])
+    key = Buffer.from(await crypto.subtle.exportKey('pkcs8', pair.privateKey)).toString('base64')
+  }
+  const same = known && key === c.key
+  const v3 = same && c.v === CONFIG_VERSION
+  const cfg = {
+    v: CONFIG_VERSION,
     machine,
-    room: core.newRoom(),
+    code: (v3 && core.normCode(c.code)) || '',
     name: (same && core.normName(c.name)) || core.defaultName(os.hostname()),
-    password: core.newPassword(),
     lan: same && !!c.lan,
     allowRoot: same && !!c.allowRoot,
+    access: same && typeof c.access === 'boolean' ? c.access : ACCESS_DEFAULT,
+    ask: v3 && typeof c.ask === 'boolean' ? c.ask : ASK_DEFAULT,
+    password: (v3 && core.normPassword(c.password)) || null,
+    idle: v3 && Number.isInteger(c.idle) && c.idle >= 0 && c.idle <= IDLE_MAX ? c.idle : IDLE_DEFAULT,
     key,
   }
-  saveConfig(fresh)
-  return fresh
+  const stored = c && {
+    v: c.v,
+    machine: c.machine,
+    code: c.code || '',
+    name: c.name,
+    lan: c.lan,
+    allowRoot: c.allowRoot,
+    access: c.access,
+    ask: c.ask,
+    password: c.password,
+    idle: c.idle,
+    key: c.key,
+  }
+  if (JSON.stringify(stored) !== JSON.stringify(cfg)) saveConfig(cfg)
+  return cfg
+}
+
+/** agent.json as it is on disk now when it is still the file `cfg` came from (this version,
+ *  this machine, this key), else null. */
+function savedConfig(cfg) {
+  const c = readJson(statePath('agent.json'))
+  return c?.v === CONFIG_VERSION && c.machine === cfg.machine && c.key === cfg.key ? c : null
 }
 
 /** The agent's signing key and its public half, from agent.json's pkcs8. */
@@ -612,7 +778,15 @@ async function persistenceSnapshot() {
     snap.set(label, r.error ? 'unavailable' : sha(pick(String(r.stdout))))
   }
   cmd('crontab', 'crontab', ['-l'])
-  cmd('systemd user unit files', 'systemctl', ['--user', 'list-unit-files', '--no-legend', '--no-pager'])
+  // Without scopes: every terminal tab, tmux pane, snap or desktop app launch anywhere in the
+  // session adds a transient one for the processes it already started, and a scope starts
+  // nothing. A transient service, timer, path or socket is still listed here and below.
+  cmd('systemd user unit files', 'systemctl', ['--user', 'list-unit-files', '--no-legend', '--no-pager'], (s) =>
+    s
+      .split('\n')
+      .filter((l) => !/^\S+\.scope\s/.test(l))
+      .join('\n'),
+  )
   // Names only, of the kinds that start something: a transient `systemd-run --user` service
   // shows up, while the states of devices, mounts, app scopes and timer runs, which change on
   // their own over hours, do not.
@@ -739,13 +913,14 @@ function joinShellRoom(joinRoom, PC, d) {
 
 const controlFile = () => statePath('run', 'control.json')
 
-/** The running agent's answer to one request, or null when none answers. */
-function control(op, timeoutMs = 5000) {
+/** The running agent's answer to one request (`args` go along with op), or null when none
+ *  answers. */
+function control(op, timeoutMs = 5000, args = {}) {
   const info = readJson(controlFile())
   if (typeof info?.pipe !== 'string' || typeof info?.token !== 'string') return Promise.resolve(null)
   return new Promise((resolve) => {
     let got = ''
-    const c = net.connect(info.pipe, () => c.write(`${JSON.stringify({ token: info.token, op })}\n`))
+    const c = net.connect(info.pipe, () => c.write(`${JSON.stringify({ ...args, token: info.token, op })}\n`))
     const done = (v) => {
       c.destroy()
       resolve(v)
@@ -775,7 +950,7 @@ const listen = (server, where) =>
     })
   })
 
-/** Serves `handle(op)` to whoever presents the token in control.json; returns the close. The
+/** Serves `handle(op, request)` to whoever presents the token in control.json; returns the close. The
  *  Windows pipe is named from the agent key, which only this account can read: a second agent of
  *  the account fails to create it, and another account cannot create it first. */
 async function serveControl(handle, secret) {
@@ -800,7 +975,7 @@ async function serveControl(handle, secret) {
       if (t.length !== token.length || !timingSafeEqual(t, Buffer.from(token))) return c.destroy()
       c.setTimeout(0)
       Promise.resolve()
-        .then(() => handle(String(req.op)))
+        .then(() => handle(String(req.op), req))
         .then(
           (ans) => c.end(`${JSON.stringify(ans)}\n`),
           (e) => c.end(`${JSON.stringify({ error: String(e?.message ?? e) })}\n`),
@@ -860,7 +1035,7 @@ async function serveControl(handle, secret) {
 // ---------- audit ----------
 
 /** audit(ev, fields): one line in audit.jsonl (0600), and in journald when there is one. Never
- *  input, a command, the password or the link. */
+ *  input, a command, the room's code or a link: the code is what admits a device. */
 function auditLog() {
   const file = statePath('audit.jsonl')
   let journal = null
@@ -910,16 +1085,14 @@ function rootRefusal() {
 const trayIcon = () => (typeof __URLETC_ICON__ === 'string' ? Buffer.from(__URLETC_ICON__, 'base64') : readFileSync(path.join(path.dirname(SELF), 'urletc.ico')))
 const autostartCommand = () => `${[process.execPath, ...SELF_ARGV].map((a) => `"${a}"`).join(' ')} start --hidden`
 
+/** The Windows dialog for rootQuestion, worded in the language Windows shows (term-win.mjs
+ *  carries the Portuguese and Spanish). */
+const winQuestion = (why, act = START_ANYWAY) => win.ask(win.questionTexts(why, act, rootQuestion(why, false, act)))
+
 /** The answer to `prompt` on this terminal: 'yes' for y or yes, else 'no', end of input too. */
 async function askTerminal(prompt) {
   process.stderr.write(prompt)
-  const rl = createInterface({ input: process.stdin, terminal: false })
-  const line = await new Promise((resolve) => {
-    rl.once('line', resolve)
-    rl.once('close', () => resolve(''))
-  })
-  rl.close()
-  return isYes(line) ? 'yes' : 'no'
+  return isYes(await nextLine()) ? 'yes' : 'no'
 }
 
 /**
@@ -937,7 +1110,7 @@ async function rootGate(o, allowRoot, saveYes) {
   const action = rootAction({ why, allowRoot, cmd: o.cmd, win: WIN, tray: o.tray, tty, noAsk: !!process.env[NO_ASK] })
   if (action === 'run') return null
   if (action === 'ask') {
-    const answer = WIN ? await win.ask(rootQuestion(why)) : await askTerminal(rootQuestion(why, true))
+    const answer = WIN ? await winQuestion(why) : await askTerminal(rootQuestion(why, true))
     if (answer === 'yes') {
       saveYes()
       return null
@@ -953,19 +1126,32 @@ async function agent(o) {
   const problem = platformProblem()
   if (problem) return fail(problem, 1)
   let saved = await loadConfig()
-  const cfg = { ...saved, room: o.room || saved.room, name: o.name || saved.name, lan: o.lan || saved.lan, allowRoot: o.allowRoot || saved.allowRoot }
+  const cfg = { ...saved, code: o.room || saved.code, name: o.name || saved.name, lan: o.lan || saved.lan, allowRoot: o.allowRoot || saved.allowRoot }
   const useTray = WIN && o.tray
-  const refused = await rootGate(o, cfg.allowRoot, () => {
-    saved = { ...saved, allowRoot: true }
+  // Only the tray can ask for a room once running; elsewhere a room has to be known up front.
+  if (!cfg.code && !useTray) return fail(NO_ROOM(), 2)
+  /** Writes `patch` into agent.json over what is on disk now, so a value this run took from its
+   *  options (agent's apply to that run only) is not saved with it. */
+  const persist = (patch) => {
+    saved = { ...(savedConfig(saved) ?? saved), ...patch }
     saveConfig(saved)
-    cfg.allowRoot = true
-  })
-  if (refused !== null) return refused
-  if (await control('status')) return fail('urletc is already running for this account.', 1)
+  }
+  // Asked only while access is on: an agent with access off holds no room, and turning access
+  // on asks then.
+  if (cfg.access) {
+    const refused = await rootGate(o, cfg.allowRoot, () => {
+      persist({ allowRoot: true })
+      cfg.allowRoot = true
+    })
+    if (refused !== null) return refused
+  }
+  const running = await control('status')
+  if (running) return fail(current3(running) ? 'urletc is already running for this account.' : EARLIER(running), 1)
 
   const keys = await agentKeys(cfg.key)
   const audit = auditLog()
   const OS = WIN ? 'windows' : 'linux'
+  const account = os.userInfo().username
   const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
   const PC = peerConnection(RTCPeerConnection, cfg.lan, true)
   /** @type {Map<string, any>} connections by Trystero peer id */
@@ -974,6 +1160,10 @@ async function agent(o) {
   const shells = new Map()
   /** @type {Set<any>} commands running */
   const runs = new Set()
+  /** @type {Map<string, any>} questions to the person at this computer, by device key */
+  const questions = new Map()
+  /** Device keys someone here allowed since access was last turned on. */
+  const allowed = new Set()
   const work = new Set() // kills and persistence reports in flight
   let current = null // the joined room
   let roomQ = Promise.resolve()
@@ -982,6 +1172,10 @@ async function agent(o) {
   let autostart = WIN && win.autostartOn()
   let stopControl = () => {}
   let checkTimer = null
+  let idleTimer = null
+  let pwFails = [] // when joins under the password ended without opening a frame
+  let lockUntil = 0
+  let pwChanging = false // no hello goes out while the password changes
 
   const track = (pr) => {
     const t = Promise.resolve(pr)
@@ -990,26 +1184,67 @@ async function agent(o) {
     work.add(t)
     return t
   }
-  const link = () => core.shellLink(ORIGIN, cfg.room, cfg.name, cfg.password, keys.id)
+  const link = () => (cfg.code ? core.shellLink(ORIGIN, cfg.code, keys.id) : '')
   const devices = () => [
     ...[...peers.values()].filter((p) => p.mode).map((p) => ({ code: p.code, kind: p.mode, since: p.since, connected: true })),
     ...[...shells.values()].filter((s) => !s.peer).map((s) => ({ code: s.code, kind: 'shell', since: s.since, connected: false })),
   ]
-  const info = () => ({ pid: process.pid, room: cfg.room, name: cfg.name, password: core.showPassword(cfg.password), link: link(), agent: keys.id, os: OS, devices: devices() })
+  const info = () => ({
+    v: core.TERM_VERSION,
+    pid: process.pid,
+    code: cfg.code,
+    name: cfg.name,
+    access: cfg.access,
+    ask: cfg.ask,
+    password: cfg.password ? core.showPassword(cfg.password) : null,
+    idle: cfg.idle,
+    waiting: [...questions.values()].map((q) => q.code),
+    link: link(),
+    agent: keys.id,
+    os: OS,
+    devices: devices(),
+    autostart,
+  })
+  // Tray lines carry message keys and values; the tray words them in its own language.
   const showState = () =>
     tray?.send([
       'state',
-      cfg.room,
+      cfg.code,
       cfg.name,
-      core.showPassword(cfg.password),
+      cfg.access ? '1' : '0',
       link(),
-      keys.id,
       autostart ? '1' : '0',
       devices()
         .filter((d) => d.connected)
-        .map((d) => `${d.code} since ${hhmm(d.since)}`)
-        .join('\x1f'),
+        .map((d) => d.code)
+        .join(','),
+      cfg.ask ? '1' : '0',
+      cfg.password ? core.showPassword(cfg.password) : '',
+      String(cfg.idle),
     ])
+  /** What the person at a Linux computer is told: the agent's output, and a desktop
+   *  notification when notify-send is there. */
+  const announce = (text, summary = '') => {
+    process.stdout.write(`${text}\n`)
+    if (WIN || !summary) return
+    try {
+      const n = spawn('notify-send', [summary, text], { stdio: 'ignore', detached: true })
+      n.on('error', () => {})
+      n.unref()
+    } catch {
+      /* no desktop notifications here */
+    }
+  }
+  // One balloon per device in NOTIFY_MS, so a reloading tab does not repeat it.
+  const notified = new Map()
+  const notifyOpened = (code) => {
+    if (!tray) return
+    const now = Date.now()
+    if (now - (notified.get(code) ?? -Infinity) < NOTIFY_MS) return
+    notified.set(code, now)
+    for (const [c, t] of notified) if (now - t >= NOTIFY_MS) notified.delete(c)
+    tray.send(['notify', 'opened', code.toUpperCase()])
+  }
 
   // ----- persistence: one baseline from the first shell or command until the last one ends -----
   let watch = null
@@ -1040,9 +1275,35 @@ async function agent(o) {
     if (!items.length) return
     const codes = [...w.devices]
     audit('changed', { items, devices: codes })
-    const text = `Changed while ${codes.join(', ')} ${codes.length > 1 ? 'were' : 'was'} connected: ${items.join(', ')}`
-    process.stdout.write(`${text}\n`)
-    tray?.send(['notify', 'urletc: check these changes', text])
+    process.stdout.write(`Changed while ${codes.join(', ')} ${codes.length > 1 ? 'were' : 'was'} connected: ${items.join(', ')}\n`)
+    tray?.send(['notify', 'changed', codes.join(', '), items.join(', ')])
+  }
+
+  // ----- idle: access turns off after cfg.idle minutes with no shell, command or question -----
+  const busy = () => shells.size + runs.size + questions.size > 0
+  /** Restarts the idle clock; called when access turns on and when the last session or question
+   *  ends. A clock that runs out while something is busy does nothing: the end restarts it. */
+  function armIdle() {
+    clearTimeout(idleTimer)
+    idleTimer = null
+    if (ending || !cfg.access || !cfg.idle) return
+    idleTimer = setTimeout(idleOut, cfg.idle * IDLE_UNIT_MS)
+  }
+  const idleCheckpoint = () => {
+    if (!busy()) armIdle()
+  }
+  function idleOut() {
+    idleTimer = null
+    if (ending || !cfg.access || !cfg.idle || busy()) return
+    const minutes = cfg.idle
+    void inTurn(() => (cfg.access && !busy() ? accessOff('idle') : null)).then(
+      (r) => {
+        if (!r || cfg.access) return
+        if (tray) tray.send(['notify', 'idle', String(minutes)])
+        else announce(`Terminal access turned off after ${minutes} minute${minutes === 1 ? '' : 's'} unused. \`${RUN} access on\` turns it on.`)
+      },
+      (e) => process.stderr.write(`${e?.stack ?? e}\n`),
+    )
   }
 
   // ----- sending -----
@@ -1074,6 +1335,10 @@ async function agent(o) {
     for (let i = 0; i < bytes.length; i += core.MAX_PAYLOAD) send(p, type, bytes.subarray(i, i + core.MAX_PAYLOAD))
   }
 
+  // Why a connection under the password ended before any frame of its device opened: the device
+  // could not open the agent's STATE, or sealed under another key, so it holds another password.
+  const NO_KEY = new Set(['no request', 'bad frame', 'disconnected'])
+
   function drop(p, why, bye = '') {
     if (p.gone) return
     if (bye) send(p, core.F.BYE, core.encodeJson({ reason: bye }), true)
@@ -1083,6 +1348,8 @@ async function agent(o) {
     const pc = p.room.room.getPeers()[p.peerId]
     // What is queued for the device leaves first.
     void p.q.then(() => setTimeout(() => pc?.close(), p.channel ? 500 : 0))
+    if (p.question) withdraw(p)
+    if (p.pw && p.channel && !p.opened && NO_KEY.has(why)) wrongPassword(p)
     const s = p.shell
     if (s?.peer === p) {
       s.peer = null
@@ -1096,6 +1363,92 @@ async function agent(o) {
     if (p.run) endRun(p.run, why)
     showState()
   }
+
+  /** Counts a join under the password that never opened a frame; PW_TRIES of them in
+   *  PW_WINDOW_MS refuse every join for PW_LOCK_MS. An offline guess costs the same 200k HMACs,
+   *  so this mostly tells the person at the computer that someone is guessing. */
+  function wrongPassword(p) {
+    const now = Date.now()
+    pwFails = pwFails.filter((t) => now - t < PW_WINDOW_MS)
+    pwFails.push(now)
+    const locked = pwFails.length >= PW_TRIES
+    audit('wrong-password', { device: p.code, ...(locked ? { refusing: PW_LOCK_MS / 1000 } : {}) })
+    if (!locked) return
+    pwFails = []
+    lockUntil = now + PW_LOCK_MS
+    if (tray) tray.send(['notify', 'wrongpw'])
+    else announce('Several wrong passwords for this computer: every device is refused for a minute.', 'urletc')
+  }
+
+  // ----- questions: someone at this computer allows each device key once per run -----
+  /** Holds the device's first request and asks about its key: one question per key, at most
+   *  MAX_QUESTIONS open, each with a code no other open question shows, since the person
+   *  answers by that code. */
+  function askFor(p, req) {
+    let q = questions.get(p.dev)
+    if (!q) {
+      if (questions.size >= MAX_QUESTIONS || [...questions.values()].some((x) => x.code === p.code)) {
+        audit('busy', { device: p.code })
+        return drop(p, 'busy', 'busy')
+      }
+      q = { dev: p.dev, code: p.code, peers: new Set(), since: Date.now(), timer: null }
+      q.timer = setTimeout(() => decide(q, false, 'no answer'), ASK_MS)
+      questions.set(p.dev, q)
+      if (tray) tray.send(['ask', p.code.toUpperCase(), account])
+      else
+        announce(
+          `Device ${p.code} wants this computer's terminal as ${account}: \`${RUN} allow ${p.code}\` lets it in, \`${RUN} deny ${p.code}\` refuses. It waits ${ASK_MS / 60_000} minutes.`,
+          `urletc: device ${p.code} wants this computer's terminal. Run: ${RUN} allow ${p.code}`,
+        )
+    } else if (q.peers.size >= MAX_SHELLS) return drop(p, 'busy', 'busy')
+    p.held = { ...req, input: [], inputBytes: 0 }
+    p.question = q
+    q.peers.add(p)
+    send(p, core.F.WAIT, core.encodeJson({}))
+    showState()
+  }
+  /** Answers a question: yes lets its held requests through and, unless `why` says the setting
+   *  did it, allows the key until access turns off; no ends them with the reason. */
+  function decide(q, yes, why = '') {
+    if (questions.get(q.dev) !== q) return false
+    questions.delete(q.dev)
+    clearTimeout(q.timer)
+    tray?.send(['unask', q.code.toUpperCase()])
+    audit(yes ? 'allow' : 'deny', { device: q.code, ...(why ? { why } : {}) })
+    if (yes && !why) allowed.add(q.dev)
+    for (const p of [...q.peers]) {
+      p.question = null
+      const req = p.held
+      p.held = null
+      if (p.gone) continue
+      if (!yes) drop(p, why || 'denied', why === 'no answer' ? BYE.noAnswer : BYE.denied)
+      else
+        void Promise.resolve()
+          .then(() => begin(p, req))
+          .catch((e) => {
+            process.stderr.write(`could not start: ${e?.code || e?.name || 'error'}\n`)
+            drop(p, 'could not start')
+          })
+    }
+    q.peers.clear()
+    idleCheckpoint()
+    showState()
+    return true
+  }
+  /** A question whose devices all left is withdrawn. */
+  function withdraw(p) {
+    const q = p.question
+    p.question = null
+    p.held = null
+    q.peers.delete(p)
+    if (q.peers.size || questions.get(q.dev) !== q) return
+    questions.delete(q.dev)
+    clearTimeout(q.timer)
+    tray?.send(['unask', q.code.toUpperCase()])
+    idleCheckpoint()
+  }
+  /** The open question shown as `code`, or null. */
+  const questionOf = (code) => [...questions.values()].find((q) => q.code === code) ?? null
 
   // ----- shells -----
   /** Makes room for one more shell or command: the oldest shell waiting for its device goes when
@@ -1139,9 +1492,17 @@ async function agent(o) {
     if (s.pendingBytes >= FLUSH_BYTES) flush(s)
     else s.flushTimer ??= setTimeout(() => flush(s), FLUSH_MS)
   }
+  /** Keyboard input for a shell, held while it is still starting. */
+  function shellInput(s, b) {
+    if (b.length > core.MAX_IN || s.ended) return
+    if (s.pty) s.pty.write(b)
+    else if (s.earlyBytes + b.length <= EARLY_INPUT) {
+      s.early.push(b)
+      s.earlyBytes += b.length
+    }
+  }
 
   async function openShell(p, size) {
-    if (!size) return drop(p, 'bad request')
     p.mode = 'shell'
     p.since = Date.now()
     const old = shells.get(p.dev)
@@ -1155,6 +1516,7 @@ async function agent(o) {
       old.drained()
       old.watch?.devices.add(p.code)
       audit('connect', { device: p.code, again: true })
+      notifyOpened(p.code)
       sendBytes(p, core.F.OUT, Buffer.concat([Buffer.from('\x1bc'), ...old.ring]))
       old.size = size
       old.pty?.resize(size.cols, size.rows)
@@ -1193,6 +1555,7 @@ async function agent(o) {
     p.shell = s
     shells.set(p.dev, s)
     audit('connect', { device: p.code })
+    notifyOpened(p.code)
     showState()
     await s.watch.base
     if (s.ended) return
@@ -1227,18 +1590,12 @@ async function agent(o) {
         .then((pty) => pty?.kill())
         .finally(() => watchEnd(s.watch)),
     )
+    idleCheckpoint()
     return s.killed
   }
 
   // ----- commands -----
-  async function startRun(p, payload) {
-    let command = null
-    try {
-      command = core.decodeJson(payload)?.cmd
-    } catch {
-      /* refused below */
-    }
-    if (typeof command !== 'string' || !command.trim()) return drop(p, 'bad request')
+  async function startRun(p, command) {
     if (!roomFor(p)) return
     p.mode = 'run'
     p.since = Date.now()
@@ -1252,6 +1609,7 @@ async function agent(o) {
     p.run = run
     runs.add(run)
     audit('run', { device: p.code })
+    notifyOpened(p.code)
     showState()
     await run.watch.base
     if (run.done) return
@@ -1293,72 +1651,196 @@ async function agent(o) {
         .then((child) => child?.kill())
         .finally(() => watchEnd(run.watch)),
     )
+    idleCheckpoint()
     return run.killed
   }
 
-  /** Every shell and command ends; resolves once all they started is dead. */
-  function endAll(bye) {
+  /** A request let through: the shell (with the input that came while it waited) or the
+   *  command. */
+  function begin(p, req) {
+    if (req.type !== core.F.RESIZE) return startRun(p, req.command)
+    const started = openShell(p, req.size)
+    if (p.shell) for (const b of req.input) shellInput(p.shell, b)
+    return started
+  }
+
+  /** Every shell and command ends, and every device with a channel or a join on the way is let
+   *  go with `bye`; lists watching the room stay. Resolves once all they started is dead. */
+  function endSessions(bye) {
     const killed = [...shells.values()].map((s) => endShell(s, 'ended', bye))
     for (const run of [...runs]) {
       drop(run.p, 'ended', bye)
       killed.push(endRun(run, 'ended'))
     }
-    for (const p of [...peers.values()]) drop(p, 'ended', bye)
+    for (const p of [...peers.values()]) if (p.channel || p.joinTaken) drop(p, 'ended', bye)
     return Promise.all(killed)
+  }
+  /** endSessions, and every other connection is dropped too, before the room is left. */
+  function endAll(bye) {
+    const killed = endSessions(bye)
+    for (const p of [...peers.values()]) drop(p, 'ended')
+    return killed
   }
 
   // ----- room -----
-  async function hello(r, peerId) {
+  /** Pre-join peers past MAX_WATCHERS: the oldest device first, another agent only when no
+   *  device is left to drop. */
+  function capWatchers() {
+    const waiting = [...peers.values()].filter((x) => !x.channel && !x.gone)
+    for (let n = waiting.length - MAX_WATCHERS; n > 0; n--) {
+      const i = Math.max(
+        0,
+        waiting.findIndex((x) => !x.agent),
+      )
+      drop(waiting.splice(i, 1)[0], 'too many watching')
+    }
+  }
+
+  /** The channel key of a room under `password`, worked out once per room and password: 200k
+   *  PBKDF2 iterations. */
+  function passwordKey(r, password) {
+    if (r.pwKey?.password !== password) r.pwKey = { password, psk: core.passwordPsk(r, keys.id, password) }
+    return r.pwKey.psk
+  }
+
+  async function onPeer(r, peerId) {
     if (ending || current !== r || peers.has(peerId)) return
-    const p = { peerId, room: r, q: Promise.resolve(), backlog: 0, gone: false, frames: 0, mode: null }
+    // No handshake deadline: a Tools > Shells list reads this hello and never joins, and stays
+    // as long as it is open. capWatchers bounds how many such peers are held.
+    const p = { peerId, room: r, q: Promise.resolve(), backlog: 0, gone: false, frames: 0, mode: null, agent: false, gen: 0, hello: null }
     peers.set(peerId, p)
-    p.timer = setTimeout(() => drop(p, 'no handshake'), HANDSHAKE_MS)
+    capWatchers()
+    if (p.gone) return
     const fps = core.dtlsFingerprints(r.room.getPeers()[peerId])
     if (!fps) return drop(p, 'no certificates')
     p.fps = fps
-    p.eph = await core.newEphemeral()
-    p.ephRaw = await core.rawPublic(p.eph)
-    p.hello = core.helloTranscript(core.TERM_KIND, r.roomId, p.ephRaw, fps[0], fps[1])
-    const sig = await core.signWith(keys.privateKey, p.hello)
-    if (p.gone) return
+    await sendHello(p)
+  }
+
+  /**
+   * Signs and sends a hello with the name, OS, password flag and ask flag as they are now, with
+   * a fresh ephemeral key. Each call supersedes the ones before on that connection (gen): only
+   * the latest is answered, so a join made against a hello sent before a password change never
+   * gets a channel under the key it named.
+   */
+  async function sendHello(p) {
+    const gen = ++p.gen
+    const r = p.room
+    const eph = await core.newEphemeral()
+    const ephRaw = await core.rawPublic(eph)
+    const password = cfg.password
+    const psk = password ? await passwordKey(r, password) : r.psk
+    if (p.gone || p.gen !== gen || pwChanging || cfg.password !== password) return
+    const { name, ask } = cfg
+    const hello = core.helloTranscript(core.TERM_KIND, r.roomId, ephRaw, p.fps[0], p.fps[1], name, OS, !!password, ask)
+    const sig = await core.signWith(keys.privateKey, hello)
+    if (p.gone || p.gen !== gen) return
+    Object.assign(p, { eph, ephRaw, hello, psk, pw: !!password })
     await r.th
-      .send({ t: 'hello', v: core.TERM_VERSION, kind: core.TERM_KIND, ak: core.toB64u(keys.pub), eph: core.toB64u(p.ephRaw), sig: core.toB64u(sig) }, { target: peerId })
+      .send(
+        {
+          t: 'hello',
+          v: core.TERM_VERSION,
+          kind: core.TERM_KIND,
+          ak: core.toB64u(keys.pub),
+          eph: core.toB64u(ephRaw),
+          sig: core.toB64u(sig),
+          name,
+          os: OS,
+          pw: password ? 1 : 0,
+          ask: ask ? 1 : 0,
+        },
+        { target: p.peerId },
+      )
       .catch(() => drop(p, 'send failed'))
+  }
+  /** A fresh hello on every connection still before its join, so lists watching the room show
+   *  a new name, password flag or ask flag by agent id. Connections with a channel keep theirs.
+   *  `invalidate` refuses a join to the hello sent before at once, rather than once the new one
+   *  is out: the password changed, and that hello named the old key. */
+  function rehello(invalidate = false) {
+    for (const p of [...peers.values()]) {
+      if (p.gone || p.agent || p.channel || p.joinTaken || p.room !== current) continue
+      if (invalidate) {
+        p.hello = null
+        p.gen++
+        continue
+      }
+      void sendHello(p).catch((e) => {
+        process.stderr.write(`bad handshake: ${e?.code || e?.name || 'error'}\n`)
+        drop(p, 'bad handshake')
+      })
+    }
   }
 
   async function onJoin(r, data, peerId) {
     const p = peers.get(peerId)
-    if (!p || p.room !== r || p.joinTaken || !p.hello) return
+    if (!p || p.room !== r || p.agent || p.joinTaken || p.gone) return
+    // Another computer's agent in the same room says hello as this one does. It is no device:
+    // nothing it sends is answered, and it is not dropped, which would only make Trystero
+    // connect the two again.
+    if (data?.t === 'hello') {
+      p.agent = true
+      return
+    }
+    // A join to a hello a newer one replaced: the device reconnects and gets the new one.
+    if (!p.hello) return drop(p, 'stale handshake')
     p.joinTaken = true
+    const { gen, eph: myEph, ephRaw, hello, psk, pw } = p
     const eph = b64(data?.eph, 32)
     const dev = b64(data?.dev, 32)
     const sig = b64(data?.sig, 64)
     if (data?.t !== 'join' || data?.v !== core.TERM_VERSION || !eph || !dev || !sig) return drop(p, 'bad handshake')
-    const join = core.joinTranscript(core.TERM_KIND, r.roomId, eph, p.ephRaw, p.fps[1], p.fps[0])
+    const join = core.joinTranscript(core.TERM_KIND, r.roomId, eph, ephRaw, p.fps[1], p.fps[0])
     if (!(await core.verifyWith(dev, sig, join))) return drop(p, 'bad signature')
-    const channel = await core.openTermChannel({ ephPair: p.eph, theirEph: eph, psk: r.psk, hello: p.hello, join, agent: true })
+    const channel = await core.openTermChannel({ ephPair: myEph, theirEph: eph, psk, hello, join, agent: true })
     p.dev = core.toHex(dev)
     p.code = await core.deviceCode(dev)
     if (p.gone) return
+    if (p.gen !== gen) return drop(p, 'stale handshake')
     p.channel = channel
-    // Its first frame says shell or command; one that never comes is dropped like a handshake.
-    clearTimeout(p.timer)
+    p.pw = pw
+    const state = core.encodeJson({ name: cfg.name, device: p.code, os: OS, agent: keys.id })
+    // Refusing every join while someone guesses at the password. A device with the right one
+    // opens STATE and reads why; one without opens nothing and is not counted again.
+    if (pw && Date.now() < lockUntil) {
+      send(p, core.F.STATE, state)
+      return drop(p, 'locked', BYE.locked)
+    }
+    // Its first frame says shell or command; one that never comes is dropped.
     p.timer = setTimeout(() => drop(p, 'no request'), HANDSHAKE_MS)
-    send(p, core.F.STATE, core.encodeJson({ name: cfg.name, device: p.code, os: OS, agent: keys.id }))
+    send(p, core.F.STATE, state)
+  }
+
+  /** The request a device's first frame makes, or null when it is no request. */
+  function readRequest(f) {
+    if (f.type === core.F.RESIZE) {
+      const size = core.decodeSize(f.payload)
+      return size && { type: core.F.RESIZE, size, input: [] }
+    }
+    if (f.type !== core.F.EXEC) return null
+    let command = null
+    try {
+      command = core.decodeJson(f.payload)?.cmd
+    } catch {
+      /* no request */
+    }
+    return typeof command === 'string' && command.trim() ? { type: core.F.EXEC, command } : null
   }
 
   async function onFrame(r, data, peerId) {
     const p = peers.get(peerId)
     if (!p?.channel || p.gone || p.room !== r) return
     // Before decrypting: only a shell's device has more to send than its request and a goodbye,
-    // and a shell's is capped well above typing speed.
+    // and a shell's is capped well above typing speed. A shell waiting for its question holds
+    // what is typed meanwhile, up to EARLY_INPUT.
     p.frames++
     const now = Date.now()
     if (!p.rateStart || now - p.rateStart > 1000) {
       p.rateStart = now
       p.rateFrames = 0
     }
-    if ((p.mode !== 'shell' && p.frames > 8) || ++p.rateFrames > 400) return drop(p, 'flooding')
+    if ((p.mode !== 'shell' && p.held?.type !== core.F.RESIZE && p.frames > 8) || ++p.rateFrames > 400) return drop(p, 'flooding')
     // Only bytes: new Uint8Array() of an array-like object walks it element by element.
     if (!(data instanceof Uint8Array || data instanceof ArrayBuffer)) return drop(p, 'bad frame')
     let f
@@ -1368,27 +1850,33 @@ async function agent(o) {
       return drop(p, 'bad frame')
     }
     if (p.gone) return
+    p.opened = true
     if (f.type === core.F.BYE) {
       const s = shells.get(p.dev)
       if (s) endShell(s, 'left')
       return drop(p, 'left')
     }
+    if (p.held) {
+      const h = p.held
+      if (h.type !== core.F.RESIZE) return drop(p, 'bad request')
+      if (f.type === core.F.RESIZE) h.size = core.decodeSize(f.payload) ?? h.size
+      else if (f.type === core.F.IN && f.payload.length <= core.MAX_IN && h.inputBytes + f.payload.length <= EARLY_INPUT) {
+        h.input.push(f.payload)
+        h.inputBytes += f.payload.length
+      }
+      return
+    }
     if (!p.mode) {
       clearTimeout(p.timer)
-      if (f.type === core.F.RESIZE) return openShell(p, core.decodeSize(f.payload))
-      if (f.type === core.F.EXEC) return startRun(p, f.payload)
-      return drop(p, 'bad request')
+      const req = readRequest(f)
+      if (!req) return drop(p, 'bad request')
+      if (cfg.ask && !allowed.has(p.dev)) return askFor(p, req)
+      return begin(p, req)
     }
     const s = p.mode === 'shell' && p.shell
     if (!s) return
-    if (f.type === core.F.IN) {
-      if (f.payload.length > core.MAX_IN || s.ended) return
-      if (s.pty) s.pty.write(f.payload)
-      else if (s.earlyBytes + f.payload.length <= EARLY_INPUT) {
-        s.early.push(f.payload)
-        s.earlyBytes += f.payload.length
-      }
-    } else if (f.type === core.F.RESIZE) {
+    if (f.type === core.F.IN) shellInput(s, f.payload)
+    else if (f.type === core.F.RESIZE) {
       const size = core.decodeSize(f.payload)
       if (size) {
         s.size = size
@@ -1397,9 +1885,12 @@ async function agent(o) {
     }
   }
 
+  /** Whether the agent belongs in a room now: access on and a room known. */
+  const wanted = () => !ending && cfg.access && !!cfg.code
   async function join() {
-    const d = await core.deriveShellRoom(cfg.room, cfg.name, cfg.password)
-    if (ending || current) return
+    const code = cfg.code
+    const d = await core.deriveShellRoom(code)
+    if (!wanted() || current || cfg.code !== code) return
     const r = joinShellRoom(joinRoom, PC, d)
     current = r
     // What one connection sends can fail only that connection. The error's name goes to the
@@ -1410,7 +1901,7 @@ async function agent(o) {
         const p = peers.get(peerId)
         if (p?.room === r) drop(p, why)
       })
-    r.room.onPeerJoin = (peerId) => guard(hello(r, peerId), peerId, 'bad handshake')
+    r.room.onPeerJoin = (peerId) => guard(onPeer(r, peerId), peerId, 'bad handshake')
     r.room.onPeerLeave = (peerId) => {
       const p = peers.get(peerId)
       if (p?.room === r) drop(p, 'disconnected')
@@ -1424,48 +1915,184 @@ async function agent(o) {
     if (Object.keys(r.room.getPeers()).length) await sleep(600)
     await r.room.leave().catch(() => {})
   }
-  /** Leaves a room and joins the one for the current values, one switch at a time. `current`
-   *  is empty from here on, so no device connects to the old room meanwhile. */
+  /** Leaves a room and, while one is wanted, joins the one for the current code, one switch at
+   *  a time. `current` is empty from here on, so no device connects to the old room meanwhile. */
   function rejoin(old = current) {
     current = null
     roomQ = roomQ
       .then(async () => {
         if (old) await leaveRoom(old)
-        if (!ending && !current) await join()
+        if (wanted() && !current) await join()
       })
       .catch((e) => process.stderr.write(`${e?.stack ?? e}\n`))
     return roomQ
   }
 
-  // Password changes and the timer's rejoins, one at a time: a second change must not write
-  // its password while the first one's kills run, and a rejoin in that window would join the
-  // old values' room again.
-  let valuesQ = Promise.resolve()
+  // Changes of access, room, password, ask, idle and name, and the timer's rejoins, one at a
+  // time: a change must not save or join while an earlier one's kills run, and a rejoin in that
+  // window would join the old room again.
+  let changeQ = Promise.resolve()
   const inTurn = (fn) => {
-    const next = valuesQ.then(fn)
-    valuesQ = next.catch(() => {})
+    const next = changeQ.then(fn)
+    changeQ = next.catch(() => {})
     return next
   }
-  const newPassword = () => inTurn(changePassword)
-  async function changePassword() {
-    audit('new-password')
+  /** Forgets who was allowed and who guessed wrong: what they were allowed into is gone. */
+  const forgetDevices = () => {
+    allowed.clear()
+    pwFails = []
+    lockUntil = 0
+  }
+
+  /** Turns terminal access on or off; resolves to info(), or to {error} when on was refused. */
+  const setAccess = (on) => inTurn(() => (on ? accessOn() : accessOff()))
+  async function accessOn() {
+    if (cfg.access) return info()
+    // A yes saved since this agent started counts: `access on` asks on its own terminal, and
+    // `start --allow-root` saves one, while this agent runs.
+    if (!cfg.allowRoot && savedConfig(saved)?.allowRoot === true) cfg.allowRoot = true
+    if (!cfg.allowRoot) {
+      const why = rootRefusal()
+      const action = rootAction({ why, allowRoot: false, cmd: 'agent', win: WIN, tray: useTray, tty: false, noAsk: false })
+      if (action === 'ask') {
+        const answer = await winQuestion(why, ACCESS_ANYWAY)
+        if (answer === 'no') return info()
+        if (answer === 'yes') {
+          cfg.allowRoot = true
+          persist({ allowRoot: true })
+        }
+      }
+      if (!cfg.allowRoot && action !== 'run')
+        return { error: `Terminal access stays off: ${rootRisk(why)} \`${RUN} access on\` on a terminal asks first; elsewhere \`${RUN} start --allow-root\` saves a yes.` }
+    }
+    persist({ access: true })
+    cfg.access = true
+    audit('access-on')
+    showState()
+    await rejoin(null)
+    armIdle()
+    return info()
+  }
+  // Off takes effect even when it cannot be saved: the shells end and the room is left, and the
+  // answer says the next start turns it on again.
+  async function accessOff(why = '') {
+    if (!cfg.access) return info()
+    audit('access-off', why ? { why } : {})
+    cfg.access = false
+    armIdle()
+    forgetDevices()
     const old = current
     current = null
-    const next = core.newPassword()
+    showState()
+    let unsaved = null
     try {
-      // A process the shells started runs as this account and can read agent.json or ask the
-      // control channel, so the new password exists there only once they are all dead.
-      await endAll("This computer's password was changed.")
-      const onDisk = readJson(statePath('agent.json'))
-      const fresh = { ...(onDisk?.v === 1 && onDisk.machine === saved.machine ? onDisk : saved), password: next }
-      saveConfig(fresh)
-      saved = fresh
-      cfg.password = next
+      persist({ access: false })
+    } catch (e) {
+      unsaved = e
+    }
+    try {
+      await endAll(BYE.accessOff)
     } finally {
-      // Back in a room either way: the new values', or the old ones' when they could not be saved.
       await rejoin(old)
       showState()
     }
+    if (unsaved) return { error: `Terminal access is off, but that could not be saved, so the next start turns it on: ${unsaved?.message ?? unsaved}` }
+    return info()
+  }
+
+  /** Moves this computer to the shell room of `code`; resolves to info(). */
+  const setRoom = (code) => inTurn(() => changeRoom(code))
+  async function changeRoom(code) {
+    if (code === cfg.code) return info()
+    audit('room')
+    forgetDevices()
+    const old = current
+    current = null
+    try {
+      // A process the shells started runs as this account and can read agent.json or ask the
+      // control channel, so the new code is there only once they are all dead.
+      await endAll(BYE.moved)
+      persist({ code })
+      cfg.code = code
+    } finally {
+      // In a room either way: the new one, or the old one when the code could not be saved.
+      await rejoin(old)
+      showState()
+    }
+    return info()
+  }
+
+  /** password on (keeps one already set), new (a fresh one, on) or off; resolves to info(),
+   *  which shows the password. Everyone connected is cut off and the allowed keys are forgotten
+   *  before the new value is saved, for the reason changeRoom waits; then lists get a hello with
+   *  the new flag. */
+  const setPassword = (op) => inTurn(() => changePassword(op))
+  async function changePassword(op) {
+    if (!['on', 'off', 'new'].includes(op)) return { error: 'password takes on, off or new' }
+    const next = op === 'off' ? null : op === 'on' && cfg.password ? cfg.password : core.newPassword()
+    if (next === cfg.password) return info()
+    audit(!next ? 'password-off' : cfg.password ? 'password-new' : 'password-on')
+    forgetDevices()
+    pwChanging = true
+    rehello(true)
+    try {
+      await endSessions(BYE.password)
+      persist({ password: next })
+      cfg.password = next
+    } finally {
+      pwChanging = false
+      rehello()
+      showState()
+    }
+    return info()
+  }
+
+  const setAsk = (on) =>
+    inTurn(() => {
+      if (on === cfg.ask) return info()
+      persist({ ask: on })
+      cfg.ask = on
+      audit(on ? 'ask-on' : 'ask-off')
+      // Off means nobody is asked: the devices waiting go through as a new one would now.
+      if (!on) for (const q of [...questions.values()]) decide(q, true, 'ask turned off')
+      rehello()
+      showState()
+      return info()
+    })
+
+  const setIdle = (minutes) =>
+    inTurn(() => {
+      if (!Number.isInteger(minutes) || minutes < 0 || minutes > IDLE_MAX) return { error: `idle takes 0 (never) to ${IDLE_MAX} minutes` }
+      if (minutes !== cfg.idle) {
+        persist({ idle: minutes })
+        cfg.idle = minutes
+        audit('idle', { minutes })
+        idleCheckpoint()
+      }
+      showState()
+      return info()
+    })
+
+  /** Renames this computer; pins are per name, so devices that pinned the old one keep it. */
+  const setName = (raw) =>
+    inTurn(() => {
+      const name = core.normName(raw)
+      if (!name) return { error: BAD_NAME }
+      if (name !== cfg.name) {
+        persist({ name })
+        cfg.name = name
+        audit('name', { name })
+        rehello()
+        showState()
+      }
+      return info()
+    })
+
+  /** allow or deny the device waiting as `code`. */
+  const answerDevice = (code, yes) => {
+    const q = questionOf(String(code ?? '').toLowerCase())
+    if (!q) return { error: `No device ${String(code ?? '').slice(0, 16)} is waiting to be allowed.` }
+    decide(q, yes)
     return info()
   }
 
@@ -1474,7 +2101,9 @@ async function agent(o) {
     ending = true
     audit('stop', { why })
     clearInterval(checkTimer)
-    endAll('urletc stopped on that computer.')
+    clearTimeout(idleTimer)
+    for (const q of questions.values()) clearTimeout(q.timer)
+    endAll(BYE.stopped)
     await sleep(600)
     await current?.room.leave().catch(() => {})
     for (let i = 0; i < 10 && work.size; i++) await Promise.race([Promise.allSettled([...work]), sleep(60_000)])
@@ -1500,18 +2129,34 @@ async function agent(o) {
   let trayReady = null
   const trayUp = new Promise((resolve) => (trayReady = resolve))
   try {
-    stopControl = await serveControl(async (op) => {
+    stopControl = await serveControl(async (op, req) => {
       if (op === 'status') return info()
       if (op === 'show') {
         await trayUp
         if (tray) {
           autostart = win.autostartOn()
           showState()
+          // With no room the one thing to show is where to give one.
+          tray.send([cfg.code ? 'show' : 'join'])
         }
-        tray?.send(['show'])
         return { ok: true }
       }
-      if (op === 'new-password') return newPassword()
+      if (op === 'access') {
+        if (typeof req.on !== 'boolean') return { error: 'access takes on: true or false' }
+        return setAccess(req.on)
+      }
+      if (op === 'room') {
+        const code = core.parseRoomInput(req.code)
+        return code ? setRoom(code) : { error: BAD_ROOM }
+      }
+      if (op === 'ask') {
+        if (typeof req.on !== 'boolean') return { error: 'ask takes on: true or false' }
+        return setAsk(req.on)
+      }
+      if (op === 'password') return setPassword(req.op)
+      if (op === 'idle') return setIdle(req.minutes)
+      if (op === 'name') return setName(req.name)
+      if (op === 'allow' || op === 'deny') return answerDevice(req.device, op === 'allow')
       if (op === 'stop') {
         setImmediate(() => void shutdown('stopped'))
         return { ok: true }
@@ -1523,19 +2168,60 @@ async function agent(o) {
     return fail(String(e?.message ?? e), 1)
   }
   if (useTray) {
+    // A Run value left by another copy of this program (an earlier download, another folder)
+    // would start that copy at sign-in; the copy running now takes it over.
+    try {
+      win.takeOverAutostart(autostartCommand())
+    } catch (e) {
+      process.stderr.write(`Start with Windows was not taken over: ${e?.message ?? e}\n`)
+    }
+    autostart = win.autostartOn()
+    /** A change asked for from the tray; a refusal or failure shows as a balloon. */
+    const fromTray = (what, pr) =>
+      void pr.then(
+        (r) => {
+          if (r?.error) tray?.send(['notify', 'error', what, r.error])
+          showState()
+        },
+        (e) => {
+          tray?.send(['notify', 'error', what, e?.message ?? String(e)])
+          showState()
+        },
+      )
     try {
       tray = await win.startTray({
         dir: stateDir(),
         icon: trayIcon(),
         onLine: (f) => {
-          if (f[0] === 'newpass') newPassword().catch((e) => tray?.send(['notify', 'urletc', `No new password: ${e?.message ?? e}`]))
-          else if (f[0] === 'quit') void shutdown('quit from the tray')
-          else if (f[0] === 'autostart') {
+          if (f[0] === 'quit') void shutdown('quit from the tray')
+          else if (f[0] === 'access') fromTray('access', setAccess(f[1] === '1'))
+          else if (f[0] === 'ask') fromTray('setting', setAsk(f[1] === '1'))
+          else if (f[0] === 'password') fromTray('setting', setPassword(f[1]))
+          else if (f[0] === 'idle') fromTray('setting', setIdle(Number(f[1])))
+          else if (f[0] === 'allow') {
+            const r = answerDevice(f[1], f[2] === '1')
+            if (r.error) showState()
+          } else if (f[0] === 'name') {
+            // The tray checks the name too; this is the check that counts, and a refusal
+            // reopens the Rename window with the reason.
+            if (!core.normName(f[1])) tray?.send(['rename', 'bad'])
+            else fromTray('setting', setName(f[1]))
+          } else if (f[0] === 'room') {
+            // The tray checks what was typed too; this is the check that counts. The Join window
+            // hid when it sent the room, so a refusal reopens it with the reason under the entry.
+            const code = core.parseRoomInput(f[1])
+            if (!code) tray?.send(['join', 'bad'])
+            else
+              void setRoom(code).then(
+                () => tray?.send(['show']),
+                (e) => tray?.send(['join', 'failed', e?.message ?? String(e)]),
+              )
+          } else if (f[0] === 'autostart') {
             try {
               win.setAutostart(f[1] === '1', autostartCommand())
               autostart = f[1] === '1'
             } catch (e) {
-              tray?.send(['notify', 'urletc', `Start with Windows could not be changed: ${e?.message ?? e}`])
+              tray?.send(['notify', 'error', 'autostart', e?.message ?? String(e)])
               autostart = win.autostartOn()
             }
             // What this change left in the Run value, so the persistence report can tell it from
@@ -1555,10 +2241,25 @@ async function agent(o) {
     }
     void tray.exited.then(() => shutdown('the tray closed'))
   } else trayReady()
-  audit('start', { pid: process.pid, agent: keys.id, name: cfg.name, lan: cfg.lan, allowRoot: cfg.allowRoot })
-  process.stdout.write(`urletc is running as ${cfg.name} (agent ${keys.id}, pid ${process.pid}). \`${RUN} status\` shows how to reach it, \`${RUN} stop\` stops it.\n`)
-  await join()
+  audit('start', {
+    pid: process.pid,
+    agent: keys.id,
+    name: cfg.name,
+    lan: cfg.lan,
+    allowRoot: cfg.allowRoot,
+    access: cfg.access,
+    ask: cfg.ask,
+    password: !!cfg.password,
+    idle: cfg.idle,
+  })
+  process.stdout.write(
+    `urletc is running as ${cfg.name} (agent ${keys.id}, pid ${process.pid}), terminal access ${cfg.access ? 'on' : 'off'}${cfg.code ? '' : ', no room yet'}. \`${RUN} status\` shows how to reach it, \`${RUN} stop\` stops it.\n`,
+  )
   showState()
+  await rejoin(null)
+  armIdle()
+  // An agent that start spawned is shown by start; one started any other way asks for its room.
+  if (tray && !cfg.code && !process.env[NO_ASK]) tray.send(['join'])
 
   // A suspend, or a new network, leaves the relays and the devices holding dead offers.
   const addresses = () =>
@@ -1584,17 +2285,24 @@ async function agent(o) {
     lastWall = wall
     lastMono = mono
     if (jumped || moved) lastNet = addrs
-    if (why && !ending) {
+    if (why && wanted()) {
       audit('rejoin', { why })
-      void inTurn(() => rejoin())
+      void inTurn(() => (wanted() ? rejoin() : undefined))
     }
   }, CHECK_MS)
   return undefined
 }
 
-// ---------- start, status, new-password, stop ----------
+// ---------- start, status and the settings ----------
 
-function printInfo(i) {
+const NO_ROOM = () => `No room: ${RUN} --room <code>`
+const roomLabel = (code) => (code ? code.toUpperCase() : 'none')
+const minutes = (m) => (m % 60 === 0 ? `${m / 60} hour${m === 60 ? '' : 's'}` : `${m} minute${m === 1 ? '' : 's'}`)
+const idleLabel = (m) => (m ? `after ${minutes(m)} with nothing running` : 'never')
+
+/** status as a person reads it. The password itself is left to `password show`: status is what
+ *  gets pasted when asking for help. */
+function printInfo(i, extra = []) {
   const list = (connected) =>
     i.devices
       .filter((d) => d.connected === connected)
@@ -1602,27 +2310,97 @@ function printInfo(i) {
       .join(', ')
   const now = list(true)
   const waiting = list(false)
+  const asking = i.waiting ?? []
+  const user = os.userInfo().username
   process.stdout.write(
     [
-      `Room      ${i.room}`,
-      `Name      ${i.name}`,
-      `Password  ${i.password}`,
-      `Link      ${i.link}`,
-      `Agent id  ${i.agent}`,
-      now ? `Connected ${now}` : 'Nobody is connected.',
-      ...(waiting ? [`Waiting   ${waiting}: kept 2 minutes for the device to come back`] : []),
+      `Room             ${i.code ? roomLabel(i.code) : `none (\`${RUN} room <code>\` sets one)`}`,
+      `Name             ${i.name}`,
+      `Terminal access  ${i.access ? 'on' : `off (\`${RUN} access on\` turns it on)`}`,
+      `Ask first        ${i.ask ? 'on' : `off (\`${RUN} ask on\` turns it on)`}`,
+      `Password         ${i.password ? `required (\`${RUN} password show\` prints it)` : 'off'}`,
+      `Idle turn-off    ${idleLabel(i.idle)}`,
+      ...(i.link ? [`Link             ${i.link}`] : []),
+      `Agent id         ${i.agent}`,
+      `Devices          ${now || 'none connected'}`,
+      ...(waiting ? [`Waiting          ${waiting}: kept 2 minutes for the device to come back`] : []),
+      ...(asking.length ? [`Asking about     ${asking.join(', ')}: \`${RUN} allow <device>\` lets one in, \`${RUN} deny <device>\` refuses it`] : []),
       '',
-      `Anyone with these can run commands here as ${os.userInfo().username}. \`${RUN} new-password\` cuts everyone off.`,
+      ...(i.access
+        ? [
+            i.ask
+              ? `While terminal access is on, anyone in this room can ask to use this computer's terminal as ${user}. \`${RUN} access off\` cuts everyone off.`
+              : `While terminal access is on, anyone in this room can use this computer's terminal as ${user}. \`${RUN} access off\` cuts everyone off.`,
+          ]
+        : []),
+      ...extra,
       '',
     ].join('\n'),
   )
 }
+const SHELLS_HINT = 'Open it from any device in that room with Tools > Shells.'
+
+/** Whether a control answer comes from an agent of this version; an earlier one answers status
+ *  with its room, name and password and knows no access or room requests. */
+const current3 = (i) => i?.v === core.TERM_VERSION
+const EARLIER = (i) => `An earlier version of urletc is running (pid ${i.pid}): \`${RUN} start\` replaces it.`
 
 async function holdWindow() {
   if (!WIN || !process.stdin.isTTY) return
   process.stderr.write('\nPress Enter to close this window.\n')
   process.stdin.resume()
   await new Promise((resolve) => process.stdin.once('data', resolve))
+}
+
+/** Lines typed on standard input, one per call, null at its end. One reader for the whole run,
+ *  so a second question gets the line after the first answer when both were piped in at once. */
+let stdinLines = null
+function nextLine() {
+  if (!stdinLines) {
+    const rl = createInterface({ input: process.stdin, terminal: false })
+    const lines = []
+    const waiting = []
+    let closed = false
+    rl.on('line', (l) => (waiting.length ? waiting.shift()(l) : lines.push(l)))
+    rl.on('close', () => {
+      closed = true
+      for (const w of waiting.splice(0)) w(null)
+    })
+    stdinLines = () => (lines.length ? Promise.resolve(lines.shift()) : closed ? Promise.resolve(null) : new Promise((r) => waiting.push(r)))
+  }
+  return stdinLines()
+}
+
+/** Asks the running agent at `i.pid` to stop and waits for it to exit; resolves to whether it did. */
+async function stopRunning(i) {
+  await control('stop')
+  // An exited agent its parent has not reaped yet still answers kill(pid, 0).
+  const alive = () => {
+    try {
+      process.kill(i.pid, 0)
+      return WIN || procStat(i.pid)?.state !== 'Z'
+    } catch {
+      return false
+    }
+  }
+  for (let n = 0; n < 150 && alive(); n++) await sleep(100)
+  return !alive()
+}
+
+/**
+ * The room start puts this computer in when --room gives none, first that applies: the saved
+ * code, on Windows the room link Download App copied, else on a Linux terminal a typed answer.
+ * Resolves to {code} ('' on Windows, whose tray then asks) or {exit} when there is none.
+ */
+async function startRoom(cfg) {
+  if (cfg.code) return { code: cfg.code }
+  if (WIN) return { code: clipboardRoom(await win.readClipboard()) ?? '' }
+  if (!(process.stdin.isTTY && process.stderr.isTTY)) return { exit: fail(NO_ROOM(), 2) }
+  process.stderr.write('Room link or code: ')
+  const answer = (await nextLine())?.trim() ?? ''
+  if (!answer) return { exit: 2 }
+  const code = core.parseRoomInput(answer)
+  return code ? { code } : { exit: fail(BAD_ROOM, 2) }
 }
 
 async function start(o) {
@@ -1633,24 +2411,60 @@ async function start(o) {
     return 1
   }
   let cfg = await loadConfig()
-  const changed = !!(o.room || o.name || o.lan || o.allowRoot)
-  if (changed) {
-    cfg = { ...cfg, room: o.room || cfg.room, name: o.name || cfg.name, lan: o.lan || cfg.lan, allowRoot: o.allowRoot || cfg.allowRoot }
+  const lanBefore = cfg.lan
+  // The room is saved further down: a running agent saves a new one itself, once the shells of
+  // the old room are dead, since a process they started can read agent.json.
+  if (o.name || o.lan || o.allowRoot) {
+    cfg = { ...cfg, name: o.name || cfg.name, lan: o.lan || cfg.lan, allowRoot: o.allowRoot || cfg.allowRoot }
     saveConfig(cfg)
   }
-  const running = await control('status')
+  let running = await control('status')
+  // An agent of the version before shell rooms (the exe downloaded before) holds the control
+  // pipe this one needs: it is stopped, and this start takes its place.
+  if (running && !current3(running)) {
+    if (!(await stopRunning(running))) {
+      process.stderr.write(`urletc could not stop the earlier version running (pid ${running.pid}).\n`)
+      await holdWindow()
+      return 1
+    }
+    running = null
+  }
   if (running) {
-    if (changed) process.stderr.write(`Saved. The running agent keeps its values until it starts again: \`${RUN} stop\`, then \`${RUN} start\`.\n`)
-    if (WIN) await control('show', TRAY_WAIT_MS)
-    else printInfo(running)
+    // An agent still without a room takes the link Download App copied, as a first start would.
+    const code = o.room || (WIN && !running.code ? (clipboardRoom(await win.readClipboard()) ?? '') : '')
+    if (code && code !== running.code) {
+      const moved = await control('room', 60_000, { code })
+      if (!current3(moved)) {
+        process.stderr.write(`The room could not be changed: ${moved?.error ?? 'urletc did not answer.'}\n`)
+        await holdWindow()
+        return 1
+      }
+      running = moved
+    }
+    if (o.name && o.name !== running.name) {
+      const renamed = await control('name', 60_000, { name: o.name })
+      if (current3(renamed)) running = renamed
+    }
+    if (o.lan && !lanBefore) process.stderr.write(`Saved. The running agent keeps --lan off until it starts again: \`${RUN} stop\`, then \`${RUN} start\`.\n`)
+    if (WIN && (!o.hidden || !running.code)) await control('show', TRAY_WAIT_MS)
+    else if (!WIN) printInfo(running, [SHELLS_HINT])
     return 0
   }
-  // Asked here, before the agent is spawned, so the wait below cannot run out during it.
-  const refused = await rootGate(o, cfg.allowRoot, () => saveConfig({ ...cfg, allowRoot: true }))
-  if (refused === DECLINED) return refused
-  if (refused !== null) {
-    await holdWindow()
-    return refused
+  const room = o.room ? { code: o.room } : await startRoom(cfg)
+  if (room.exit !== undefined) return room.exit
+  if (room.code !== cfg.code) {
+    cfg = { ...cfg, code: room.code }
+    saveConfig(cfg)
+  }
+  // Asked here, before the agent is spawned, so the wait below cannot run out during it. With
+  // access off the agent holds no room, and turning access on asks then.
+  if (cfg.access) {
+    const refused = await rootGate(o, cfg.allowRoot, () => saveConfig({ ...cfg, allowRoot: true }))
+    if (refused === DECLINED) return refused
+    if (refused !== null) {
+      await holdWindow()
+      return refused
+    }
   }
   const log = statePath('agent.log')
   const fd = openSync(log, 'w', 0o600)
@@ -1679,8 +2493,9 @@ async function start(o) {
     await holdWindow()
     return 1
   }
-  if (WIN && !o.hidden) await control('show', TRAY_WAIT_MS)
-  else if (!WIN) printInfo(info)
+  // Windows says nothing at sign-in (--hidden) unless there is no room to be in.
+  if (WIN && (!o.hidden || !info.code)) await control('show', TRAY_WAIT_MS)
+  else if (!WIN) printInfo(info, [SHELLS_HINT])
   return 0
 }
 
@@ -1690,20 +2505,116 @@ async function status() {
     process.stderr.write('urletc is not running.\n')
     return 3
   }
-  printInfo(i)
+  if (!current3(i)) process.stdout.write(`${EARLIER(i)}\n`)
+  else printInfo(i)
   return 0
 }
 
-async function newPasswordCommand() {
-  const i = await control('new-password', 60_000)
-  if (i?.link) {
-    printInfo(i)
+/** access on|off on the running agent, or saved for its next start when none runs. */
+async function accessCommand(o) {
+  const i = await control('status')
+  if (!i) {
+    const cfg = await loadConfig()
+    saveConfig({ ...cfg, access: o.access })
+    process.stdout.write(`urletc is not running. Terminal access is ${o.access ? 'on' : 'off'} from its next start.\n`)
     return 0
   }
-  const cfg = await loadConfig()
-  cfg.password = core.newPassword()
-  saveConfig(cfg)
-  process.stdout.write(`urletc is not running. Its new password, from the next start: ${core.showPassword(cfg.password)}\n`)
+  if (!current3(i)) return fail(EARLIER(i), 1)
+  if (o.access && !i.access) {
+    // On an account that can become root or administrator without a password the question is
+    // asked here, where a person just typed the command; the agent asks again only with its
+    // tray, and refuses otherwise. A yes is saved, which the agent reads when access turns on.
+    const cfg = await loadConfig()
+    const why = cfg.allowRoot ? null : rootRefusal()
+    if (why && (WIN || (process.stdin.isTTY && process.stderr.isTTY))) {
+      const answer = WIN ? await winQuestion(why, ACCESS_ANYWAY) : await askTerminal(rootQuestion(why, true, ACCESS_ANYWAY))
+      if (answer === 'no') return DECLINED
+      if (answer === 'yes') saveConfig({ ...(await loadConfig()), allowRoot: true })
+    }
+  }
+  const r = await control('access', 60_000, { on: o.access })
+  if (!current3(r)) return fail(r?.error ?? 'urletc did not answer.', 1)
+  printInfo(r)
+  return 0
+}
+
+/** room <code|link|->: moves the running agent, or saves the room for its next start. */
+async function roomCommand(o) {
+  let code = o.room
+  if (o.roomStdin) {
+    if (process.stdin.isTTY) process.stderr.write('Room link or code: ')
+    code = core.parseRoomInput(await readLine(process.stdin)) ?? ''
+    if (!code) return fail(BAD_ROOM, 2)
+  }
+  const i = await control('status')
+  if (!i) {
+    const cfg = await loadConfig()
+    saveConfig({ ...cfg, code })
+    process.stdout.write(`urletc is not running. It joins room ${roomLabel(code)} from its next start.\n`)
+    return 0
+  }
+  if (!current3(i)) return fail(EARLIER(i), 1)
+  const r = await control('room', 60_000, { code })
+  if (!current3(r)) return fail(r?.error ?? 'urletc did not answer.', 1)
+  printInfo(r)
+  return 0
+}
+
+/**
+ * A setting changed on the running agent (control `op` with `args`), or saved for its next start
+ * when none runs: `offline(cfg)` gives [the agent.json patch, the sentence to print]. Resolves to
+ * the exit code and the agent's answer.
+ */
+async function settingCommand(op, args, offline) {
+  const i = await control('status')
+  if (!i) {
+    const cfg = await loadConfig()
+    const [patch, text] = offline(cfg)
+    saveConfig({ ...cfg, ...patch })
+    process.stdout.write(`urletc is not running. ${text}\n`)
+    return { code: 0, info: { ...cfg, ...patch } }
+  }
+  if (!current3(i)) return { code: fail(EARLIER(i), 1) }
+  const r = await control(op, 60_000, args)
+  if (!current3(r)) return { code: fail(r?.error ?? 'urletc did not answer.', 1) }
+  printInfo(r)
+  return { code: 0, info: r }
+}
+
+const askCommand = async (o) =>
+  (await settingCommand('ask', { on: o.ask }, () => [{ ask: o.ask }, `Ask before each connection is ${o.ask ? 'on' : 'off'} from its next start.`])).code
+
+const idleCommand = async (o) =>
+  (await settingCommand('idle', { minutes: o.idle }, () => [{ idle: o.idle }, `Terminal access turns off ${idleLabel(o.idle)} from its next start.`])).code
+
+const nameCommand = async (o) => (await settingCommand('name', { name: o.name }, () => [{ name: o.name }, `This computer shows as ${o.name} from its next start.`])).code
+
+/** password on|off|new|show: on keeps a password already set, new makes another; both print it. */
+async function passwordCommand(o) {
+  if (o.password === 'show') {
+    const i = await control('status')
+    const shown = i ? (current3(i) ? i.password : null) : ((p) => p && core.showPassword(p))((await loadConfig()).password)
+    if (!shown) return fail(`No password is set: \`${RUN} password on\` sets one.`, 1)
+    process.stdout.write(`${shown}\n`)
+    return 0
+  }
+  const r = await settingCommand('password', { op: o.password }, (cfg) => {
+    const next = o.password === 'off' ? null : o.password === 'on' && cfg.password ? cfg.password : core.newPassword()
+    return [{ password: next }, next ? `Its password is ${core.showPassword(next)} from its next start.` : 'It needs no password from its next start.']
+  })
+  if (r.code === 0 && r.info?.password && o.password !== 'off')
+    process.stdout.write(`Password: ${core.showPassword(core.normPassword(r.info.password))}. A device needs it, as well as the room's code, to use this terminal.\n`)
+  return r.code
+}
+
+/** allow|deny <device>: answers the question about a device waiting. */
+async function answerCommand(o) {
+  const i = await control('status')
+  if (!i) return fail('urletc is not running.', 3)
+  if (!current3(i)) return fail(EARLIER(i), 1)
+  const r = await control(o.cmd, 60_000, { device: o.device })
+  if (!current3(r)) return fail(r?.error ?? 'urletc did not answer.', 1)
+  process.stdout.write(o.cmd === 'allow' ? `Device ${o.device} is allowed until terminal access turns off.\n` : `Device ${o.device} was refused.\n`)
   return 0
 }
 
@@ -1713,18 +2624,7 @@ async function stop() {
     process.stdout.write('urletc is not running.\n')
     return 0
   }
-  await control('stop')
-  // An exited agent its parent has not reaped yet still answers kill(pid, 0).
-  const alive = () => {
-    try {
-      process.kill(i.pid, 0)
-      return WIN || procStat(i.pid)?.state !== 'Z'
-    } catch {
-      return false
-    }
-  }
-  for (let n = 0; n < 150 && alive(); n++) await sleep(100)
-  if (alive()) return fail(`urletc (pid ${i.pid}) is still stopping.`, 1)
+  if (!(await stopRunning(i))) return fail(`urletc (pid ${i.pid}) is still stopping.`, 1)
   process.stdout.write('Stopped.\n')
   return 0
 }
@@ -1734,25 +2634,32 @@ async function stop() {
 const knownFile = () => statePath('known.json')
 
 /**
- * A device's way to the agent that `v` ({room, name, password, agent}) reaches. The agent
- * speaks first; every hello whose key the link names (or that matches the key pinned for these
- * values, or any key when none is) is answered, the first STATE that opens decides, and every
- * other peer is closed. Set onState, onFrame, onDrop and onRefuse, then wait. After a drop the
- * same key is answered again, so a shell comes back to the same device key.
+ * A device's way to one computer in the shell room of `t.code`: the agent whose id `t.id`
+ * names, or else the one called `t.name`. Every agent in the room says hello; only hellos whose
+ * signature holds over their name and OS count. By id only that key is answered. By name the
+ * agent id pinned in known.json for that name in that room is, or with no pin the first agent of
+ * that name to complete, which is then pinned; a second key answering to the name before one
+ * completes makes it refuse, since the device could not tell which computer it reached. A pin
+ * is written for the name a computer said hello with whenever none is stored, so a link naming
+ * an agent never overwrites one. A computer whose hello says pw gets a join sealed under
+ * passwordPsk with what `password(name)` resolves to; null refuses. Set onState, onFrame, onDrop
+ * and onRefuse, then wait. After a drop the same key is answered again, so a shell comes back to
+ * the same device key.
  */
-export async function reachAgent(v, { lan = false, key = null } = {}) {
+export async function reachAgent(t, { lan = false, key = null, password = async () => null } = {}) {
   const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
-  const derived = await core.deriveShellRoom(v.room, v.name, v.password)
+  const derived = await core.deriveShellRoom(t.code)
   const dev = key ?? (await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']))
   const devPub = new Uint8Array(await crypto.subtle.exportKey('raw', dev.publicKey))
-  const pin = await core.pinKey(derived)
-  const pinned = v.agent ? '' : (readJson(knownFile())?.[pin] ?? '')
+  const pinned = t.id ? '' : (readJson(knownFile())?.[await core.pinKey(derived, t.name)] ?? '')
   const { room, th, tf } = joinShellRoom(joinRoom, peerConnection(RTCPeerConnection, lan, false), derived)
-  const peers = new Map() // peer id → {channel, ak, opened}
+  const peers = new Map() // peer id → {channel, id, name, opened, pw}
+  const psks = new Map() // agent id → its password key: 200k PBKDF2 iterations, once
+  const named = new Set() // agent ids that answered to t.name before one completed
   const s = {
     peer: '', // the agent's peer id while connected
-    agentKey: '', // its key, once one STATE opened
-    otherKey: false, // a hello came with a key these values do not admit
+    agentId: '', // its id, once one STATE opened
+    otherKey: false, // a computer of that name answered with another key than the pinned one
     onState: () => {},
     onFrame: () => {},
     onDrop: () => {},
@@ -1800,24 +2707,42 @@ export async function reachAgent(v, { lan = false, key = null } = {}) {
     const ak = b64(data?.ak, 32)
     const eph = b64(data?.eph, 32)
     const sig = b64(data?.sig, 64)
-    if (data?.t !== 'hello' || data?.v !== core.TERM_VERSION || data?.kind !== core.TERM_KIND || !ak || !eph || !sig) return
-    const akText = core.toB64u(ak)
-    const want = s.agentKey || pinned
-    if ((v.agent && (await core.agentId(ak)) !== v.agent) || (want && akText !== want)) {
-      s.otherKey = true
-      return
-    }
+    const name = typeof data?.name === 'string' && core.normName(data.name) === data.name ? data.name : ''
+    const system = core.OSES.includes(data?.os) ? data.os : ''
+    const flag = (v) => (v === 0 || v === 1 ? v : null)
+    const pw = flag(data?.pw)
+    const asks = flag(data?.ask)
+    if (data?.t !== 'hello' || data?.v !== core.TERM_VERSION || data?.kind !== core.TERM_KIND || !ak || !eph || !sig || !name || !system || pw === null || asks === null) return
+    // Other computers in the room say hello too.
+    if (t.name && name !== t.name) return
+    const aid = await core.agentId(ak)
+    if (t.id && aid !== t.id) return
     const fps = core.dtlsFingerprints(room.getPeers()[id])
     if (!fps) return
-    const hello = core.helloTranscript(core.TERM_KIND, derived.roomId, eph, fps[1], fps[0])
+    const hello = core.helloTranscript(core.TERM_KIND, derived.roomId, eph, fps[1], fps[0], name, system, pw, asks)
     if (!(await core.verifyWith(ak, sig, hello))) return
+    if (!t.id) {
+      const want = s.agentId || pinned
+      if (want && aid !== want) {
+        s.otherKey = true
+        return
+      }
+      if (!want && named.add(aid).size > 1) return s.onRefuse(`Two computers answer to ${t.name} in this room: use the link with its id.`)
+    }
+    let psk = derived.psk
+    if (pw) {
+      const secret = await password(name)
+      if (!secret) return s.onRefuse(`${name} needs its password: put it in URLETC_TERM_PASSWORD, or run this on a terminal to be asked for it.`)
+      if (!psks.has(aid)) psks.set(aid, core.passwordPsk(derived, aid, secret))
+      psk = await psks.get(aid)
+    }
     const mine = await core.newEphemeral()
     const mineRaw = await core.rawPublic(mine)
     const join = core.joinTranscript(core.TERM_KIND, derived.roomId, mineRaw, eph, fps[0], fps[1])
     const joinSig = await core.signWith(dev.privateKey, join)
-    const channel = await core.openTermChannel({ ephPair: mine, theirEph: eph, psk: derived.psk, hello, join, agent: false })
+    const channel = await core.openTermChannel({ ephPair: mine, theirEph: eph, psk, hello, join, agent: false })
     if (s.peer || peers.has(id)) return
-    peers.set(id, { channel, ak: akText, opened: false })
+    peers.set(id, { channel, id: aid, name, opened: false, pw: !!pw })
     await th.send({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(devPub), sig: core.toB64u(joinSig) }, { target: id }).catch(() => {})
   }
   tf.onMessage = (data, ctx) => void receive(data, ctx.peerId).catch(() => close(ctx.peerId))
@@ -1830,18 +2755,22 @@ export async function reachAgent(v, { lan = false, key = null } = {}) {
       f = await pr.channel.open(data instanceof Uint8Array ? data : new Uint8Array(data))
     } catch {
       if (id === s.peer) s.onRefuse('The connection failed a security check and was closed.')
+      // The agent seals its first frame under its password: one that does not open says the
+      // password given is not that computer's.
+      else if (!pr.opened && pr.pw) s.onRefuse(`Wrong password for ${pr.name}.`)
       return close(id)
     }
     if (pr.opened) return s.onFrame(f)
     pr.opened = true
     if (f.type !== core.F.STATE) return close(id)
-    if (s.agentKey && pr.ak !== s.agentKey) return s.onRefuse('Two computers answer to these values, so neither is trusted. Ask for a new password on the right one.')
+    if (s.agentId && pr.id !== s.agentId) return s.onRefuse(`Two computers answer to ${t.name || pr.name} in this room: use the link with its id.`)
     if (s.peer) return close(id)
     s.peer = id
-    s.agentKey = pr.ak
-    if (!v.agent && !pinned) {
-      const known = readJson(knownFile()) ?? {}
-      known[pin] = pr.ak
+    s.agentId = pr.id
+    const pin = await core.pinKey(derived, pr.name)
+    const known = readJson(knownFile()) ?? {}
+    if (!known[pin]) {
+      known[pin] = pr.id
       writePrivate(knownFile(), `${JSON.stringify(known, null, 2)}\n`)
     }
     for (const other of Object.keys(room.getPeers())) if (other !== id) close(other)
@@ -1879,20 +2808,54 @@ const readLine = (stream) =>
     stream.on('end', finish)
   })
 
-async function clientValues(o) {
+/** The computer a link names, {code, id, name}, or {error, exit}. */
+async function clientTarget(o) {
   let raw = o.link
   if (raw === '-') {
     if (process.stdin.isTTY) process.stderr.write('Link: ')
     raw = await readLine(process.stdin)
   }
-  raw ||= process.env.URLETC_TERM_LINK || ''
-  if (raw) return core.parseShellLink(raw.trim()) ?? { error: 'That is not a urletc terminal link (…/#/shell/<room>/<name>/<password>).' }
-  const room = core.normRoom(process.env.URLETC_TERM_ROOM)
-  const name = core.normName(process.env.URLETC_TERM_NAME)
-  const password = core.normPassword(process.env.URLETC_TERM_PASSWORD)
-  if (room && name && password) return { room, name, password, agent: '' }
-  return { error: 'Give a link, or "-" to read one from standard input, or set URLETC_TERM_LINK (or URLETC_TERM_ROOM, URLETC_TERM_NAME and URLETC_TERM_PASSWORD).' }
+  raw = (raw || process.env.URLETC_TERM_LINK || '').trim()
+  if (!raw) return { error: 'Give a link, or "-" to read one from standard input, or set URLETC_TERM_LINK.', exit: 255 }
+  if (core.isOldShellLink(raw))
+    return {
+      error:
+        'This link was made by an earlier version of urletc and no longer works. Download the app again on that computer from the room you use; it then shows under Tools > Shells.',
+      exit: 255,
+    }
+  const t = core.parseShellLink(raw)
+  if (!t) return { error: 'That is not a urletc terminal link (…/#/shell/<code>/<computer>).', exit: 255 }
+  if (!t.id && !t.name) return { error: 'Name a computer: …/#/shell/<code>/<name>', exit: 2 }
+  return t
 }
+
+/** A line typed on this terminal without echo, or null at Ctrl+C, Ctrl+D or with no terminal. */
+function promptHidden(prompt) {
+  if (!(process.stdin.isTTY && process.stderr.isTTY)) return Promise.resolve(null)
+  process.stderr.write(prompt)
+  process.stdin.setRawMode(true)
+  process.stdin.resume()
+  return new Promise((resolve) => {
+    let typed = ''
+    const done = (v) => {
+      process.stdin.off('data', onData)
+      process.stdin.setRawMode(false)
+      process.stdin.pause()
+      process.stderr.write('\n')
+      resolve(v)
+    }
+    const onData = (b) => {
+      for (const ch of b.toString('utf8')) {
+        if (ch === '\r' || ch === '\n') return done(typed)
+        if (ch === '\x03' || (ch === '\x04' && !typed)) return done(null)
+        if (ch === '\x7f' || ch === '\b') typed = typed.slice(0, -1)
+        else if (ch >= ' ') typed += ch
+      }
+    }
+    process.stdin.on('data', onData)
+  })
+}
+const NOT_A_PASSWORD = "That is not a urletc password: 12 letters and digits, dashes and spaces don't matter."
 
 const exitCode = (c) => (!Number.isInteger(c) ? 1 : c === 0 ? 0 : c & 0xff || 1)
 const flushed = (stream) => new Promise((resolve) => (stream.writable ? stream.write('', () => resolve()) : resolve()))
@@ -1900,9 +2863,27 @@ const flushed = (stream) => new Promise((resolve) => (stream.writable ? stream.w
 /** connect and run: resolves never; ends the process with the code. */
 async function client(o) {
   if (Number(process.versions.node.split('.')[0]) < 22) return fail(`urletc needs Node 22 or newer; this is ${process.version}.`, 255)
-  const v = await clientValues(o)
-  if (v.error) return fail(v.error, 255)
-  const s = await reachAgent(v, { lan: o.lan })
+  const t = await clientTarget(o)
+  if (t.error) return fail(t.error, t.exit)
+  const given = process.env.URLETC_TERM_PASSWORD
+  if (given && !core.normPassword(given)) return fail(`URLETC_TERM_PASSWORD: ${NOT_A_PASSWORD}`, 2)
+  // The password of a computer whose hello says pw: from the environment, else asked once on
+  // this terminal, with the wait for an agent paused meanwhile.
+  let asked = null
+  const password = (name) =>
+    (asked ??= (async () => {
+      if (given) return core.normPassword(given)
+      clearTimeout(timer)
+      const typed = await promptHidden(`Password for ${name}: `)
+      if (typed === null) return null
+      const pw = core.normPassword(typed)
+      if (!pw) void finish(255, NOT_A_PASSWORD)
+      else timer = setTimeout(() => void finish(255, unreachable()), o.timeout)
+      return pw
+    })())
+  const s = await reachAgent(t, { lan: o.lan, password })
+  // What the computer is called here: its name, from the link or else from its STATE.
+  let label = t.name || `agent ${t.id}`
   const tty = o.cmd === 'connect' && process.stdin.isTTY
   let raw = false
   let ending = false
@@ -1913,6 +2894,7 @@ async function client(o) {
     if (ending) return
     ending = true
     clearTimeout(timer)
+    clearTimeout(approving)
     if (raw) process.stdin.setRawMode(false)
     raw = false
     if (text) say(text)
@@ -1922,10 +2904,8 @@ async function client(o) {
   }
   const unreachable = () =>
     s.otherKey
-      ? v.agent
-        ? 'A computer answered, but not the one this link names.'
-        : `This is not the computer these values reached before: its key changed. If it was set up again, remove its entry from ${knownFile()}.`
-      : `No agent answered within ${o.timeout / 1000} s. urletc has to be running on that computer, and the room, name and password have to match.`
+      ? `${t.name} in this room is not the computer this device reached under that name before: its key changed. If it was set up again, use the link with its id, or remove its entry from ${knownFile()}.`
+      : `No agent answered within ${o.timeout / 1000} s. urletc has to be running on ${label} with terminal access on, in the room of this link.`
   // BYE carries {reason}: "busy" when every shell there is taken, else a sentence.
   const bye = (payload) => {
     let reason = ''
@@ -1934,8 +2914,23 @@ async function client(o) {
     } catch {
       /* none */
     }
-    if (reason === 'busy') return void finish(255, `${v.name} already has ${MAX_SHELLS} devices connected.`)
-    void finish(o.cmd === 'run' ? 255 : 0, reason || 'The other side ended the session.')
+    if (reason === 'busy') return void finish(255, `${label} is busy: it has ${MAX_SHELLS} devices connected, or ${MAX_QUESTIONS} waiting to be allowed.`)
+    // Refused before anything ran: a failure for connect too.
+    const refused = [BYE.denied, BYE.noAnswer, BYE.locked].includes(reason)
+    void finish(o.cmd === 'run' || refused ? 255 : 0, reason || 'The other side ended the session.')
+  }
+  // WAIT: the request opened and someone at the computer is being asked, for up to ASK_MS; the
+  // agent says no answer itself, so this is only for an agent that went quiet.
+  let device = ''
+  let approving = null
+  const waitApproval = () => {
+    if (approving) return
+    say(`Waiting for someone at ${label} to allow this device. It shows there as ${device.toUpperCase()}.`)
+    approving = setTimeout(() => void finish(255, `Nobody at ${label} answered.`), ASK_MS + 5000)
+  }
+  const approved = () => {
+    clearTimeout(approving)
+    approving = null
   }
   let timer = setTimeout(() => void finish(255, unreachable()), o.timeout)
   s.onRefuse = (why) => void finish(255, why)
@@ -1965,14 +2960,18 @@ async function client(o) {
   process.stderr.on('error', closed)
 
   if (o.cmd === 'run') {
-    let asked = false
-    s.onState = () => {
-      if (asked) return void finish(255, 'The connection was lost before the command finished.')
-      asked = true
+    let sent = false
+    s.onState = (st) => {
+      if (sent) return void finish(255, 'The connection was lost before the command finished.')
+      sent = true
+      if (typeof st.name === 'string' && core.normName(st.name) === st.name) label = st.name
+      device = typeof st.device === 'string' ? st.device : '?'
       clearTimeout(timer)
       s.send(core.F.EXEC, core.encodeJson({ cmd: o.command.join(' ') }))
     }
     s.onFrame = (f) => {
+      if (f.type === core.F.WAIT) return waitApproval()
+      if (f.type !== core.F.BYE) approved()
       if (f.type === core.F.OUT && process.stdout.writable) process.stdout.write(f.payload)
       else if (f.type === core.F.ERR && process.stderr.writable) process.stderr.write(f.payload)
       else if (f.type === core.F.EXIT) {
@@ -1990,7 +2989,7 @@ async function client(o) {
     return new Promise(() => {})
   }
 
-  say(`Looking for ${v.name}…`)
+  say(`Looking for ${label}…`)
   const toConsole = dropSequences(HOST_DROPPED)
   const size = () => core.encodeSize(process.stdout.columns || 80, process.stdout.rows || 24)
   let connected = false
@@ -2014,7 +3013,9 @@ async function client(o) {
   s.onState = (st) => {
     clearTimeout(timer)
     if (!connected) {
-      say(`Connected to ${st.name ?? v.name}. This device shows there as ${st.device ?? '?'}. Ctrl+] then q leaves.`)
+      if (typeof st.name === 'string' && core.normName(st.name) === st.name) label = st.name
+      device = typeof st.device === 'string' ? st.device : '?'
+      say(`Connected to ${label}. This device shows there as ${device}. Ctrl+] then q leaves.`)
       connected = true
       if (tty) {
         process.stdin.setRawMode(true)
@@ -2027,6 +3028,8 @@ async function client(o) {
     s.send(core.F.RESIZE, size())
   }
   s.onFrame = (f) => {
+    if (f.type === core.F.WAIT) return waitApproval()
+    if (f.type !== core.F.BYE) approved()
     if (f.type === core.F.OUT) process.stdout.write(toConsole(Buffer.from(f.payload)))
     else if (f.type === core.F.BYE) bye(f.payload)
   }
@@ -2055,11 +3058,17 @@ export async function main(argv) {
     return 0
   }
   const o = parseArgs(argv)
-  if (o.error) return fail(`${o.error}\n${USAGE}`)
+  if (o.error) return fail(o.brief ? o.error : `${o.error}\n${USAGE}`)
   if (o.cmd === 'start') return start(o)
   if (o.cmd === 'agent') return agent(o)
   if (o.cmd === 'status') return status()
-  if (o.cmd === 'new-password') return newPasswordCommand()
+  if (o.cmd === 'access') return accessCommand(o)
+  if (o.cmd === 'room') return roomCommand(o)
+  if (o.cmd === 'ask') return askCommand(o)
+  if (o.cmd === 'password') return passwordCommand(o)
+  if (o.cmd === 'idle') return idleCommand(o)
+  if (o.cmd === 'name') return nameCommand(o)
+  if (o.cmd === 'allow' || o.cmd === 'deny') return answerCommand(o)
   if (o.cmd === 'stop') return stop()
   return client(o)
 }

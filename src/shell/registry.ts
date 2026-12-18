@@ -7,7 +7,10 @@ import type { IconNode } from './icons'
 
 export type TrustTier = 'builtin' | 'trusted' | 'self' | 'unverified' | 'unsigned'
 
-export type Permission = 'clipboard-read' | 'clipboard-write' | 'storage' | 'notifications' | { net: string[] } // explicit origin allow-list; all traffic proxied via the host (section 8.2)
+// 'room': the code of the room this device is in (RoomCaps). The code admits its holder to that
+// room and to its computers' terminals (ARCHITECTURE 5.8); the Workshop manifest schema has no
+// 'room', so only built-in tools can declare it.
+export type Permission = 'clipboard-read' | 'clipboard-write' | 'storage' | 'notifications' | 'room' | { net: string[] } // explicit origin allow-list; all traffic proxied via the host (section 8.2)
 
 export interface ToolManifest {
   id: string // built-in: slug; workshop: SHA-256 content id
@@ -46,6 +49,15 @@ export interface ClipboardCaps {
   write(text: string): Promise<void>
 }
 
+/** The join code of the code room this device is in, a persistent room's live code included;
+ *  null when it is in none. Gated by 'room'. */
+export interface RoomCaps {
+  code(): string | null
+  /** Called with the new code (or null) each time the device changes room; returns the
+   *  unsubscribe. */
+  subscribe(fn: (code: string | null) => void): () => void
+}
+
 /**
  * The capability facade is the security boundary. For built-in (host-realm) tools it is a
  * direct object; for sandboxed Workshop tools it will be the postMessage RPC surface
@@ -55,6 +67,7 @@ export interface ToolContext {
   manifest: ToolManifest
   storage: ToolStorage
   clipboard: ClipboardCaps
+  room: RoomCaps
   toast(message: string): void
 }
 
@@ -86,9 +99,9 @@ export const registry = new Registry()
 
 /**
  * Ids built-in tools no longer have, by the id that took their place: URL Inspector was merged
- * into URL Check, and Terminal access became Download. Links, pins and the launcher order saved
- * under an old id are already out there, so they reach the tool under its new one, which is
- * also the only id its views are counted under.
+ * into URL Check, and Terminal access became Download App. Links, pins and the launcher order
+ * saved under an old id are already out there, so they reach the tool under its new one, which
+ * is also the only id its views are counted under.
  */
 export const FORMER_IDS: Readonly<Record<string, string>> = { 'url-info': 'url-check', 'term-share': 'download' }
 

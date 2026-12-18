@@ -1,0 +1,331 @@
+// The computers in a room (ARCHITECTURE 5.8): Tools > Shells (src/tools/shells.ts) and the
+// #/shell list (view.ts). urletc on a computer sits in the shell room of a join code and sends
+// a signed hello to every peer that connects, naming the computer and its OS and saying whether
+// it requires a password and asks before each connection; a watcher reads those hellos and
+// never answers with a join, so no agent opens a channel, starts anything, asks anyone or
+// writes an audit line for it. Each hello is verified over the DTLS fingerprints of the
+// connection it came on, as view.ts does before it connects, so a hello replayed from another
+// connection is not listed. An agent sends a fresh hello on every connection when its name or
+// options change, and the list follows the latest. No xterm here: the console's Shells card
+// loads this alone.
+
+import type { Room } from 'trystero/nostr'
+import { Lock } from 'lucide'
+import * as core from '../p2p/term-core.mjs'
+import { namedIcon } from '../shell/icons'
+import { button, copyText, el } from '../shell/ui'
+
+type Derived = Awaited<ReturnType<typeof core.deriveShellRoom>>
+
+/** One computer whose urletc answered in the room. `id` is its agent id (16 hex); `pw` is
+ *  set when it requires a password, `ask` when someone there approves each device. */
+export interface ShellAgent {
+  id: string
+  name: string
+  os: string
+  pw: boolean
+  ask: boolean
+  peerId: string
+}
+
+const bytes = (s: unknown, n: number): Uint8Array<ArrayBuffer> | null => {
+  try {
+    const b = core.fromB64u(String(s ?? ''))
+    return b.length === n ? b : null
+  } catch {
+    return null
+  }
+}
+
+// deriveShellRoom runs 200k PBKDF2 iterations, which a phone feels, and a list, its pins and
+// the terminal it opens all need the same derivation.
+const derivations = new Map<string, Promise<Derived>>()
+const MAX_DERIVATIONS = 16
+
+export function shellRoom(code: string): Promise<Derived> {
+  let d = derivations.get(code)
+  if (!d) {
+    if (derivations.size >= MAX_DERIVATIONS) derivations.delete(derivations.keys().next().value as string)
+    d = core.deriveShellRoom(code)
+    d.catch(() => derivations.delete(code))
+    derivations.set(code, d)
+  }
+  return d
+}
+
+/** An agent's hello, verified. `fps` are the connection's DTLS fingerprints, this side's
+ *  first; `transcript` is what the agent signed, which the channel keys are bound to. */
+export interface Hello {
+  ak: Uint8Array<ArrayBuffer>
+  eph: Uint8Array<ArrayBuffer>
+  id: string
+  name: string
+  os: string
+  pw: boolean
+  ask: boolean
+  fps: [string, string]
+  transcript: Uint8Array<ArrayBuffer>
+}
+
+// pw and ask are 0 or 1; an absent one reads as 0, which the signature covers either way.
+const flag = (v: unknown): boolean | null => (v === undefined || v === 0 ? false : v === 1 ? true : null)
+
+/** The hello that came on connection `pc` in shell room `roomId`, or null when it is not one
+ *  or its signature does not cover this connection, name, OS and options. */
+export async function readHello(data: unknown, pc: RTCPeerConnection | undefined, roomId: string): Promise<Hello | null> {
+  const h = data as { [k: string]: unknown } | null
+  const ak = bytes(h?.ak, 32)
+  const eph = bytes(h?.eph, 32)
+  const sig = bytes(h?.sig, 64)
+  const name = typeof h?.name === 'string' ? h.name : ''
+  const os = typeof h?.os === 'string' ? h.os : ''
+  const pw = flag(h?.pw)
+  const ask = flag(h?.ask)
+  if (h?.t !== 'hello' || h.v !== core.TERM_VERSION || h.kind !== core.TERM_KIND || !ak || !eph || !sig || pw === null || ask === null) return null
+  if (core.normName(name) !== name || !core.OSES.includes(os)) return null
+  const fps = core.dtlsFingerprints(pc)
+  if (!fps) return null
+  const transcript = core.helloTranscript(core.TERM_KIND, roomId, eph, fps[1], fps[0], name, os, pw, ask)
+  if (!(await core.verifyWith(ak, sig, transcript))) return null
+  return { ak, eph, id: await core.agentId(ak), name, os, pw, ask, fps, transcript }
+}
+
+// ---------- pins ----------
+//
+// Anyone in a room can run urletc there under any name, so a device opening a computer by name
+// accepts one agent for that name: the one it first opened under it, by pinKey (a hash of the
+// derived room id and the name). The key keeps its first name, so pins already stored stay in
+// one map; entries from before shell rooms hold an agent key, not an id, and are dropped on the
+// next write.
+const PINS_KEY = 'urletc-term-pins'
+export const AGENT_ID = /^[0-9a-f]{16}$/
+
+function readPins(): Record<string, string> {
+  try {
+    return (JSON.parse(localStorage.getItem(PINS_KEY) ?? '{}') as Record<string, string> | null) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** The agent id pinned for `name` in `code`'s shell room, or ''. */
+export async function pinnedId(code: string, name: string): Promise<string> {
+  const v = readPins()[await core.pinKey(await shellRoom(code), name)]
+  return typeof v === 'string' && AGENT_ID.test(v) ? v : ''
+}
+
+/** Pins agent `id` for `name` in `code`'s shell room. A stored pin is kept unless `replace`,
+ *  which only a person's confirm in the list passes. */
+export async function pin(code: string, name: string, id: string, replace = false): Promise<void> {
+  const key = await core.pinKey(await shellRoom(code), name)
+  const pins = Object.fromEntries(Object.entries(readPins()).filter(([, v]) => typeof v === 'string' && AGENT_ID.test(v)))
+  if (pins[key] && !replace) return
+  pins[key] = id
+  localStorage.setItem(PINS_KEY, JSON.stringify(pins))
+}
+
+// ---------- watching a room ----------
+
+interface Sub {
+  onChange(list: ShellAgent[]): void
+  onError(message: string): void
+}
+interface Watch {
+  subs: Set<Sub>
+  list: ShellAgent[]
+  error: string
+  close(): Promise<void>
+}
+
+// Trystero hands out one Room per room id, so every list of one code in this page shares a
+// watch, and a room being left is joined again only once the leave is done.
+const watches = new Map<string, Watch>()
+const leaving = new Map<string, Promise<void>>()
+
+function openWatch(code: string, relayOnly: boolean): Watch {
+  let closed = false
+  let room: Room | null = null
+  const w: Watch = { subs: new Set(), list: [], error: '', close }
+  const ready = (async () => {
+    await leaving.get(code)
+    const engine = await import('../p2p/session')
+    const derived = await shellRoom(code)
+    if (closed) return
+    const r = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
+    room = r
+    const byPeer = new Map<string, ShellAgent>()
+    // One verification at a time per peer, then the latest hello that came meanwhile: a
+    // rename sends a fresh one, and a peer sending many costs one verification each in turn.
+    // A leave drops the peer's inbox, so a verification that ends after it lists nothing.
+    const inbox = new Map<string, { next: unknown; has: boolean }>()
+    const update = () => {
+      // An agent that rejoined can briefly hold two connections; it is listed once.
+      const byId = new Map<string, ShellAgent>()
+      for (const a of byPeer.values()) byId.set(a.id, a)
+      w.list = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      for (const s of [...w.subs]) s.onChange(w.list)
+    }
+    const hear = async (data: unknown, peerId: string) => {
+      if (closed) return
+      const busy = inbox.get(peerId)
+      if (busy) {
+        busy.next = data
+        busy.has = true
+        return
+      }
+      const box = { next: data, has: true }
+      inbox.set(peerId, box)
+      try {
+        while (box.has && !closed && inbox.get(peerId) === box) {
+          const d = box.next
+          box.has = false
+          const h = await readHello(d, r.getPeers()[peerId], derived.roomId)
+          if (!h || closed || inbox.get(peerId) !== box) continue
+          byPeer.set(peerId, { id: h.id, name: h.name, os: h.os, pw: h.pw, ask: h.ask, peerId })
+          update()
+        }
+      } finally {
+        if (inbox.get(peerId) === box) inbox.delete(peerId)
+      }
+    }
+    const th = r.makeAction<{ [k: string]: string | number }>('th')
+    th.onMessage = (data, ctx) => void hear(data, ctx.peerId).catch(() => {})
+    r.onPeerLeave = (peerId) => {
+      inbox.delete(peerId)
+      if (byPeer.delete(peerId)) update()
+    }
+  })().catch((e: unknown) => {
+    if (closed) return
+    w.error = (e as Error).message || 'This room could not be joined.'
+    for (const s of [...w.subs]) s.onError(w.error)
+  })
+  async function close(): Promise<void> {
+    closed = true
+    await ready
+    await room?.leave().catch(() => {})
+  }
+  return w
+}
+
+/**
+ * Reports the computers in `code`'s shell room, sorted by name, to `onChange` until the
+ * returned stop is called; `onError` gets why the room could not be joined (relay only without
+ * a relay, for one). `relayOnly` is the device's setting, as the console and view.ts read it.
+ * The stop resolves once the room is left, after which the same page can join it again.
+ */
+export function watchShells(code: string, relayOnly: boolean, onChange: (list: ShellAgent[]) => void, onError: (message: string) => void = () => {}): () => Promise<void> {
+  let w = watches.get(code)
+  if (!w) {
+    w = openWatch(code, relayOnly)
+    watches.set(code, w)
+  }
+  const watch = w
+  const sub: Sub = { onChange, onError }
+  watch.subs.add(sub)
+  // A second list of the same room starts from what the first has heard.
+  queueMicrotask(() => {
+    if (!watch.subs.has(sub)) return
+    if (watch.error) onError(watch.error)
+    else onChange(watch.list)
+  })
+  return async () => {
+    if (!watch.subs.delete(sub) || watch.subs.size) return
+    watches.delete(code)
+    const done = watch.close()
+    leaving.set(code, done)
+    await done
+    if (leaving.get(code) === done) leaving.delete(code)
+  }
+}
+
+// ---------- the list ----------
+
+const OS_LABEL: Record<string, string> = { linux: 'Linux', windows: 'Windows' }
+// Rendezvous takes seconds, so an empty list reads as "looking" for a while before it says the
+// room has no computer.
+const LOOK_MS = 12_000
+const LOOKING = 'Looking for computers in this room…'
+const EMPTY = 'No computer in this room has urletc running with terminal access on. Download App puts it there.'
+
+export interface ListOptions {
+  /** Opens that computer's terminal. */
+  open(agent: ShellAgent): void
+  /** The clipboard write Copy link uses: a tool passes its ctx.clipboard.write. */
+  write(text: string): Promise<void>
+}
+
+/** Fills `host` with the computers in `code`'s shell room, each with Open and Copy link, until
+ *  the returned stop is called; the stop resolves once the room is left. */
+export function mountShellList(host: HTMLElement, code: string, relayOnly: boolean, o: ListOptions): () => Promise<void> {
+  const status = el('p', { class: 'small shell-status muted', role: 'status', text: LOOKING })
+  const rows = el('div', { class: 'shell-list' })
+  host.append(status, rows)
+  let list: ShellAgent[] = []
+  let error = ''
+  let waited = false
+  let stopped = false
+  let seq = 0
+
+  const open = async (a: ShellAgent, changed: boolean) => {
+    if (changed) {
+      const ok = confirm(
+        `${a.name} is not the computer this device opened under that name before. urletc may have been installed again there, or another computer took the name.\n\nOpen it and trust it under this name from now on?`,
+      )
+      if (!ok) return
+      await pin(code, a.name, a.id, true).catch(() => {})
+    }
+    if (!stopped) o.open(a)
+  }
+  const row = (a: ShellAgent, changed: boolean): HTMLElement => {
+    const openButton = button('Open', () => void open(a, changed), 'small')
+    openButton.setAttribute('aria-label', `Open ${a.name}`)
+    const copy = button('Copy link', () => void copyText(core.shellLink(location.origin, code, a.id), o.write), 'ghost small')
+    copy.setAttribute('aria-label', `Copy link to ${a.name}`)
+    return el('div', { class: 'shell-row' }, [
+      el('strong', { class: 'shell-name', text: a.name }),
+      ...(a.pw ? [namedIcon(Lock, 'Needs a password', 'shell-lock')] : []),
+      // The agent id's first 8 hex: `urletc status` and the tray's link show it in full.
+      el('span', { class: 'muted small', text: `${OS_LABEL[a.os] ?? a.os} · ${a.id.slice(0, 8)}` }),
+      ...(a.ask ? [el('span', { class: 'muted small shell-ask', text: 'Asks first' })] : []),
+      el('span', { class: 'spacer' }),
+      openButton,
+      copy,
+      ...(changed ? [el('span', { class: 'shell-changed small', text: 'Not the computer that had this name before' })] : []),
+    ])
+  }
+  const render = async () => {
+    const mine = ++seq
+    const changed = await Promise.all(
+      list.map(async (a) => {
+        const pinned = await pinnedId(code, a.name).catch(() => '')
+        return !!pinned && pinned !== a.id
+      }),
+    )
+    if (stopped || mine !== seq) return
+    rows.replaceChildren(...list.map((a, i) => row(a, changed[i])))
+    status.classList.toggle('muted', !error)
+    status.classList.toggle('term-error', !!error)
+    status.textContent = error || (list.length ? '' : waited ? EMPTY : LOOKING)
+  }
+  const timer = setTimeout(() => {
+    waited = true
+    void render()
+  }, LOOK_MS)
+  const stop = watchShells(
+    code,
+    relayOnly,
+    (next) => {
+      list = next
+      void render()
+    },
+    (message) => {
+      error = message
+      void render()
+    },
+  )
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+    return stop()
+  }
+}

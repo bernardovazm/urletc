@@ -1,11 +1,11 @@
 // Builds the ToolContext capability facade for a built-in (host-realm) tool: exposes
-// ONLY the capabilities the manifest declares (clipboard gated; storage gated to a
-// denied facade if undeclared). Shared by the console's tool launcher and direct
+// ONLY the capabilities the manifest declares (clipboard and room gated; storage and room
+// gated to a denied facade if undeclared). Shared by the console's tool launcher and direct
 // tool routes so the gating logic lives in one place.
 
 import { toolStorage } from '../core/store'
 import { toast } from './ui'
-import type { ToolContext, ToolManifest, ToolStorage } from './registry'
+import type { RoomCaps, ToolContext, ToolManifest, ToolStorage } from './registry'
 
 function deniedStorage(id: string): ToolStorage {
   const fail = (): never => {
@@ -14,7 +14,15 @@ function deniedStorage(id: string): ToolStorage {
   return { get: async () => fail(), set: async () => fail(), remove: async () => fail(), keys: async () => fail() }
 }
 
-export function createContext(m: ToolManifest): ToolContext {
+function deniedRoom(id: string): RoomCaps {
+  const fail = (): never => {
+    throw new Error(`'room' not declared by tool '${id}'`)
+  }
+  return { code: fail, subscribe: fail }
+}
+
+/** `room` is the console's view of the code room this device is in. */
+export function createContext(m: ToolManifest, room: RoomCaps): ToolContext {
   const can = (p: 'clipboard-read' | 'clipboard-write') => m.permissions.includes(p)
   const deny = (p: string): never => {
     throw new Error(`'${p}' not declared by tool '${m.id}'`)
@@ -22,6 +30,7 @@ export function createContext(m: ToolManifest): ToolContext {
   return {
     manifest: m,
     storage: m.permissions.includes('storage') ? toolStorage(m.id) : deniedStorage(m.id),
+    room: m.permissions.includes('room') ? room : deniedRoom(m.id),
     toast,
     clipboard: {
       read: async () => (can('clipboard-read') ? navigator.clipboard.read() : deny('clipboard-read')),

@@ -2,44 +2,56 @@
 
 Two agents in turn: dist/urletc.mjs, the single file the build serves, under Node, and
 urletc.exe (E2E_EXE, scripts/term-exe.mjs). Both compile the C# helper and tray they
-carry with Add-Type. Each runs as `agent --no-tray` with URLETC_TERM_HOME pointing at a
-scratch folder, and the clients are the single file under Node on the same runner, with a
-state folder of their own. Rendezvous goes through the real relays under E2E_NS.
+carry with Add-Type. Each runs as `agent --no-tray --room <code>` with URLETC_TERM_HOME
+pointing at a scratch folder, and the clients are the single file under Node on the same
+runner, with a state folder of their own. Rendezvous goes through the real relays under E2E_NS,
+and URLETC_ORIGIN gives every link a test origin.
 
-Asserted for each agent: agent.json is tied to this computer's MachineGuid; `run` gets stdout
-and stderr apart and in UTF-8, the exit code of `exit`, of a native program and of a failing
-cmdlet, errors and progress as text and never CLIXML, quotes and backslashes over two lines as
-typed, and the allow-listed environment; what a command or a shell started dies with its job
-object; `connect` on a pseudo console of its own opens PowerShell in the home folder and leaves
-with Ctrl+] q; a new file in the Startup folder is reported, and so is the Run value urletc,
-under its own Start with Windows label, whether a device writes the agent's own command there
-or other data; `stop`. Before them, the persistence snapshot of the Run key on reg.exe's output
-on this computer: a value named urletc in any case, of any type, with empty or non-ASCII data,
-is in the Start with Windows entry and never in the rest of the key, and another value is in
-the rest. Then the exe started the way a double-click starts it, with the tray: status answers
-once the tray is up, the window shows the values and its Copy link button copies the link,
-closing the window through UI Automation hides it and keeps the agent, and a second start shows
-it again; a WM_CLOSE from another program to the icon's hidden window, and taskkill without /F,
-end the tray, and the agent ends with it. On an account Windows elevates without asking (this
-runner's), start without allowRoot asks once in a Windows dialog titled urletc, from the exe and
-from Node: No ends it with exit 4, nothing printed and no agent, Yes saves allowRoot and starts
-the agent, and a later start does not ask; the exe's `agent` with its tray asks the same, and its
-Yes saves allowRoot but not the run's --room; `agent --no-tray`, with nobody to ask, still
-refuses.
+Asserted for each agent: status prints the room, name, terminal access, link and agent id, and
+agent's --room is not saved; agent.json is tied to this computer's MachineGuid; `run` reaches it
+by agent id and by name, gets stdout and stderr apart and in UTF-8, the exit code of `exit`, of a
+native program and of a failing cmdlet, errors and progress as text and never CLIXML, quotes and
+backslashes over two lines as typed, and the allow-listed environment; what a command or a shell
+started dies with its job object; `connect` on a pseudo console of its own opens PowerShell in
+the home folder and leaves with Ctrl+] q; a new file in the Startup folder is reported, and so is
+the Run value urletc, under its own Start with Windows label, whether a device writes the
+agent's own command there or other data; `stop`; the agent never prints the room's code. Before
+them, the persistence snapshot of the Run key on reg.exe's output on this computer, and the
+client's refusals of a link without a computer and of an earlier version's link.
+
+Then the exe as a person starts it, with its tray. start --room asks the administrator question
+on this runner's account and shows nothing else: the tray runs with its icon window and no
+window is visible; the Run value urletc of another file is taken over; access off (run then
+exits 255) and on, and room changes through `room -` and `start --room`, all saved and kept
+across restarts; status exits 3 with no agent; a WM_CLOSE to the icon's hidden window and
+taskkill without /F end the tray and the agent; the audit log names no room code. A fresh start
+takes the room of an <origin>/#/shell/<code> link on the clipboard, while an ordinary #/join/
+link there is left alone and the Join window opens instead: SC_CLOSE hides it, a second start
+shows it again, an entry that is no room keeps it open with the reason, and the room's link
+joins. The release before shell rooms, started and answering its question, is replaced by
+start --room of this exe, which keeps its agent id and allowRoot and takes over its Run value.
+On an account Windows elevates without asking, start without allowRoot asks once in a Windows
+dialog titled urletc, from the exe and from Node: No ends it with exit 4, nothing printed and no
+agent, Yes saves allowRoot and starts the agent, and a later start does not ask; the exe's
+`agent` with its tray asks the same, and its Yes saves allowRoot but not the run's --room;
+`agent --no-tray`, with nobody to ask, still refuses, and without a room exits 2.
 Also the name Windows shows for the exe.
 """
 import ctypes
+import hashlib
 import json
 import os
 import random
 import re
 import shutil
+import string
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
+import urllib.request
 import winreg
 from ctypes import wintypes
 
@@ -56,6 +68,12 @@ POWERSHELL = os.path.join(SYS32, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 RUN_KEY = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
 RUN_PATH = r'Software\Microsoft\Windows\CurrentVersion\Run'
 CONNECT_TIMEOUT = 120
+# The agents' URLETC_ORIGIN: the links they print and the clipboard link start takes.
+ORIGIN = 'https://e2e.urletc.invalid'
+NOT_A_ROOM = 'That is not a room link or code.'
+# The release before shell rooms (terminal access v2), which start of this version replaces.
+OLD_EXE_URL = 'https://github.com/bernardovazm/urletc/releases/download/urletc-ee054fcfee69/urletc.exe'
+OLD_EXE_SHA256 = 'e6421e83dc487f53e2ef5ba596c29aa48811a3724de0d74376b9deadf3cb448e'
 passed, failed = [], []
 
 
@@ -83,6 +101,8 @@ user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintyp
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.restype = wintypes.BOOL
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.PostMessageW.restype = wintypes.BOOL
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -112,6 +132,17 @@ def top_windows(pid):
     return found
 
 
+def shown(*pids):
+    """The visible top-level windows of the processes `pids`."""
+    return [w for p in pids if p for w in top_windows(p) if user32.IsWindowVisible(w[0])]
+
+
+def icon_windows(pid):
+    """NotifyIcon's hidden window in the tray `pid`: the only top-level WinForms window of class
+    style 0 (the Join window's is CS_DBLCLKS, 8). It exists while the icon is up."""
+    return [x for x in top_windows(pid) if x[1].startswith('WindowsForms10.Window.0.')]
+
+
 def process(pid):
     """A handle to wait for process `pid` with, opened before whatever should end it: once it
     has ended and its parent let go of it, the pid no longer opens."""
@@ -129,7 +160,7 @@ def exits(h, timeout):
 
 
 WORK = tempfile.mkdtemp(prefix='urletc-win-e2e-')
-BASE_ENV = {**os.environ, 'URLETC_NS': NS, 'FAKE_API_TOKEN': 'tok-must-not-leak'}
+BASE_ENV = {**os.environ, 'URLETC_NS': NS, 'URLETC_ORIGIN': ORIGIN, 'FAKE_API_TOKEN': 'tok-must-not-leak'}
 CLIENT = {**BASE_ENV, 'URLETC_TERM_HOME': os.path.join(WORK, 'client')}
 STARTUP = os.path.join(os.environ['APPDATA'], 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
 AGENTS = []
@@ -139,17 +170,33 @@ def home_env(name):
     return {**BASE_ENV, 'URLETC_TERM_HOME': os.path.join(WORK, name)}
 
 
-def ps(command):
-    return subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', command], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60).stdout
+def new_code():
+    """A room's join code nobody else uses: lowercase letters and digits, as normCode keeps them."""
+    return 'e2e' + ''.join(random.choice(string.ascii_lowercase + string.digits) for _ in range(10))
+
+
+def link_of(code, computer):
+    """The link status prints and a device opens: the room's code, then an agent id or a name."""
+    return f'{ORIGIN}/#/shell/{code}/{computer}'
+
+
+def ps(command, env=None):
+    return subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', command], env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60).stdout
 
 
 def pings():
     return ps("Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | ForEach-Object CommandLine")
 
 
-def tray_pids():
+def tray_pids(env=None):
+    """The Windows PowerShell processes running a tray; with `env`, those of its state folder,
+    where the tray's source file lies, so its path is in their command line."""
     # The query runs in a powershell.exe whose own command line holds the pattern.
-    out = ps("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*UrletcTray*' } | ForEach-Object ProcessId")
+    mine = ' -and $_.CommandLine.Contains($env:E2E_HOME)' if env else ''
+    out = ps(
+        "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*UrletcTray*'" + mine + ' } | ForEach-Object ProcessId',
+        env={**os.environ, 'E2E_HOME': env['URLETC_TERM_HOME']} if env else None,
+    )
     return [int(x) for x in out.split()]
 
 
@@ -193,11 +240,26 @@ def own_run(argv):
     return ' '.join(f'"{a}"' for a in argv) + ' start --hidden'
 
 
+def runs_exe(value):
+    """Whether the Run value urletc is this exe's own command; the path in it is the exe's
+    process.execPath, whose case Windows may give differently."""
+    return isinstance(value, str) and value.lower() == own_run([EXE]).lower()
+
+
 def node_self():
     """process.execPath and the script path an agent under Node started as [NODE, AGENT] holds:
     Node takes the main module's real path."""
     js = 'console.log(JSON.stringify([process.execPath, require("fs").realpathSync(require("path").resolve(process.argv[1]))]))'
     return json.loads(subprocess.run([NODE, '-e', js, AGENT], capture_output=True, text=True, timeout=60).stdout)
+
+
+def set_clipboard(text):
+    """Puts `text` on the clipboard with Set-Clipboard, as a person's copy does; returns what
+    Get-Clipboard reads back."""
+    return subprocess.run(
+        [POWERSHELL, '-NoProfile', '-NonInteractive', '-STA', '-Command', 'Set-Clipboard -Value $env:E2E_CLIP; Get-Clipboard -Raw'],
+        env={**os.environ, 'E2E_CLIP': text}, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60,
+    ).stdout.strip()
 
 
 # windowsPersistence (scripts/term-win.mjs) on this computer with the digest left out, so each
@@ -275,9 +337,10 @@ def cli(*args, env, stdin=b'', timeout=150):
     return subprocess.run([NODE, AGENT, *args], cwd=WORK, env=env, input=stdin, capture_output=True, timeout=timeout)
 
 
-def run(link, command, timeout=150):
-    """`run` against `link`, which it reads from standard input: (code, stdout, stderr) as text."""
-    r = cli('run', '-', '--lan', '--', command, env=CLIENT, stdin=(link + '\n').encode(), timeout=timeout)
+def run(link, command, wait=0, timeout=150):
+    """`run` against `link`, which it reads from standard input, with --timeout `wait` seconds
+    when given: (code, stdout, stderr) as text."""
+    r = cli('run', '-', '--lan', *(['--timeout', str(wait)] if wait else []), '--', command, env=CLIENT, stdin=(link + '\n').encode(), timeout=timeout)
     return r.returncode, r.stdout.decode('utf-8', 'replace'), r.stderr.decode('utf-8', 'replace')
 
 
@@ -292,10 +355,19 @@ def start(*args, env):
 
 
 def info(text):
+    """status (printInfo) as fields; room is the code in capitals, or 'none'. An earlier
+    version's status has Room, Name, Link and Agent id too."""
     def field(label, pattern=r'\S+'):
-        m = re.search(r'^' + label + r'\s+(' + pattern + r')\s*$', text, re.M)
+        m = re.search(r'^' + label + r'\s+(' + pattern + r')', text, re.M)
         return m.group(1) if m else ''
-    return {'room': field('Room'), 'name': field('Name'), 'shown': field('Password'), 'link': field('Link'), 'agent': field('Agent id', '[0-9a-f]{16}')}
+    return {'room': field('Room'), 'name': field('Name'), 'access': field('Terminal access', 'on|off'), 'link': field('Link'), 'agent': field('Agent id', '[0-9a-f]{16}')}
+
+
+def status(env):
+    """`status` as (exit code, fields, text)."""
+    r = cli('status', env=env)
+    text = (r.stdout + r.stderr).decode('utf-8', 'replace')
+    return r.returncode, info(r.stdout.decode('utf-8', 'replace')), text
 
 
 def plain(t):
@@ -306,12 +378,12 @@ def plain(t):
 
 
 class Agent:
-    """`agent --no-tray` in the foreground."""
+    """`agent --no-tray --room <code>` in the foreground."""
 
-    def __init__(self, argv, env):
+    def __init__(self, argv, env, code):
         AGENTS.append(self)
         self.env = env
-        self.proc = subprocess.Popen([*argv, 'agent', '--no-tray', '--lan', '--allow-root'], cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.proc = subprocess.Popen([*argv, 'agent', '--no-tray', '--lan', '--allow-root', '--room', code], cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.buf = b''
         self.lock = threading.Lock()
         threading.Thread(target=self._read, daemon=True).start()
@@ -356,56 +428,80 @@ class Console:
         self.proc.write(s)
 
 
-# The tray's window through UI Automation: every element as a line of control type, name and
-# value, then the action asked for. WinForms on .NET Framework reaches UI Automation through
-# MSAA, so a read-only TextBox can come as a Pane named by its text, and a Button without
-# InvokePattern; 'copy' then sends BM_CLICK, which ButtonBase handles with PerformClick.
-UIA = r'''
-param([int]$procId, [string]$action)
+# The tray's Join window (scripts/term-tray.cs) through UI Automation: the action asked for,
+# then every element of the tray's windows as a line of control type, name and value. WinForms
+# on .NET Framework reaches UI Automation through MSAA: a Button comes without InvokePattern and
+# is pressed with BM_CLICK, which ButtonBase handles with PerformClick. The TextBox is found by
+# its control type, or else by its accessible name, and filled through ValuePattern; when that
+# is missing or leaves the text unchanged, WM_SETTEXT sets it, which raises TextChanged as typing
+# does. 'close' uses WindowPattern.Close, which posts WM_SYSCOMMAND SC_CLOSE as the X button does.
+JOIN_UIA = r'''
+param([int]$procId, [string]$action, [string]$text)
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace E2e -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l); [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)] public static extern IntPtr SendText(IntPtr hWnd, int msg, IntPtr w, string l);'
 $A = [Windows.Automation.AutomationElement]
+$below = [Windows.Automation.TreeScope]::Descendants
 $byPid = New-Object Windows.Automation.PropertyCondition($A::ProcessIdProperty, $procId)
-foreach ($w in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $byPid)) {
+function Get-TrayWindows { @($A::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $byPid)) }
+$form = @(Get-TrayWindows | Where-Object { $_.Current.Name -eq 'urletc' })[0]
+if ($form -and $action -eq 'close') {
+  $form.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+  Start-Sleep -Milliseconds 800
+}
+if ($form -and $action -eq 'join') {
+  $isEdit = New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+  $box = @($form.FindAll($below, $isEdit))[0]
+  if (-not $box) { $box = @($form.FindAll($below, (New-Object Windows.Automation.PropertyCondition($A::NameProperty, 'Room link or code'))))[0] }
+  $typed = 'none'
+  if ($box) {
+    $typed = $box.Current.ControlType.ProgrammaticName
+    [object]$vp = $null
+    if ($box.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+      try { $vp.SetValue($text); $typed += '+value' } catch { $typed += '+value failed' }
+    }
+    $h = [IntPtr]$box.Current.NativeWindowHandle
+    $now = ''
+    if ($vp) { try { $now = $vp.Current.Value } catch { } }
+    if ($now -cne $text -and $h -ne [IntPtr]::Zero) { [void][E2e.User32]::SendText($h, 0x000C, [IntPtr]::Zero, $text); $typed += '+wm_settext' }
+  }
+  "typed`t$typed"
+  $clicked = 'none'
+  foreach ($b in $form.FindAll($below, (New-Object Windows.Automation.PropertyCondition($A::NameProperty, 'Join')))) {
+    [object]$ip = $null
+    if ($b.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) { $ip.Invoke(); $clicked = 'invoke'; break }
+    if ($b.Current.NativeWindowHandle) { [void][E2e.User32]::SendMessage([IntPtr]$b.Current.NativeWindowHandle, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); $clicked = 'bm_click'; break }
+  }
+  "clicked`t$clicked"
+  Start-Sleep -Milliseconds 800
+}
+foreach ($w in Get-TrayWindows) {
   "window`t$($w.Current.Name)`t$($w.Current.IsOffscreen)"
-  foreach ($e in $w.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
+  foreach ($e in $w.FindAll($below, [Windows.Automation.Condition]::TrueCondition)) {
     [object]$vp = $null
     $value = ''
     if ($e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) { $value = $vp.Current.Value }
-    "$($e.Current.ControlType.ProgrammaticName)`t$($e.Current.Name)`t$value"
+    "$($e.Current.ControlType.ProgrammaticName)`t$($e.Current.Name -replace '[\r\n]+', ' ')`t$value"
   }
-  if ($action -eq 'copy') {
-    Add-Type -Namespace E2e -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l);'
-    $byName = New-Object Windows.Automation.PropertyCondition($A::NameProperty, 'Copy link')
-    $clicked = 'no'
-    foreach ($b in $w.FindAll([Windows.Automation.TreeScope]::Descendants, $byName)) {
-      [object]$ip = $null
-      if ($b.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$ip)) { $ip.Invoke(); $clicked = 'invoke'; break }
-      if ($b.Current.NativeWindowHandle) { [void][E2e.User32]::SendMessage([IntPtr]$b.Current.NativeWindowHandle, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); $clicked = 'bm_click'; break }
-    }
-    "clicked`t$clicked"
-    Start-Sleep -Milliseconds 800
-    "clipboard`t$(Get-Clipboard -Raw)"
-  }
-  if ($action -eq 'close') { $w.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close() }
 }
 '''
 
 
-def tray_window(pid, action=''):
-    """Whether the tray's window is shown, the names and values of its elements, and the
-    clipboard after 'copy'. 'close' closes the window through UI Automation, which posts it
-    WM_SYSCOMMAND SC_CLOSE as its X button does."""
-    f = os.path.join(WORK, 'uia.ps1')
-    open(f, 'w', encoding='utf-8-sig').write(UIA)
-    out = subprocess.run([POWERSHELL, '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', f, str(pid), action], capture_output=True, timeout=60)
+def join_window(pid, action='', text=''):
+    """Whether the Join window of the tray `pid` is shown and the names of its elements, after
+    `action`: 'close', or 'join', which enters `text` and presses Join."""
+    f = os.path.join(WORK, 'join.ps1')
+    open(f, 'w', encoding='utf-8-sig').write(JOIN_UIA)
+    out = subprocess.run([POWERSHELL, '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', f, str(pid), action, text], capture_output=True, timeout=90)
     lines = [line.split('\t') for line in out.stdout.decode('utf-8', 'replace').splitlines()]
     windows = [x for x in lines if x[0] == 'window' and len(x) == 3]
+    elements = [x for x in lines if len(x) == 3 and x[0].startswith('ControlType.')]
     return {
         'visible': any(x[1] == 'urletc' and x[2] == 'False' for x in windows),
-        'names': [x[1] for x in lines if len(x) == 3 and x[0] != 'window'],
-        'values': [x[2] for x in lines if len(x) == 3 and x[0] != 'window' and x[2]],
-        'clipboard': next((x[1] for x in lines if x[0] == 'clipboard' and len(x) > 1), ''),
+        'names': [x[1] for x in elements],
+        'box': any(x[0] == 'ControlType.Edit' or x[1] == 'Room link or code' for x in elements),
+        'typed': next((x[1] for x in lines if x[0] == 'typed' and len(x) == 2), ''),
+        'clicked': next((x[1] for x in lines if x[0] == 'clicked' and len(x) == 2), ''),
         'raw': (out.stdout + out.stderr).decode('utf-8', 'replace')[-600:],
     }
 
@@ -490,6 +586,24 @@ class Start:
         return open(self.out, encoding='utf-8', errors='replace').read()
 
 
+def start_answering(argv, env, timeout=180):
+    """`start` of `argv` with Yes pressed on its question whenever one shows: (exit code, or None
+    when it did not end within `timeout` seconds, output, the first question's text or '')."""
+    s = Start(argv, env)
+    asked = ''
+    deadline = time.time() + timeout
+    while s.proc.poll() is None and time.time() < deadline:
+        q = question()
+        if q['count'] == 1:
+            asked = asked or q['text'] or '(no text)'
+            question('Yes')
+        time.sleep(1)
+    code = s.wait(5)
+    if code is None:
+        s.proc.kill()
+    return code, s.text(), asked
+
+
 def saved_config(env):
     """agent.json in the state folder of `env`, or {} while there is none."""
     try:
@@ -498,15 +612,24 @@ def saved_config(env):
         return {}
 
 
+def agent_pid(env):
+    """The pid of the agent serving the control channel of `env`'s state folder, or 0."""
+    try:
+        return int(json.load(open(os.path.join(env['URLETC_TERM_HOME'], 'run', 'control.json'), encoding='utf-8'))['pid'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
 def asks(label, argv, full):
     """start's question on this administrator account, for the program `argv`: No, and with
     `full` also Yes, a later start, and the agent run directly with its tray."""
     env = home_env(f'ask-{label}')
+    code = new_code()
 
     def allow_root():
         return saved_config(env).get('allowRoot')
 
-    s = Start(argv, env)
+    s = Start([*argv, '--room', code], env)
     q = wait_for(lambda: (lambda d: d if d['count'] > 0 else None)(question()), 60) or question()
     check(
         f'ask {label}: start shows one dialog titled urletc that explains and asks, with Yes and No',
@@ -515,26 +638,28 @@ def asks(label, argv, full):
     )
     check(f'ask {label}: and nothing in the console before or during it', s.proc.poll() is None and s.text() == '', f'{s.proc.poll()} {s.text()[-300:]!r}')
     pressed = question('No')['pressed']
-    code = s.wait(30)
+    rc = s.wait(30)
     check(
         f'ask {label}: No ends start with exit 4 and prints nothing',
-        code == 4 and s.text() == '' and question()['count'] == 0,
-        f'{code} {pressed} {s.text()[-300:]!r}',
+        rc == 4 and s.text() == '' and question()['count'] == 0,
+        f'{rc} {pressed} {s.text()[-300:]!r}',
     )
     check(f'ask {label}: and no agent runs and allowRoot is not saved', cli('status', env=env).returncode == 3 and not allow_root(), str(allow_root()))
     if not full:
         return
-    s = Start(argv, env)
+    s = Start([*argv, '--room', code], env)
     q = wait_for(lambda: (lambda d: d if d['count'] == 1 else None)(question()), 60) or question()
     pressed = question('Yes')['pressed'] if q['count'] == 1 else ''
-    code = s.wait(180)
+    rc = s.wait(180)
     out = s.text()
+    st, v, _ = status(env)
     check(
-        f'ask {label}: Yes saves allowRoot and starts the agent, and start returns 0 with no "did not start" or Press Enter',
-        code == 0 and cli('status', env=env).returncode == 0 and allow_root() is True and 'did not start' not in out and 'Press Enter' not in out,
-        f'{code} {pressed} {allow_root()} {out[-300:]!r}',
+        f'ask {label}: Yes saves allowRoot and starts the agent in the room given, and start returns 0 with no "did not start" or Press Enter',
+        rc == 0 and st == 0 and v['room'] == code.upper() and allow_root() is True and 'did not start' not in out and 'Press Enter' not in out,
+        f'{rc} {pressed} {st} {v["room"]} {allow_root()} {out[-300:]!r}',
     )
     cli('stop', env=env, timeout=60)
+    # The room that start saved, so this one gives none.
     s = Start(argv, env)
     seen = 0
     deadline = time.time() + 180
@@ -548,9 +673,9 @@ def asks(label, argv, full):
     cli('stop', env=env, timeout=60)
 
     # `agent` with its tray asks the same question, before anything else. Its --room applies
-    # to that run only, so Yes adds allowRoot to agent.json and leaves the saved room alone.
+    # to that run only, so Yes adds allowRoot to agent.json and saves no room.
     env = home_env(f'ask-{label}-agent')
-    room = f'e2e-{random.randrange(16 ** 8):08x}'
+    room = new_code()
     a = Start([*argv, 'agent', '--room', room], env)
     q = wait_for(lambda: (lambda d: d if d['count'] > 0 else None)(question()), 60) or question()
     check(
@@ -559,27 +684,27 @@ def asks(label, argv, full):
         f"{q['count']} {q['text'][-300:]!r} {q['buttons']} | {q['raw'][-300:]} | {a.text()[-300:]}",
     )
     pressed = question('No')['pressed']
-    code = a.wait(30)
+    rc = a.wait(30)
     before = saved_config(env)
     check(
         f'ask {label}: No ends the agent with exit 4, nothing printed and allowRoot not saved',
-        code == 4 and a.text() == '' and not before.get('allowRoot') and cli('status', env=env).returncode == 3,
-        f'{code} {pressed} {before.get("allowRoot")} {a.text()[-300:]!r}',
+        rc == 4 and a.text() == '' and not before.get('allowRoot') and cli('status', env=env).returncode == 3,
+        f'{rc} {pressed} {before.get("allowRoot")} {a.text()[-300:]!r}',
     )
     a = Start([*argv, 'agent', '--room', room], env)
     q = wait_for(lambda: (lambda d: d if d['count'] == 1 else None)(question()), 60) or question()
     pressed = question('Yes')['pressed'] if q['count'] == 1 else ''
     up = wait_for(lambda: cli('status', env=env).returncode == 0, 120)
-    v = info(cli('status', env=env).stdout.decode('utf-8', 'replace'))
+    _, v, _ = status(env)
     after = saved_config(env)
     check(
-        f'ask {label}: Yes runs the agent in the room given for this run, saves allowRoot and keeps the saved room',
-        bool(up) and v['room'] == room and after.get('allowRoot') is True and bool(before.get('room')) and after.get('room') == before.get('room') != room,
-        f'{pressed} {up} {v["room"]} {before.get("room")} -> {after.get("room")} {after.get("allowRoot")} | {a.text()[-300:]!r}',
+        f'ask {label}: Yes runs the agent in the room given for this run, saves allowRoot and no room',
+        bool(up) and v['room'] == room.upper() and after.get('allowRoot') is True and 'code' not in before and 'code' not in after,
+        f'{pressed} {up} {v["room"]} {before.get("code")} -> {after.get("code")} {after.get("allowRoot")} | {a.text()[-300:]!r}',
     )
     r = cli('stop', env=env, timeout=60)
-    code = a.wait(30)
-    check(f'ask {label}: and stop ends that agent with exit 0', r.returncode == 0 and code == 0, f'{r.returncode} {code} {a.text()[-300:]!r}')
+    rc = a.wait(30)
+    check(f'ask {label}: and stop ends that agent with exit 0', r.returncode == 0 and rc == 0, f'{r.returncode} {rc} {a.text()[-300:]!r}')
 
 
 def changed(a):
@@ -595,14 +720,19 @@ def suite(label, argv, own, own_label):
     """The agent `argv` as `agent --no-tray`, reached from Node on this runner; `own` is its
     Start with Windows command and `own_label` the report's label for it (OWN_RUN_LABEL)."""
     env = home_env(label)
+    code = new_code()
     t0 = time.time()
-    a = Agent(argv, env)
+    a = Agent(argv, env, code)
     print(f'  [{label}] agent up in {time.time() - t0:.1f} s', flush=True)
-    st = cli('status', env=env)
-    v = info(st.stdout.decode('utf-8', 'replace'))
-    check(f'{label}: status prints the room, name, password, link and agent id', st.returncode == 0 and v['link'].endswith(f"/{v['agent']}") and v['room'] and v['shown'], (st.stdout + st.stderr).decode('utf-8', 'replace'))
-    saved = json.load(open(os.path.join(env['URLETC_TERM_HOME'], 'agent.json')))
+    st, v, text = status(env)
+    check(
+        f'{label}: status prints the room, name, terminal access, link and agent id',
+        st == 0 and v['room'] == code.upper() and bool(v['name']) and v['access'] == 'on' and v['link'] == link_of(code, v['agent']),
+        text[-500:],
+    )
+    saved = saved_config(env)
     check(f"{label}: agent.json is tied to this computer's MachineGuid", saved.get('machine') == machine_guid(), str(saved.get('machine')))
+    check(f"{label}: agent's --room applies to that run only", saved.get('v') == 3 and 'code' not in saved, json.dumps(saved)[-300:])
     link = v['link']
 
     t1 = time.time()
@@ -610,6 +740,8 @@ def suite(label, argv, own, own_label):
     rc, out, err = run(link, f"[Console]::Error.WriteLine('err-{text}'); Write-Output 'out-{text}'; exit 7")
     print(f'  [{label}] first command answered in {time.time() - t1:.1f} s', flush=True)
     check(f'{label}: run gets stdout and stderr apart, in UTF-8, and the code of exit', rc == 7 and out.strip() == f'out-{text}' and f'err-{text}' in err and 'out-' not in err, f'{rc} {out!r} {err[-300:]!r}')
+    rc, out, err = run(link_of(code, v['name']), "Write-Output 'by-name'")
+    check(f'{label}: run reaches it by its name in the room', rc == 0 and out.strip() == 'by-name', f'{rc} {out!r} {err[-300:]!r}')
     rc, out, err = run(link, 'cmd.exe /c exit 3')
     check(f"{label}: a native program's exit code comes back", rc == 3, f'{rc} {out!r} {err[-300:]!r}')
     rc, out, err = run(link, "Get-Item 'C:\\nope-urletc-e2e'")
@@ -623,8 +755,8 @@ def suite(label, argv, own, own_label):
     check(f'{label}: what a command started is gone with its job object', bool(wait_for(lambda: f' {n} ' not in f' {pings()} ', 15)), pings())
 
     x = Console([NODE, AGENT, 'connect', '--lan'], {**CLIENT, 'URLETC_TERM_LINK': link})
-    shown = wait_for(lambda: 'Connected to' in x.text() and 'PS ' in x.text(), CONNECT_TIMEOUT)
-    check(f'{label}: connect opens Windows PowerShell on a pseudo console', bool(shown), x.text()[-500:])
+    shown_ = wait_for(lambda: 'Connected to' in x.text() and 'PS ' in x.text(), CONNECT_TIMEOUT)
+    check(f'{label}: connect opens Windows PowerShell on a pseudo console', bool(shown_), x.text()[-500:])
     x.key('echo "AT-$((Get-Location).Path)"\r')
     home = os.environ['USERPROFILE']
     at_home = re.compile(r'AT-' + re.escape(home) + r'\s*$', re.M)
@@ -657,15 +789,336 @@ def suite(label, argv, own, own_label):
 
     r = cli('stop', env=env, timeout=60)
     try:
-        code = a.proc.wait(30)
+        rc = a.proc.wait(30)
     except subprocess.TimeoutExpired:
-        code = None
-    check(f'{label}: stop reaches the agent through its pipe and it exits 0', r.returncode == 0 and b'Stopped.' in r.stdout and code == 0, f'{r.stdout} {r.stderr} {code} | {a.text()[-300:]}')
+        rc = None
+    check(f'{label}: stop reaches the agent through its pipe and it exits 0', r.returncode == 0 and b'Stopped.' in r.stdout and rc == 0, f'{r.stdout} {r.stderr} {rc} | {a.text()[-300:]}')
     out_a = a.text()
-    check(f'{label}: the agent never printed the password or the link', v['shown'] not in out_a and link not in out_a, out_a[-300:])
+    check(f"{label}: the agent never printed the room's code or the link", code not in out_a and link not in out_a, out_a[-300:])
 
+
+def client_refusals():
+    """What `run` refuses before it looks for any agent."""
+    r = cli('run', f'{ORIGIN}/#/shell/{new_code()}', '--', 'Write-Output x', env=CLIENT, timeout=60)
+    check('client: a link without a computer exits 2 and asks for one', r.returncode == 2 and b'Name a computer' in r.stderr, f'{r.returncode} {r.stderr[-300:]!r}')
+    r = cli('run', 'https://urletc.vercel.app/#/shell/e2e-room/pc/abcd-efgh-ijkl', '--', 'Write-Output x', env=CLIENT, timeout=60)
+    check("client: an earlier version's link exits 255 and says it no longer works", r.returncode == 255 and b'earlier version of urletc' in r.stderr, f'{r.returncode} {r.stderr[-300:]!r}')
+
+
+def tray_suite():
+    """The exe as a person starts it: start with its question and tray, then the commands that
+    act on the running agent, restarts, and the ways the tray is ended from outside."""
+    env = home_env('tray')
+    code = new_code()
+    st, _, text = status(env)
+    check('tray: status exits 3 while no agent runs', st == 3 and 'urletc is not running.' in text, f'{st} {text[-200:]!r}')
+    # Another copy's Start with Windows command, which the agent takes over at its start.
+    set_run_value(winreg.REG_SZ, own_run(['C:\\urletc-e2e-elsewhere\\urletc.exe']))
+    t0 = time.time()
+    rc, out, asked = start_answering([EXE, '--room', code, '--lan'], env)
+    print(f'  [tray] start returned in {time.time() - t0:.1f} s', flush=True)
+    check(
+        'tray: start --room asks its one question first on this administrator account' if ADMIN_LIKE else 'tray: start --room asks nothing on this account',
+        bool(asked) == ADMIN_LIKE and (not asked or 'Start anyway?' in asked),
+        f'{asked[-200:]!r} {out[-300:]!r}',
+    )
+    st, v, text = status(env)
+    check(
+        'tray: start returns 0 once the agent is up in the room given, with terminal access on, and status exits 0',
+        rc == 0 and st == 0 and v['room'] == code.upper() and v['access'] == 'on' and v['link'] == link_of(code, v['agent']),
+        f'{rc} {out[-300:]!r} | {text[-400:]!r}',
+    )
+    check('tray: start saves the room it was given', saved_config(env).get('code') == code, json.dumps(saved_config(env))[-300:])
+    pids = wait_for(lambda: tray_pids(env), 15) or []
+    check('tray: one Windows PowerShell runs the tray', len(pids) == 1, str(pids))
+    pid = pids[0] if pids else 0
+    apid = agent_pid(env)
+    check("tray: the icon is up: the tray holds NotifyIcon's window", len(icon_windows(pid)) == 1, str(top_windows(pid)))
+    time.sleep(2)
+    seen, j = shown(pid, apid), join_window(pid)
+    check(
+        'tray: and no window shows, of the tray or the agent, once the question is answered',
+        bool(apid) and not seen and not j['visible'] and question()['count'] == 0,
+        f'{apid} {seen} | {j["raw"]}',
+    )
+    check('tray: the Run value urletc of another file now starts this exe', runs_exe(run_value()), f'{run_value()!r}')
+
+    rc, out, err = run(v['link'], "Write-Output 'tray-by-id'")
+    check('tray: run from the CLI reaches it by agent id', rc == 0 and out.strip() == 'tray-by-id', f'{rc} {out!r} {err[-300:]!r}')
+    rc, out, err = run(link_of(code, v['name']), "Write-Output 'tray-by-name'")
+    check('tray: and by its name', rc == 0 and out.strip() == 'tray-by-name', f'{rc} {out!r} {err[-300:]!r}')
+
+    # ---------- terminal access ----------
+    r = cli('access', 'off', env=env, timeout=90)
+    m = info(r.stdout.decode('utf-8', 'replace'))
+    check('tray: access off answers with terminal access off and saves it', r.returncode == 0 and m['access'] == 'off' and saved_config(env).get('access') is False, f'{r.returncode} {(r.stdout + r.stderr)[-300:]!r}')
+    rc, out, err = run(v['link'], "Write-Output 'off'", wait=20)
+    check('tray: with access off, run finds no agent and exits 255', rc == 255, f'{rc} {out!r} {err[-300:]!r}')
+    r = cli('stop', env=env, timeout=60)
+    rc, out = start('--hidden', env=env)
+    st, s, text = status(env)
+    check(
+        'tray: access off survives a restart (stop, start --hidden), as do the room and the agent id',
+        r.returncode == 0 and rc == 0 and st == 0 and s['access'] == 'off' and s['room'] == code.upper() and s['agent'] == v['agent'],
+        f'{r.returncode} {rc} {out[-300:]!r} | {text[-400:]!r}',
+    )
+    r = cli('access', 'on', env=env, timeout=90)
+    m = info(r.stdout.decode('utf-8', 'replace'))
+    check('tray: access on answers with terminal access on and saves it', r.returncode == 0 and m['access'] == 'on' and saved_config(env).get('access') is True, f'{r.returncode} {(r.stdout + r.stderr)[-300:]!r}')
+    rc, out, err = run(v['link'], "Write-Output 'on-again'")
+    check('tray: and run reaches the agent again', rc == 0 and out.strip() == 'on-again', f'{rc} {out!r} {err[-300:]!r}')
+
+    # ---------- room changes ----------
+    code2 = new_code()
+    r = cli('room', '-', env=env, stdin=f'{ORIGIN}/#/shell/{code2}\n'.encode(), timeout=90)
+    m = info(r.stdout.decode('utf-8', 'replace'))
+    check(
+        'tray: room - moves the agent to the room of the link on standard input and saves it',
+        r.returncode == 0 and m['room'] == code2.upper() and m['link'] == link_of(code2, v['agent']) and saved_config(env).get('code') == code2,
+        f'{r.returncode} {(r.stdout + r.stderr)[-400:]!r}',
+    )
+    rc, out, err = run(link_of(code2, v['agent']), "Write-Output 'moved'")
+    check('tray: run reaches it in the new room', rc == 0 and out.strip() == 'moved', f'{rc} {out!r} {err[-300:]!r}')
+    rc, out, err = run(v['link'], "Write-Output 'stale'", wait=20)
+    check('tray: and finds no agent in the room it left (exit 255)', rc == 255, f'{rc} {out!r} {err[-300:]!r}')
+    r = cli('room', f'{ORIGIN}/#/r/{code2}', env=env)
+    check("tray: room refuses a persistent room's #/r/ link with exit 2 and the reason", r.returncode == 2 and b'not a room link or code' in r.stderr, f'{r.returncode} {r.stderr[-300:]!r}')
+    pids = wait_for(lambda: tray_pids(env), 30) or []
+    pid = pids[0] if pids else 0
+    apid = agent_pid(env)
+    code3 = new_code()
+    rc, out = start('--room', code3, env=env)
+    time.sleep(2)
+    _, s, text = status(env)
+    seen, j = shown(pid, apid), join_window(pid)
+    check(
+        'tray: start --room on the running agent moves it there and saves it, and shows no window',
+        rc == 0 and s['room'] == code3.upper() and saved_config(env).get('code') == code3 and not seen and not j['visible'],
+        f'{rc} {out[-300:]!r} | {text[-300:]!r} | {seen} {j["raw"][-200:]}',
+    )
+
+    # ---------- the tray ended from outside ----------
+    audit_file = os.path.join(env['URLETC_TERM_HOME'], 'audit.jsonl')
+
+    def audit():
+        try:
+            return open(audit_file, encoding='utf-8').read()
+        except OSError:
+            return ''
+
+    def tray_closed():
+        """How often the agent recorded that it stopped because its tray ended."""
+        return audit().count('"why":"the tray closed"')
+
+    def agent_ends(name, before):
+        check(
+            f'tray: {name}, the agent ends with it and records why',
+            bool(wait_for(lambda: cli('status', env=env).returncode == 3, 30)) and tray_closed() > before,
+            f'{tray_closed()} after {before}',
+        )
+
+    # Without the tray watching NotifyIcon's window, DefWindowProc destroys it and the icon is
+    # gone while the tray and agent keep running.
+    before = tray_closed()
+    h = process(pid)
+    icons = icon_windows(pid)
+    for hwnd, _, _ in icons:
+        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+    ended = exits(h, 15 if icons else 0) and bool(icons)
+    check("tray: a WM_CLOSE from another program to the icon's window ends the tray", len(icons) == 1 and ended, f'{icons} of {top_windows(pid)}')
+    if ended:
+        agent_ends("after the icon's window closed", before)
+        rc, out = start(env=env)
+        pids = wait_for(lambda: [p for p in tray_pids(env) if p != pid], 15) or []
+        st, s, text = status(env)
+        check(
+            'tray: a new start brings up a new agent and tray, in the saved room with terminal access on',
+            rc == 0 and len(pids) == 1 and st == 0 and s['room'] == code3.upper() and s['access'] == 'on',
+            f'{rc} {pids} {out[-300:]!r} | {text[-300:]!r}',
+        )
+        pid = pids[0] if pids else 0
+    # taskkill without /F posts WM_CLOSE to every top-level window of the process, the hidden
+    # Join window too; Task Manager's End task sends one to the window.
+    before = tray_closed()
+    h = process(pid)
+    windows = top_windows(pid)
+    r = subprocess.run([os.path.join(SYS32, 'taskkill.exe'), '/PID', str(pid)], capture_output=True, text=True, errors='replace', timeout=60)
+    gone = exits(h, 15)
+    check('tray: taskkill without /F ends the tray', r.returncode == 0 and gone, f'{r.returncode} {(r.stdout + r.stderr).strip()} | {windows}')
+    agent_ends('after taskkill', before)
+    log = audit()
+    check(
+        'tray: the audit log records access and room changes and never a room code',
+        all(f'"ev":"{e}"' in log for e in ('access-off', 'access-on', 'room')) and not any(c in log for c in (code, code2, code3)),
+        log[-400:],
+    )
+    drop_run_value()
+
+
+def clipboard_suite():
+    """A first start with the link Download App copies on the clipboard."""
+    env = home_env('clip')
+    code = new_code()
+    link = f'{ORIGIN}/#/shell/{code}'
+    drop_run_value()
+    held = set_clipboard(link)
+    rc, out = start('--lan', '--allow-root', env=env)
+    st, v, text = status(env)
+    check(
+        'clipboard: start with no saved room joins the room of the <origin>/#/shell/<code> link on the clipboard and saves it',
+        held == link and rc == 0 and st == 0 and v['room'] == code.upper() and saved_config(env).get('code') == code,
+        f'{held!r} {rc} {out[-300:]!r} | {text[-300:]!r}',
+    )
+    rc, out, err = run(v['link'], "Write-Output 'from-clipboard'")
+    check('clipboard: and the agent answers in that room', rc == 0 and out.strip() == 'from-clipboard', f'{rc} {out!r} {err[-300:]!r}')
+    check('clipboard: start writes no Run value urletc where there was none', run_value() is None, f'{run_value()!r}')
+    r = cli('stop', env=env, timeout=60)
+    check('clipboard: stop', r.returncode == 0, f'{r.returncode} {r.stderr[-200:]!r}')
+
+
+def join_suite():
+    """A first start with no room to be had: the Join window, filled through UI Automation."""
+    env = home_env('join')
+    code = new_code()
+    invite = f'{ORIGIN}/#/join/{code}'
+    held = set_clipboard(invite)
+    rc, out = start('--lan', '--allow-root', env=env)
+    st, v, text = status(env)
+    check(
+        'join: an ordinary #/join/ link on the clipboard is not taken, and the agent runs with no room',
+        held == invite and rc == 0 and st == 0 and v['room'] == 'none' and not saved_config(env).get('code'),
+        f'{held!r} {rc} {out[-300:]!r} | {text[-300:]!r}',
+    )
+    pids = wait_for(lambda: tray_pids(env), 15) or []
+    pid = pids[0] if pids else 0
+    w = wait_for(lambda: (lambda d: d if d['visible'] else None)(join_window(pid)), 30) or join_window(pid)
+    check('join: start opens the Join window', w['visible'], w['raw'])
+    check(
+        "join: it asks for the room's link or code, with a text box, Join and Cancel",
+        {'Join a room', "Paste the room's link or type its code.", 'Join', 'Cancel'} <= set(w['names']) and w['box'],
+        str(w['names']),
+    )
+    join_window(pid, 'close')
+    hidden = wait_for(lambda: not join_window(pid)['visible'], 10)
+    st, _, _ = status(env)
+    check('join: closing it through UI Automation (SC_CLOSE) hides it and the agent keeps running', bool(hidden) and st == 0 and tray_pids(env) == [pid], f'{st} {tray_pids(env)}')
+    rc, out = start(env=env)
+    check('join: starting it again while it has no room shows the Join window again', rc == 0 and bool(wait_for(lambda: join_window(pid)['visible'], 15)), f'{rc} {out[-300:]!r}')
+    w = join_window(pid, 'join', f'{ORIGIN}/#/r/{code}')
+    _, v, _ = status(env)
+    check(
+        "join: a persistent room's #/r/ link keeps the window open with the reason under the box",
+        w['visible'] and NOT_A_ROOM in w['names'] and v['room'] == 'none',
+        f"{w['typed']} {w['clicked']} {w['names']} | {v['room']} | {w['raw'][-300:]}",
+    )
+    w = join_window(pid, 'join', invite)
+    joined = wait_for(lambda: status(env)[1]['room'] == code.upper(), 60)
+    check(
+        "join: the room's invite link entered in the window joins it: the window hides and the room is saved",
+        not w['visible'] and bool(joined) and saved_config(env).get('code') == code,
+        f"{w['typed']} {w['clicked']} {w['visible']} {joined} {json.dumps(saved_config(env))[-200:]}",
+    )
+    _, v, _ = status(env)
+    rc, out, err = run(v['link'], "Write-Output 'joined'")
+    check('join: and the agent answers in that room', rc == 0 and out.strip() == 'joined', f'{rc} {out!r} {err[-300:]!r}')
+    r = cli('stop', env=env, timeout=60)
+    check('join: stop', r.returncode == 0, f'{r.returncode} {r.stderr[-200:]!r}')
+
+
+def download(url, dest):
+    """Saves `url` at `dest`; returns its SHA-256."""
+    h = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=120) as r, open(dest, 'wb') as f:
+        for chunk in iter(lambda: r.read(1 << 20), b''):
+            h.update(chunk)
+            f.write(chunk)
+    return h.hexdigest()
+
+
+def upgrade_suite():
+    """The exe of the release before shell rooms running, with Start with Windows on, then
+    start --room of this exe in the same state folder, as a re-download does."""
+    folder = os.path.join(WORK, 'old')
+    os.makedirs(folder, exist_ok=True)
+    old = os.path.join(folder, 'urletc.exe')
+    digest, error = '', None
+    for attempt in range(2):
+        try:
+            digest = download(OLD_EXE_URL, old)
+            break
+        except Exception as e:
+            error = e
+            time.sleep(10)
+    if not digest:
+        check('upgrade: the earlier release downloads', False, repr(error)[-300:])
+        return
+    check('upgrade: the earlier release downloads with its published SHA-256', digest == OLD_EXE_SHA256, digest)
+    if digest != OLD_EXE_SHA256:
+        return
+    env = home_env('upgrade')
+    # What the earlier tray's Start with Windows writes.
+    set_run_value(winreg.REG_SZ, own_run([old]))
+    t0 = time.time()
+    rc, out, asked = start_answering([old], env)
+    print(f'  [upgrade] earlier start returned in {time.time() - t0:.1f} s', flush=True)
+    r = subprocess.run([old, 'status'], cwd=WORK, env=env, capture_output=True, timeout=60)
+    was = info(r.stdout.decode('utf-8', 'replace'))
+    old_pid = agent_pid(env)
+    old_trays = tray_pids(env)
+    check(
+        'upgrade: the earlier release starts' + (', asking its question on this account' if ADMIN_LIKE else ''),
+        rc == 0 and r.returncode == 0 and bool(was['agent']) and bool(old_pid) and len(old_trays) == 1 and bool(asked) == ADMIN_LIKE,
+        f'{rc} {asked[-120:]!r} {old_pid} {old_trays} {out[-300:]!r} | {r.stdout[-300:]!r}',
+    )
+    st, _, text = status(env)
+    check('upgrade: status of this version says an earlier version runs', st == 0 and 'An earlier version of urletc is running' in text, text[-300:])
+    agent_h = process(old_pid)
+    tray_h = [process(p) for p in old_trays]
+    code = new_code()
+    t0 = time.time()
+    rc, out, asked = start_answering([EXE, '--room', code, '--lan'], env)
+    print(f'  [upgrade] start returned in {time.time() - t0:.1f} s', flush=True)
+    agent_gone = exits(agent_h, 30)
+    trays_gone = all([exits(h, 30) for h in tray_h]) and bool(tray_h)
+    check('upgrade: start --room stops the earlier agent and its tray, and returns 0', rc == 0 and agent_gone and trays_gone, f'{rc} {agent_gone} {trays_gone} {out[-300:]!r}')
+    saved = saved_config(env)
+    check(
+        'upgrade: without asking again: the yes given to the earlier version is kept',
+        not asked and (saved.get('allowRoot') is True or not ADMIN_LIKE),
+        f'{asked[-200:]!r} {saved.get("allowRoot")}',
+    )
+    st, v, text = status(env)
+    check(
+        'upgrade: the new agent runs in the room given, saved, with the agent id the earlier one had',
+        st == 0 and v['room'] == code.upper() and v['agent'] == was['agent'] and saved.get('v') == 3 and saved.get('code') == code,
+        f'{was["agent"]} | {text[-300:]!r} | {json.dumps(saved)[-200:]}',
+    )
+    check('upgrade: the Run value the earlier version wrote now starts this exe', runs_exe(run_value()), f'{run_value()!r}')
+    rc, out, err = run(v['link'], "Write-Output 'upgraded'")
+    check('upgrade: and the new agent answers in that room', rc == 0 and out.strip() == 'upgraded', f'{rc} {out!r} {err[-300:]!r}')
+    cli('stop', env=env, timeout=60)
+    drop_run_value()
+
+
+# Whether this runner's account counts as administrator, read here independently of the agent:
+# an elevated token, or an administrator that UAC elevates without asking (GitHub's runners
+# have UAC off). The agent must reach the same verdict, also when Git for Windows' whoami comes
+# first on PATH, as it does under `shell: bash`.
+GROUPS = subprocess.run([os.path.join(SYS32, 'whoami.exe'), '/groups', '/fo', 'csv', '/nh'], capture_output=True, text=True).stdout
+
+
+def policy(name):
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System') as k:
+            return winreg.QueryValueEx(k, name)[0]
+    except OSError:
+        return None
+
+
+ADMIN_LIKE = '"S-1-16-12288"' in GROUPS or ('"S-1-5-32-544"' in GROUPS and (policy('EnableLUA') == 0 or policy('ConsentPromptBehaviorAdmin') == 0))
 
 print(f'> Windows terminal access, namespace {NS or "(release)"}', flush=True)
+print(f'  runner account counts as administrator: {ADMIN_LIKE}', flush=True)
 check('setup: a test namespace', bool(NS))
 carried = open(AGENT, encoding='utf-8').read() if os.path.exists(AGENT) else ''
 check('setup: the agent is the single file the build serves, carrying the helper and the tray', 'UrletcHelper' in carried and 'UrletcTray' in carried)
@@ -673,6 +1126,7 @@ check('setup: the agent is the single file the build serves, carrying the helper
 try:
     own_node = own_run(node_self())
     own_label = run_key_snapshot(own_node)
+    client_refusals()
     suite('node', [NODE, AGENT], own_node, own_label)
 
     if EXE:
@@ -683,101 +1137,27 @@ try:
                             env={**os.environ, 'E2E_EXE_PATH': EXE}, capture_output=True, text=True, timeout=60)
         check('exe: Windows names it urletc, not Node.js', vi.stdout.strip() == 'urletc|urletc', (vi.stdout + vi.stderr)[-200:])
         suite('exe', [EXE], own_run([EXE]), own_label)
-
-        # ---------- the exe with its tray ----------
-        env = home_env('tray')
-        t0 = time.time()
-        code, out = start('--lan', '--allow-root', env=env)
-        print(f'  [tray] start returned in {time.time() - t0:.1f} s', flush=True)
-        st = cli('status', env=env)
-        v = info(st.stdout.decode('utf-8', 'replace'))
-        check('tray: start returns 0 once the agent and its tray are up, and status answers', code == 0 and st.returncode == 0 and bool(v['link']), f'{code} {out[-600:]} | {st.stdout[-300:]}')
-        pids = wait_for(tray_pids, 15) or []
-        check('tray: one Windows PowerShell runs the tray', len(pids) == 1, str(pids))
-        pid = pids[0] if pids else 0
-        w = wait_for(lambda: (lambda s: s if s['visible'] else None)(tray_window(pid)), 20) or tray_window(pid)
-        check('tray: start opens its window', w['visible'], w['raw'])
-        check(
-            'tray: the window shows the room, name and password, and who is connected',
-            {v['room'], v['name'], v['shown']} <= set(w['values']) | set(w['names']) and "This computer's terminal can be used from anywhere with:" in w['names'] and 'Nobody is connected.' in w['names'],
-            f"{w['values']} {w['names']}",
-        )
-        check('tray: with Copy link and New password buttons', 'Copy link' in w['names'] and 'New password\u2026' in w['names'], str(w['names']))
-        w = tray_window(pid, 'copy')
-        check('tray: Copy link puts the link on the clipboard', w['clipboard'].strip() == v['link'], w['raw'])
-        tray_window(pid, 'close')
-        hidden = wait_for(lambda: not tray_window(pid)['visible'], 10)
-        st = cli('status', env=env)
-        check('tray: closing the window through UI Automation hides it and the agent keeps running', bool(hidden) and st.returncode == 0 and tray_pids() == [pid], f'{st.returncode} {tray_pids()}')
-        code, out = start(env=env)
-        check('tray: starting it again opens the window of the running agent', code == 0 and bool(wait_for(lambda: tray_window(pid)['visible'], 15)), f'{code} {out[-300:]}')
-        audit_file = os.path.join(env['URLETC_TERM_HOME'], 'audit.jsonl')
-
-        def tray_closed():
-            """How often the agent recorded that it stopped because its tray ended."""
-            try:
-                return open(audit_file, encoding='utf-8').read().count('"why":"the tray closed"')
-            except OSError:
-                return 0
-
-        def agent_ends(name, before):
-            check(
-                f'tray: {name}, the agent ends with it and records why',
-                bool(wait_for(lambda: cli('status', env=env).returncode == 3, 30)) and tray_closed() > before,
-                f'{tray_closed()} after {before}',
-            )
-
-        # The icon's hidden window is NotifyIcon's NativeWindow, the only top-level WinForms
-        # window of class style 0 (the form's is CS_DBLCLKS, 8). Without the tray watching it,
-        # DefWindowProc destroys it and the icon is gone while the tray and agent keep running.
-        before = tray_closed()
-        h = process(pid)
-        icons = [x for x in top_windows(pid) if x[1].startswith('WindowsForms10.Window.0.')]
-        for hwnd, _, _ in icons:
-            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
-        ended = exits(h, 15 if icons else 0) and bool(icons)
-        check("tray: a WM_CLOSE from another program to the icon's window ends the tray", len(icons) == 1 and ended, f'{icons} of {top_windows(pid)}')
-        if ended:
-            agent_ends("after the icon's window closed", before)
-            code, out = start('--lan', '--allow-root', env=env)
-            pids = wait_for(lambda: [p for p in tray_pids() if p != pid], 15) or []
-            check('tray: a new start brings up a new agent and tray', code == 0 and len(pids) == 1 and cli('status', env=env).returncode == 0, f'{code} {pids} {out[-300:]}')
-            pid = pids[0] if pids else 0
-        # taskkill without /F posts WM_CLOSE to every top-level window of the process, as found
-        # above; Task Manager's End task sends one to the window.
-        before = tray_closed()
-        h = process(pid)
-        windows = top_windows(pid)
-        r = subprocess.run([os.path.join(SYS32, 'taskkill.exe'), '/PID', str(pid)], capture_output=True, text=True, errors='replace', timeout=60)
-        gone = exits(h, 15)
-        check('tray: taskkill without /F ends the tray', r.returncode == 0 and gone, f'{r.returncode} {(r.stdout + r.stderr).strip()} | {windows}')
-        agent_ends('after taskkill', before)
+        tray_suite()
+        clipboard_suite()
+        join_suite()
+        upgrade_suite()
     else:
         check('exe: E2E_EXE names the exe to test', False)
 
     # ---------- an administrator account ----------
-    # Whether this runner's account counts as administrator, read here independently of the
-    # agent: an elevated token, or an administrator that UAC elevates without asking (GitHub's
-    # runners have UAC off). The agent must reach the same verdict, also when Git for
-    # Windows' whoami comes first on PATH, as it does under `shell: bash`.
-    groups = subprocess.run([os.path.join(SYS32, 'whoami.exe'), '/groups', '/fo', 'csv', '/nh'], capture_output=True, text=True).stdout
-
-    def policy(name):
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System') as k:
-                return winreg.QueryValueEx(k, name)[0]
-        except OSError:
-            return None
-    admin_like = '"S-1-16-12288"' in groups or ('"S-1-5-32-544"' in groups and (policy('EnableLUA') == 0 or policy('ConsentPromptBehaviorAdmin') == 0))
-    print(f'  runner account counts as administrator: {admin_like}', flush=True)
-    if admin_like:
+    if ADMIN_LIKE:
         asks('node', [NODE, AGENT], False)
         if EXE:
             asks('exe', [EXE], True)
     else:
         print('SKIP ask: this account is not one Windows elevates without asking, so start never asks')
     env = home_env('refuse')
-    proc = subprocess.Popen([NODE, AGENT, 'agent', '--no-tray'], cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
+    try:
+        r = cli('agent', '--no-tray', env=env, timeout=60)
+        check('refuse: agent --no-tray with no room exits 2 and says how to give one', r.returncode == 2 and b'No room:' in r.stderr and b'--room' in r.stderr, f'{r.returncode} {r.stderr[-300:]!r}')
+    except subprocess.TimeoutExpired:
+        check('refuse: agent --no-tray with no room exits 2 and says how to give one', False, 'it was still running after 60 s')
+    proc = subprocess.Popen([NODE, AGENT, 'agent', '--no-tray', '--room', new_code()], cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
     try:
         out, err = proc.communicate(timeout=60)
         refused = proc.returncode == 1 and 'did not start' in err
@@ -788,8 +1168,8 @@ try:
         refused = False
     check(
         'refuse: without --allow-root, agent --no-tray, with nobody to ask, does not start exactly when the account counts as administrator',
-        refused == admin_like,
-        f'expected refusal {admin_like}, got {refused}: {(err or out)[-300:]}',
+        refused == ADMIN_LIKE,
+        f'expected refusal {ADMIN_LIKE}, got {refused}: {(err or out)[-300:]}',
     )
 except Exception:
     # The job log needs a signed-in account to read, so a crash goes out as an annotation
@@ -797,9 +1177,12 @@ except Exception:
     tails = ' || '.join(f'agent {i}: ' + a_.text()[-1200:] for i, a_ in enumerate(AGENTS))
     check('the run itself completes', False, traceback.format_exc()[-1500:] + ' || ' + tails)
 finally:
-    for name in ('node', 'exe', 'tray', 'refuse', 'ask-node', 'ask-exe', 'ask-exe-agent'):
+    for name in ('node', 'exe', 'tray', 'clip', 'join', 'upgrade', 'refuse', 'ask-node', 'ask-exe', 'ask-exe-agent'):
         if os.path.isdir(os.path.join(WORK, name)):
-            cli('stop', env=home_env(name), timeout=60)
+            try:
+                cli('stop', env=home_env(name), timeout=60)
+            except subprocess.TimeoutExpired:
+                pass
     # A question left open by a failed check.
     ps("Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*URLETC_QUESTION*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")
     for a_ in AGENTS:

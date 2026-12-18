@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Speech,
+  SquareTerminal,
   TableTennis,
   Timer,
   Toolbox,
@@ -97,14 +98,28 @@ export function registerBuiltins(): void {
   registry.register({
     // Formerly 'term-share' (FORMER_IDS in shell/registry.ts).
     id: 'download',
-    name: 'Download',
-    description: "Get urletc for Windows or Linux: a computer's terminal from any device with its room, name and password",
+    name: 'Download App',
+    description: "Get urletc for Windows or Linux, so any device in this room can open that computer's terminal",
     category: 'p2p',
-    version: '0.2.0',
+    version: '0.3.0',
     icon: Download,
     source: 'builtin',
-    permissions: ['clipboard-write'],
+    // 'room': the card names the room and puts its code in the commands and the copied link.
+    permissions: ['clipboard-write', 'room'],
     load: () => import('./download'),
+  })
+
+  registry.register({
+    id: 'shells',
+    name: 'Shells',
+    description: 'Open the terminal of a computer in this room',
+    category: 'p2p',
+    version: '0.1.0',
+    icon: SquareTerminal,
+    source: 'builtin',
+    // 'room': the list is of the computers in this device's room, and follows it.
+    permissions: ['room', 'clipboard-write'],
+    load: () => import('./shells'),
   })
 
   registry.register({

@@ -835,307 +835,353 @@ stateless Vercel Function, `api/page.mjs`; vercel.json rewrites `/s/:token` to i
 ### 5.8 Terminal access
 
 A web page cannot open a shell, so a program, urletc, runs on the computer: `scripts/urletc.mjs`,
-plain Node 22+ on Linux and Windows, and on Windows also `urletc.exe`, the same file inside
-Node, which needs nothing installed. While its agent runs in the background, that
-computer's terminal can be used from anywhere with three values, a room, a name and a password,
-or one link holding them:
-`https://urletc.vercel.app/#/shell/<room>/<name>/<password>/<agent id>`. Nobody approves a
-connection: whoever holds the values gets a shell as that account. The other end is the app at
-`#/shell` (`src/term/view.ts` with xterm 6) or the same program's `connect` and `run`. The
-agent joins a Trystero room on the app's rendezvous relays with werift as its
-RTCPeerConnection. Nothing in between sees the terminal: signalling is SDP sealed with a
-password derived from the three values, and frames are sealed again inside the data channel.
-`src/p2p/term-core.mjs` holds what every end shares: the value rules, the room derivation, the
-handshake transcripts and the frame format.
+plain Node 22+ on Linux and Windows, and on Windows also `urletc.exe`, the same file inside Node,
+which needs nothing installed. While its agent runs with terminal access on, it sits in the shell
+room derived from one app room's join code and shows under that room's Tools > Shells. Any device
+holding the code can list the room's computers and ask to use one's terminal as the account running
+urletc. The person at the computer approves each device key once per agent run by default; a
+generated password, an idle switch and an access switch are the other controls. The other end is
+the app at `#/shell` (`src/term/view.ts` with xterm 6) or the same program's `connect` and `run`.
+The agent joins a Trystero room on the app's rendezvous relays with werift as its
+RTCPeerConnection. Nothing in between sees the terminal: signalling is SDP sealed with a password
+derived from the code and frames are sealed again inside the data channel. `src/p2p/term-core.mjs`
+holds what every end shares: code, name and link rules, the shell room derivation, the password
+key, the handshake transcripts and the frame format.
 
 - **Download.** `scripts/term-bundle.mjs` bundles the agent with werift, Trystero and term-core
-  into one unminified file (2.2 MB, 0.56 MB gzip), which the build serves at `/urletc.mjs`
-  from the same deploy as the view; a computer needs Node and that file, not git and npm.
-  `vercel.json` redirects its earlier name, `/urletc-term.mjs`, there for good (308), so a
-  `curl -fsSLO` line saved before still gets the file, under the name it asks for; `vite
-  preview` reads that redirect from `vercel.json` and answers it too. `node
-  scripts/term-bundle.mjs <out.mjs>` writes the file and prints its SHA-256. The C# sources of
-  the Windows helper and tray travel inside it as defines (`__URLETC_WIN_HELPER__`,
-  `__URLETC_WIN_TRAY__`), folded to LF, and the tray icon as base64 (`__URLETC_ICON__`).
-  `.gitattributes` keeps text files LF on every checkout, so a Windows build of a commit has
-  the same digest. The output depends only on the tree and the commit id written into it, so
-  the digest on the card can be compared with the one the CI run for the same commit shows as a
-  notice, or with a local build of it. The console's Download card (`src/tools/download.ts`,
-  tool id `download`) is where the program is got, and may hold more of its uses later.
-  `#/t/term-share`, the id it had as Terminal access, redirects there (`FORMER_IDS` in
-  `src/shell/registry.ts`, which also carries pins and the launcher order over), so its views
-  are counted under `/t/download` only. One sentence says what the program does; then on
-  Windows urletc.exe (below) with its size and the release page for its SHA-256 and commit,
-  "Open it. Its icon goes to the notification area with a room, name and password." and the
-  browser's and SmartScreen's prompts named by their buttons, and on Linux the single file with
-  Node, its SHA-256 and commit (`virtual:term-agent`) and "Run it. It keeps running in the
-  background and prints a room, name and password." Connect to a computer opens `#/shell` in a
-  tab of its own. More options holds the prompt-free `curl.exe` download of the exe, the Node
-  way on Windows, the curl lines for the single file (`curl.exe` on Windows, where Windows
-  PowerShell 5.1 aliases `curl` to Invoke-WebRequest) and the commands. On a device that is
-  neither Linux nor Windows it shows both ways and says the program belongs on the computer to
-  reach. Its last line: "Anyone with the room, name and password can use that computer's
-  terminal. A link you open stays in that browser's history: New password revokes it."
-- **urletc.exe.** `scripts/term-exe.mjs` puts the single file into the official Node.js
-  26.14.0 for Windows as a single executable application (`--build-sea`, ESM main, no code
-  cache or snapshot), 102 MB. Builder and target are nodejs.org downloads pinned by SHA-256;
-  `--build-sea` injects into a binary of another platform, so CI builds it on Linux. node.exe's
-  Authenticode signature is removed first, since the injection leaves its certificate directory
-  pointing into the new resource section, a corrupt signature rather than none, and the header
-  checksum is recomputed after. Two builds of a commit are byte-identical. The exe job builds
-  it twice and compares, the windows job tests that file, and the release job publishes it as a
-  GitHub release asset with a build-provenance attestation, tagged `urletc-<content id>` (the
-  content id being the digest of the exe built with no commit written in; releases before the
-  rename are `term-<content id>`), so only a change in the agent or the pinned Node makes a new
-  release. The card links to `releases/latest/download/urletc.exe`
-  rather than serving it: at 100 MB a download, a thousand would spend Vercel Hobby's 100 GB of
-  monthly transfer. Each release also carries the file as urletc-term.exe, the name before the
-  rename, for links saved with it; and since Vercel serves a push to main long before the
-  release job has run, the exe-name job gives a latest release from before the rename its
-  urletc-term.exe under the name urletc.exe as well. The file is unsigned (a certificate costs
-  money, and SignPath Foundation's free signing for open source takes an application), so a
-  browser download carries the mark of the web and meets SmartScreen's unknown-publisher prompt
-  (More info, then Run anyway); one fetched with `curl.exe` carries no mark and opens without it.
-  Smart App Control blocks an unsigned exe outright; the Node way, whose only binaries are
-  signed, remains for those computers. Before the build, `resedit` replaces node.exe's icon
-  with the app's (`scripts/urletc.ico`, `public/icon.svg` drawn by Chromium at six sizes) and
-  its version strings with urletc's, so Explorer, Task Manager and the firewall's prompt, which
-  names a program by its FileDescription, say "urletc" rather than "Node.js JavaScript
-  Runtime"; the fixed version numbers stay Node's.
+  into one unminified file (2.2 MB, 0.56 MB gzip), which the build serves at `/urletc.mjs` from
+  the same deploy as the view; a computer needs Node and that file, not git and npm. `vercel.json`
+  redirects its earlier name, `/urletc-term.mjs`, there for good (308), so a saved `curl -fsSLO`
+  line still gets the file; `vite preview` reads that redirect too. `node scripts/term-bundle.mjs
+  <out.mjs>` writes the file and prints its SHA-256. The C# sources of the Windows helper and tray
+  travel inside it as defines (`__URLETC_WIN_HELPER__`, `__URLETC_WIN_TRAY__`), folded to LF, and
+  the tray icon as base64 (`__URLETC_ICON__`). `.gitattributes` keeps text files LF on every
+  checkout, so a Windows build of a commit has the same digest. The output depends only on the tree
+  and the commit id written into it, so the digest on the card can be compared with the CI notice
+  for the same commit or a local build. The console's Download App card (`src/tools/download.ts`,
+  tool id `download`) is where the program is got. With a room it says urletc puts this computer in
+  room <CODE>, where any device opens its terminal from Tools > Shells, and the Windows download
+  click also copies `<origin>/#/shell/<code>` to the clipboard, which a fresh install reads when it
+  first starts. The card tells Windows users to open urletc.exe, that it joins this room and sits
+  in the notification area, and names the browser's Keep and SmartScreen's More info, Run anyway;
+  on Linux it gives the single file with Node, its SHA-256 and commit (`virtual:term-agent`) and
+  `node urletc.mjs --room <code>`. Without a room it says to join or create one first, or that
+  urletc asks for the link or code when it starts. One line says it asks before each device
+  connects and that its icon menu, or the commands under More options, turns that off, sets a
+  password or a time to turn itself off. More options holds the prompt-free `curl.exe` download of
+  the exe, the Node way on Windows, the curl lines for the single file (`curl.exe` on Windows,
+  where PowerShell 5.1 aliases `curl` to Invoke-WebRequest), the commands and the warning that
+  while terminal access is on anyone in this room can ask to use that computer's terminal. On a
+  device that is neither Linux nor Windows it shows both ways and says the program belongs on the
+  computer to reach. Its last line says a link on the command line is visible to other users of
+  the computer and stays in shell history, so connect and run read it from standard input or
+  `URLETC_TERM_LINK`. Tools > Shells opens `#/shell` in a tab of its own. `#/t/term-share`, the id
+  this card had as Terminal access, redirects there (`FORMER_IDS` in `src/shell/registry.ts`, which
+  also carries pins and the launcher order over), so its views count under `/t/download` only.
+- **urletc.exe.** `scripts/term-exe.mjs` puts the single file into the official Node.js 26.14.0 for
+  Windows as a single executable application (`--build-sea`, ESM main, no code cache or snapshot),
+  102 MB. Builder and target are nodejs.org downloads pinned by SHA-256; `--build-sea` injects into
+  a binary of another platform, so CI builds it on Linux. node.exe's Authenticode signature is
+  removed first, since the injection leaves its certificate directory pointing into the new
+  resource section, a corrupt signature rather than none, and the header checksum is recomputed
+  after. Two builds of a commit are byte-identical. The exe job builds it twice and compares, the
+  windows job tests that file, and the release job publishes it as a GitHub release asset with a
+  build-provenance attestation, tagged `urletc-<content id>` (the content id being the digest of
+  the exe built with no commit written in; releases before the rename are `term-<content id>`), so
+  only a change in the agent or the pinned Node makes a new release. The card links to
+  `releases/latest/download/urletc.exe` rather than serving it: at 100 MB a download, a thousand
+  would spend Vercel Hobby's 100 GB of monthly transfer. Each release also carries the file as
+  urletc-term.exe, the name before the rename, for links saved with it; and since Vercel serves a
+  push to main long before the release job has run, the exe-name job gives a latest release from
+  before the rename its urletc-term.exe under the name urletc.exe as well. The file is unsigned (a
+  certificate costs money, and SignPath Foundation's free signing for open source takes an
+  application), so a browser download carries the mark of the web and meets SmartScreen's
+  unknown-publisher prompt (More info, then Run anyway); one fetched with `curl.exe` carries no
+  mark and opens without it. Smart App Control blocks an unsigned exe outright; the Node way,
+  whose only binaries are signed, remains for those computers. Before the build, `resedit` replaces
+  node.exe's icon with the app's (`scripts/urletc.ico`, `public/icon.svg` drawn by Chromium at six
+  sizes) and its version strings with urletc's, so Explorer, Task Manager and the firewall's
+  prompt, which names a program by its FileDescription, say "urletc" rather than "Node.js
+  JavaScript Runtime"; the fixed version numbers stay Node's.
 - **Commands.** `start`, the default, saves its options (`--room`, `--name`, `--lan`,
-  `--allow-root`) to agent.json; `--hidden` (Windows) starts the agent without opening its
-  window, which is how sign-in starts it. When an agent already answers on the control channel
-  it tells that agent to open its window (Windows) or prints its status (Linux) and exits 0; a
-  running agent keeps its values until it starts again. Otherwise it settles a root-equivalent
-  account first (below), then spawns `agent` detached (hidden window, no input, output to
-  `agent.log`), waits up to 20 s for the control channel to answer, then prints the room, name,
-  password and link (Linux) or opens the window (Windows, waiting up to 60 s for PowerShell to
-  compile the tray). An agent that exits first leaves the last 20 lines of agent.log on the
-  console, which on Windows waits for Enter, since a double-clicked console closes with its
-  program. `agent` is the agent in the foreground, for
-  services and tests; `--no-tray` runs it without the icon, its options apply to that run only,
-  and it never prints the password or the link, since its output is a log file. `status` prints
-  the values, the agent id and the devices (exit 3 when no agent runs); `new-password` and
-  `stop` act on the running agent, and `new-password` with none running stores a password for
-  the next start. `connect` opens the other computer's shell in this console in raw mode:
-  Ctrl+] then q leaves and ends that shell (while reconnecting it leaves at once, and the shell
-  there ends after its 2 minutes), Ctrl+] twice sends Ctrl+], and a dropped connection is tried
-  again with the same device key until `--timeout`. A client that was paused for 4 s or more (a
-  stopped job, a paused VM, a suspend) pings the agent through Trystero, since the agent drops
-  a silent device after about 11 s while werift can go on reporting the connection up; with no
-  answer within 10 s it closes the connection, and `connect` reconnects while `run` reports the
-  lost connection. `run -- <command>` runs one command there without a terminal, streams its
-  standard output and error here and exits with its exit code, or 255 when no agent answered
-  within `--timeout` (60 s; a wrong password looks the same, by design), when every slot there
-  is taken, or when the connection dropped first. When its own standard output or error closes
-  (`run … | head`) it ends the command there and exits 141, as a pipe's writer would. Both take
-  the link as an argument, as `-` to read it from standard input, from `URLETC_TERM_LINK`, or
-  as `URLETC_TERM_ROOM`, `_NAME` and `_PASSWORD`; `--help` says why: an argument is visible to
-  other users of the computer and stays in shell history.
+  `--allow-root`) to agent.json; `--hidden` (Windows) starts the agent without a window, which is
+  how sign-in starts it. Its room, first that applies: `--room` (a link or code); the saved code; on
+  Windows the clipboard, read once, accepted only when it holds exactly
+  `<origin>/#/shell/<code>`, which the Download App click writes, so an ordinary invite copied for
+  sharing never puts a fresh install in a room; else the Join window (Windows) or the `Room link or
+  code: ` prompt on a Linux terminal. With no room elsewhere it exits 2 with `No room: <run>
+  --room <code>`. When an agent already answers, `start` stops one whose status answer has no
+  `v: 3` (an earlier version holding the control pipe) and waits for it to exit; otherwise a
+  different `--room` sends op `room`, then op `show` gives a balloon with room, name and access
+  state (Windows) or prints the status (Linux), and it exits 0. A running agent keeps its settings
+  until it starts again. Otherwise it settles a root-equivalent account first (below), spawns
+  `agent` detached (hidden window, no input, output to `agent.log` at 0600), waits up to 20 s for
+  the control channel to answer and then shows the state; an agent that exits first leaves the
+  last 20 lines of agent.log on the console, which on Windows waits for Enter. At agent start on
+  Windows, a Run value `urletc` holding a command for
+  another file is rewritten to this program's command, so a re-downloaded exe takes over sign-in.
+  `agent` is the foreground agent, for services and tests; `--no-tray` runs it without the icon,
+  its options apply to that run only, and it never prints the link or the password. `status` prints
+  Room, Name, Terminal access, Ask first, Password (required or off; the value only from `password
+  show`), Idle turn-off, Link, Agent id, Devices and those waiting, and exits 3 when no agent runs.
+  `stop`, `access on|off`, `room <code|link|->`, `ask on|off`, `password on|off|new|show`, `idle
+  <minutes>|never`, `name <name>`, `allow <device>` and `deny <device>` act on the running agent,
+  or save for its next start when none runs. Changes are served one at a time, so no change saves
+  while an earlier one's kills run. `connect [<link> | -] [--lan] [--timeout S]` opens another
+  computer's terminal here (Ctrl+] then q leaves; Ctrl+] twice sends Ctrl+]); `run [<link> | -]
+  [--lan] [--timeout S] -- <command…>` runs one command there, streams output and error, and exits
+  with its exit code, or 255 when no agent answered within 60 s, the agent refused or the
+  connection dropped. Both take the link as an argument, `-` from standard input, or
+  `URLETC_TERM_LINK`; a link without a computer exits 2 with `Name a computer:
+  …/#/shell/<code>/<name>`. An earlier version's link gets the message under The link in a browser.
+  A computer whose hello says pw gets its password from `URLETC_TERM_PASSWORD` or a no-echo prompt
+  on a terminal. WAIT prints `Waiting for someone at <name> to allow this device. It shows there
+  as <CODE>.` to stderr and waits up to 125 s more. A client paused 4 s or more (a stopped job, a
+  paused VM, a suspend) pings the agent through Trystero, since the agent drops a silent device
+  after about 11 s while werift goes on reporting the connection up. When its own standard output
+  or error closes (`run … | head`) it ends the command and exits 141.
 - **State.** Under `%LOCALAPPDATA%\urletc\term` or `$XDG_STATE_HOME/urletc/term`
-  (`URLETC_TERM_HOME` replaces it for tests): directory 0700, files 0600, set again on every
-  write. `agent.json` is `{v, machine, room, name, password, lan, allowRoot, key}`, `key` being
-  the agent's Ed25519 private key (PKCS#8). `machine` is `/etc/machine-id` (or
-  `/var/lib/dbus/machine-id`), on Windows the MachineGuid read with reg.exe; when it does not
-  match, the agent makes a fresh room, password and key, so a home folder shared between
-  computers never makes two agents answer to one password. `known.json` holds the agent keys
-  `connect` and `run` pinned, `audit.jsonl` the audit log, `run/control.json` the control
-  channel.
+  (`URLETC_TERM_HOME` replaces it for tests): directory 0700, files 0600, set again on every write.
+  `agent.json` is v3 `{v, machine, code, name, lan, allowRoot, access, ask, password, idle, key}`,
+  `key` being the agent's Ed25519 private key (PKCS#8). A file from the earlier version keeps
+  machine, name, lan, allowRoot and key, so pins and the control pipe's name stay; its room and
+  password reach nothing now and are dropped, `code` is unset, and the settings it lacked take
+  their defaults. A file that is missing, broken or was written on another computer is made again
+  with a fresh key and no room. `machine` is `/etc/machine-id` (or `/var/lib/dbus/machine-id`), on
+  Windows the MachineGuid read with reg.exe. `known.json` holds agent ids pinned by name and the
+  device keys clients pin, `audit.jsonl` the audit log, `run/control.json` the control channel.
 - **Control channel.** The running agent writes `{pid, pipe, token}` to `run/control.json` and
   listens on a Unix socket (Linux) or on `\\.\pipe\urletc-term-<32 hex>` (Windows, which has no
-  signal for a clean end), the hex being SHA-256 of a prefix and the agent's private key: only
-  this account can name it, so another account cannot create it first, and a second agent of
-  the account fails to create it and exits ("already running"). A request is one JSON line
-  `{token, op}`, op being `status`, `show`, `new-password` or `stop`, answered with one JSON
-  line; a wrong token, compared in constant time, closes the connection unanswered. The token
-  is what authorizes a request: it exists only in that file, while any account can list pipe
-  names. The socket is `control.sock` (0600) in `$XDG_RUNTIME_DIR/urletc-term-<uid>`, or under
-  the temporary directory when there is no runtime directory; another account could make that
-  path first, so the agent refuses to start unless lstat shows a directory of this uid with no
-  group or other bits. On EADDRINUSE it connects to the socket: an answer means an agent
-  already runs, and ECONNREFUSED means a stale socket, which it removes. The pipe, the
-  socket's directory, the state folder and the `URLETC_TERM_` variables keep the names they
-  had before the program was called urletc: an agent of an earlier version may still hold that
-  pipe or socket, and a second agent has to fail to create it.
-- **Values and link.** The room is 8 characters of the join-code alphabet (no 0/o, 1/i/l, so a
-  value read aloud or off a screen is typed back right), made on first run. The name comes from
-  the host name (lowercased, other characters made dashes, cut to 32, "computer" when nothing
-  is left). `--room` and `--name` set them: 4 to 32 and 1 to 32 letters, digits and dashes. The
-  password is 12 characters of the same alphabet, about 2^59.5, only ever generated, shown as
-  `xxxx-xxxx-xxxx` and read back in any case with spaces and dashes ignored. A link's last
-  part, the agent id, is 16 hex of SHA-256 of the agent's Ed25519 public key; a link without it
-  still opens. `deriveShellRoom` runs PBKDF2-SHA256 with 200,000 iterations over
-  `room|name|password`, and HKDF of that seed gives the Trystero room id, its SDP password and
-  a 32-byte channel pre-shared key.
-- **Who gets in.** Holding the three values is the whole authorization: there is no approval
-  prompt, device allow-list or session time limit, as for any unattended remote access agent.
-  Every device is named by a device code, the first 8 hex of SHA-256 of its key, which the tab
-  and `connect` show and which `status`, the tray and the audit log list, so the two ends can
-  be compared.
-- **The password.** Always generated, never chosen: the relays publish a hash of the room id,
-  and anyone who knows the room and the name, a past holder included, can test guesses against
-  it offline. Each guess costs 200,000 PBKDF2 iterations, so the whole space is some
-  300,000 GPU-years. The room and the name only tell agents apart.
-- **Agent key pinning.** Every holder of the values derives the same room and pre-shared key,
-  so a device accepts one agent key: the one the link's agent id names, or else the first it
-  completed a connection with for these values, pinned under `pinKey`, SHA-256 of the derived
-  room id, so a stored pin costs a password guess the same PBKDF2 as the relays' view does (the
-  browser in localStorage `urletc-term-pins`, the CLI in `known.json`). Any other key is
-  refused with a message that the computer's key changed, and when two different keys both
-  complete, the device trusts neither ("Two computers answer to these values"). A pin is
-  written only for values without an agent id when none is stored, so a link naming another
-  agent never overwrites it. The key lives in agent.json and survives restarts and new
-  passwords; a new installation or machine id makes a new one, and typed values then fail on
-  devices that pinned the old one, while the link the computer shows still works. This stops a
-  second agent answering the same values (a copied agent.json, a cloned disk) and anyone who
-  has the values but never ran anything there; it does not stop a holder who did, since every
-  shell and command runs as the account and can read agent.json, key included, and then pose as
-  the agent to another holder and read what that one types. The values are as strong as the
-  least trusted person holding them.
-- **New password.** The tray's New password and `new-password` end every shell and command at
-  once, kill what they started, then write the new password, leave the room and join the one
-  the new values derive; the old link and values reach nothing from then on. The new password
-  exists in agent.json and the control channel's answers only once the kills are done, since a
-  process those shells started runs as this account and can read the one and ask the other;
-  password changes and network rejoins are served one at a time, so a second change cannot
-  write early and a rejoin cannot open the old values' room during the kills. When the new
-  password cannot be saved, the agent goes back to the old values' room. It does not undo what
-  a holder set up to run outside the shells: a scheduled task, a cron entry, a `systemd-run
-  --user` unit, an edited rc file or a new authorized_keys line keep working. The persistence
-  report (below) is the check, and the tray's confirmation says so. The agent key stays, so
-  pins still match.
-- **The link in a browser.** The app moves a link's values into the tab's sessionStorage
-  (`urletc-term-shell`) and rewrites the address to `#/shell` at boot, before the unlock prompt
-  can show, but browser history keeps the link as first opened, and it works until New
-  password. Values typed into the `#/shell` form never enter the address. Terminal links count
-  as key links (5.6): kept out of the shortener, history replay and Copy as text, and a message
-  holding one is not saved to a persistent room's log. The tray copies the link with
-  `CanIncludeInClipboardHistory` and `CanUploadToCloudClipboard` set to 0, so it stays out of
-  Windows' clipboard history and cloud clipboard.
+  signal for a clean end), the hex being SHA-256 of a prefix and the agent's private key: only this
+  account can name it, so another account cannot create it first, and a second agent of the
+  account fails to create it and exits ("already running"). A request is one JSON line `{token,
+  op}`, op being `status`, `show`, `access`, `room`, `ask`, `password`, `idle`, `name`, `allow`,
+  `deny` or `stop`, answered with one JSON line; a wrong token, compared in constant time, closes
+  the connection unanswered. `status` answers with the version, code, name, access, ask, password
+  (shown form or null), idle, waiting device codes, link, agent id, devices and autostart; an
+  earlier version's answer has no `v: 3`. The token is what authorizes a request: it exists only in
+  that file, while any account can list pipe names. The socket is `control.sock` (0600) in
+  `$XDG_RUNTIME_DIR/urletc-term-<uid>`, or under the temporary directory when there is no runtime
+  directory; another account could make that path first, so the agent refuses to start unless
+  lstat shows a directory of this uid with no group or other bits. On EADDRINUSE it connects to the
+  socket: an answer means an agent already runs, and ECONNREFUSED means a stale socket, which it
+  removes. The pipe, the socket's directory, the state folder and the `URLETC_TERM_` variables keep
+  the names they had before the program was called urletc, so an agent of an earlier version may
+  still hold that pipe or socket and a second agent has to fail to create it.
+- **Authorization.** `deriveShellRoom(code)` runs PBKDF2-SHA256 with 200,000 iterations under a
+  salt of its own (`urletc/term/v3`), then HKDF gives the Trystero room id `shell3-…`, its SDP
+  password and a 32-byte channel pre-shared key; a device holding the app room's join code derives
+  the same three. The code is the only secret of that room. Everyone in the app room has it,
+  anyone given its `#/join/<code>` invite has it, and people invited to watch a screen share have
+  it; the relays publish a hash of the room id, so the code faces offline guessing. One table over
+  all 31^8 codes (about 8.5 x 10^11, each a 200k HMAC-SHA256) costs roughly 0.6 years of one RTX
+  4090, some US$2,000 rented, and is done once for every room, since the salt is fixed. Codes typed
+  by hand are weaker; a code under 8 characters is refused (`normCode` takes 8 to 32). A
+  computer's name comes from the host name, lowercased, other characters made dashes, cut to 32
+  (`defaultName`, "computer" when nothing is left), and is announced in every hello, so it carries
+  no secret. Holding the code lets a device list the room's computers under Tools > Shells and ask to
+  connect; the person at the computer approves each device key, as below. Every device is named by
+  a device code, the first 8 hex of SHA-256 of its key, which the tab and `connect` show and which
+  `status`, the tray and the audit log list, so the two ends can be compared.
+- **Room lists and watchers.** A watcher joins the shell room and reads the agents' hellos, which
+  name the computer and its OS and carry `pw` and `ask` flags; it never sends a join, so no agent
+  opens a channel, starts anything, asks anyone or writes an audit line for it. `src/term/shells.ts`
+  verifies each hello's signature over `helloTranscript` with the connection's DTLS fingerprints
+  before it lists the computer, and a fresh hello on rename replaces the entry by agent id.
+  Peers that only watch are allowed: a hello has no deadline, and at most 32 pre-join peers are
+  held, the oldest watched device dropped first. A peer that sends a hello is another agent: its
+  messages are ignored, it is never counted as a device and never dropped, since dropping only
+  makes Trystero connect the two again. Each row shows the name, the OS, the first 8 hex of the
+  agent id as its code, a lock icon (`Needs a password`) when pw is set and `Asks first` when ask
+  is; an empty list says no computer in this room has urletc with terminal access on. By name a
+  device uses the agent id pinned under `pinKey(derived, name)`; with no pin the first agent of that
+  name to complete is pinned, and two different keys answering to one name before one completes is
+  refused with `Two computers answer to <name> in this room: use the link with its id.`. A row whose
+  agent id differs from the pin says `Not the computer that had this name before` and asks for
+  confirmation before Open. A link with a 16-hex agent id admits only that key. The list follows
+  room changes and leaves the shell room when the card closes, and follows the device's
+  relay-only and Rooms off settings.
+- **Ask before a connection.** Ask is on by default (`ASK_DEFAULT`): before the device's first
+  shell or command its first frame opens and the agent sends WAIT, holds the frame and asks the
+  person at the computer. That device key stays allowed until access turns off, the room or the
+  password changes, or the agent stops; a reloaded tab reattaches without another question. The
+  question waits 120 s, at most 3 are open, and one whose devices all left is withdrawn. On
+  Windows the tray shows a topmost dialog `Device 86DA36FB wants to use this computer's terminal
+  as <account>. Allow?` with Allow and Deny and no default focus on Allow; on Linux a notify-send
+  says `urletc: device xxxx wants this computer's terminal. Run: urletc allow xxxx`, `status` lists
+  the question and `urletc allow|deny <device>` answers it. Deny sends BYE `Someone at that
+  computer said no.`, no answer sends `Nobody at that computer answered.`, and a fourth question
+  gets BYE `busy`. Turning ask off lets the waiting devices through.
+- **The password.** Password is off by default. `password on` generates 12 characters of the
+  31-letter alphabet (about 2^59.5), always generated and never chosen; `show` prints them as
+  `xxxx-xxxx-xxxx` and case, spaces and dashes do not matter on input. `passwordPsk(derived,
+  agentId, password)` replaces the channel pre-shared key: it stretches the password with
+  PBKDF2-SHA256 at 200,000 iterations under a salt naming the room and the agent id and HKDFs it
+  with the code's key, so a holder of the code without the password cannot open the agent's first
+  sealed frame and each offline guess costs another 200k HMACs and tests one computer. A join whose
+  device never opens a frame while a password is set counts as a wrong password; 5 in 10 minutes
+  refuse every join for 60 s, with a tray balloon and an audit line, never the password. A device
+  that guesses wrong hears nothing, since BYE needs the key; `password off` drops it.
+- **Idle and rename.** Terminal access is on by default (`ACCESS_DEFAULT`) and turns itself off
+  after `idle` minutes with no shell, command or question open; the default is 60, the tray offers
+  15, 60, 240 and never, and 0 means never. The clock restarts when access turns on and when the
+  last session or question ends. Turning off sends BYE `Terminal access was turned off on that
+  computer.`, ends every shell and command, leaves the room and keeps the agent running with its
+  icon; a balloon or terminal line names the number of unused minutes. `name` takes 1 to 32
+  letters, digits and dashes; renaming re-sends a fresh hello on every open connection so lists
+  update by agent id, and leaves pins and the Run value alone.
+- **Changing the room, access and password.** A room change (op `room`, also the tray's Change
+  room…), `access off` and a password change each send BYE first (room: `That computer moved to
+  another room.`; password: `That computer's password changed.`), end every shell and command and
+  drop the allowed device keys before the new value is saved. The room is left and joined again
+  only after the kills, one change at a time, so a process those shells started cannot read the new
+  code or password or ask the control channel, and no rejoin opens the old room during the kills.
+  A password change re-sends hellos with the new flag once the old sessions are dead. `access on`
+  joins under the root gate; where the new value cannot be saved the agent goes back to the old
+  room, and an access off that could not be saved still takes effect with a message that the next
+  start turns it on.
+- **The link in a browser.** `#/shell/<code>` lists the room's computers, `#/shell/<code>/<id|name>`
+  opens one, and bare `#/shell` shows the list when a code is stored and one `Room link or code`
+  field otherwise. The code and target go into sessionStorage (`urletc-term-shell`) at boot and the
+  address is rewritten to `#/shell` before unlock; a reload reattaches with the same device key and
+  typed password, closing the tab forgets them, and browser history still holds the link as first
+  opened. An earlier version's `#/shell/<room>/<name>/<password>[/<id>]` link gets: "This link was
+  made by an earlier version of urletc and no longer works. Download the app again on that computer
+  from the room you use; it then shows under Tools > Shells." plus the field. Terminal links count
+  as key links (5.6): kept out of the shortener, history replay, Copy as text and the persistent
+  room log. The `#/join/<code>` invite carries the same code and is meant to travel; that is the
+  cost of room-only access, stated here once, and the reason each device is asked before it
+  connects. The tray copies this computer's link with `CanIncludeInClipboardHistory` and
+  `CanUploadToCloudClipboard` set to 0.
 - **Root-equivalent accounts.** On an account that can become root or administrator without a
-  password the values would take the whole computer: uid 0, `sudo -n true`, or the docker,
-  lxd, incus, libvirt or disk groups on Linux; on Windows an elevated process (High or System
-  integrity in `whoami /groups`), an administrator whom UAC elevates without asking (every
-  Windows Sandbox and GitHub runner account), or groups that cannot be read. An administrator
-  who gets a consent prompt passes, as sudo with a password does: the prompt shows on the
-  secure desktop, which a shell cannot answer. Without `allowRoot` saved, `start` asks before
-  it spawns the agent, so its 20 s wait never runs during the question: on Windows, at sign-in
-  too, a dialog titled urletc with a warning icon, the reason, "…could take over this whole
-  computer, not just this account." and "Start anyway?", Yes (the default) and No; on Linux, on
-  a terminal, the same text and "Start anyway? [y/N]". Yes saves `allowRoot` to agent.json, so
-  later starts and Start with Windows go on without asking. No exits 4, apart from 1 for a
-  failure, with nothing printed and nothing started. The dialog is one Windows PowerShell call
-  (`-STA`, `[Windows.Forms.MessageBox]`, `ask` in `scripts/term-win.mjs`) rather than a line to
-  the tray: it needs no console and no compile, so it shows from the exe and from Node alike,
-  and long before a tray that Add-Type compiles for up to a minute could. That PowerShell starts
-  hidden, and Windows applies that to the first window a process shows, so an invisible form is
-  shown and closed first; MB_TOPMOST and MB_SETFOREGROUND bring the box to the front. `agent`
-  with its tray asks the same way. Where nobody can answer it refuses with the reason and
-  `--allow-root`, exit 1: `agent --no-tray`, `start` on Linux without a terminal, a Windows
-  session with no desktop (a service, ssh), and the agent `start` spawned, which carries
-  `URLETC_TERM_NO_ASK` because `start` asked already. A double-clicked `start` keeps that
-  refusal on screen until Enter, as for every other failure; one that started the agent
-  returns and its console closes. `--allow-root` saves the yes ahead of time.
-- **Handshake.** The agent speaks first on each connection: a hello with its persistent key, an
-  ephemeral X25519 key and a signature over the kind, the room id, that ephemeral key and both
-  DTLS fingerprints, signer's first, so a hello replayed onto another connection names
-  certificates that connection does not carry. A device answers a hello whose key it accepts
-  (above) with a join signed by its device key over a transcript that also holds the agent's
-  ephemeral key. One AES-256-GCM key per direction comes from X25519 of the two ephemeral keys,
-  salted with the pre-shared key and bound to both transcripts; the pre-shared key is what
-  proves the password to each end, so a device sends nothing but its join until a sealed frame
-  from the agent has opened. A device answers every acceptable agent until one STATE opens,
-  then closes every other peer in the room (Trystero connects them again within seconds).
-  Frames carry a 64-bit counter and must arrive in order; a gap, repeat, reflected frame or
-  failed tag closes the channel. Plaintext is padded to 64, 1,024 or 16,384 bytes, so frame
-  size shows a size class and not a keystroke count or a password's length (timing still
-  shows). Frame types: OUT 1, IN 2, RESIZE 3, STATE 4, BYE 5, EXEC 6, ERR 7, EXIT 8. STATE is
-  `{name, device, os, agent}`, BYE `{reason}` ("busy", or a sentence shown as it is), EXEC
-  `{cmd}`, EXIT `{code}`. The browser's device key is a non-extractable Ed25519 key in
-  IndexedDB under an id that tab's sessionStorage holds and that the page claims with a Web
-  Lock for its lifetime, so a duplicated tab, which copies sessionStorage, makes a key of its
-  own instead of taking the shell back and forth. A key's timestamp is refreshed at load, on
-  each STATE and hourly; one older than 24 h is deleted when another terminal page opens,
-  unless a page still holds its lock. `connect` and `run` make one per process.
+  password the code would let anyone in the room take the whole computer: uid 0, `sudo -n true`, or
+  the docker, lxd, incus, libvirt or disk groups on Linux; on Windows an elevated process (High or
+  System integrity in `whoami /groups`), an administrator whom UAC elevates without asking (every
+  Windows Sandbox and GitHub runner account), or groups that cannot be read. An administrator who
+  gets a consent prompt passes, as sudo with a password does: the prompt shows on the secure
+  desktop, which a shell cannot answer. Without `allowRoot` saved, `start` asks before it spawns
+  the agent and `access on` asks before going on, so the 20 s wait never runs during the question:
+  on Windows, at sign-in too, a dialog titled urletc with a warning icon, the reason, "…could take
+  over this whole computer, not just this account." and "Start anyway?", Yes (the default) and No;
+  on Linux, on a terminal, the same text and "Start anyway? [y/N]". Yes saves `allowRoot` to
+  agent.json, so later starts and Start with Windows go on without asking; No exits 4, apart from
+  1 for a failure. The dialog is one Windows PowerShell call (`-STA`, `[Windows.Forms.MessageBox]`,
+  `ask` in `scripts/term-win.mjs`) rather than a line to the tray: it needs no console and no
+  compile, so it shows from the exe and from Node alike, and long before a tray that Add-Type
+  compiles for up to a minute could. That PowerShell starts hidden, and Windows applies that to the
+  first window a process shows, so an invisible form is shown and closed first; MB_TOPMOST and
+  MB_SETFOREGROUND bring the box to the front. `agent` with its tray asks the same way. Where
+  nobody can answer it refuses with the reason and `--allow-root`, exit 1: `agent --no-tray`,
+  `start` on Linux without a terminal, a Windows session with no desktop (a service, ssh), and the
+  agent `start` spawned with `URLETC_TERM_NO_ASK` because `start` asked already. A double-clicked
+  `start` keeps that refusal on screen until Enter; `--allow-root` saves the yes ahead of time.
+- **Handshake.** The agent speaks first on each connection: a hello `{t:'hello', v:3, kind:'shell',
+  ak, eph, sig, name, os, pw, ask}` with its persistent key, an ephemeral X25519 key and a signature
+  over `helloTranscript`, which covers the kind, the room id, that ephemeral key, the name, the OS
+  and the `pw` and `ask` flags, and both DTLS fingerprints, signer's first, so a hello replayed onto
+  another connection names certificates that connection does not carry. A device answers a hello
+  whose key it accepts with a join signed by its device key over a transcript that also holds the
+  agent's ephemeral key. One AES-256-GCM key per direction comes from X25519 of the two ephemeral
+  keys, salted with the pre-shared key and bound to both transcripts; the pre-shared key is what
+  proves the code, or the code and password, to each end, so a device sends nothing but its join
+  until a sealed frame from the agent has opened. A device answers every acceptable agent until one
+  STATE opens, then closes every other peer in the room (Trystero connects them again within
+  seconds). Frames carry a 64-bit counter and must arrive in order; a gap, repeat, reflected frame
+  or failed tag closes the channel. Plaintext is padded to 64, 1,024 or 16,384 bytes, so frame size
+  shows a size class and not a keystroke count or a password's length (timing still shows). Frame
+  types: OUT 1, IN 2, RESIZE 3, STATE 4, BYE 5, EXEC 6, ERR 7, EXIT 8, WAIT 9. STATE is `{name,
+  device, os, agent}`, BYE `{reason}` ("busy", or a sentence shown as it is), EXEC `{cmd}`, EXIT
+  `{code}`, WAIT `{}`. The browser's device key is a non-extractable Ed25519 key in IndexedDB under
+  an id that tab's sessionStorage holds and that the page claims with a Web Lock for its lifetime,
+  so a duplicated tab, which copies sessionStorage, makes a key of its own instead of taking the
+  shell back and forth. A key's timestamp is refreshed at load, on each STATE and hourly; one older
+  than 24 h is deleted when another terminal page opens, unless a page still holds its lock.
+  `connect` and `run` make one per process.
 - **Shells.** Nothing is spawned on join: the device's first frame after STATE decides, RESIZE
-  starting or reattaching its shell and EXEC running one command; anything else, or nothing
-  within 15 s, drops the connection. A shell is one per device key, on a pseudo-terminal of its
-  own (Linux: util-linux `script(1)` running `$SHELL -l` in a session of its own; Windows:
-  `powershell.exe` on its own pseudo console and job object), in the home folder, with an
-  allow-listed environment (HOME, USER, PATH, locale, its own TERM; no ssh-agent, display,
-  D-Bus or token variables) and an environment marker of its own. Its last 256 KiB of output
-  are replayed after a terminal reset when the same device key comes back, so a reloaded tab
-  finds the shell as it was. Input that arrives while the shell is still starting is held, up
-  to 64 KiB. On Linux its output waits while 512 KiB is unsent to its device, and with no
-  device runs on into the replay buffer; the Windows helper has no pause, so there a device 2
-  MiB behind is dropped. BYE from the device ends the shell; a dropped connection keeps it 2
-  minutes, then ends it. Shells and commands share 3 slots, live or waiting: a new device
-  evicts the shell that has waited longest, and with all 3 live it gets BYE "busy".
-- **Commands.** EXEC runs `$SHELL -c 'eval " $URLETC_TERM_COMMAND"'` with the command in that
-  variable (the space keeps a leading `-` from being an option to eval; a login shell other
-  than sh, bash, zsh, dash, ksh, mksh, ash, yash, fish or busybox runs it through /bin/sh),
-  since argv shows in every account's `ps` and the environment only in this one's, in the home
-  folder, in a session of its own, with the shell's environment and no input (Windows: the
-  helper's pipe mode, below). Standard output and error go back as OUT and ERR, then EXIT with
-  the code (128 + the signal number after a signal), and the connection ends. On Linux its
-  output waits while 512 KiB is unsent. A command never waits for its device, and holds a slot
-  while it runs.
+  starting or reattaching its shell and EXEC running one command; with ask on that frame is held
+  until someone allows the key and WAIT tells the device. Anything else, or nothing within 15 s,
+  drops the connection. A shell is one per device key, on a pseudo-terminal of its own (Linux:
+  util-linux `script(1)` running `$SHELL -l` in a session of its own; Windows: `powershell.exe` on
+  its own pseudo console and job object), in the home folder, with an allow-listed environment
+  (HOME, USER, PATH, locale, its own TERM; no ssh-agent, display, D-Bus or token variables) and an
+  environment marker of its own. Its last 256 KiB of output are replayed after a terminal reset
+  when the same device key comes back, so a reloaded tab finds the shell as it was. Input that
+  arrives while the shell is still starting is held, up to 64 KiB. On Linux its output waits while
+  512 KiB is unsent to its device, and with no device runs on into the replay buffer; the Windows
+  helper has no pause, so there a device 2 MiB behind is dropped. BYE from the device ends the
+  shell; a dropped connection keeps it 2 minutes, then ends it. Shells and commands share 3 slots,
+  live or waiting: a new device evicts the shell that has waited longest, and with all 3 live it
+  gets BYE "busy".
+- **Commands on that computer.** EXEC runs `$SHELL -c 'eval " $URLETC_TERM_COMMAND"'` with the
+  command in that variable (the space keeps a leading `-` from being an option to eval; a login
+  shell other than sh, bash, zsh, dash, ksh, mksh, ash, yash, fish or busybox runs it through
+  /bin/sh), since argv shows in every account's `ps` and the environment only in this one's, in the
+  home folder, in a session of its own, with the shell's environment and no input (Windows: the
+  helper's pipe mode, below). Standard output and error go back as OUT and ERR, then EXIT with the
+  code (128 + the signal number after a signal), and the connection ends. On Linux its output
+  waits while 512 KiB is unsent. A command never waits for its device, and holds a slot while it
+  runs.
 - **Ending.** Ending a shell or command sends HUP, CONT and then KILL to every process in its
-  session or carrying its environment marker, which covers setsid and nohup jobs and a
-  command's background jobs; on Windows it ends the job object. `stop`, SIGTERM, SIGINT, SIGHUP
-  and Quit in the tray send BYE to every device, end every shell and command and leave the
-  room.
+  session or carrying its environment marker, which covers setsid and nohup jobs and a command's
+  background jobs; on Windows it ends the job object. `stop`, SIGTERM, SIGINT, SIGHUP and Quit in
+  the tray send BYE to every device, end every shell and command and leave the room, as do access
+  off and the room and password changes above.
 - **Persistence report.** One baseline is taken when the first shell or command starts and
   compared when the last one ends: shell rc files, `~/.ssh/authorized_keys` and `config`,
-  `~/.config/autostart`, `~/.config/systemd/user`, the crontab, the user unit files, the names
-  of user service, timer, path and socket units, and the program's own files (the single file
-  or the exe; in a checkout `scripts/`, term-core and the npm manifests). Only names count for
-  units, since the states of devices, mounts, scopes and timer runs change on their own; a
+  `~/.config/autostart`, `~/.config/systemd/user`, the crontab, the user unit files, the names of
+  user service, timer, path and socket units, and the program's own files (the single file or the
+  exe; in a checkout `scripts/`, term-core and the npm manifests). Only names count for units,
+  since the states of devices, mounts, scopes and timer runs change on their own; a
   `systemd-run --user` service shows while it runs. The snapshot runs tools and reads files
   synchronously, so it runs in a child process (`__snapshot`), never on the agent's event loop
   while devices are connected. What changed goes to the audit log, agent.log and a tray
   notification naming the device codes present in that interval.
-- **Audit.** `audit.jsonl` (0600), and journald when present, records start, connect, leave,
-  end, evict, busy, run, exit, changed, new-password, rejoin and stop, with device codes; never
-  input, a command, the password or the link. A connection's failed handshake or request, or a
-  frame that is not bytes, ends that connection, and agent.log gets the error's name or code,
-  not its message, which can quote a command.
+- **Audit.** `audit.jsonl` (0600), and journald when present, records start, connect, leave, end,
+  evict, busy, run, exit, changed, access-on, access-off, room, ask-on, ask-off, password-on,
+  password-off, password-new, idle, name, allow, deny, wrong-password, rejoin and stop, with device
+  codes; never input, a command, the code, the password or a link. A connection's failed handshake
+  or request, or a frame that is not bytes, ends that connection, and agent.log gets the error's
+  name or code, not its message, which can quote a command.
 - **Network.** Host candidates are dropped from the descriptions and ICE events of the agent,
-  `connect` and `run`, and IPv6 is off, so only server-reflexive (and relay) addresses reach
-  the other side; `--lan` sends host candidates, which two devices behind one NAT without
-  hairpinning need. The agent counts inbound bytes per connection before Trystero reassembles
-  anything (its reassembly is uncapped) and closes a connection past 1 MiB/s; it drops a device
-  past 400 frames a second, a device without a shell that sends more than 8 frames, and one
-  2 MiB behind on output. Trystero waits at most 10 s for a full data channel and then drops
-  the rest of a message while its send still resolves, which the next frame's counter would
-  show as a gap; so each frame waits until the channel can take it without that wait, and a
-  channel that takes nothing for 30 s drops its device without BYE (a shell's device reconnects
-  and gets the replay). Every 30 s the agent compares the wall clock with the monotonic one and
-  the set of non-internal, non-link-local addresses; a jump of more than 60 s (a suspend)
-  makes it leave and rejoin the room, since relays and devices would otherwise hold dead
-  offers, and so does a changed set once no connection is up, since one still up does not use
-  the address that went away and a rejoin would end its command. A
-  device whose process or network dies is noticed when werift's ICE consent check fails. The
-  tab follows the device's relay-only and Rooms off settings. Systemd's shell integration
-  prints OSC 3008 on every prompt with the machine id, boot id and hostname; the agent removes
-  it from what it sends.
-- **Browser view.** `src/main.ts` moves a `#/shell/…` link's values into sessionStorage at
-  boot, and on `hashchange` when a link is opened in a tab already showing the app (then
-  reloads), then mounts the terminal alone: no console, no rooms of the device's own, so the
-  agent is the only peer the tab connects to. Bare `#/shell` with nothing stored shows a form
-  for the room, name and password. The status line reads "Looking for <name>…", after 30 s why
-  it may not answer, and once connected "<name> · this device shows there as <code>". Leave
-  sends BYE and forgets the values, and after a session that already ended goes back to the
-  form; closing or reloading the tab sends nothing, so a reload reattaches. A touch screen gets
-  Esc, Tab, Ctrl and arrow keys; a link to this app printed in the terminal is never followed,
-  since any `cat` can print a pairing or join link, and other links open after a confirm. A
-  deployed update waits while the tab is connected.
-- **CSP.** xterm 6 writes one style attribute and three `<style>` elements, which
-  `style-src 'self'` refuses (rows rendered invisible in a fallback font). The `xterm-csp`
-  transform in vite.config.ts turns the attribute write into a CSSOM write and the elements
-  into `src/term/xterm-style.ts`, which adopts a constructed stylesheet; it counts the exact
-  minified matches and fails the build when an upgrade moves them. The view chunk (xterm,
-  346 KB, 88 KB gzip) loads only on a terminal route.
+  `connect` and `run`, and IPv6 is off, so only server-reflexive (and relay) addresses reach the
+  other side; `--lan` sends host candidates, which two devices behind one NAT without hairpinning
+  need. The agent counts inbound bytes per connection before Trystero reassembles anything (its
+  reassembly is uncapped) and closes a connection past 1 MiB/s; it drops a device past 400 frames
+  a second, a device without a shell that sends more than 8 frames, and one 2 MiB behind on
+  output. Trystero waits at most 10 s for a full data channel and then drops the rest of a message
+  while its send still resolves, which the next frame's counter would show as a gap; so each frame
+  waits until the channel can take it without that wait, and a channel that takes nothing for 30 s
+  drops its device without BYE (a shell's device reconnects and gets the replay). Every 30 s the
+  agent compares the wall clock with the monotonic one and the set of non-internal, non-link-local
+  addresses; a jump of more than 60 s (a suspend) makes it leave and rejoin the room, since relays
+  and devices would otherwise hold dead offers, and so does a changed set once no connection is
+  up, since one still up does not use the address that went away and a rejoin would end its
+  command. A device whose process or network dies is noticed when werift's ICE consent check
+  fails. The tab follows the device's relay-only and Rooms off settings. Systemd's shell
+  integration prints OSC 3008 on every prompt with the machine id, boot id and hostname; the agent
+  removes it from what it sends.
+- **Browser view.** `src/main.ts` moves a `#/shell/…` link's code and target into sessionStorage at
+  boot, and on `hashchange` when a link is opened in a tab already showing the app (then reloads),
+  then mounts the terminal alone: no console, no rooms of the device's own. `#/shell/<code>` and
+  bare `#/shell` with a stored code show the room's list from `watchShells`, whose Open connects in
+  that tab; bare `#/shell` with nothing stored shows one `Room link or code` field, and an earlier
+  version's link gets the message under The link in a browser. By name the pin rules above apply;
+  on first STATE the view writes the pin for the room's code and the hello's name to the agent id
+  when none is stored. Leave returns to the room's list; closing or reloading the tab sends nothing,
+  so a reload reattaches. A computer whose hello says pw gets a `Password for <name>` field before
+  connecting; the value is kept with the target in sessionStorage and a channel that does not open
+  says `Wrong password.` and asks again. WAIT shows `Waiting for someone at <name> to allow this
+  device. It shows there as <CODE>.`; each BYE reason is shown as it is. The status line reads
+  `Looking for <name>…`, after 30 s why it may not answer, and once connected `<name> · this
+  device shows there as <code>`. A touch screen gets Esc, Tab, Ctrl and arrow keys; a link to this
+  app printed in the terminal is never followed, since any `cat` can print a pairing or join link,
+  and other links open after a confirm. A deployed update waits while the tab is connected.
+- **CSP.** xterm 6 writes one style attribute and three `<style>` elements, which `style-src
+  'self'` refuses (rows rendered invisible in a fallback font). The `xterm-csp` transform in
+  vite.config.ts turns the attribute write into a CSSOM write and the elements into
+  `src/term/xterm-style.ts`, which adopts a constructed stylesheet; it counts the exact minified
+  matches and fails the build when an upgrade moves them. The view chunk (xterm, 346 KB, 88 KB
+  gzip) loads only on a terminal route.
 - **Windows helper.** No native module ships: node-pty's prebuilt binaries cannot travel inside
   one `.mjs`, and Smart App Control blocks unsigned native modules. The agent writes the C# of
   `scripts/term-win.cs` (carried inside the download) to `%LOCALAPPDATA%\urletc\term` and has
@@ -1175,45 +1221,62 @@ handshake transcripts and the frame format.
   starts; `connect` removes that request, wherever it appears, from what it writes to its own
   console, whose input would otherwise turn into one escape sequence per key event, Ctrl+]
   included, so it could no longer leave.
-- **Windows tray.** `scripts/term-tray.cs` runs in a Windows PowerShell of its own, started
-  with `-STA` and the only one that references System.Windows.Forms and System.Drawing, so the
-  helper never loads WinForms. It speaks TAB-separated UTF-8 lines on stdio: the agent sends
-  `state` (values, link, agent id, Start with Windows, devices), `notify` and `show`;
-  the tray sends `ready`, `newpass`, `autostart` and `quit`. The icon's tooltip names the
-  computer and how many devices are connected; left or double click opens the window, and the
-  menu holds Open, Copy link, New password… (after a Yes/No confirm), Start with Windows and
-  Quit. The window shows the room, name and password as read-only text, Copy link, New
-  password…, who is connected, and that anyone with these can run commands as this user. The
-  tray's process starts hidden and Windows applies that to the first window it shows, so the
-  window calls ShowWindow again when it is still hidden, and message boxes are drawn by the
-  system on the active desktop (DefaultDesktopOnly). End of input closes the tray, and the
-  agent exits when the tray does. Start with Windows writes or deletes the
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `urletc` with reg.exe by full
-  path, as the quoted exe (or node.exe and the script) plus ` start --hidden`, and reads it
-  back, so sign-in starts the agent with only its icon. Closing the window (X, Alt+F4, the
-  system menu, UI Automation's WindowPattern.Close: all WM_SYSCOMMAND SC_CLOSE) hides it. A
-  bare WM_CLOSE from another program (taskkill without /F, Task Manager's End task) ends the
-  tray and with it the agent, also when it reaches only the icon's hidden window, which the
-  tray subclasses through NotifyIcon's private `window` field so DefWindowProc cannot destroy
-  it and lose the icon. Form.CloseReason is not used: it keeps UserClosing after a cancelled
-  close.
+- **Windows tray.** `scripts/term-tray.cs` runs in a Windows PowerShell of its own, started with
+  `-STA` and the only one that references System.Windows.Forms and System.Drawing, so the helper
+  never loads WinForms. It speaks TAB-separated UTF-8 lines on stdio: the agent sends `state`
+  (code, name, access, link, autostart, devices, ask, password, idle), `notify` (opened, changed,
+  idle, wrongpw or an error), `join` (show the Join window), `rename`, `show` (a balloon with the
+  state), `ask <device> <account>` and `unask <device>`; the tray sends `ready`, `access 0|1`,
+  `room <code>`, `autostart 0|1`, `quit`, `ask 0|1`, `password on|off|new`, `idle <minutes>`,
+  `name <name>` and `allow <code> 0|1`. There is no window holding values. The tooltip reads
+  `urletc · <name> · room <CODE> · N connected` (or `no room`, or `terminal access off`). The
+  menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Terminal access` (checked),
+  `Ask before each connection` (checked), a `Password` submenu with `Require a password`,
+  `Show password…` and `New password…` behind a confirmation, a `Turn off when idle` submenu
+  with `After 15 minutes`, `After 1 hour`, `After 4 hours` and `Never`, `Rename…`, `Copy link`,
+  `Change room…`, `Start with Windows` (checked) and `Quit`. The Join window ("Join a room",
+  "Paste the room's link or type its code.", a TextBox, Join and Cancel, with the inline error
+  "That is not a room link or code.") and the Rename window ("Name this computer", "Devices in
+  the room see it by this name.", Rename) appear only on request; `Show password…` opens a small
+  window with the password in a
+  read-only large monospace TextBox, Copy and Close. The approval dialog is topmost with a warning
+  icon, `Device <CODE> wants to use this computer's terminal as <account>. Allow?`, Allow and Deny
+  with no default focus on Allow; its answer is `allow <code> 0|1`, and `unask` closes a withdrawn
+  or timed-out question. Balloons give `Device <CODE> opened a terminal on this computer.` once
+  per device per 10 minutes, `Changed while <devices> was connected: <items>`, `Terminal access
+  turned off after <n> unused.`, `Several wrong passwords for this computer.`, and errors. Every
+  tray string, the Join, Rename and approval windows, the balloons and the root Yes/No question
+  are localized en/pt/es by `CultureInfo.CurrentUICulture.TwoLetterISOLanguageName` (pt covers
+  pt-BR), with English fallback; CLI output stays English. The tray's process starts hidden and
+  Windows applies that to the first window it shows, so the windows call ShowWindow again while
+  hidden, and message boxes are drawn by the system on the active desktop (DefaultDesktopOnly).
+  End of input closes the tray, and the agent exits when the tray does. Start with Windows writes
+  or deletes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `urletc` with reg.exe
+  by full path, as the quoted exe (or node.exe and the script) plus ` start --hidden`, and reads it
+  back, so sign-in starts the agent with only its icon. Closing a window (X, Alt+F4, the system
+  menu, UI Automation's WindowPattern.Close: all WM_SYSCOMMAND SC_CLOSE) hides it. A bare WM_CLOSE
+  from another program (taskkill without /F, Task Manager's End task) ends the tray and with it
+  the agent, also when it reaches only the icon's hidden window, which the tray subclasses through
+  NotifyIcon's private `window` field so DefWindowProc cannot destroy it and lose the icon.
+  Form.CloseReason is not used: it keeps UserClosing after a cancelled close.
 - **Limits.** Write access is everything the account can do, including after the session ends;
-  the persistence report catches common footholds, not someone who hides them, and New password
-  does not undo them. A device's first contact with typed values trusts whichever agent
-  completes first; a link with the agent id does not. A browser that pinned a key keeps
-  refusing typed values after that computer is set up again; the link the computer shows still
-  works there but does not re-pin. Devices in one room reach each other through Trystero's mesh
-  and see each other's addresses while both are in it. A device whose process or network died
-  holds its slot until ICE consent fails, 10 to 35 s. It is a terminal
-  only, with no screen. macOS is not supported: it needs BSD `script` without `/proc`.
+  the persistence report catches common footholds, not someone who hides them, and a password
+  change does not undo them. A device's first contact with a code trusts whichever agent
+  completes first; a link with the agent id does not. A browser that pinned a name keeps refusing
+  a different agent under it; the link with the id still works and does not re-pin. A watcher
+  list holds at most 32 peers. Devices in one room reach each other through Trystero's mesh and
+  see each other's addresses while both are in it. A device whose process or network died holds
+  its slot until ICE consent fails, 10 to 35 s. It is a terminal only, with no screen. macOS is
+  not supported: it needs BSD `script` without `/proc`.
 - **Measured.** `run -- hostname` against an agent on the same Linux host over the real relays
   took 3.1 to 3.7 s from starting the client to its exit (Node 24; Node start-up, PBKDF2,
-  rendezvous, WebRTC and the persistence baseline included); PBKDF2 alone is about 0.1 s. After
-  `new-password` the old link found no agent within 10 s and the new one worked. A device that
-  died was noticed after about 11 s. `scripts/term-check.mjs` (106 checks, no network) and
-  `scripts/e2e-term.py` (89 checks on an account that can become root: the agent, Chromium
-  tabs and the command-line clients on the real relays) run in `e2e.sh`; the CI's windows job
-  runs `scripts/e2e-windows.py` on windows-latest against the served file and the exe.
+  rendezvous, WebRTC and the persistence baseline included); PBKDF2 alone is about 0.1 s. A device
+  that died was noticed after about 11 s. `scripts/term-check.mjs` (123 checks, no network) and
+  `scripts/e2e-term.py` run in `e2e.sh`; the CI's windows job runs `scripts/e2e-windows.py` on
+  windows-latest against the served file and the exe.
+
+
+
 
 ---
 
@@ -1705,11 +1768,12 @@ short list to check a change against.
 - **Room log records are accepted only with a valid AES-GCM tag and a valid room write
   signature.** Anything else under the tag is dropped before it reaches a renderer, and every
   field shown is length-checked and set as text.
-- **Terminal values carry a shell.** A room, name and password, or the link holding them, give
-  a shell with nobody approving, so the password is always generated and New password is the
-  revocation; a device accepts only the agent key its link names or the one it pinned first,
-  and terminal links are key links: never shortened, replayed, copied out or saved to a room
-  log (5.8).
+- **A room code carries a shell.** A join code alone lets any device in the room ask to use a
+  computer's terminal as the account running urletc, so someone at that computer approves each
+  device key once per agent run by default, a generated password can be required and terminal
+  access turns off when idle; a device accepts only the agent key its link names or the one it
+  pinned first under that name, and terminal links are key links: never shortened, replayed,
+  copied out or saved to a room log (5.8).
 - **A session joined by code never touches the room log.** The log module loads only for
   `#/r/` and `#/v/` links, so a `#/join/<code>` session has no code that could open a
   socket to a log relay, and a code is never a log secret (5.6).

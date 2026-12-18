@@ -71,7 +71,7 @@ import { setTransientGuard } from '../tools/close-guard'
 import { markActivity } from './attention'
 import type { CaptionsHandle } from './captions'
 import { createContext } from './context'
-import { currentId, registry, type ToolManifest, type ToolModule } from './registry'
+import { currentId, registry, type RoomCaps, type ToolManifest, type ToolModule } from './registry'
 import { Router } from './router'
 import { setStudio, type SourceKind, type StageLayout, type StreamMeta, type StudioController, type StudioSource } from './studio'
 import { DISPLAY_MEDIA_OPTIONS, screenShareSupport } from './screen-share'
@@ -143,6 +143,28 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // derived from it. The code room joined with that code is the room's live half; joining
   // any other code leaves the persistent room.
   let memberRoom: { secret: string; code: string } | null = null
+  // Tools that declare 'room' (Shells, Download App) follow the code room through RoomCaps.
+  // Every change of codeLabel goes through setCodeLabel, so a subscriber never misses one; a
+  // persistent room's live code counts, being the code its live room is joined with.
+  const roomSubs = new Set<(code: string | null) => void>()
+  const setCodeLabel = (code: string) => {
+    if (code === codeLabel) return
+    codeLabel = code
+    for (const fn of [...roomSubs]) {
+      try {
+        fn(code || null)
+      } catch {
+        // one tool's failure leaves the room change and the other tools alone
+      }
+    }
+  }
+  const roomCaps: RoomCaps = {
+    code: () => codeLabel || null,
+    subscribe: (fn) => {
+      roomSubs.add(fn)
+      return () => void roomSubs.delete(fn)
+    },
+  }
   let nearbyState: 'searching' | 'on' | 'unavailable' | 'off' = p2pReady ? 'searching' : 'off'
   // No baked-in "me": a random nickname by default, renameable under Connect. The stored
   // name is read first and only a device that has none is given one, so an existing
@@ -3045,7 +3067,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const loaded = await m.load()
       if (removed) return
       const tool = 'default' in loaded ? loaded.default : loaded
-      await tool.activate(container, createContext(m))
+      await tool.activate(container, createContext(m, roomCaps))
       if (removed) tool.deactivate?.(container)
       else mod = tool
     } catch (e) {
@@ -3621,7 +3643,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // replaced by another, so its trouble must not outlive it in the chip.
     for (const [k, v] of [...transports]) if (v.tier === tier) transports.delete(k)
     for (const [k, v] of [...failures]) if (v === tier) failures.delete(k)
-    if (tier === 'code') codeLabel = ''
+    if (tier === 'code') setCodeLabel('')
     // Leaving a room emits no peer-leave for the peers it held, and their removed tracks
     // have no signalling path left to arrive on, so media from a peer no other media tier
     // reaches would stay on the stage on its last frame.
@@ -3765,9 +3787,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       sys(`Dropped ${stale.length} queued message${stale.length > 1 ? 's' : ''} typed for ${stale[0].code.toUpperCase()}.`)
     }
     if (code) {
-      codeLabel = code
+      setCodeLabel(code)
       if (!(await joinTier('code', await codeRoom(code)))) {
-        codeLabel = ''
+        setCodeLabel('')
         // Held back while it was joining: kept like a refusal above, and the code stays stored.
         if (offline || relayHeld) {
           pendingCode = code

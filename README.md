@@ -37,19 +37,16 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   (`--since`, `--limit`, `--json`), `sync <link>` and
   `post <member-link> --from NAME TEXT`, on plain Node 22 or later. Pasting a link into an
   AI tool gives that company the key.
-- Terminal access (Tools, Download): the urletc program on a Linux or Windows computer keeps
-  its terminal usable from anywhere with a room, a name and a password, or one link holding
-  them. Nobody there approves a connection, so the password is always generated and New
-  password cuts everyone off, and on an account that can become root or administrator without
-  a password it asks before starting. On Windows it is `urletc.exe`, a GitHub release asset
-  with Node inside: open it and its icon goes to the notification area, nothing to install. It
-  is unsigned, so a browser download meets SmartScreen's prompt (More info, Run anyway) and a
-  `curl.exe` download does not. On Linux, or on Windows with Node 22+, it is one file,
-  `urletc.mjs`, served by the app: `node urletc.mjs` keeps running in the background and
-  prints the values on Linux, and on Windows opens the same window as the exe; `status`,
-  `new-password` and `stop` manage it, and `connect` and `run` reach another computer from a
-  terminal. The browser end is `#/shell`. End to end encrypted over WebRTC with no server in
-  between; see ARCHITECTURE 5.8 for what it refuses and why.
+- Terminal access (Tools, Download App): urletc on a Linux or Windows computer joins the shell
+  room of this room's join code, so any device there finds it under Tools > Shells and asks to use
+  its terminal as that account. Someone there approves each device key once per run by default; a
+  generated password, `idle` and `access off` are the other controls. It asks before starting on a
+  root-equivalent account. On Windows it is `urletc.exe`, a GitHub release asset with Node inside:
+  its icon goes to the notification area; a browser download meets SmartScreen (More info, Run
+  anyway), a `curl.exe` download does not. On Linux, or Windows with Node 22+, it is one file,
+  `urletc.mjs`: `node urletc.mjs --room <code>`; `status`, `ask`, `password`, `idle`, `allow`,
+  `deny`, `stop`, `connect` and `run` manage or reach computers. End to end over WebRTC; see
+  ARCHITECTURE 5.8 for what it refuses and why.
 - The stage has multi source grid, spotlight and solo layouts, per source fullscreen and
   recording, plus a link usable as an OBS browser source. A screen share takes the stage
   over the feed on its own and gives it back when it ends. Video from outside your own

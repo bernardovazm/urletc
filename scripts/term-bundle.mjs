@@ -49,10 +49,10 @@ export async function bundleTermAgent(commit = buildCommit()) {
   })
   try {
     const banner = [
-      "// urletc: this computer's terminal, usable from anywhere with a room, a name and a password.",
-      '//   node urletc.mjs                  runs in the background and prints the room, name and password',
-      '//   node urletc.mjs status           those values, and who is connected',
-      '//   node urletc.mjs new-password     cuts everyone off with a new password',
+      "// urletc: this computer's terminal, usable from any device in one room of the app.",
+      "//   node urletc.mjs --room <code>    runs in the background in that room, under this computer's name",
+      '//   node urletc.mjs status           its room, name and link, and who is connected',
+      '//   node urletc.mjs access off|on    cuts everyone off, or lets the room in again',
       '//   node urletc.mjs stop',
       "//   node urletc.mjs connect | run    another computer's terminal, or one command there",
       `// Built from ${commit ? `${SOURCE}/blob/${commit}/scripts/urletc.mjs` : `scripts/urletc.mjs in ${SOURCE}`}, with its dependencies inlined.`,

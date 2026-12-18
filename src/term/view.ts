@@ -1,11 +1,19 @@
-// Terminal access, browser end (ARCHITECTURE section 5.8). #/shell/<room>/<name>/<password>
-// [/<agent id>] joins the Trystero room those values derive and waits for urletc
-// (scripts/urletc.mjs) on that computer to speak first. Its output is drawn by xterm;
-// keystrokes and the window size go back. Bare #/shell asks for the three values.
+// Terminal access, browser end (ARCHITECTURE section 5.8). #/shell/<code>/<agent> joins the
+// shell room of that join code and waits for urletc (scripts/urletc.mjs) on that computer to
+// speak first; <agent> is its agent id or its name. Its output is drawn by xterm; keystrokes
+// and the window size go back. #/shell/<code> lists the room's computers (shells.ts), and
+// bare #/shell asks for a room's link or code.
 //
-// The values leave the address bar at once and live on only in this tab's sessionStorage,
-// with the tab's device key, so a reload reattaches to the same shell and closing the tab
-// forgets both. Browser history still holds a link as first opened, until a new password.
+// A computer that requires a password (its hello says so) gets it typed here before the
+// device answers: the channel's pre-shared key is then core.passwordPsk, so a first sealed
+// frame that does not open means a wrong password. A computer that asks before each
+// connection sends WAIT once the device's first frame has opened, and the view says who to
+// ask until the shell's output starts.
+//
+// The code leaves the address bar at once and lives on only in this tab's sessionStorage,
+// with the computer's password if one was typed and the tab's device key, so a reload
+// reattaches to the same shell and closing the tab forgets them. Browser history still holds
+// a link as first opened.
 
 import '@xterm/xterm/css/xterm.css'
 import './xterm-style'
@@ -17,41 +25,67 @@ import type { Room } from 'trystero/nostr'
 import { getItem, setItem } from '../core/store'
 import { holdUpdateWhile } from '../core/update-hold'
 import * as core from '../p2p/term-core.mjs'
-import type { ShellValues, TermChannel } from '../p2p/term-core.mjs'
+import type { TermChannel } from '../p2p/term-core.mjs'
 import { icon } from '../shell/icons'
-import { button, el, type Label } from '../shell/ui'
+import { button, el, setLabel, type Label } from '../shell/ui'
+import { AGENT_ID, mountShellList, pin, pinnedId, readHello, shellRoom, type Hello } from './shells'
 
-// These keys keep their first names, so values, device keys and pins already stored still count.
-const VALUES_KEY = 'urletc-term-shell'
+// These keys keep their first names, so a tab's device key still counts.
+const TARGET_KEY = 'urletc-term-shell'
 const DEV_KEY = 'urletc-term-device'
-// Agent keys met on values typed without an agent id, by pinKey: a holder of the three values
-// can pose as the agent, so later connections accept only the key met first.
-const PINS_KEY = 'urletc-term-pins'
 const HINT_MS = 30_000
 const MAX_SHELLS = 3 // the agent's limit, named in its busy message
+const OLD_LINK =
+  'This link was made by an earlier version of urletc and no longer works. Download the app again on that computer from the room you use; it then shows under Tools > Shells.'
+const NOT_A_ROOM = 'That is not a room link or code.'
 
-/** Moves a #/shell/… link's values into this tab's sessionStorage and leaves #/shell in the
- *  address bar. */
-export function takeShellLink(): void {
-  const fresh = core.parseShellLink(location.hash)
-  if (fresh) sessionStorage.setItem(VALUES_KEY, JSON.stringify(fresh))
-  if (location.hash !== '#/shell') history.replaceState(null, '', `${location.pathname}#/shell`)
+/** What this tab opens: a room's list (id and name ''), or one computer in it. A set id admits
+ *  that agent only, and the name is then what it was listed under. `password` is the
+ *  computer's, normalized, or ''. */
+interface Target {
+  code: string
+  id: string
+  name: string
+  password: string
 }
 
-function storedValues(): ShellValues | null {
+const store = (t: Target) => sessionStorage.setItem(TARGET_KEY, JSON.stringify({ code: t.code, id: t.id, name: t.name, ...(t.password ? { password: t.password } : {}) }))
+
+/** Moves a #/shell/… link into this tab's sessionStorage and leaves #/shell in the address
+ *  bar. A link from before shell rooms holds a password, so it leaves too, as a marker. */
+export function takeShellLink(): void {
+  const hash = location.hash
+  const fresh = core.parseShellLink(hash)
+  if (fresh) store({ ...fresh, password: '' })
+  else if (core.isOldShellLink(hash)) sessionStorage.setItem(TARGET_KEY, JSON.stringify({ old: true }))
+  if (hash !== '#/shell') history.replaceState(null, '', `${location.pathname}#/shell`)
+}
+
+/** The stored target, 'old' for an earlier version's link or values, or null. */
+function storedTarget(): Target | 'old' | null {
+  let v: unknown
   try {
-    return JSON.parse(sessionStorage.getItem(VALUES_KEY) ?? 'null') as ShellValues | null
+    v = JSON.parse(sessionStorage.getItem(TARGET_KEY) ?? 'null')
   } catch {
     return null
   }
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  // An earlier version stored {room, name, password, agent}.
+  if (o.old === true || 'room' in o) return 'old'
+  const code = core.normCode(o.code)
+  if (!code || code !== o.code) return null
+  const id = typeof o.id === 'string' && AGENT_ID.test(o.id) ? o.id : ''
+  const name = typeof o.name === 'string' && core.normName(o.name) === o.name ? o.name : ''
+  const password = (id || name) && core.normPassword(o.password) === o.password ? (o.password as string) : ''
+  return { code, id, name, password }
 }
 
-function readPins(): Record<string, string> {
-  try {
-    return (JSON.parse(localStorage.getItem(PINS_KEY) ?? '{}') as Record<string, string> | null) ?? {}
-  } catch {
-    return {}
-  }
+/** Back to the list of `code`'s computers, on a fresh page: a terminal holds xterm, listeners
+ *  and an update hold that a reload drops at once. */
+function backToList(code: string): void {
+  store({ code, id: '', name: '', password: '' })
+  location.reload()
 }
 
 /** This tab's device key, which the agent keeps a shell under: a reload is the same device,
@@ -137,17 +171,10 @@ const deviceKey = (): Promise<Device> =>
     throw e
   }))
 
-const bytes = (s: unknown, n: number): Uint8Array<ArrayBuffer> | null => {
-  try {
-    const b = core.fromB64u(String(s ?? ''))
-    return b.length === n ? b : null
-  } catch {
-    return null
-  }
-}
+type Frame = { bar: HTMLElement; note: HTMLElement; say: (text: string, hint?: string) => void }
 
 /** The page's frame: a bar with a status line, a note under it, and the body. */
-function frame(app: HTMLElement, body: HTMLElement) {
+function frame(app: HTMLElement, body: HTMLElement): Frame {
   const status = el('span', { class: 'term-status' })
   const note = el('div', { class: 'term-note muted' })
   const bar = el('div', { class: 'term-bar' }, [el('strong', { text: 'Terminal' }), status])
@@ -159,81 +186,116 @@ function frame(app: HTMLElement, body: HTMLElement) {
   return { bar, note, say }
 }
 
+/** The device's Rooms off and relay settings, applied as the console applies them. Rooms off
+ *  makes this page contact no one: it says so, offers to turn them on, and gives null; else
+ *  whether relay only is on. */
+async function network(f: Frame, why: string): Promise<boolean | null> {
+  if ((await getItem<boolean>('p2p-off')) ?? false) {
+    f.say('Rooms are off')
+    f.note.replaceChildren(
+      el('span', { text: `Rooms are off on this device, so it contacts no one. Turn them on ${why}. ` }),
+      button('Turn rooms on', () => void setItem('p2p-off', false).then(() => location.reload()), 'small'),
+    )
+    return null
+  }
+  const engine = await import('../p2p/session')
+  engine.setTurnServers((await getItem<RTCIceServer[]>('turn-servers')) ?? null)
+  return (await getItem<boolean>('relay-only')) ?? false
+}
+
 export async function mountTerm(app: HTMLElement): Promise<void> {
   takeShellLink()
   document.title = 'Terminal · urletc'
-  const values = storedValues()
-  if (values) await connect(app, values)
-  else showForm(app)
+  const t = storedTarget()
+  if (t === 'old' || !t) showField(app, t === 'old')
+  else if (t.id || t.name) await connect(app, t)
+  else await showList(app, t.code)
 }
 
-function showForm(app: HTMLElement): void {
-  const field = (label: string, name: string): [HTMLInputElement, HTMLElement] => {
-    const input = el('input', { name, class: 'full', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }) as HTMLInputElement
-    return [input, el('label', { class: 'stack' }, [el('span', { text: label }), input])]
-  }
-  const [room, roomField] = field('Room', 'room')
-  const [name, nameField] = field('Name', 'name')
-  const [password, passwordField] = field('Password', 'password')
+/** One field for a room's link or code. A link that names a computer opens it at once. */
+function showField(app: HTMLElement, old: boolean): void {
+  const input = el('input', { name: 'room', class: 'full', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }) as HTMLInputElement
   const error = el('p', { class: 'term-error small', role: 'alert' })
   const form = el('form', { class: 'term-form stack' }, [
-    el('p', { class: 'muted', text: 'The room, name and password urletc shows on that computer.' }),
-    roomField,
-    nameField,
-    passwordField,
+    ...(old ? [el('p', { class: 'term-elsewhere small', text: OLD_LINK })] : []),
+    el('label', { class: 'stack' }, [el('span', { text: 'Room link or code' }), input]),
+    el('p', { class: 'muted small', text: "Paste the link of the room the computer is in, or type the room's code." }),
     error,
-    el('div', { class: 'row' }, [el('button', { type: 'submit', class: 'primary', text: 'Connect' })]),
+    el('div', { class: 'row' }, [el('button', { type: 'submit', class: 'primary', text: 'Show computers' })]),
   ])
   form.addEventListener('submit', (e) => {
     e.preventDefault()
-    const v = { room: core.normRoom(room.value), name: core.normName(name.value), password: core.normPassword(password.value), agent: '' }
-    const bad = !v.room ? room : !v.name ? name : !v.password ? password : null
-    if (bad) {
-      error.textContent = bad === password ? 'The password is 12 letters and digits.' : `Check the ${bad.name}: letters, digits and dashes.`
-      bad.focus()
+    const shell = core.parseShellLink(input.value)
+    const code = shell?.code ?? core.parseRoomInput(input.value)
+    if (!code) {
+      error.textContent = core.isOldShellLink(input.value) ? OLD_LINK : NOT_A_ROOM
+      input.focus()
       return
     }
-    sessionStorage.setItem(VALUES_KEY, JSON.stringify(v))
+    store({ ...(shell ?? { code, id: '', name: '' }), password: '' })
     void mountTerm(app)
   })
-  frame(app, form).say('Connect to a computer')
-  room.focus()
+  frame(app, form).say('Open a computer')
+  input.focus()
 }
 
-async function connect(app: HTMLElement, v: ShellValues): Promise<void> {
-  const screen = el('div', { class: 'term-screen' })
-  const { bar, note, say } = frame(app, screen)
-  const looking = `Looking for ${v.name}…`
-  say(looking)
-
-  if ((await getItem<boolean>('p2p-off')) ?? false) {
-    say('Rooms are off')
-    note.replaceChildren(
-      el('span', { text: 'Rooms are off on this device, so it contacts no one. Turn them on to open this terminal. ' }),
-      button(
-        'Turn rooms on',
-        () => {
-          void setItem('p2p-off', false).then(() => location.reload())
-        },
-        'small',
-      ),
-    )
-    return
+/** The computers in `code`'s shell room. Open connects in this tab once the list has left
+ *  the room, which the terminal then joins again. */
+async function showList(app: HTMLElement, code: string): Promise<void> {
+  const body = el('div', { class: 'term-form term-list stack' })
+  const f = frame(app, body)
+  f.say(`Computers in ${code.toUpperCase()}`)
+  let stop = async (): Promise<void> => {}
+  let gone = false
+  const change = () => {
+    gone = true
+    void stop()
+    sessionStorage.removeItem(TARGET_KEY)
+    showField(app, false)
   }
+  f.bar.append(el('span', { class: 'spacer' }), button('Change room', change, 'ghost small'))
+  const relayOnly = await network(f, "to see this room's computers")
+  if (relayOnly === null || gone) return
+  stop = mountShellList(body, code, relayOnly, {
+    open: (a) => {
+      if (gone) return
+      gone = true
+      void stop().then(() => {
+        store({ code, id: a.id, name: a.name, password: '' })
+        return mountTerm(app)
+      })
+    },
+    write: (text) => navigator.clipboard.writeText(text),
+  })
+}
 
-  const relayOnly = (await getItem<boolean>('relay-only')) ?? false
+async function connect(app: HTMLElement, t: Target): Promise<void> {
+  const screen = el('div', { class: 'term-screen' })
+  const f = frame(app, screen)
+  const { bar, note, say } = f
+  let label = t.name || `the computer ${t.id.slice(0, 8)}`
+  const looking = () => `Looking for ${label}…`
+  // Leaving is open from the start: a computer that never answers is left without waiting.
+  let onLeave = () => backToList(t.code)
+  const leaveButton = button('Leave', () => onLeave(), 'ghost small')
+  bar.append(el('span', { class: 'spacer' }), leaveButton)
+  say(looking())
+
+  const relayOnly = await network(f, 'to open this terminal')
+  if (relayOnly === null) return void setLabel(leaveButton, 'Back to the list')
   const engine = await import('../p2p/session')
-  engine.setTurnServers((await getItem<RTCIceServer[]>('turn-servers')) ?? null)
-  const derived = await core.deriveShellRoom(v.room, v.name, v.password)
+  const derived = await shellRoom(t.code)
   const dev = await deviceKey()
-  const code = await core.deviceCode(dev.pub)
-  const pin = await core.pinKey(derived)
-  const pinned = v.agent ? '' : (readPins()[pin] ?? '')
+  const mark = await core.deviceCode(dev.pub)
+  // By id, that agent only. By name, the agent pinned under that name in this room, or else
+  // the first of that name to complete.
+  const required = t.id || (await pinnedId(t.code, t.name))
   let room: Room
   try {
     room = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
   } catch (e) {
     say('Not connected', (e as Error).message)
+    setLabel(leaveButton, 'Back to the list')
     return
   }
 
@@ -253,13 +315,57 @@ async function connect(app: HTMLElement, v: ShellValues): Promise<void> {
   term.open(screen)
   fit.fit()
 
-  // Every agent that answers is heard until a STATE from one opens; that one is kept and the
-  // other peers are closed.
-  const peers = new Map<string, { channel: TermChannel; ak: string; opened: boolean }>()
+  // The password of a computer that requires one: kept from this tab's storage, or typed here
+  // when its hello says pw. The hello waits in `held` meanwhile, since the join it gets has to
+  // be sealed under the password.
+  let password = t.password
+  let held: { h: Hello; id: string } | null = null
+  let asking = false
+  const pwInput = el('input', { name: 'password', class: 'full', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }) as HTMLInputElement
+  const pwLabel = el('span')
+  const pwError = el('p', { class: 'term-error small', role: 'alert' })
+  const pwForm = el('form', { class: 'term-form stack hidden' }, [
+    el('label', { class: 'stack' }, [pwLabel, pwInput]),
+    pwError,
+    el('div', { class: 'row' }, [el('button', { type: 'submit', class: 'primary', text: 'Connect' })]),
+  ])
+  screen.before(pwForm)
+  const askPassword = (name: string, error: string) => {
+    if (!asking) pwInput.value = ''
+    asking = true
+    pwLabel.textContent = `Password for ${name}`
+    pwError.textContent = error
+    pwForm.classList.remove('hidden')
+    screen.classList.add('hidden')
+    say(`${name} requires a password`)
+    pwInput.focus()
+  }
+  const hidePassword = () => {
+    if (!asking) return
+    asking = false
+    pwForm.classList.add('hidden')
+    screen.classList.remove('hidden')
+    fit.fit()
+    say(looking())
+  }
+
+  // Every computer in the room says hello; only the target is answered with a join, and the
+  // others stay connected, unanswered, as they would to a list. The first target connection
+  // whose STATE opens is kept.
+  // `pw` is the password this connection's join was sealed under, '' for none.
+  const peers = new Map<string, { channel: TermChannel; id: string; name: string; opened: boolean; pw: string }>()
+  // Connections whose join is being made: a fresh hello on one meanwhile is not answered too.
+  const answering = new Set<string>()
+  // Agent ids answering to the name before one completes, when no pin chose one.
+  const candidates = new Set<string>()
   let agentPeer = ''
-  let agentKey = ''
+  let agentId = ''
   let otherKey = false
   let ended = false
+  // The agent sent WAIT: someone at the computer is being asked, until the shell's output.
+  let approval = false
+  let connectedAs = ''
+  let left: Promise<void> = Promise.resolve()
   let sendQ: Promise<unknown> = Promise.resolve()
   const tf = room.makeAction<Uint8Array<ArrayBuffer>>('tf')
   const th = room.makeAction<{ [k: string]: string | number }>('th')
@@ -280,12 +386,17 @@ async function connect(app: HTMLElement, v: ShellValues): Promise<void> {
     ended = true
     say(text, hint)
     term.options.disableStdin = true
-    void room.leave()
+    setLabel(leaveButton, 'Back to the list')
+    left = room.leave().catch(() => {})
   }
-  const refused = () =>
-    v.agent
-      ? say('A computer answered, but not the one this link names.')
-      : say('This is not the computer these values reached before: its key changed.', 'If it was set up again, open the link it shows there: a link names the computer it reaches.')
+  const refused = () => {
+    otherKey = true
+    if (!agentPeer && !ended)
+      say(
+        `${t.name} here is not the computer this device opened under that name before.`,
+        "If urletc was installed again there, open it from this room's list, which asks before trusting it.",
+      )
+  }
   const sendSize = () => {
     fit.fit()
     if (agentPeer) send(core.F.RESIZE, core.encodeSize(term.cols, term.rows))
@@ -316,31 +427,80 @@ async function connect(app: HTMLElement, v: ShellValues): Promise<void> {
     })
   }
   const answerHello = async (data: unknown, id: string) => {
-    if (ended || agentPeer || peers.has(id)) return
-    const h = data as { [k: string]: unknown }
-    const ak = bytes(h?.ak, 32)
-    const eph = bytes(h?.eph, 32)
-    const sig = bytes(h?.sig, 64)
-    if (h?.t !== 'hello' || h.v !== core.TERM_VERSION || h.kind !== core.TERM_KIND || !ak || !eph || !sig) return
-    const akText = core.toB64u(ak)
-    const want = agentKey || pinned
-    if ((v.agent && (await core.agentId(ak)) !== v.agent) || (want && akText !== want)) {
-      otherKey = true
-      if (!agentPeer && !ended) refused()
+    if (ended || agentPeer || peers.has(id) || answering.has(id)) return
+    const h = await readHello(data, room.getPeers()[id], derived.roomId)
+    if (!h || ended || agentPeer || peers.has(id) || answering.has(id)) return
+    if (t.id ? h.id !== t.id : h.name !== t.name) return
+    const want = agentId || required
+    if (want && h.id !== want) return refused()
+    if (!want) {
+      candidates.add(h.id)
+      if (candidates.size > 1) return end(`Two computers answer to ${t.name} in this room: use the link with its id.`, "This room's list has a link for each, under Copy link.")
+    }
+    if (h.pw && !password) {
+      held = { h, id }
+      // Asking already, after a wrong one: its message stays.
+      if (!asking) askPassword(h.name, '')
       return
     }
-    const fps = core.dtlsFingerprints(room.getPeers()[id])
-    if (!fps) return
-    const hello = core.helloTranscript(core.TERM_KIND, derived.roomId, eph, fps[1], fps[0])
-    if (!(await core.verifyWith(ak, sig, hello))) return
-    const mine = await core.newEphemeral()
-    const mineRaw = await core.rawPublic(mine)
-    const join = core.joinTranscript(core.TERM_KIND, derived.roomId, mineRaw, eph, fps[0], fps[1])
-    const joinSig = await core.signWith(dev.privateKey, join)
-    const channel = await core.openTermChannel({ ephPair: mine, theirEph: eph, psk: derived.psk, hello, join, agent: false })
-    if (ended || agentPeer || peers.has(id)) return
-    peers.set(id, { channel, ak: akText, opened: false })
-    await th.send({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(dev.pub), sig: core.toB64u(joinSig) }, { target: id }).catch(() => {})
+    if (held?.id === id) held = null
+    if (!h.pw) hidePassword()
+    await answer(h, id, h.pw ? password : '')
+  }
+
+  // 200k PBKDF2 iterations per password, so a reconnect reuses the key of the last try.
+  const psks = new Map<string, Promise<Uint8Array>>()
+  const pskFor = (h: Hello, pw: string): Promise<Uint8Array> => {
+    if (!pw) return Promise.resolve(derived.psk)
+    const k = `${h.id}|${pw}`
+    let psk = psks.get(k)
+    if (!psk) psks.set(k, (psk = core.passwordPsk(derived, h.id, pw)))
+    return psk
+  }
+  const answer = async (h: Hello, id: string, pw: string) => {
+    answering.add(id)
+    try {
+      const mine = await core.newEphemeral()
+      const mineRaw = await core.rawPublic(mine)
+      const join = core.joinTranscript(core.TERM_KIND, derived.roomId, mineRaw, h.eph, h.fps[0], h.fps[1])
+      const joinSig = await core.signWith(dev.privateKey, join)
+      const channel = await core.openTermChannel({ ephPair: mine, theirEph: h.eph, psk: await pskFor(h, pw), hello: h.transcript, join, agent: false })
+      if (ended || agentPeer || peers.has(id) || !room.getPeers()[id]) return
+      peers.set(id, { channel, id: h.id, name: h.name, opened: false, pw })
+      await th.send({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(dev.pub), sig: core.toB64u(joinSig) }, { target: id }).catch(() => {})
+    } finally {
+      answering.delete(id)
+    }
+  }
+
+  pwForm.addEventListener('submit', (e) => {
+    e.preventDefault()
+    const pw = core.normPassword(pwInput.value)
+    if (!pw) {
+      pwError.textContent = 'The password is 12 letters and digits.'
+      pwInput.focus()
+      return
+    }
+    password = pw
+    store({ ...t, password })
+    hidePassword()
+    const waiting = held
+    held = null
+    if (waiting && room.getPeers()[waiting.id])
+      void answer(waiting.h, waiting.id, pw).catch(() => {
+        if (waiting.id !== agentPeer) close(waiting.id)
+      })
+  })
+
+  // The agent sealed its first frame under its password, so one that does not open says the
+  // password typed is wrong. That connection is closed, and the hello of the next one waits
+  // for the password typed again.
+  const wrongPassword = (id: string, name: string) => {
+    close(id)
+    if (ended || agentPeer) return
+    password = ''
+    store({ ...t, password: '' })
+    askPassword(name, 'Wrong password.')
   }
 
   tf.onMessage = async (data, ctx) => {
@@ -354,43 +514,58 @@ async function connect(app: HTMLElement, v: ShellValues): Promise<void> {
       f = await p.channel.open(data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer))
     } catch {
       if (id === agentPeer) return end('Ended', 'The connection failed a security check and was closed.')
+      if (!p.opened && p.pw) return wrongPassword(id, p.name)
       return close(id)
     }
     if (!p.opened) {
       p.opened = true
       if (f.type !== core.F.STATE) return close(id)
-      if (agentKey && p.ak !== agentKey) return end('Two computers answer to these values, so neither is trusted.', 'Ask for a new password on the right one.')
       if (agentPeer) return close(id)
       agentPeer = id
-      agentKey = p.ak
+      agentId = p.id
+      label = p.name
       void touch(dev.id).catch(() => {})
-      if (!v.agent && !pinned) localStorage.setItem(PINS_KEY, JSON.stringify({ ...readPins(), [pin]: p.ak }))
-      for (const other of Object.keys(room.getPeers())) if (other !== id) close(other)
+      // The name opens this computer alone from now on, unless another was pinned under it
+      // first; and a reload of this tab reaches this agent only.
+      void pin(t.code, p.name, p.id).catch(() => {})
+      store({ code: t.code, id: p.id, name: p.name, password: p.pw })
       // The agent names this device by the same code, so the two can be compared.
-      say(`${v.name} · this device shows there as ${code}`)
+      connectedAs = `${p.name} · this device shows there as ${mark}`
+      say(connectedAs)
       // The first frame asks for a shell; the agent replays its output on a reattach.
       sendSize()
       term.focus()
       return
     }
+    // Output, or a fresh STATE, means the device was let in.
+    if (approval && (f.type === core.F.OUT || f.type === core.F.STATE)) {
+      approval = false
+      say(connectedAs)
+    }
     if (f.type === core.F.OUT) term.write(f.payload)
-    else if (f.type === core.F.BYE) {
+    else if (f.type === core.F.WAIT) {
+      // The tray's question names this device in capitals.
+      approval = true
+      say(`Waiting for someone at ${label} to allow this device. It shows there as ${mark.toUpperCase()}.`)
+    } else if (f.type === core.F.BYE) {
       let reason = ''
       try {
         reason = String((core.decodeJson(f.payload) as { reason?: unknown })?.reason ?? '').slice(0, 300)
       } catch {
         // shown without one
       }
-      if (reason === 'busy') end(`${v.name} already has ${MAX_SHELLS} devices connected.`)
+      if (reason === 'busy') end(`${label} already has ${MAX_SHELLS} devices connected.`)
       else end('Ended', reason || 'The other side ended the session.')
     }
   }
 
   room.onPeerLeave = (id) => {
     peers.delete(id)
+    if (held?.id === id) held = null
     if (id !== agentPeer || ended) return
     agentPeer = ''
-    say(looking, 'The connection dropped. The shell there waits 2 minutes for this tab to come back.')
+    approval = false
+    say(looking(), 'The connection dropped. The shell there waits 2 minutes for this tab to come back.')
   }
 
   const input = (b: Uint8Array) => {
@@ -430,10 +605,10 @@ async function connect(app: HTMLElement, v: ShellValues): Promise<void> {
     row.addEventListener('click', () => term.focus())
     screen.after(row)
   }
-  let t = 0
+  let timer = 0
   window.addEventListener('resize', () => {
-    clearTimeout(t)
-    t = window.setTimeout(sendSize, 150)
+    clearTimeout(timer)
+    timer = window.setTimeout(sendSize, 150)
   })
   // Ctrl+Shift+C copies the selection; plain Ctrl+C stays the terminal's interrupt.
   const copySelection = () => {
@@ -448,20 +623,22 @@ async function connect(app: HTMLElement, v: ShellValues): Promise<void> {
     return true
   })
 
-  // Leaving ends the shell there; closing or reloading the tab does not, so a reload
-  // reattaches. The room is left a moment after the BYE is handed over, which leaving at once
-  // would drop with the connection.
-  const leave = () => {
-    sessionStorage.removeItem(VALUES_KEY)
-    // Ended already (shell exited, busy, password changed): nothing is left to tell the agent,
-    // and the reload shows the empty form.
-    if (ended) return location.reload()
-    const hint = agentPeer ? 'You left. The shell there has ended.' : 'You left.'
+  // Leaving ends the shell there and returns to the room's list; closing or reloading the tab
+  // does not, so a reload reattaches. The room is left a moment after the BYE is handed over,
+  // which leaving at once would drop with the connection.
+  onLeave = () => {
+    // Ended already (shell exited, busy, access turned off): nothing is left to tell the agent.
+    if (ended) return void left.then(() => backToList(t.code))
     send(core.F.BYE, core.encodeJson({ reason: 'left' }))
-    void sendQ.then(() => setTimeout(() => end('Ended', hint), 200))
+    void sendQ.then(() =>
+      setTimeout(() => {
+        end('Ended', agentPeer ? 'You left. The shell there has ended.' : 'You left.')
+        void left.then(() => backToList(t.code))
+      }, 200),
+    )
   }
-  bar.append(el('span', { class: 'spacer' }), button('Copy selection', copySelection, 'ghost small'), button('Leave', leave, 'ghost small'))
+  leaveButton.before(button('Copy selection', copySelection, 'ghost small'))
   setTimeout(() => {
-    if (!agentPeer && !ended && !otherKey) say('Still looking. urletc has to be running on that computer, and the room, name and password have to match.')
+    if (!agentPeer && !ended && !otherKey && !asking) say(`Still looking for ${label}.`, 'urletc has to be running on that computer, in this room, with terminal access on.')
   }, HINT_MS)
 }

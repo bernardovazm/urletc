@@ -3119,8 +3119,8 @@ input.log-link-input {
   margin-top: 0.3rem;
 }
 
-/* Terminal (src/term/view.ts): a bar over a full-height xterm that fits the window, or over
-   the form that asks for a room, name and password. */
+/* Terminal (src/term/view.ts): a bar over a full-height xterm that fits the window, over the
+   list of a room's computers, or over the field that asks for a room. */
 .term-view {
   display: flex;
   flex-direction: column;
@@ -3182,6 +3182,10 @@ input.log-link-input {
 .term-form input {
   font-family: var(--mono);
 }
+/* A row holds a name, its OS and code, and two buttons: wider than the field's column. */
+.term-form.term-list {
+  max-width: 36rem;
+}
 .term-error {
   color: var(--danger);
 }
@@ -3199,32 +3203,21 @@ input.log-link-input {
 .term-step {
   margin: 0.5rem 0;
 }
-/* The download is the card's one primary action; Connect sits beside it as a secondary one. */
-.term-download,
-.term-connect {
+/* The download is the card's one primary action. */
+.term-download {
   display: inline-flex;
   align-items: center;
   padding: 0.45rem 0.7rem;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   text-decoration: none;
-}
-.term-download {
   background: var(--primary);
   color: var(--primary-fg);
 }
 .term-download:hover {
   opacity: 0.9;
 }
-.term-connect {
-  border-color: var(--border);
-}
-.term-connect:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-2);
-}
-.term-download:focus-visible,
-.term-connect:focus-visible {
+.term-download:focus-visible {
   outline: none;
   box-shadow: var(--ring);
 }
@@ -3265,4 +3258,39 @@ input.log-link-input {
 }
 .term-warn {
   color: var(--danger);
+}
+/* Computers in a room (src/term/shells.ts): Tools > Shells and the #/shell list. */
+.shell-room {
+  margin: 0;
+  font-weight: 600;
+}
+.shell-status {
+  margin: 0;
+}
+.shell-status:empty {
+  display: none;
+}
+.shell-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.6rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.shell-row:last-child {
+  border-bottom: 0;
+}
+.shell-name {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+/* The computer requires a password: an icon beside the name, named for screen readers. */
+.shell-lock {
+  color: var(--fg-mute);
+}
+/* Its own line under the row: the name now answers with another agent key. */
+.shell-changed {
+  flex-basis: 100%;
+  color: var(--warn);
 }

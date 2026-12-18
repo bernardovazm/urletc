@@ -1,8 +1,8 @@
 // Windows support for the terminal agent (ARCHITECTURE section 5.8): runs the C# helper in
 // scripts/term-win.cs inside Windows PowerShell and speaks its framed protocol, runs the
-// notification-area icon in scripts/term-tray.cs, and holds the Windows versions of the
-// agent's host rules (environment, administrator accounts, persistence points, start with
-// Windows).
+// notification-area icon in scripts/term-tray.cs, reads the room link a fresh install finds on
+// the clipboard, and holds the Windows versions of the agent's host rules (environment,
+// administrator accounts, persistence points, start with Windows).
 //
 // Both C# sources are compiled on this computer by Add-Type each time, from source carried
 // inside this program (__URLETC_WIN_HELPER__ and __URLETC_WIN_TRAY__ in the single file,
@@ -136,23 +136,63 @@ export function windowsRootEquivalenceHere() {
 // The question start and the agent ask on such an account, as a Yes/No MessageBox titled urletc
 // from a Windows PowerShell of its own: no console and no compile, so it shows from the exe and
 // from Node alike, and before the tray, which Add-Type compiles for up to a minute, exists. The
-// text comes in an environment variable, UTF-16 on Windows and free of quoting. The process
-// starts hidden, and Windows applies that to the first window a process shows, so a form nobody
-// sees takes it. 0x50000 is MB_TOPMOST | MB_SETFOREGROUND, which WinForms passes on unchecked;
-// [Enum]::ToObject, since a PowerShell cast refuses a value the enum does not name. Exit 6 is
-// Yes and 7 No (IDYES, IDNO); 3 is a session with no desktop to show it on (a service, ssh).
+// text comes in environment variables, UTF-16 on Windows and free of quoting: URLETC_QUESTION in
+// English and URLETC_QUESTION_PT and _ES, of which the one for the display language
+// (CurrentUICulture, as the tray reads it) is shown; start asks before any tray could say which
+// that is. Windows words Yes and No itself. The process starts hidden, and Windows applies that
+// to the first window a process shows, so a form nobody sees takes it. 0x50000 is MB_TOPMOST |
+// MB_SETFOREGROUND, which WinForms passes on unchecked; [Enum]::ToObject, since a PowerShell cast
+// refuses a value the enum does not name. Exit 6 is Yes and 7 No (IDYES, IDNO); 3 is a session
+// with no desktop to show it on (a service, ssh).
 const QUESTION = [
   "$ErrorActionPreference = 'Stop'",
   'if (-not [Environment]::UserInteractive) { exit 3 }',
   'Add-Type -AssemblyName System.Windows.Forms',
   '[Windows.Forms.Application]::EnableVisualStyles()',
+  "$text = [Environment]::GetEnvironmentVariable('URLETC_QUESTION_' + [Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName.ToUpperInvariant())",
+  'if (-not $text) { $text = $env:URLETC_QUESTION }',
   "$first = New-Object Windows.Forms.Form -Property @{ Opacity = 0; ShowInTaskbar = $false; FormBorderStyle = 'None' }",
   '$first.Show(); $first.Close()',
   '$options = [Enum]::ToObject([Windows.Forms.MessageBoxOptions], 0x50000)',
-  "$answer = [Windows.Forms.MessageBox]::Show($env:URLETC_QUESTION, 'urletc', 'YesNo', 'Warning', 'Button1', $options)",
+  "$answer = [Windows.Forms.MessageBox]::Show($text, 'urletc', 'YesNo', 'Warning', 'Button1', $options)",
   "if ($answer -eq 'Yes') { exit 6 }",
   'exit 7',
 ].join('; ')
+
+// The question in Brazilian Portuguese and Spanish: the reasons windowsRootEquivalence gives, the
+// risk, and what Yes does. A reason not listed leaves that language in English.
+const WHY = {
+  'this window runs as administrator': { pt: 'esta janela está rodando como administrador', es: 'esta ventana se ejecuta como administrador' },
+  'the account is an administrator that Windows elevates without asking': {
+    pt: 'a conta é de administrador e o Windows a eleva sem perguntar',
+    es: 'la cuenta es de administrador y Windows la eleva sin preguntar',
+  },
+  'whether this account is an administrator could not be read (whoami /groups gave no groups)': {
+    pt: 'não foi possível saber se esta conta é de administrador (o whoami /groups não mostrou grupos)',
+    es: 'no se pudo saber si esta cuenta es de administrador (whoami /groups no mostró grupos)',
+  },
+}
+const RISK = {
+  pt: (why) => `${why}, então qualquer pessoa na sala em que este computador entrar poderia controlar o computador inteiro, não só esta conta.`,
+  es: (why) => `${why}, así que cualquiera en la sala a la que se una esta computadora podría controlar toda la computadora, no solo esta cuenta.`,
+}
+const ACT = {
+  'Start anyway?': { pt: 'Iniciar mesmo assim?', es: '¿Iniciar de todos modos?' },
+  'Turn terminal access on anyway?': { pt: 'Ligar o acesso ao terminal mesmo assim?', es: '¿Activar el acceso a la terminal de todos modos?' },
+}
+
+/** {en, pt, es} for ask(): `english` is rootQuestion's text for `why` and `act`. */
+export function questionTexts(why, act, english) {
+  const out = { en: english }
+  for (const lang of ['pt', 'es']) {
+    const w = WHY[why]?.[lang]
+    const a = ACT[act]?.[lang]
+    if (!w || !a) continue
+    const risk = RISK[lang](w)
+    out[lang] = `${risk[0].toUpperCase()}${risk.slice(1)}\n\n${a}`
+  }
+  return out
+}
 
 /** Windows PowerShell's arguments for the question. */
 export const questionArgs = () => ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', QUESTION]
@@ -160,10 +200,17 @@ export const questionArgs = () => ['-NoLogo', '-NoProfile', '-NonInteractive', '
 /** 'yes', 'no', or 'unavailable' when the dialog could not be shown, from the question's exit code. */
 export const questionAnswer = (code) => (code === 6 ? 'yes' : code === 7 ? 'no' : 'unavailable')
 
-/** Asks `text` with Yes (the default) and No; resolves to questionAnswer's answer. */
-export function ask(text) {
+/** Asks `texts` ({en, pt, es}, or one English string) with Yes (the default) and No; resolves
+ *  to questionAnswer's answer. */
+export function ask(texts) {
+  const t = typeof texts === 'string' ? { en: texts } : texts
+  const env = { ...process.env, URLETC_QUESTION: t.en }
+  for (const lang of ['pt', 'es']) {
+    delete env[`URLETC_QUESTION_${lang.toUpperCase()}`]
+    if (t[lang]) env[`URLETC_QUESTION_${lang.toUpperCase()}`] = t[lang]
+  }
   return new Promise((resolve) => {
-    const child = spawn(powershell(), questionArgs(), { stdio: 'ignore', windowsHide: true, env: { ...process.env, URLETC_QUESTION: text } })
+    const child = spawn(powershell(), questionArgs(), { stdio: 'ignore', windowsHide: true, env })
     child.on('error', () => resolve('unavailable'))
     child.on('exit', (code) => resolve(questionAnswer(code)))
   })
@@ -270,6 +317,54 @@ export function setAutostart(on, command) {
   const args = on ? ['add', RUN_KEY, '/v', RUN_VALUE, '/t', 'REG_SZ', '/d', command, '/f'] : ['delete', RUN_KEY, '/v', RUN_VALUE, '/f']
   const r = spawnSync(sys32('reg.exe'), args, { encoding: 'utf8', windowsHide: true, timeout: 5000 })
   if (autostartOn() !== on) throw new Error(`Could not ${on ? 'turn on' : 'turn off'} Start with Windows: ${(r.stderr || r.error?.message || '').trim() || 'reg.exe failed'}`)
+}
+
+// The data of the Run value urletc in reg.exe's listing of it.
+const OWN_DATA = new RegExp(`^ {4}${RUN_VALUE} {4}REG_(?:EXPAND_)?SZ {4}(.*)$`, 'im')
+
+/**
+ * Whether reg.exe's listing of the Run value urletc holds `command`. reg.exe writes a legacy
+ * code page, read here one character per byte, so a character of the command outside ASCII
+ * matches one or two bytes of the listing, or the "?" an unmappable one prints as. Wrongly
+ * unequal only rewrites the value with what it already holds.
+ */
+export function sameRunCommand(listing, command) {
+  const data = OWN_DATA.exec(String(listing ?? ''))?.[1]
+  if (data === undefined) return false
+  const want = [...command].map((ch) => (ch.charCodeAt(0) < 0x80 ? ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '(?:[\\x80-\\xff]{1,2}|\\?)')).join('')
+  return new RegExp(`^${want}$`).test(data.trimEnd())
+}
+
+/** Points the Run value urletc at `command` when it exists and holds something else: another
+ *  copy of this program (an earlier download, another folder) would otherwise be the one
+ *  sign-in starts. Returns whether it was rewritten. */
+export function takeOverAutostart(command) {
+  const r = spawnSync(sys32('reg.exe'), ['query', RUN_KEY, '/v', RUN_VALUE], { encoding: 'latin1', windowsHide: true, timeout: 5000 })
+  if (r.error || r.status !== 0 || sameRunCommand(r.stdout, command)) return false
+  setAutostart(true, command)
+  return true
+}
+
+// The clipboard as text, from a Windows PowerShell of its own: WinForms' Clipboard needs a
+// single-threaded apartment, hence -STA, and Get-Clipboard is the way left when it fails. Output
+// is UTF-8 without a byte order mark, so a link reads back as it was copied.
+const CLIPBOARD = [
+  "$ErrorActionPreference = 'Stop'",
+  '[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false',
+  'try { Add-Type -AssemblyName System.Windows.Forms; $text = [Windows.Forms.Clipboard]::GetText() } catch { $text = Get-Clipboard -Raw }',
+  'if ($text) { [Console]::Out.Write([string]$text) }',
+].join('; ')
+
+/** The clipboard's text, or '' when it holds none or cannot be read (no desktop, a policy). */
+export function readClipboard() {
+  return new Promise((resolve) =>
+    execFile(
+      powershell(),
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', CLIPBOARD],
+      { encoding: 'utf8', windowsHide: true, timeout: 15_000, maxBuffer: 1 << 20 },
+      (e, out) => resolve(e ? '' : String(out)),
+    ),
+  )
 }
 
 /** Bytes read from the helper, split into frames without copying a large one more than once. */
@@ -491,8 +586,23 @@ export async function winExec({ dir, command, cwd, env }) {
 
 /**
  * The notification-area icon (scripts/term-tray.cs) in a Windows PowerShell of its own;
- * resolves once it is up. Lines both ways are fields joined by TAB, so send() strips TAB, CR
- * and LF from each. Closing its input ends the tray.
+ * resolves once it is up. Lines both ways are UTF-8 fields joined by TAB, so send() strips TAB,
+ * CR and LF from each. Closing its input ends the tray. The agent sends message keys and values,
+ * and the tray words them in the display language (English, Portuguese or Spanish).
+ *   agent -> tray  state <code> <name> <access 0|1> <link> <autostart 0|1> <devices, comma list>
+ *                        <ask 0|1> <password as shown, or empty> <idle minutes, 0 never>
+ *                  notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw
+ *                         | error <access|autostart|setting> <detail>
+ *                  join [bad | failed <detail>] (the Join window)  |  rename [bad] (the Rename window)
+ *                  show (a balloon with the state)  |  ask <DEVICE> <account>  |  unask <DEVICE>
+ *   tray -> agent  ready  |  access <0|1>  |  room <code>  |  autostart <0|1>  |  quit
+ *                  ask <0|1>  |  password <on|off|new>  |  idle <minutes>  |  name <name>
+ *                  allow <DEVICE> <0|1>
+ * The tray hides the Join window as it sends `room`; `join bad` or `join failed` answers a room
+ * refused or not saved, and reopens the window with the entry kept and the reason under it;
+ * `rename bad` does the same for `name`. The tray shows `show` only once a `state` has come, and
+ * opens the window on `join` at once. `ask` shows the approval dialog for a device; its answer
+ * is `allow`, and `unask` closes it when the device left or nobody answered in time.
  */
 export async function startTray({ dir, icon, onLine }) {
   const source = traySource()

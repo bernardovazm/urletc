@@ -4,7 +4,7 @@ export const TERM_VERSION: number
 export const TERM_KIND: 'shell'
 export const TERM_RELAYS: string[]
 export const STUN_SERVERS: RTCIceServer[]
-export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; EXEC: number; ERR: number; EXIT: number }
+export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; EXEC: number; ERR: number; EXIT: number; WAIT: number }
 export const MAX_IN: number
 export const MAX_PAYLOAD: number
 
@@ -14,32 +14,35 @@ export function toHex(b: Uint8Array): string
 export function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer>
 
 export const ALPHABET: string
-export const ROOM_LENGTH: number
+export const CODE_MIN: number
+export const CODE_MAX: number
+export const OSES: string[]
 export const PASSWORD_LENGTH: number
-export function newRoom(): string
 export function newPassword(): string
-export function normRoom(raw: unknown): string | null
-export function normName(raw: unknown): string | null
-export function defaultName(hostname: unknown): string
 export function normPassword(raw: unknown): string | null
 export function showPassword(p: string): string
+export function normCode(raw: unknown): string | null
+export function normName(raw: unknown): string | null
+export function defaultName(hostname: unknown): string
 
-/** agent is '' when the link names none. */
-export interface ShellValues {
-  room: string
+/** id and name are '' when the link names no computer; at most one is set. */
+export interface ShellTarget {
+  code: string
+  id: string
   name: string
-  password: string
-  agent: string
 }
-export function shellLink(origin: string, room: string, name: string, password: string, agent?: string): string
-export function parseShellLink(input: unknown): ShellValues | null
-export function deriveShellRoom(room: string, name: string, password: string): Promise<{ roomId: string; password: string; psk: Uint8Array<ArrayBuffer> }>
+export function shellLink(origin: string, code: string, agent?: string): string
+export function parseShellLink(input: unknown): ShellTarget | null
+export function isOldShellLink(input: unknown): boolean
+export function parseRoomInput(input: unknown): string | null
+export function deriveShellRoom(code: string): Promise<{ roomId: string; password: string; psk: Uint8Array<ArrayBuffer> }>
 export function deviceCode(pubRaw: Uint8Array): Promise<string>
 export function agentId(pubRaw: Uint8Array): Promise<string>
-export function pinKey(derived: { roomId: string }): Promise<string>
+export function pinKey(derived: { roomId: string }, name: string): Promise<string>
+export function passwordPsk(derived: { roomId: string; psk: Uint8Array }, agentIdHex: string, password: string): Promise<Uint8Array<ArrayBuffer>>
 
 export function dtlsFingerprints(pc: RTCPeerConnection | undefined): [string, string] | null
-export function helloTranscript(kind: string, roomId: string, eph: Uint8Array, signerFp: string, otherFp: string): Uint8Array<ArrayBuffer>
+export function helloTranscript(kind: string, roomId: string, eph: Uint8Array, signerFp: string, otherFp: string, name: string, os: string, pw: boolean | number, ask: boolean | number): Uint8Array<ArrayBuffer>
 export function joinTranscript(kind: string, roomId: string, eph: Uint8Array, agentEph: Uint8Array, signerFp: string, otherFp: string): Uint8Array<ArrayBuffer>
 export function signWith(privateKey: CryptoKey, data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>>
 export function verifyWith(pubRaw: Uint8Array<ArrayBuffer>, sig: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Promise<boolean>

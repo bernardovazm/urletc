@@ -1,30 +1,43 @@
 """E2E: terminal access (ARCHITECTURE 5.8) between urletc and real browser contexts and
 command-line clients.
 
-The program is the single file the build serves, downloaded through the console card as a
-person would. Its agent runs in the foreground (`agent --no-tray`) or in the background
-(`start`), with URLETC_TERM_HOME pointing all its files at a scratch folder and a scratch
-HOME whose ~/.bashrc the persistence check edits. The command-line clients (`connect`, `run`)
-get a state folder of their own, so the agent keys they pin are theirs. Rendezvous goes
-through the real relays under this build's namespace (VITE_RENDEZVOUS_NS), which every process
-is given as URLETC_NS. --lan is on where only meeting on this host matters.
+The program is the single file the build serves, downloaded through the Download App card as a
+person would. Agents sit in the shell room of a join code of this run: alpha starts in the
+background (`start`) from a #/join link, bravo runs in the foreground (`agent --no-tray`) from
+the bare code, and a third agent later takes alpha's name. Each has its own state folder
+(URLETC_TERM_HOME) and a scratch HOME, so `echo $HOME` in a shell names the computer reached and
+the persistence check edits that HOME's ~/.bashrc. The command-line clients get a state folder
+of their own, so the agent ids they pin are theirs. Rendezvous goes through the real relays
+under this build's namespace (VITE_RENDEZVOUS_NS), which every process is given as URLETC_NS.
+--lan is on where only meeting on this host matters.
 
-Asserted: the card serves and describes the file every run here uses, and the file's old URL
-redirects to it; on an account that can become root without a password, start without a
-terminal refuses and on one asks "Start anyway? [y/N]", n exits 4 with nothing started and y
-saves allowRoot and starts the agent; a link opens a shell
-in the browser that runs commands with the allow-listed environment; a reload reattaches to
-the same shell and replays it; a duplicated tab becomes a device of its own and leaves the
-original's shell and key alone; a hello whose key exchange fails drops only that connection;
-the bare #/shell form connects, and a second device gets a shell of its own; `connect` works through a pseudo-terminal and leaves with Ctrl+] q; a fourth
-device is told the computer is busy; a tab closed without Leave keeps its shell waiting, and a
-new device evicts it; `run` streams stdout and stderr apart, exits with the command's code and
-kills what the command left running; a wrong password, a changed agent key
-and a link for another agent are refused with their messages; Leave ends that shell and what
-it started; new-password cuts everyone off, reports a changed ~/.bashrc, and the old link stops
-working; Leave after the session ended forgets the values; #/shell and a link assigned to
-location.hash in a tab showing the console are taken and open the terminal; `start` and `stop`; no host candidates leave without --lan; and the audit log holds no
-password or link.
+Asserted: the card names the room, its commands are ones the program's usage takes, the Linux
+file is the served one with the SHA-256 it states, the Windows download copies the room's
+#/shell link on the click (Windows, and the Windows section of another system), and it says the
+program asks before each device connects and where that is changed; on an account that can
+become root without a password, start asks for the room on a terminal, then "Start anyway?
+[y/N]", n exits 4 and y saves allowRoot, and without a terminal it refuses; a fresh agent asks
+before each connection, has no password and turns off after 60 idle minutes; Tools > Shells
+lists the room's computers with name, OS, code and Asks first; Open in a tab of its own waits,
+saying how the device shows on the computer, until `allow` lets it in, `deny` ends it with its
+reason, and `run` waits the same way; a device once allowed reattaches without a new question;
+with asking off a terminal opens at once with the allow-listed environment; a reload reattaches
+to the same shell, two tabs and a duplicated tab get shells of their own, a failed key exchange
+drops only that connection, and Leave returns to the list; `connect` works through a
+pseudo-terminal; a fourth device is told the computer is busy, a tab closed without Leave keeps
+its shell waiting and a command evicts it; `run` streams stdout and stderr apart, byte for
+byte, exits with the command's code and kills what it left running; a link names a computer by
+name (pinned on first use, in the browser and the client) or by agent id; a second agent taking
+a pinned name is flagged in the list, asked about before Open, and refused by name; `access off`
+ends open shells and commands with its reason and drops the computer from the list, `access on`
+brings it back; with a password the list shows a lock, the tab asks for it, says Wrong password.
+and asks again, connects with the right one and reattaches on a reload, run takes it from
+URLETC_TERM_PASSWORD, a new password ends open shells with its reason and turning it off removes
+the lock; a rename shows in the list under the same agent id; a room change moves the agent, its
+old links reach nothing and the new room lists it; an old link shows the earlier-version
+message; #/shell typed or assigned in a console tab is taken; status, start, stop and the
+control channel; no host candidates leave without --lan; and the audit log holds no code, link
+or password.
 """
 import base64
 import fcntl
@@ -55,6 +68,9 @@ AGENT = os.path.join(REPO, 'scripts', 'urletc.mjs')
 CONNECT_TIMEOUT = 90  # seconds; third-party relays are slow before they are wrong
 EXE_URL = 'https://github.com/bernardovazm/urletc/releases/latest/download/urletc.exe'
 RELEASE_URL = 'https://github.com/bernardovazm/urletc/releases/latest'
+ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'
+SHOWN_PASSWORD = re.compile(r'\b[2-9a-hjkmnp-z]{4}-[2-9a-hjkmnp-z]{4}-[2-9a-hjkmnp-z]{4}\b')
+OLD_LINK_TEXT = 'This link was made by an earlier version of urletc and no longer works.'
 passed, failed = [], []
 
 
@@ -86,19 +102,21 @@ def namespace():
     return ''
 
 
+def new_code():
+    """A join code of this run alone: a fixed one would let a concurrent run, or a stray tab,
+    into the rooms under test."""
+    return 'e2' + ''.join(random.choice(ALPHABET) for _ in range(8))
+
+
 NS = namespace()
 WORK = tempfile.mkdtemp(prefix='urletc-e2e-')
-HOME = os.path.join(WORK, 'home')
-STATE = os.path.join(WORK, 'state')
-os.makedirs(HOME)
-open(os.path.join(HOME, '.bash_profile'), 'w').write("PS1='term$ '\n")
-open(os.path.join(HOME, '.bashrc'), 'w').write('# scratch rc for the terminal e2e\n')
-ENV = {
+CODE, CODE2, CODE_R, CODE_I = new_code(), new_code(), new_code(), new_code()
+JOIN = f'{BASE}/#/join/{CODE}'
+OLD_LINK = f'{BASE}/#/shell/team-room/ana-pc/k7m2p9x4q3w8/a1b2c3d4e5f60718'
+BASE_ENV = {
     'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
-    'HOME': HOME,
     'SHELL': '/bin/bash',
     'LANG': 'C.UTF-8',
-    'URLETC_TERM_HOME': STATE,
     'URLETC_ORIGIN': BASE,
     'URLETC_NS': NS,
     # Must not reach the shell.
@@ -106,15 +124,35 @@ ENV = {
     'DISPLAY': ':93',
     'FAKE_API_TOKEN': 'tok-must-not-leak',
 }
-CLIENT = {**ENV, 'URLETC_TERM_HOME': os.path.join(WORK, 'client')}
+
+
+def computer(label):
+    """The environment of one agent: a scratch HOME with a prompt the checks wait for, and a
+    state folder of its own."""
+    home = os.path.join(WORK, f'home-{label}')
+    os.makedirs(home)
+    open(os.path.join(home, '.bash_profile'), 'w').write("PS1='term$ '\n")
+    open(os.path.join(home, '.bashrc'), 'w').write('# scratch rc for the terminal e2e\n')
+    return {**BASE_ENV, 'HOME': home, 'URLETC_TERM_HOME': os.path.join(WORK, f'state-{label}')}
+
+
+ENV_A, ENV_B, ENV_C = computer('a'), computer('b'), computer('c')
+# The agent's test override: one idle minute lasts this many seconds.
+ENV_D = {**computer('d'), 'URLETC_TERM_IDLE_SECONDS': '3'}
+CLIENT = {**BASE_ENV, 'HOME': WORK, 'URLETC_TERM_HOME': os.path.join(WORK, 'client')}
 # Process names unique to this run, so a leftover from another run never counts.
 TAG = random.randint(10000, 99999)
 SLEEPS = [f'sleep {TAG}{i}' for i in range(4)]
 procs = []
+homes = []  # state folders whose agent the cleanup stops
 
 
 def cli(*args, env=None, stdin='', timeout=150):
-    return subprocess.run(['node', AGENT, *args], cwd=WORK, env=env or ENV, input=stdin, capture_output=True, text=True, errors='replace', timeout=timeout)
+    return subprocess.run(['node', AGENT, *args], cwd=WORK, env=env or CLIENT, input=stdin, capture_output=True, text=True, errors='replace', timeout=timeout)
+
+
+def cli_bytes(*args, env=None, stdin=b'', timeout=150):
+    return subprocess.run(['node', AGENT, *args], cwd=WORK, env=env or CLIENT, input=stdin, capture_output=True, timeout=timeout)
 
 
 def spawn(*args, env=None, stdin=''):
@@ -143,22 +181,21 @@ def spawn(*args, env=None, stdin=''):
             t.join(5)
         return p.returncode, out['out'], ''.join(line for _, line in out['err'])
     p.result = result
+    p.err = lambda: ''.join(line for _, line in out['err'])
     return p
 
 
 def info(text):
-    """Room, name, password, link and agent id from what status, start and new-password print."""
+    """Room, name, terminal access, link and agent id from what status and start print."""
     def field(label, pattern=r'\S+'):
-        m = re.search(r'^' + label + r'\s+(' + pattern + r')\s*$', text, re.M)
+        m = re.search(r'^' + label + r'\s+(' + pattern + r')', text, re.M)
         return m.group(1) if m else ''
-    v = {'room': field('Room'), 'name': field('Name'), 'shown': field('Password'), 'link': field('Link'), 'agent': field('Agent id', '[0-9a-f]{16}')}
-    v['password'] = v['shown'].replace('-', '')
-    return v
+    return {'room': field('Room'), 'name': field('Name'), 'access': field('Terminal access', 'on|off'), 'link': field('Link'), 'agent': field('Agent id', '[0-9a-f]{16}')}
 
 
-def codes(text, line='Connected'):
-    """Device codes on status's Connected or Waiting line."""
-    m = re.search(r'^' + line + r' (.*)$', text, re.M)
+def codes(text, line='Devices'):
+    """Device codes on status's Devices or Waiting line."""
+    m = re.search(r'^' + line + r'\s+(.*)$', text, re.M)
     return sorted(re.findall(r'\b([0-9a-f]{8}) \(', m.group(1))) if m else []
 
 
@@ -174,38 +211,25 @@ def pids(pattern):
     return [p for p in out if p.strip()]
 
 
-def new_key():
-    js = "crypto.subtle.generateKey('Ed25519',true,['sign','verify']).then(async k=>process.stdout.write(Buffer.from(await crypto.subtle.exportKey('pkcs8',k.privateKey)).toString('base64')))"
-    return subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=30).stdout.strip()
-
-
-def agent_json(**changes):
-    path = os.path.join(STATE, 'agent.json')
-    c = json.load(open(path))
-    c.update(changes)
-    with open(path, 'w') as f:
-        json.dump(c, f)
-    return c
-
-
-def pin_of(v):
-    """core.pinKey of the values. It hashes the room id they derive, so the checkout's core
-    computes it rather than a copy of the derivation here."""
-    js = "import(process.argv[1]).then(async c => process.stdout.write(await c.pinKey(await c.deriveShellRoom(...process.argv.slice(2)))))"
+def pin_of(code, name):
+    """core.pinKey for a name in a code's shell room. It hashes the room id the code derives,
+    so the checkout's core computes it rather than a copy of the derivation here."""
+    js = "import(process.argv[1]).then(async c => process.stdout.write(await c.pinKey(await c.deriveShellRoom(process.argv[2]), process.argv[3])))"
     core = 'file://' + os.path.join(REPO, 'src', 'p2p', 'term-core.mjs')
-    return subprocess.run(['node', '-e', js, core, v['room'], v['name'], v['password']], capture_output=True, text=True, timeout=30).stdout.strip()
+    return subprocess.run(['node', '-e', js, core, code, name], capture_output=True, text=True, timeout=30).stdout.strip()
 
 
-def agent_id_of(b64u):
-    raw = base64.urlsafe_b64decode(b64u + '=' * (-len(b64u) % 4))
-    return hashlib.sha256(raw).hexdigest()[:16]
+def link(code, agent=''):
+    return f'{BASE}/#/shell/{code}' + (f'/{agent}' if agent else '')
 
 
 class Agent:
     """`agent --no-tray` in the foreground, as a service manager runs it."""
 
-    def __init__(self, *args):
-        self.proc = subprocess.Popen(['node', AGENT, 'agent', '--no-tray', *args], cwd=WORK, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    def __init__(self, env, *args):
+        self.env = env
+        homes.append(env['URLETC_TERM_HOME'])
+        self.proc = subprocess.Popen(['node', AGENT, 'agent', '--no-tray', *args], cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         procs.append(self.proc)
         self.buf = b''
         self.lock = threading.Lock()
@@ -267,15 +291,18 @@ class Console:
         os.write(self.master, b)
 
 
-def on_terminal(args, env, answer, timeout=90):
-    """The program on a pseudo-terminal of its own, as typed in a terminal window: `answer` and
-    Enter are typed once it asks "Start anyway? [y/N]". (exit code, everything the terminal
-    showed, what it showed after the question), or None for the code when it did not end."""
+def on_terminal(args, env, answers, timeout=90):
+    """The program on a pseudo-terminal of its own, as typed in a terminal window: each
+    (prompt, answer) in `answers` is typed, with Enter, once the prompt shows. (exit code,
+    everything the terminal showed, what it showed after the last answer), or None for the
+    code when it did not end."""
     master, slave = pty.openpty()
     proc = subprocess.Popen(['node', AGENT, *args], cwd=WORK, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
     procs.append(proc)
     os.close(slave)
     buf, after = b'', None
+    todo = list(answers)
+    seen = 0
     deadline = time.time() + timeout
     while time.time() < deadline:
         ready = select.select([master], [], [], 0.2)[0]
@@ -287,9 +314,11 @@ def on_terminal(args, env, answer, timeout=90):
             if not b:
                 break
             buf += b
-        if after is None and b'Start anyway? [y/N] ' in buf:
-            after = len(buf)
-            os.write(master, answer.encode() + b'\n')
+        if todo and todo[0][0].encode() in buf[seen:]:
+            seen = buf.index(todo[0][0].encode(), seen) + len(todo[0][0])
+            os.write(master, todo.pop(0)[1].encode() + b'\n')
+            if not todo:
+                after = len(buf)
         if not ready and proc.poll() is not None:
             break
     os.close(master)
@@ -304,14 +333,40 @@ def watch(pg):
     return pg
 
 
-def open_page(browser, url, init=''):
+# Every clipboard write a page makes, kept for the checks; the write itself goes on.
+COPIES = "window.__copied=[];(()=>{const c=navigator.clipboard;if(!c)return;const w=c.writeText.bind(c);c.writeText=t=>{window.__copied.push(String(t));return w(t)}})()"
+CSP = "window.__csp=[];document.addEventListener('securitypolicyviolation',e=>window.__csp.push(e.violatedDirective))"
+
+
+def new_context(browser, platform='', init=''):
     ctx = browser.new_context()
-    ctx.add_init_script("window.__csp=[];document.addEventListener('securitypolicyviolation',e=>window.__csp.push(e.violatedDirective))")
+    ctx.grant_permissions(['clipboard-read', 'clipboard-write'], origin=BASE)
+    ctx.add_init_script(CSP)
+    ctx.add_init_script(COPIES)
+    if platform:
+        ctx.add_init_script("Object.defineProperty(Navigator.prototype,'platform',{get:()=>'%s'});Object.defineProperty(Navigator.prototype,'userAgentData',{get:()=>undefined})" % platform)
     if init:
         ctx.add_init_script(init)
-    pg = watch(ctx.new_page())
+    # The exe link opens the GitHub release in a tab of its own; nothing is fetched from there.
+    ctx.route('https://github.com/**', lambda route: route.abort())
+    return ctx
+
+
+def open_page(browser, url, init=''):
+    pg = watch(new_context(browser, init=init).new_page())
     pg.goto(url)
     return pg
+
+
+def in_room(browser, code, tool, platform=''):
+    """A console page in `code`'s room, with tool `tool` opened from #/t/<tool>."""
+    pg = watch(new_context(browser, platform=platform).new_page())
+    pg.goto(f'{BASE}/#/join/{code}')
+    pg.wait_for_selector('.composer', timeout=30000)
+    pg.evaluate('t => { location.hash = `#/t/${t}` }', tool)
+    card = pg.locator(f'details.card[data-tool="{tool}"]')
+    card.wait_for(timeout=30000)
+    return pg, card
 
 
 def safe(fn, default=None):
@@ -374,45 +429,156 @@ def device(pg, name):
     return m.group(1) if m else ''
 
 
+def connected(pg, name, timeout=CONNECT_TIMEOUT):
+    return wait_for(lambda: device(pg, name) if 'term$' in screen(pg) else '', timeout)
+
+
 def shell_pid(pg, label):
     type_in(pg, f'echo {label}-$$')
     m = wait_for(lambda: re.search(label + r'-(\d+)', screen(pg)), 15)
     return m.group(1) if m else ''
 
 
-def fill_form(pg, v, shown=False):
-    form = pg.locator('form.term-form')
-    form.wait_for(timeout=30000)
-    form.locator('input[name=room]').fill(v['room'].upper())
-    form.locator('input[name=name]').fill(v['name'])
-    form.locator('input[name=password]').fill(v['shown'] if shown else v['password'])
-    form.locator('button[type=submit]').click()
+def shell_home(pg, label):
+    type_in(pg, f'echo {label}-$HOME-')
+    m = wait_for(lambda: re.search(label + r'-(/\S+)-', screen(pg)), 15)
+    return m.group(1) if m else ''
+
+
+ROW_FLAGS = (('lock', '[role=img][aria-label="Needs a password"]'), ('asks', '.shell-ask'), ('changed', '.shell-changed'))
+
+
+def rows(card):
+    """The Shells list: (name, 'OS · code', flags) for each computer, in its order. flags is the
+    set of what the row shows beyond that: lock (needs a password), asks (Asks first) and
+    changed (not the computer pinned under that name)."""
+    out = []
+    for r in card.locator('.shell-row').all():
+        try:
+            flags = {f for f, sel in ROW_FLAGS if r.locator(sel).count()}
+            if 'asks' in flags and r.locator('.shell-ask').inner_text(timeout=2000) != 'Asks first':
+                flags.add('asks-text')
+            out.append((r.locator('.shell-name').inner_text(timeout=2000), r.locator('span.muted:not(.shell-ask)').first.inner_text(timeout=2000), flags))
+        except Exception:
+            return None
+    return out
+
+
+def row_flags(card, agent_id):
+    """The flags of that computer's row, or None while it is not listed."""
+    for _, os_code, flags in rows(card) or []:
+        if os_code.endswith(agent_id[:8]):
+            return flags
+    return None
+
+
+def row_of(card, agent_id):
+    return card.locator('.shell-row', has_text=agent_id[:8])
+
+
+def open_from(card, agent_id, ctx):
+    """Open on that computer's row; the tab it opens."""
+    with ctx.expect_page(timeout=15000) as tab:
+        row_of(card, agent_id).get_by_role('button', name=re.compile('^Open ')).click()
+    return watch(tab.value)
+
+
+def leave(pg):
+    """Leave, which reads Back to the list once the session has ended."""
+    pg.get_by_role('button', name=re.compile(r'^(Leave|Back to the list)$')).click()
+
+
+def listed(pg):
+    """Whether the page shows a room's list of computers."""
+    return safe(lambda: pg.locator('.term-list').count() == 1 and status(pg).startswith('Computers in '), False)
+
+
+def waiting_as(pg, name):
+    """The device code, lowercased, a tab's line names while someone at `name` is asked, or ''."""
+    m = re.fullmatch(r'Waiting for someone at ' + re.escape(name) + r' to allow this device\. It shows there as ([0-9A-F]{8})\.', status(pg))
+    return m.group(1).lower() if m else ''
+
+
+def password_asked(pg, name):
+    """Whether the tab shows the field for `name`'s password."""
+    return safe(lambda: pg.get_by_label(f'Password for {name}').is_visible(), False)
+
+
+def give_password(pg, value):
+    pg.get_by_label(re.compile('^Password for ')).fill(value)
+    pg.get_by_role('button', name='Connect').click()
+
+
+def password_error(pg):
+    return safe(lambda: pg.locator('form.term-form [role=alert]').inner_text(timeout=2000), '') or ''
 
 
 def gone(pattern, timeout=10):
     return bool(wait_for(lambda: not pids(pattern), timeout))
 
 
-print(f'> terminal access against {BASE}, namespace {NS or "(release)"}', flush=True)
-check('setup: the served build has a test namespace', bool(NS), 'run against an e2e.sh build so the agent meets only this run')
-secrets = []
+def control_status(env):
+    """The agent's status answer on its control channel, {} when it gives none."""
+    try:
+        return json.loads(control_request(env['URLETC_TERM_HOME'], {'op': 'status'}) or b'{}')
+    except (OSError, ValueError):
+        return {}
+
+
+def waiting(env):
+    """Device codes the agent is asking about, from its status answer."""
+    return sorted(set(re.findall(r'[0-9a-f]{8}', json.dumps(control_status(env).get('waiting') or []))))
+
+
+def agent_json(env):
+    return json.load(open(os.path.join(env['URLETC_TERM_HOME'], 'agent.json')))
+
+
+def control_request(state, req, token=None):
+    """One line to an agent's control socket and the answer, b'' when it closed without one."""
+    c = json.load(open(os.path.join(state, 'run', 'control.json')))
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(10)
+    s.connect(c['pipe'])
+    s.sendall((json.dumps({**req, 'token': c['token'] if token is None else token}) + '\n').encode())
+    got = b''
+    try:
+        while b'\n' not in got:
+            b = s.recv(65536)
+            if not b:
+                break
+            got += b
+    except OSError:
+        pass  # closed or reset: no answer
+    s.close()
+    return got
+
+
+printed_d = ''
+print(f'> terminal access against {BASE}, namespace {NS or "(release)"}, room {CODE.upper()}', flush=True)
+check('setup: the served build has a test namespace', bool(NS), 'run against an e2e.sh build so the agents meet only this run')
+secrets = [CODE, CODE2, CODE_R, CODE_I, f'#/shell/{CODE}', f'#/shell/{CODE2}', f'#/shell/{CODE_I}']
 
 try:
     with sync_playwright() as p:
         browser = p.chromium.launch()
 
-        # ---------- the program, downloaded through the console card ----------
+        # ---------- the program, downloaded through Download App ----------
         # What a person runs is the single file the build serves, fetched the way the card
         # offers it, so every run below uses that download and not the checkout's script. The
         # card is opened by its former id, which links already out there carry.
-        pg = open_page(browser, BASE + '/#/t/term-share')
+        pg = watch(new_context(browser).new_page())
+        pg.goto(BASE + '/#/t/term-share')
         card = pg.locator('details.card[data-tool="download"]')
         opened = wait_for(lambda: card.count() == 1, 30)
         check(
-            'card: #/t/term-share, the old link, opens Download at #/t/download',
-            bool(opened) and pg.evaluate('location.hash') == '#/t/download' and 'Download' in card.locator('summary').first.inner_text(),
+            'card: #/t/term-share, the old link, opens Download App at #/t/download',
+            bool(opened) and pg.evaluate('location.hash') == '#/t/download' and 'Download App' in card.locator('summary').first.inner_text(),
             f"{pg.evaluate('location.hash')} {card.count()}",
         )
+        pg.evaluate('h => { location.hash = h }', f'#/join/{CODE}')
+        sentence = f'urletc puts this computer in room {CODE.upper()}, where any device in the room opens its terminal from Tools > Shells.'
+        check('card: it follows the device into another room and names that room', bool(wait_for(lambda: sentence in card.inner_text(), 30)), card.inner_text()[:300])
         # Commands behind the card's closed More options have no rendered text, so every
         # command is read as text content.
         cmds = [t.strip() for t in card.locator('pre').all_text_contents()] if wait_for(lambda: card.locator('pre').count() >= 4, 30) else []
@@ -423,7 +589,7 @@ try:
         path = ''
         try:
             with pg.expect_download(timeout=30000) as dl:
-                card.locator('a.term-download').click()
+                card.locator('a.term-download:not(.term-exe)').click()
             path = os.path.join(WORK, dl.value.suggested_filename)
             dl.value.save_as(path)
             got = open(path, 'rb').read()
@@ -433,15 +599,19 @@ try:
         sha = (card.locator('.term-sha').text_content() or '').strip() if card.locator('.term-sha').count() else ''
         check("card: the SHA-256 it shows is the served file's", sha == hashlib.sha256(served).hexdigest(), sha)
         check('card: the terminal alternative fetches that same URL', f'curl -fsSLO {BASE}/urletc.mjs' in cmds, str(cmds[:3]))
+        check('card: the command it gives runs the program in this room', f'node urletc.mjs --room {CODE}' in cmds, str(cmds))
         text = card.inner_text()
-        check('card: on Linux it says what the program does, to run it and what it prints', "The urletc program gives this computer's terminal to any device that has its room, name and password." in text and 'Run it. It keeps running in the background and prints a room, name and password.' in text, text[:300])
+        check('card: on Linux it says the program joins this room and keeps running', 'Run it. It joins this room and keeps running in the background.' in text, text[:400])
         check(
-            'card: the warning line names what the values give and what revokes a link',
-            "Anyone with the room, name and password can use that computer's terminal. A link you open stays in that browser's history: New password revokes it." in text,
+            "card: the warning line says what terminal access gives the room",
+            "While terminal access is on, anyone in this room can ask to use that computer's terminal." in text,
             text[-300:],
         )
-        connect_btn = card.locator('a.term-connect')
-        check('card: Connect to a computer opens the #/shell form in a tab of its own', connect_btn.count() == 1 and connect_btn.get_attribute('href') == '/#/shell' and connect_btn.get_attribute('target') == '_blank')
+        check(
+            'card: on Linux it says it asks before each device connects and that its commands change that',
+            'It asks you before each device connects. The commands under More options let a device in, turn that off, set a password or a time it turns itself off.' in text,
+            text[:600],
+        )
         check('card: on Linux it asks for nothing else and offers no Windows program', not card.locator('.term-elsewhere').count() and not card.locator('a.term-exe').count())
         check('card: it renders under the production CSP with no error', not pg.evaluate('window.__csp') and not pg.errors, str(pg.evaluate('window.__csp'))[:120] + ' ' + str(pg.errors[:2])[:200])
         pg.context.close()
@@ -450,105 +620,189 @@ try:
         usage = cli('--help', timeout=30)
         help_text = usage.stdout + usage.stderr
         check('download: it runs on its own, outside any checkout, and names the commit it was built from', AGENT == path and re.search(r'built from https://github\.com/\S+/commit/[0-9a-f]{7,}', help_text) is not None, help_text[-200:])
-        commands = {'start', 'agent', 'status', 'new-password', 'stop', 'connect', 'run'}
+        # The words of the usage lines (`node urletc.mjs …`), so `access on|off` gives on and off.
+        usage_lines = [line for line in help_text.splitlines() if re.match(r'^(usage: )?\s*node urletc\.mjs ', line)]
+        words = {w for line in usage_lines for w in re.split(r'[\s|\[\]]+', line.split('urletc.mjs', 1)[1]) if re.fullmatch(r'[a-z][a-z-]*', w)}
         flags = set(re.findall(r'--[a-z][a-z-]*', help_text))
         shown_cmds = [c.split()[2:] for c in cmds if c.startswith('node urletc.mjs')]
-        bad = [w for c in shown_cmds for i, w in enumerate(c) if (i == 0 and w not in commands) or (w.startswith('--') and len(w) > 2 and w not in flags)]
-        check('card: the bare command and status, new-password, stop, connect and run are all shown', [] in shown_cmds and {c[0] for c in shown_cmds if c} >= {'status', 'new-password', 'stop', 'connect', 'run'}, str(cmds))
-        check('card: every subcommand and flag it shows is one the program accepts', bool(shown_cmds) and not bad, str(bad))
+        bad = [
+            w
+            for c in shown_cmds
+            for i, w in enumerate(c)
+            if (i == 0 and not w.startswith('-') and w not in words) or (i == 1 and c[0] in ('access', 'ask', 'password') and w not in words) or (w.startswith('--') and len(w) > 2 and w not in flags)
+        ]
+        check(
+            'card: the room command and status, allow, ask off, password on, idle, access off, stop, connect and run are all shown',
+            ['--room', CODE] in shown_cmds
+            and {c[0] for c in shown_cmds if c} >= {'status', 'allow', 'ask', 'password', 'idle', 'access', 'stop', 'connect', 'run'}
+            and all(c in shown_cmds for c in (['access', 'off'], ['ask', 'off'], ['password', 'on'])),
+            str(cmds),
+        )
+        check(
+            'card: every subcommand and flag it shows is one the program accepts',
+            bool(shown_cmds) and words >= {'start', 'agent', 'status', 'stop', 'access', 'ask', 'password', 'idle', 'name', 'allow', 'deny', 'on', 'off', 'new', 'show', 'room', 'connect', 'run'} and not bad,
+            f'{bad} {sorted(words)}',
+        )
 
-        # Windows gets the exe first, from the latest release, and the Node way behind it with
-        # the download command its PowerShell runs; another system is told where the steps
-        # belong instead of being offered a file it cannot run.
+        # Windows gets the exe first, from the latest release, and its link also copies the
+        # room's #/shell link, which a fresh install reads from the clipboard; another system
+        # is told where the steps belong and gets both ways.
         def card_as(platform):
-            ctx = browser.new_context()
-            ctx.add_init_script("Object.defineProperty(Navigator.prototype,'platform',{get:()=>'%s'});Object.defineProperty(Navigator.prototype,'userAgentData',{get:()=>undefined})" % platform)
-            pg = ctx.new_page()
-            pg.goto(BASE + '/#/t/download')
-            card = pg.locator('details.card[data-tool="download"]')
-            wait_for(lambda: card.locator('pre').count() >= 4, 20)
+            pg, card = in_room(browser, CODE, 'download', platform)
+            wait_for(lambda: card.locator('pre').count() >= 4 and CODE.upper() in card.inner_text(), 20)
             out = {
                 'cmds': [t.strip() for t in card.locator('pre').all_text_contents()],
                 'note': card.locator('.term-elsewhere').all_inner_texts(),
+                'heads': card.locator('.term-for').all_text_contents(),
                 'exe': card.locator('a.term-exe').get_attribute('href') if card.locator('a.term-exe').count() == 1 else None,
                 'exe_first': card.locator('a.term-download').first.get_attribute('href') if card.locator('a.term-download').count() else None,
                 'mjs': card.locator(f'a.term-download[href="{BASE}/urletc.mjs"]').count(),
                 'release': card.locator('a', has_text='SHA-256 and commit').get_attribute('href') if card.locator('a', has_text='SHA-256 and commit').count() == 1 else None,
                 'text': card.inner_text(),
             }
-            ctx.close()
+            before = pg.evaluate('window.__copied.length')
+            card.locator('a.term-exe').click()
+            out['copied'] = wait_for(lambda: safe(lambda: pg.evaluate('n => window.__copied.slice(n)', before)), 10) or []
+            said = lambda: safe(lambda: card.locator('.term-step[role=status]').inner_text(timeout=2000), '') or ''
+            wait_for(lambda: 'Copied' in said(), 10)
+            out['said'] = said()
+            pg.context.close()
             return out
         win = card_as('Win32')
         check('card: on Windows the first download is the exe from the latest release', win['exe'] == EXE_URL and win['exe_first'] == EXE_URL and not win['note'], str(win['exe']))
         check('card: and it names its size and where its SHA-256 and commit are', 'Windows 10 or 11 · 102 MB · SHA-256 and commit' in win['text'] and win['release'] == RELEASE_URL, f"{win['text'][:300]} {win['release']}")
-        check('card: and it says to open it and where its icon goes', 'Open it. Its icon goes to the notification area with a room, name and password.' in win['text'], win['text'][:300])
+        check('card: and it says the exe joins this room and where its icon goes', 'Open it. It joins this room and sits in the notification area.' in win['text'], win['text'][:400])
         check('card: and it names the SmartScreen prompt and the buttons that get past it', all(w in win['text'] for w in ('Windows protected your PC', 'More info', 'Run anyway')), win['text'][:300])
-        check('card: the prompt-free way downloads the same exe with curl.exe and runs it', f'curl.exe -fsSLo urletc.exe {EXE_URL}' in win['cmds'] and '.\\urletc.exe' in win['cmds'], str(win['cmds']))
+        check(
+            "card: and that it asks before each device connects, which its icon's menu changes",
+            "It asks you before each device connects. Its icon's menu turns that off, sets a password or a time it turns itself off." in win['text'],
+            win['text'][:600],
+        )
+        check(
+            "card: the exe link copies this room's #/shell link on the click, and says so",
+            win['copied'] == [f'{BASE}/#/shell/{CODE}'] and "Copied this room's link. urletc reads it when it first starts." == win['said'],
+            f"{win['copied']} {win['said']!r}",
+        )
+        check(
+            'card: the prompt-free way downloads the same exe with curl.exe and runs it in this room',
+            f'curl.exe -fsSLo urletc.exe {EXE_URL}' in win['cmds'] and f'.\\urletc.exe --room {CODE}' in win['cmds'],
+            str(win['cmds']),
+        )
         check('card: the Node way on Windows fetches with curl.exe, which PowerShell does not alias', f'curl.exe -fsSLO {BASE}/urletc.mjs' in win['cmds'] and win['mjs'] == 1 and not any(c.startswith('curl -') for c in win['cmds']), str(win['cmds']))
         mac = card_as('MacIntel')
         check('card: a device that is neither is told to get the program on the computer to reach', len(mac['note']) == 1 and 'neither Windows nor Linux' in mac['note'][0], str(mac['note']))
-        check('card: and it shows both ways, the exe and the single file', mac['exe'] == EXE_URL and mac['mjs'] == 1, f"{mac['exe']} {mac['mjs']}")
+        check('card: and it shows both ways, the exe and the single file, under their systems', mac['exe'] == EXE_URL and mac['mjs'] == 1 and {'Windows', 'Linux, or Node.js'} <= set(mac['heads']), f"{mac['exe']} {mac['mjs']} {mac['heads']}")
+        check("card: there the Windows section's exe link copies the room's link too", mac['copied'] == [f'{BASE}/#/shell/{CODE}'], str(mac['copied']))
 
-        # ---------- refusal before anything starts ----------
+        # ---------- refusal and the questions, before anything starts ----------
         groups = subprocess.run(['id', '-Gn'], capture_output=True, text=True).stdout.split()
         root_equiv = os.getuid() == 0 or subprocess.run(['sudo', '-n', 'true'], capture_output=True).returncode == 0 or any(g in groups for g in ('docker', 'lxd', 'incus', 'libvirt', 'disk'))
+        asked = {**ENV_A, 'URLETC_TERM_HOME': os.path.join(WORK, 'asked')}
+        homes.append(asked['URLETC_TERM_HOME'])
+        asked_json = os.path.join(asked['URLETC_TERM_HOME'], 'agent.json')
+        r = cli('start', env=asked, timeout=60)
+        check('start: with no room saved and no terminal it exits 2 naming --room', r.returncode == 2 and r.stderr.strip() == 'No room: node urletc.mjs --room <code>', (r.stdout + r.stderr)[-300:])
+        code, shown, _ = on_terminal(['start'], asked, [('Room link or code: ', '')])
+        check('start: on a terminal it asks for the room, and an empty answer exits 2', code == 2 and 'Room link or code: ' in shown and cli('status', env=asked).returncode == 3, f'{code} {shown[-300:]!r}')
         if root_equiv:
-            r = cli('agent', '--no-tray', timeout=60)
+            r = cli('agent', '--no-tray', '--room', CODE_R, env=asked, timeout=60)
             check('root: on a root-equivalent account the agent does not start without --allow-root', r.returncode == 1 and 'did not start' in r.stderr and '--allow-root' in r.stderr, (r.stdout + r.stderr)[-300:])
-            # start on a terminal asks instead, once: No ends it with 4 and nothing more, a yes
-            # is saved, and without a terminal it refuses before anything runs.
-            asked = {**ENV, 'URLETC_TERM_HOME': os.path.join(WORK, 'asked')}
-            asked_json = os.path.join(asked['URLETC_TERM_HOME'], 'agent.json')
-            r = cli('start', env=asked, timeout=60)
+            code, shown, after = on_terminal(['start'], asked, [('Room link or code: ', f'{BASE}/#/join/{CODE_R.upper()}'), ('Start anyway? [y/N] ', 'n')])
             check(
-                'root: without a terminal start refuses too, naming --allow-root, and starts nothing',
-                r.returncode == 1 and 'did not start' in r.stderr and '--allow-root' in r.stderr and cli('status', env=asked).returncode == 3,
-                (r.stdout + r.stderr)[-300:],
-            )
-            code, shown, after = on_terminal(['start'], asked, 'n')
-            check(
-                'root: on a terminal start explains and asks "Start anyway? [y/N]"',
-                'could take over this whole computer, not just this account.' in shown and 'Start anyway? [y/N] ' in shown and 'did not start' not in shown,
+                'root: on a terminal start takes the room link, then explains and asks "Start anyway? [y/N]"',
+                'anyone in the room this computer joins could take over this whole computer, not just this account.' in shown and 'Start anyway? [y/N] ' in shown and 'did not start' not in shown,
                 shown[-400:],
             )
             check(
-                'root: n ends start with exit 4, nothing printed after the answer, no agent, and no allowRoot saved',
-                code == 4 and after.strip() == 'n' and cli('status', env=asked).returncode == 3 and json.load(open(asked_json))['allowRoot'] is False,
+                'root: n ends start with exit 4, nothing printed after the answer, no agent, the room saved and no allowRoot',
+                code == 4 and after.strip() == 'n' and cli('status', env=asked).returncode == 3 and json.load(open(asked_json)).get('code') == CODE_R and json.load(open(asked_json))['allowRoot'] is False,
                 f'{code} {after!r}',
             )
-            code, shown, after = on_terminal(['start'], asked, 'y')
+            r = cli('start', env=asked, timeout=60)
             check(
-                'root: y saves allowRoot and starts the agent, which prints its values',
-                code == 0 and info(after)['link'] and cli('status', env=asked).returncode == 0 and json.load(open(asked_json))['allowRoot'] is True,
+                'root: without a terminal start refuses, naming --allow-root, and starts nothing',
+                r.returncode == 1 and 'did not start' in r.stderr and '--allow-root' in r.stderr and cli('status', env=asked).returncode == 3,
+                (r.stdout + r.stderr)[-300:],
+            )
+            code, shown, after = on_terminal(['start'], asked, [('Start anyway? [y/N] ', 'y')])
+            check(
+                'root: y saves allowRoot and starts the agent in the saved room, which start prints',
+                code == 0 and info(after)['room'] == CODE_R.upper() and cli('status', env=asked).returncode == 0 and json.load(open(asked_json))['allowRoot'] is True,
                 f'{code} {after[-400:]!r}',
             )
             cli('stop', env=asked)
-            code, shown, _ = on_terminal(['start'], asked, 'n')
+            code, shown, _ = on_terminal(['start'], asked, [])
             check('root: a later start does not ask again', code == 0 and 'Start anyway?' not in shown and info(shown)['link'], f'{code} {shown[-300:]!r}')
             cli('stop', env=asked)
         else:
             print('SKIP root: this account cannot become root without a password')
 
-        # ---------- the agent, and a shell in the browser ----------
-        a = Agent('--lan', '--allow-root')
-        st = cli('status')
-        v1 = info(st.stdout)
-        secrets += [v1['password'], v1['shown'], v1['link']]
+        # ---------- the agents ----------
+        homes.append(ENV_A['URLETC_TERM_HOME'])
+        r = cli('start', '--room', JOIN, '--name', 'alpha-pc', '--lan', '--allow-root', env=ENV_A)
+        va = info(r.stdout)
+        id_a = va['agent']
         check(
-            'status: room, name, password, link and agent id, and nobody connected',
-            st.returncode == 0 and len(v1['room']) == 8 and v1['name'] and len(v1['password']) == 12 and v1['agent']
-            and v1['link'] == f"{BASE}/#/shell/{v1['room']}/{v1['name']}/{v1['password']}/{v1['agent']}" and 'Nobody is connected.' in st.stdout,
+            'start: --room with a #/join link starts the agent in that room and prints room, name, access, link and agent id',
+            r.returncode == 0 and va['room'] == CODE.upper() and va['name'] == 'alpha-pc' and va['access'] == 'on' and va['link'] == link(CODE, id_a) and 'none connected' in r.stdout,
+            r.stdout + r.stderr,
+        )
+        check('start: and says where the room opens it', 'Open it from any device in that room with Tools > Shells.' in r.stdout, r.stdout[-300:])
+        saved = json.load(open(os.path.join(ENV_A['URLETC_TERM_HOME'], 'agent.json')))
+        log_a = os.path.join(ENV_A['URLETC_TERM_HOME'], 'agent.log')
+        check(
+            'start: its room and options are saved and its log is private',
+            saved.get('code') == CODE and saved['name'] == 'alpha-pc' and saved['lan'] is True and saved['allowRoot'] is True and saved['access'] is True and oct(os.stat(log_a).st_mode & 0o777) == '0o600',
+            str({k: saved.get(k) for k in ('code', 'name', 'lan', 'allowRoot', 'access')}),
+        )
+        r = cli('start', env=ENV_A)
+        check('start: a second start finds it running and prints its status', r.returncode == 0 and info(r.stdout)['agent'] == id_a and info(r.stdout)['room'] == CODE.upper(), r.stdout + r.stderr)
+        b = Agent(ENV_B, '--room', CODE.upper(), '--name', 'bravo-pc', '--lan', '--allow-root')
+        st = cli('status', env=ENV_B)
+        vb = info(st.stdout)
+        id_b = vb['agent']
+        user = subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
+        check(
+            'status: room from a bare code, name, terminal access on, link by agent id, and nobody connected',
+            st.returncode == 0 and vb['room'] == CODE.upper() and vb['name'] == 'bravo-pc' and vb['access'] == 'on' and vb['link'] == link(CODE, id_b) and id_b != id_a
+            and 'none connected' in st.stdout and f"anyone in this room can use this computer's terminal as {user}." in st.stdout,
             st.stdout + st.stderr,
         )
-        name = v1['name']
-        t1 = open_page(browser, v1['link'])
-        code1 = wait_for(lambda: device(t1, name) if 'term$' in screen(t1) else '', CONNECT_TIMEOUT)
-        check('browser: the link opens a shell and the tab names this device', bool(code1), f'{status(t1)} | {note(t1)}')
+        check('agent: its --room applies to that run only', 'code' not in json.load(open(os.path.join(ENV_B['URLETC_TERM_HOME'], 'agent.json'))))
+        ans = control_status(ENV_B)
+        check(
+            'options: by default it asks before each connection, has no password and turns off after 60 minutes unused',
+            ans.get('ask') is True and ans.get('password') is None and ans.get('idle') == 60 and not ans.get('waiting'),
+            str(ans)[:300],
+        )
+
+        # ---------- Tools > Shells, and a terminal in a tab ----------
+        d1, shells = in_room(browser, CODE, 'shells')
+        both = wait_for(lambda: (lambda x: x if x and len(x) == 2 else None)(rows(shells)), CONNECT_TIMEOUT)
+        check(
+            'shells: Tools > Shells lists the computers in the room by name, with OS, code and Asks first',
+            both == [('alpha-pc', f'Linux · {id_a[:8]}', {'asks'}), ('bravo-pc', f'Linux · {id_b[:8]}', {'asks'})] and f'Computers in {CODE.upper()}' in shells.inner_text(),
+            f'{both} | {safe(lambda: shells.inner_text())[:300]}',
+        )
+        shells.get_by_role('button', name='Copy link to bravo-pc').click()
+        check("shells: Copy link copies that computer's link by agent id", bool(wait_for(lambda: link(CODE, id_b) in d1.evaluate('window.__copied'), 10)), str(d1.evaluate('window.__copied')))
+        t1 = open_from(shells, id_a, d1.context)
+        code1 = wait_for(lambda: waiting_as(t1, 'alpha-pc'), CONNECT_TIMEOUT)
+        check('ask: Open on a computer that asks first says who has to allow it and how this device shows there', bool(code1), f'{status(t1)} | {note(t1)}')
+        check('ask: the agent lists that device as waiting', bool(code1) and bool(wait_for(lambda: waiting(ENV_A) == [code1], 15)), str(control_status(ENV_A).get('waiting')))
+        # As the tab shows it, in capitals.
+        r = cli('allow', code1.upper(), env=ENV_A)
+        check(
+            'ask: allow, given the code as the tab shows it, lets the device in and the tab gets its terminal',
+            r.returncode == 0 and connected(t1, 'alpha-pc') == code1 and not waiting(ENV_A),
+            f'{r.returncode} {r.stdout}{r.stderr} | {status(t1)} | {note(t1)}',
+        )
+        check('browser: Open gives a terminal in a tab of its own, which names this device', bool(code1) and device(t1, 'alpha-pc') == code1, f'{status(t1)} | {note(t1)}')
         check('browser: the address bar keeps only #/shell', t1.evaluate('location.hash') == '#/shell', t1.evaluate('location.hash'))
         type_in(t1, 'echo SUM-$((6*7))')
         check('browser: typed input runs and its output comes back', bool(wait_for(lambda: 'SUM-42' in screen(t1), 15)), screen(t1)[-300:])
         type_in(t1, 'printf "[%s|%s|%s|%s|%s]\\n" "$SSH_AUTH_SOCK" "$DISPLAY" "$FAKE_API_TOKEN" "$TERM" "$PWD"')
-        check('browser: the shell starts at home, with no ssh-agent, display or token variables', bool(wait_for(lambda: f'[|||xterm-256color|{HOME}]' in screen(t1), 10)), screen(t1)[-300:])
+        check('browser: the shell starts at home, with no ssh-agent, display or token variables', bool(wait_for(lambda: f"[|||xterm-256color|{ENV_A['HOME']}]" in screen(t1), 10)), screen(t1)[-300:])
         check(
             'browser: xterm renders under the production CSP with no violation or error',
             t1.evaluate('window.__csp.length') == 0 and not t1.errors and 'monospace' in t1.evaluate("getComputedStyle(document.querySelector('.xterm-rows')).fontFamily"),
@@ -556,14 +810,51 @@ try:
         )
         pid_a = shell_pid(t1, 'PIDA')
         t1.reload()
-        back = wait_for(lambda: device(t1, name) == code1 and 'SUM-42' in screen(t1), CONNECT_TIMEOUT)
+        back = wait_for(lambda: device(t1, 'alpha-pc') == code1 and 'SUM-42' in screen(t1), CONNECT_TIMEOUT)
         check('reload: the same device reconnects and the shell output is replayed', bool(back), f'{status(t1)} | {screen(t1)[-200:]}')
         pid_b = shell_pid(t1, 'PIDB')
         check('reload: it is the same shell', bool(pid_a) and pid_a == pid_b, f'{pid_a} {pid_b}')
+        check('ask: a device already allowed reattaches without a new question', bool(back) and not waiting(ENV_A), str(control_status(ENV_A).get('waiting')))
+
+        # ---------- deny, a command that waits, and asking turned off ----------
+        td = open_from(shells, id_b, d1.context)
+        code_d = wait_for(lambda: waiting_as(td, 'bravo-pc'), CONNECT_TIMEOUT)
+        r = cli('deny', code_d, env=ENV_B) if code_d else None
+        check(
+            'ask: deny ends that tab, which shows the reason as the agent gives it',
+            bool(code_d) and r.returncode == 0 and bool(wait_for(lambda: status(td) == 'Ended' and note(td) == 'Someone at that computer said no.', 20)),
+            f'{code_d} {r and (r.stdout + r.stderr)} | {status(td)} | {note(td)}',
+        )
+        td.close()
+        ask_run = spawn('run', '-', '--lan', '--', 'echo ALLOWED', stdin=link(CODE, id_b) + '\n')
+        code_r = wait_for(lambda: (lambda w: w[0] if len(w) == 1 else '')(waiting(ENV_B)), CONNECT_TIMEOUT)
+        check(
+            'ask: run waits, saying on stderr who has to allow it and how this device shows there',
+            bool(code_r) and bool(wait_for(lambda: code_r in ask_run.err().lower() and 'bravo-pc' in ask_run.err(), 10)),
+            f'{code_r} {ask_run.err()[-300:]!r}',
+        )
+        r = cli('allow', code_r, env=ENV_B) if code_r else None
+        rc, out, err = ask_run.result(60)
+        check('ask: once allowed the command runs and run exits 0', bool(r) and r.returncode == 0 and rc == 0 and ''.join(line for _, line in out).strip() == 'ALLOWED', f'{rc} {out} {err[-300:]}')
+        offs = [cli('ask', 'off', env=env) for env in (ENV_A, ENV_B)]
+        check(
+            'ask off: it is off on both computers, in status and saved',
+            all(r.returncode == 0 for r in offs) and all(control_status(env).get('ask') is False and agent_json(env).get('ask') is False for env in (ENV_A, ENV_B)),
+            ' | '.join(r.stdout + r.stderr for r in offs)[-400:],
+        )
+        t2 = open_from(shells, id_a, d1.context)
+        code2 = connected(t2, 'alpha-pc')
+        pid_2 = shell_pid(t2, 'PIDC') if code2 else ''
+        check('browser: a second tab opened from the list is a device of its own with a shell of its own', bool(code2) and code2 != code1 and bool(pid_2) and pid_2 != pid_a, f'{code2} {code1} {pid_2} {pid_a}')
+        leave(t2)
+        check('leave: Leave returns the tab to the room\'s list', bool(wait_for(lambda: listed(t2) and t2.locator('.shell-row').count() >= 2, CONNECT_TIMEOUT)), f'{status(t2)} | {note(t2)}')
+        st = wait_for(lambda: (lambda s: s if codes(s.stdout) == [code1] else None)(cli('status', env=ENV_A)), 15)
+        check('leave: it ends that shell at once', bool(st) and 'Waiting' not in st.stdout, st.stdout if st else '')
+        t2.close()
 
         # ---------- a duplicated tab ----------
-        # Duplicate tab copies sessionStorage, device id included, into another page of the
-        # same browser; on one id the two would take the shell from each other every few
+        # Duplicate tab copies sessionStorage, device id and target included, into another page
+        # of the same browser; on one id the two would take the shell from each other every few
         # seconds. The original's key is first aged past the day an unused key is kept, so the
         # copy's cleanup has to spare a key an open page holds.
         dev_a = t1.evaluate(DEVICE_ID)
@@ -575,203 +866,339 @@ try:
             "; for (const k of Object.keys(s)) sessionStorage.setItem(k, s[k]); sessionStorage.setItem('e2e-copied', '1') })()" % json.dumps(copied)
         )
         dup.goto(BASE + '/#/shell')
-        code_dup = wait_for(lambda: device(dup, name) if 'term$' in screen(dup) else '', CONNECT_TIMEOUT)
+        code_dup = connected(dup, 'alpha-pc')
         dev_dup = safe(lambda: dup.evaluate(DEVICE_ID))
-        check('duplicate tab: a copy of a connected tab connects with its values as a device of its own', bool(code_dup) and code_dup != code1 and dev_dup and dev_dup != dev_a, f'{code_dup} {code1} | {status(dup)} | {note(dup)}')
+        check('duplicate tab: a copy of a connected tab connects to the same computer as a device of its own', bool(code_dup) and code_dup != code1 and dev_dup and dev_dup != dev_a, f'{code_dup} {code1} | {status(dup)} | {note(dup)}')
         pid_dup = shell_pid(dup, 'PIDD')
         check('duplicate tab: it gets a shell of its own', bool(pid_dup) and pid_dup != pid_a, f'{pid_dup} {pid_a}')
         time.sleep(8)  # longer than a dropped peer takes to reconnect
         pid_kept = shell_pid(t1, 'PIDE')
-        check("duplicate tab: the original keeps its connection and its shell", device(t1, name) == code1 and pid_kept == pid_a and device(dup, name) == code_dup, f'{status(t1)} | {note(t1)} | {pid_kept} {pid_a}')
+        check("duplicate tab: the original keeps its connection and its shell", device(t1, 'alpha-pc') == code1 and pid_kept == pid_a and device(dup, 'alpha-pc') == code_dup, f'{status(t1)} | {note(t1)} | {pid_kept} {pid_a}')
         check("duplicate tab: the original's key, unused for over a day but held by an open page, is kept", aged and t1.evaluate(KEY_EXISTS, dev_a), f'aged {aged}')
-        dup.get_by_role('button', name='Leave').click()
-        wait_for(lambda: status(dup) == 'Ended', 15)
+        leave(dup)
+        wait_for(lambda: listed(dup), 30)
         dup.close()
 
         # ---------- a hello whose key exchange fails ----------
-        tx = open_page(browser, v1['link'], init=REFUSE_X25519)
-        code_tx = wait_for(lambda: device(tx, name) if 'term$' in screen(tx) else '', CONNECT_TIMEOUT)
+        tx = open_page(browser, link(CODE, id_a), init=REFUSE_X25519)
+        code_tx = connected(tx, 'alpha-pc')
         check('hello: a key exchange that fails drops that connection, and the next hello connects', bool(code_tx) and tx.evaluate('window.__x25519Refused === true'), f'{status(tx)} | {note(tx)}')
         check('hello: and the failure leaves no uncaught error', not [e for e in tx.errors if 'small-order' in e or 'OperationError' in e], str(tx.errors[:3]))
-        tx.get_by_role('button', name='Leave').click()
-        wait_for(lambda: status(tx) == 'Ended', 15)
+        leave(tx)
+        wait_for(lambda: listed(tx), 30)
         tx.context.close()
 
-        # ---------- the form, a second device ----------
-        t2 = open_page(browser, BASE + '/#/shell')
-        fill_form(t2, v1, shown=True)
-        code2 = wait_for(lambda: device(t2, name) if 'term$' in screen(t2) else '', CONNECT_TIMEOUT)
-        check('form: room, name and password typed into bare #/shell connect', bool(code2), f'{status(t2)} | {note(t2)}')
-        check('form: nothing typed reaches the address bar', t2.evaluate('location.href').endswith('#/shell') and v1['password'] not in t2.evaluate('location.href'), t2.evaluate('location.href'))
-        pid_2 = shell_pid(t2, 'PIDC')
-        check('form: a second device gets a shell of its own', bool(pid_2) and pid_2 != pid_a and code2 != code1, f'{pid_2} {pid_a}')
-
-        # ---------- connect, through a pseudo-terminal ----------
+        # ---------- connect by name, through a pseudo-terminal ----------
         con = Console('-', '--lan')
         wait_for(lambda: 'Link:' in con.text(), 15)
-        con.key((v1['link'] + '\r').encode())
-        m = wait_for(lambda: re.search(r'Connected to ' + re.escape(name) + r'\. This device shows there as ([0-9a-f]{8})\.', con.text()), CONNECT_TIMEOUT)
+        con.key((link(CODE, 'alpha-pc') + '\r').encode())
+        m = wait_for(lambda: re.search(r'Connected to alpha-pc\. This device shows there as ([0-9a-f]{8})\.', con.text()), CONNECT_TIMEOUT)
         code3 = m.group(1) if m else ''
-        check('connect: "-" reads the link, and it says which device this is', bool(code3), con.text()[-400:])
+        check('connect: "-" reads a link by name, and it says which device this is', bool(code3), con.text()[-400:])
         wait_for(lambda: 'term$' in con.text(), 15)
         con.key(b'echo CLI-$((2*21))\r')
         check('connect: typed input runs there and comes back', bool(wait_for(lambda: 'CLI-42' in con.text(), 15)), con.text()[-300:])
-        st = cli('status')
-        check('status: lists the three connected devices', codes(st.stdout) == sorted([code1, code2, code3]), st.stdout)
+        known_file = os.path.join(CLIENT['URLETC_TERM_HOME'], 'known.json')
+        known = json.load(open(known_file)) if os.path.exists(known_file) else {}
+        pin_alpha = pin_of(CODE, 'alpha-pc')
+        check('pin: a link by name pins the agent id that answered', known.get(pin_alpha) == id_a and oct(os.stat(known_file).st_mode & 0o777) == '0o600', f'{known} {pin_alpha}')
+        pins = json.loads(d1.evaluate("localStorage.getItem('urletc-term-pins') || '{}'"))
+        check('pin: the browser pinned the computer it opened under its name the same way', pins.get(pin_alpha) == id_a, str(pins))
 
         # ---------- a fourth device ----------
-        t3 = open_page(browser, v1['link'])
-        check('busy: a fourth device is told the computer is busy', bool(wait_for(lambda: status(t3) == f'{name} already has 3 devices connected.', CONNECT_TIMEOUT)), f'{status(t3)} | {note(t3)}')
+        t3 = open_page(browser, link(CODE, id_a))
+        code_t3 = connected(t3, 'alpha-pc')
+        st = cli('status', env=ENV_A)
+        check('status: lists the three connected devices', bool(code_t3) and codes(st.stdout) == sorted([code1, code3, code_t3]), st.stdout)
+        t4 = open_page(browser, link(CODE, id_a))
+        check('busy: a fourth device is told the computer is busy', bool(wait_for(lambda: status(t4) == 'alpha-pc already has 3 devices connected.', CONNECT_TIMEOUT)), f'{status(t4)} | {note(t4)}')
         con.key(b'\x1dq')
         check('connect: Ctrl+] q leaves and exits 0', exit_code(con.proc, 20) == 0, f'{con.proc.returncode} {con.text()[-300:]}')
-        st = wait_for(lambda: (lambda s: s if codes(s.stdout) == sorted([code1, code2]) else None)(cli('status')), 15)
+        st = wait_for(lambda: (lambda s: s if codes(s.stdout) == sorted([code1, code_t3]) else None)(cli('status', env=ENV_A)), 15)
         check('connect: leaving ends its shell at once instead of keeping it for a reattach', bool(st) and 'Waiting' not in st.stdout, st.stdout if st else '')
 
         # ---------- a dropped device, and eviction ----------
-        t3.reload()
-        code4 = wait_for(lambda: device(t3, name) if 'term$' in screen(t3) else '', CONNECT_TIMEOUT)
-        check('busy: with a shell free again the same tab connects', bool(code4), f'{status(t3)} | {note(t3)}')
-        t3.context.close()
-        st = wait_for(lambda: (lambda s: s if codes(s.stdout, 'Waiting  ') == [code4] else None)(cli('status')), 60)
-        check('drop: a tab closed without Leave keeps its shell waiting for it', bool(st) and codes(st.stdout) == sorted([code1, code2]) and '2 minutes' in st.stdout, st.stdout if st else '')
+        t4.reload()
+        code4 = connected(t4, 'alpha-pc')
+        check('busy: with a shell free again the same tab connects', bool(code4), f'{status(t4)} | {note(t4)}')
+        t4.context.close()
+        st = wait_for(lambda: (lambda s: s if codes(s.stdout, 'Waiting') == [code4] else None)(cli('status', env=ENV_A)), 60)
+        check('drop: a tab closed without Leave keeps its shell waiting for it', bool(st) and codes(st.stdout) == sorted([code1, code_t3]) and '2 minutes' in st.stdout, st.stdout if st else '')
 
         # ---------- run ----------
         cmd = f'echo out-1; echo err-1 >&2; setsid {SLEEPS[3]} >/dev/null 2>&1 </dev/null & sleep 3; echo out-2; exit 7'
-        rc, out, err = spawn('run', '-', '--lan', '--', cmd, stdin=v1['link'] + '\n').result()
+        rc, out, err = spawn('run', '-', '--lan', '--', cmd, stdin=link(CODE, 'alpha-pc') + '\n').result()
         lines = [line.rstrip('\n') for _, line in out]
-        check('run: stdout and stderr arrive apart and it exits with the code', rc == 7 and lines == ['out-1', 'out-2'] and 'err-1' in err and 'err-1' not in ''.join(lines), f'{rc} {lines} {err[-300:]}')
+        check('run: by name, stdout and stderr arrive apart and it exits with the code', rc == 7 and lines == ['out-1', 'out-2'] and 'err-1' in err and 'err-1' not in ''.join(lines), f'{rc} {lines} {err[-300:]}')
         check('run: output streams while the command runs', len(out) == 2 and out[1][0] - out[0][0] > 2, str([round(t, 1) for t, _ in out]))
         check('run: what the command left running is killed when it ends', gone(SLEEPS[3]), str(pids(SLEEPS[3])))
-        st = cli('status')
+        st = cli('status', env=ENV_A)
         check('run: with every shell taken it evicted the one waiting longest', 'Waiting' not in st.stdout and code4 not in st.stdout, st.stdout)
-        r = cli('run', '-', '--lan', '--', 'hostname', env=CLIENT, stdin=v1['link'] + '\n')
+        utf8 = 'héllo ✓ 𝄞'
+        r = cli_bytes('run', '--lan', '--', f"printf '%s' '{utf8}'; printf '\\377\\000x'", env={**CLIENT, 'URLETC_TERM_LINK': link(CODE, id_a)})
+        check('run: a link in URLETC_TERM_LINK by agent id; the command and its output are UTF-8 and bytes as they are', r.returncode == 0 and r.stdout == utf8.encode() + b'\xff\x00x', f'{r.returncode} {r.stdout!r} {r.stderr[-300:]!r}')
+        r = cli('run', '-', '--lan', '--', 'hostname', stdin=link(CODE, id_a) + '\n')
         check("run: the card's run - -- hostname prints the computer's name and exits 0", r.returncode == 0 and r.stdout.strip() == socket.gethostname(), f'{r.returncode} {r.stdout} {r.stderr[-300:]}')
-        wrong = {**CLIENT, 'URLETC_TERM_ROOM': v1['room'], 'URLETC_TERM_NAME': name, 'URLETC_TERM_PASSWORD': v1['password'][::-1]}
-        r = cli('run', '--lan', '--timeout', '20', '--', 'true', env=wrong)
-        check('run: a wrong password finds no agent and exits 255', r.returncode == 255 and 'No agent answered within 20 s' in r.stderr, f'{r.returncode} {r.stderr[-300:]}')
+        r = cli('run', '--lan', '--', 'true', env={**CLIENT, 'URLETC_TERM_LINK': link(CODE)})
+        check('run: a link naming no computer exits 2 and says how to name one', r.returncode == 2 and 'Name a computer' in r.stderr, f'{r.returncode} {r.stderr[-300:]}')
 
         # ---------- Leave, and what the shell started ----------
         type_in(t1, f'setsid {SLEEPS[0]} & nohup {SLEEPS[1]} >/dev/null 2>&1 & echo "# added" >> ~/.bashrc; echo JOBS-STARTED')
         wait_for(lambda: 'JOBS-STARTED' in screen(t1), 10)
         check('leave: background jobs are running before it', bool(wait_for(lambda: pids(SLEEPS[0]) and pids(SLEEPS[1]), 10)), f'{pids(SLEEPS[0])} {pids(SLEEPS[1])}')
-        t1.get_by_role('button', name='Leave').click()
-        check('leave: the tab says the shell there has ended', bool(wait_for(lambda: status(t1) == 'Ended' and 'shell there has ended' in note(t1), 15)), f'{status(t1)} | {note(t1)}')
+        leave(t1)
+        check('leave: the tab goes back to the list of the room', bool(wait_for(lambda: listed(t1), 30)), f'{status(t1)} | {note(t1)}')
         check('leave: setsid and nohup jobs started in that shell are gone', gone(SLEEPS[0]) and gone(SLEEPS[1]), f'{pids(SLEEPS[0])} {pids(SLEEPS[1])}')
-        t1.reload()
-        check('leave: a reload afterwards shows the form, not the old values', bool(wait_for(lambda: t1.locator('form.term-form').count() == 1, 30)), status(t1))
-        t1.context.close()
+        t1.close()
 
-        # ---------- new-password ----------
-        r = cli('new-password')
-        v2 = info(r.stdout)
-        secrets += [v2['password'], v2['shown'], v2['link']]
+        # ---------- a second agent takes a pinned name ----------
+        c = Agent(ENV_C, '--room', JOIN, '--name', 'alpha-pc', '--lan', '--allow-root')
+        id_c = info(cli('status', env=ENV_C).stdout)['agent']
+        cli('ask', 'off', env=ENV_C)
+        three = wait_for(lambda: (lambda x: x if x and len(x) == 3 else None)(rows(shells)), CONNECT_TIMEOUT)
+        flagged = [rw for rw in (three or []) if 'changed' in rw[2]]
         check(
-            'new-password: same room, name and agent, a new password, printed',
-            r.returncode == 0 and v2['room'] == v1['room'] and v2['name'] == name and v2['agent'] == v1['agent'] and len(v2['password']) == 12 and v2['password'] != v1['password'],
-            r.stdout + r.stderr,
+            'shells: a second computer under a pinned name is listed and flagged, the pinned one not',
+            bool(three) and len(flagged) == 1 and flagged[0][1] == f'Linux · {id_c[:8]}' and 'Not the computer that had this name before' in row_of(shells, id_c).inner_text(),
+            f'{three} {id_c}',
         )
-        check('new-password: the connected tab is cut off and told why', bool(wait_for(lambda: status(t2) == 'Ended' and 'password was changed' in note(t2), 20)), f'{status(t2)} | {note(t2)}')
-        report = wait_for(lambda: re.search(r'^Changed while .*$', a.text(), re.M), 30)
-        check('new-password: the changed ~/.bashrc is reported, naming the device that was there', bool(report) and '~/.bashrc' in report.group(0) and code1 in report.group(0), a.text()[-500:])
-        t2.get_by_role('button', name='Leave').click()
+        dialogs = []
+        d1.once('dialog', lambda dg: (dialogs.append(dg.message), dg.dismiss()))
+        pages = len(d1.context.pages)
+        row_of(shells, id_c).get_by_role('button', name='Open alpha-pc').click()
+        time.sleep(2)
         check(
-            'leave: after the session ended, Leave forgets the values and shows the empty form',
-            bool(wait_for(lambda: safe(lambda: t2.locator('form.term-form').count() == 1), 30))
-            and safe(lambda: t2.evaluate("sessionStorage.getItem('urletc-term-shell')"), '') is None
-            and safe(lambda: t2.evaluate('location.hash')) == '#/shell',
-            f'{status(t2)} | {safe(lambda: t2.evaluate("location.hash"))}',
+            'shells: Open on the flagged row asks first, and No opens nothing',
+            dialogs and 'is not the computer this device opened under that name before' in dialogs[0] and len(d1.context.pages) == pages,
+            f'{dialogs} {len(d1.context.pages)} {pages}',
         )
-        t2.context.close()
-        old = spawn('run', '-', '--lan', '--timeout', '20', '--', 'true', stdin=v1['link'] + '\n')
-        t4 = open_page(browser, v1['link'])
-        check('new-password: the old link finds nothing in the browser', bool(wait_for(lambda: status(t4).startswith('Still looking. urletc has to be running on that computer'), 45)), f'{status(t4)} | {note(t4)}')
-        t4.context.close()
-        rc, _, err = old.result()
-        check('new-password: nor from the command line', rc == 255 and 'No agent answered' in err, f'{rc} {err[-300:]}')
+        r = cli('run', '-', '--lan', '--', 'echo "HOME=$HOME"', stdin=link(CODE, 'alpha-pc') + '\n')
+        check('pin: by name the client reaches the computer it pinned, not the newcomer', r.returncode == 0 and r.stdout.strip() == f"HOME={ENV_A['HOME']}", f'{r.returncode} {r.stdout} {r.stderr[-300:]}')
+        tn = watch(d1.context.new_page())
+        tn.goto(link(CODE, 'alpha-pc'))
+        check('pin: by name the browser reaches the computer it pinned too', bool(connected(tn, 'alpha-pc')) and shell_home(tn, 'HN') == ENV_A['HOME'], f'{status(tn)} | {note(tn)}')
+        leave(tn)
+        wait_for(lambda: listed(tn), 30)
+        tn.close()
+        r = cli('run', '-', '--lan', '--', 'echo "HOME=$HOME"', stdin=link(CODE, id_c) + '\n')
+        check("pin: a link by the newcomer's agent id reaches it whatever is pinned", r.returncode == 0 and r.stdout.strip() == f"HOME={ENV_C['HOME']}", f'{r.returncode} {r.stdout} {r.stderr[-300:]}')
 
-        # ---------- pinned agent keys ----------
-        typed = {**CLIENT, 'URLETC_TERM_ROOM': v2['room'], 'URLETC_TERM_NAME': name, 'URLETC_TERM_PASSWORD': v2['shown']}
-        r = cli('run', '--lan', '--', 'echo', 'PINNED', env=typed)
-        known_file = os.path.join(CLIENT['URLETC_TERM_HOME'], 'known.json')
-        known = json.load(open(known_file)) if os.path.exists(known_file) else {}
-        check(
-            'pin: values without an agent id pin the key that answered',
-            r.returncode == 0 and r.stdout.strip() == 'PINNED' and agent_id_of(known.get(pin_of(v2), '')) == v2['agent'] and oct(os.stat(known_file).st_mode & 0o777) == '0o600',
-            f'{r.returncode} {r.stdout} {r.stderr[-200:]} {known}',
-        )
-        tk = open_page(browser, BASE + '/#/shell')
-        fill_form(tk, v2)
-        wait_for(lambda: device(tk, name), CONNECT_TIMEOUT)
-        pins = json.loads(tk.evaluate("localStorage.getItem('urletc-term-pins') || '{}'"))
-        check('pin: the browser pins it the same way', agent_id_of(pins.get(pin_of(v2), '')) == v2['agent'], f'{status(tk)} {pins}')
-        tk.get_by_role('button', name='Leave').click()
-        wait_for(lambda: status(tk) == 'Ended', 15)
+        # ---------- terminal access off and on ----------
+        t5 = open_from(shells, id_b, d1.context)
+        code5 = connected(t5, 'bravo-pc')
+        check('browser: Open on another row reaches that computer', bool(code5) and shell_home(t5, 'HB') == ENV_B['HOME'], f'{status(t5)} | {note(t5)}')
+        long_run = spawn('run', '-', '--lan', '--', f'{SLEEPS[2]}; echo late', stdin=link(CODE, id_b) + '\n')
+        wait_for(lambda: 'a command since' in cli('status', env=ENV_B).stdout, CONNECT_TIMEOUT)
+        r = cli('access', 'off', env=ENV_B)
+        check('access off: it answers with the status, terminal access off', r.returncode == 0 and info(r.stdout)['access'] == 'off', r.stdout + r.stderr)
+        bye = 'Terminal access was turned off on that computer.'
+        check('access off: the open terminal ends and the tab shows why', bool(wait_for(lambda: status(t5) == 'Ended' and bye in note(t5), 20)), f'{status(t5)} | {note(t5)}')
+        rc, out, err = long_run.result(60)
+        check('access off: a running command ends and run exits 255 with the reason', rc == 255 and bye in err and not out and gone(SLEEPS[2]), f'{rc} {out} {err[-300:]}')
+        check('access off: Tools > Shells drops the computer', bool(wait_for(lambda: (lambda x: x is not None and id_b[:8] not in str(x))(rows(shells)), 60)), str(rows(shells)))
+        st = cli('status', env=ENV_B)
+        check('access off: status says so and how to turn it on, and it is saved', info(st.stdout)['access'] == 'off' and 'access on` turns it on' in st.stdout and json.load(open(os.path.join(ENV_B['URLETC_TERM_HOME'], 'agent.json')))['access'] is False, st.stdout)
+        t5.get_by_role('button', name='Back to the list').click()
+        check("leave: after the session ended, Back to the list shows the room's list", bool(wait_for(lambda: listed(t5), 30)), f'{status(t5)} | {note(t5)}')
+        t5.close()
+        r = cli('access', 'on', env=ENV_B)
+        check('access on: it answers with the status, terminal access on', r.returncode == 0 and info(r.stdout)['access'] == 'on', r.stdout + r.stderr)
+        check('access on: Tools > Shells lists the computer again', bool(wait_for(lambda: id_b[:8] in str(rows(shells)), CONNECT_TIMEOUT)), str(rows(shells)))
+        r = cli('run', '-', '--lan', '--', 'echo', 'BACK', stdin=link(CODE, id_b) + '\n')
+        check('access on: a command runs there again', r.returncode == 0 and r.stdout.strip() == 'BACK', f'{r.returncode} {r.stdout} {r.stderr[-300:]}')
 
-        # ---------- a link opened in a tab showing the console ----------
-        # Only the fragment changes, so the page has to take the link and reload by itself.
+        # ---------- a password ----------
+        r = cli('password', 'on', env=ENV_B)
+        pw = (SHOWN_PASSWORD.search(r.stdout) or [''])[0]
+        secrets += [pw, pw.replace('-', '')] if pw else []
+        check('password on: it answers with the password, shown in fours', r.returncode == 0 and bool(pw) and control_status(ENV_B).get('password') == pw, r.stdout + r.stderr)
+        r = cli('password', 'show', env=ENV_B)
+        check('password show: prints the same password', r.returncode == 0 and bool(pw) and pw in r.stdout, r.stdout + r.stderr)
+        check('password: Tools > Shells shows a lock on that computer', bool(wait_for(lambda: 'lock' in (row_flags(shells, id_b) or set()), 60)), str(rows(shells)))
+        tp = open_from(shells, id_b, d1.context)
+        check(
+            'password: the tab asks for it before connecting',
+            bool(wait_for(lambda: password_asked(tp, 'bravo-pc'), CONNECT_TIMEOUT)) and status(tp) == 'bravo-pc requires a password',
+            f'{status(tp)} | {note(tp)}',
+        )
+        give_password(tp, 'abc')
+        check('password: a value of the wrong shape is refused in the tab', bool(wait_for(lambda: password_error(tp) == 'The password is 12 letters and digits.', 5)), password_error(tp))
+        wrong = pw.replace('-', '')
+        while wrong == pw.replace('-', ''):
+            wrong = ''.join(random.choice(ALPHABET) for _ in range(12))
+        give_password(tp, wrong)
+        check(
+            'password: a wrong one says Wrong password. and asks again',
+            bool(wait_for(lambda: password_error(tp) == 'Wrong password.' and password_asked(tp, 'bravo-pc'), CONNECT_TIMEOUT)),
+            f'{status(tp)} | {password_error(tp)!r}',
+        )
+        give_password(tp, pw.upper().replace('-', ' '))
+        code_p = connected(tp, 'bravo-pc')
+        check('password: the right one, in capitals and spaced, connects', bool(code_p), f'{status(tp)} | {note(tp)} | {password_error(tp)!r}')
+        pid_p = shell_pid(tp, 'PWA') if code_p else ''
+        tp.reload()
+        back = wait_for(lambda: device(tp, 'bravo-pc') == code_p, CONNECT_TIMEOUT)
+        check(
+            'password: a reload reattaches to the same shell without asking again',
+            bool(back) and bool(pid_p) and shell_pid(tp, 'PWB') == pid_p and not password_asked(tp, 'bravo-pc'),
+            f'{status(tp)} | {note(tp)}',
+        )
+        r = cli('run', '-', '--lan', '--', 'echo PW-OK', env={**CLIENT, 'URLETC_TERM_PASSWORD': pw}, stdin=link(CODE, id_b) + '\n')
+        check('password: run takes it from URLETC_TERM_PASSWORD', r.returncode == 0 and r.stdout.strip() == 'PW-OK', f'{r.returncode} {r.stdout} {r.stderr[-300:]}')
+        # A session of its own: no terminal to prompt on.
+        rc, out, err = spawn('run', '-', '--lan', '--timeout', '30', '--', 'echo NO', stdin=link(CODE, id_b) + '\n').result(60)
+        check('password: without it and without a terminal, run fails and runs nothing', rc not in (0, None) and not out, f'{rc} {out} {err[-300:]}')
+        r = cli('password', 'new', env=ENV_B)
+        pw2 = (SHOWN_PASSWORD.search(r.stdout) or [''])[0]
+        secrets += [pw2, pw2.replace('-', '')] if pw2 else []
+        check(
+            'password new: another password, and the open tab ends with the reason',
+            r.returncode == 0 and bool(pw2) and pw2 != pw and bool(wait_for(lambda: status(tp) == 'Ended' and note(tp) == "That computer's password changed.", 20)),
+            f'{r.stdout}{r.stderr} | {status(tp)} | {note(tp)}',
+        )
+        tp.close()
+        r = cli('run', '-', '--lan', '--', 'echo PW-NEW', env={**CLIENT, 'URLETC_TERM_PASSWORD': pw}, stdin=link(CODE, id_b) + '\n')
+        r2 = cli('run', '-', '--lan', '--', 'echo PW-NEW', env={**CLIENT, 'URLETC_TERM_PASSWORD': pw2}, stdin=link(CODE, id_b) + '\n')
+        check('password new: the old password opens nothing and the new one does', r.returncode != 0 and 'PW-NEW' not in r.stdout and r2.returncode == 0 and r2.stdout.strip() == 'PW-NEW', f'{r.returncode} {r2.returncode} {r2.stderr[-300:]}')
+        r = cli('password', 'off', env=ENV_B)
+        check(
+            'password off: none in status, and the lock leaves the list',
+            r.returncode == 0 and control_status(ENV_B).get('password') is None and bool(wait_for(lambda: (lambda f: f is not None and 'lock' not in f)(row_flags(shells, id_b)), 60)),
+            f'{r.stdout}{r.stderr} | {rows(shells)}',
+        )
+
+        # ---------- a room change ----------
+        r = cli('room', f'{BASE}/#/join/{CODE2}', env=ENV_A)
+        check('room: the running agent moves and answers with its new room and link', r.returncode == 0 and info(r.stdout)['room'] == CODE2.upper() and info(r.stdout)['link'] == link(CODE2, id_a), r.stdout + r.stderr)
+        moved = 'That computer moved to another room.'
+        check('room: an open terminal there ends and the tab shows why', bool(wait_for(lambda: status(t3) == 'Ended' and moved in note(t3), 20)), f'{status(t3)} | {note(t3)}')
+        t3.context.close()
+        check('room: the new room is saved', json.load(open(os.path.join(ENV_A['URLETC_TERM_HOME'], 'agent.json'))).get('code') == CODE2)
+        report = wait_for(lambda: re.search(r'^Changed while .*$', open(log_a).read(), re.M), 30)
+        check('persistence: the changed ~/.bashrc is reported, naming the device that was there', bool(report) and '~/.bashrc' in report.group(0) and code1 in report.group(0), open(log_a).read()[-500:])
+        old_id = spawn('run', '-', '--lan', '--timeout', '20', '--', 'true', stdin=link(CODE, id_a) + '\n')
+        old_name = spawn('run', '-', '--lan', '--timeout', '20', '--', 'true', stdin=link(CODE, 'alpha-pc') + '\n')
+        d2, shells2 = in_room(browser, CODE2, 'shells')
+        check('room: the new room lists the computer', bool(wait_for(lambda: rows(shells2) == [('alpha-pc', f'Linux · {id_a[:8]}', set())], CONNECT_TIMEOUT)), str(rows(shells2)))
+        check('room: the old room drops it and keeps the others', bool(wait_for(lambda: (lambda x: x is not None and len(x) == 2 and id_a[:8] not in str(x) and id_c[:8] in str(x))(rows(shells)), 60)), str(rows(shells)))
+        tn = watch(d1.context.new_page())
+        tn.goto(link(CODE, 'alpha-pc'))
+        check(
+            'pin: with the pinned computer gone, the browser refuses the newcomer by name',
+            bool(wait_for(lambda: status(tn) == 'alpha-pc here is not the computer this device opened under that name before.', CONNECT_TIMEOUT)),
+            f'{status(tn)} | {note(tn)}',
+        )
+        tn.close()
+        rc, _, err = old_id.result()
+        check('room: the old link by agent id finds no agent and exits 255', rc == 255 and 'No agent answered within 20 s' in err, f'{rc} {err[-300:]}')
+        rc, _, err = old_name.result()
+        check('pin: and the client refuses it by name with exit 255', rc == 255 and 'its key changed' in err, f'{rc} {err[-300:]}')
+        d2.context.close()
+
+        # ---------- #/shell in a console tab, and an old link ----------
+        # Only the fragment changes, so the page has to take it and reload by itself.
         hc = open_page(browser, BASE + '/')
         hc.wait_for_selector('.composer', timeout=30000)
         hc.evaluate("location.hash = '#/shell'")
-        check('hash: #/shell entered in a console tab opens the terminal form', bool(wait_for(lambda: safe(lambda: hc.locator('form.term-form').count() == 1), 30)), status(hc))
-        hc.evaluate('h => { location.hash = h }', v2['link'].split('#', 1)[1])
-        code_hc = wait_for(lambda: device(hc, name) if 'term$' in screen(hc) else '', CONNECT_TIMEOUT)
-        check('hash: a link assigned to location.hash there is taken and connects', bool(code_hc), f'{status(hc)} | {note(hc)}')
+        check('hash: #/shell entered in a console tab asks for a room link or code', bool(wait_for(lambda: safe(lambda: hc.locator('form.term-form input[name=room]').count() == 1), 30)), status(hc))
+        hc.locator('form.term-form input[name=room]').fill(CODE.upper())
+        hc.locator('form.term-form button[type=submit]').click()
+        check('hash: a code typed there shows the room\'s computers', bool(wait_for(lambda: listed(hc) and hc.locator('.shell-row', has_text=id_b[:8]).count() == 1, CONNECT_TIMEOUT)), status(hc))
+        hc.locator('.shell-row', has_text=id_b[:8]).get_by_role('button', name='Open bravo-pc').click()
+        check('hash: Open there connects in the same tab', bool(connected(hc, 'bravo-pc')) and len(hc.context.pages) == 1, f'{status(hc)} | {note(hc)}')
+        leave(hc)
+        wait_for(lambda: listed(hc), 30)
+        hc.evaluate('h => { location.hash = h }', link(CODE, id_b).split('#', 1)[1])
+        check('hash: a link assigned to location.hash there is taken and connects', bool(connected(hc, 'bravo-pc')), f'{status(hc)} | {note(hc)}')
         check('hash: and the address bar keeps only #/shell', safe(lambda: hc.evaluate('location.hash')) == '#/shell', str(safe(lambda: hc.evaluate('location.hash'))))
-        hc.get_by_role('button', name='Leave').click()
-        wait_for(lambda: status(hc) == 'Ended', 15)
+        leave(hc)
+        wait_for(lambda: listed(hc), 30)
+        hc.evaluate('h => { location.hash = h }', OLD_LINK.split('#', 1)[1])
+        check(
+            'old link: a link of the earlier version says so and offers the room field',
+            bool(wait_for(lambda: OLD_LINK_TEXT in (safe(lambda: hc.locator('.term-elsewhere').inner_text(timeout=2000)) or '') and hc.locator('form.term-form input[name=room]').count() == 1, 30))
+            and safe(lambda: hc.evaluate('location.hash')) == '#/shell',
+            f'{status(hc)} | {safe(lambda: hc.evaluate("location.hash"))}',
+        )
         hc.context.close()
+        r = cli('run', '-', '--', 'true', stdin=OLD_LINK + '\n')
+        check('old link: the client says so too and exits 255', r.returncode == 255 and OLD_LINK_TEXT in r.stderr, f'{r.returncode} {r.stderr[-300:]}')
 
-        r = cli('stop')
-        check('stop: it stops the agent, which exits 0', r.returncode == 0 and 'Stopped.' in r.stdout and exit_code(a.proc, 20) == 0, f'{r.stdout}{r.stderr} {a.proc.poll()}')
-        out_a = a.text()
-        check('agent: it never printed a password or a link', not any(s in out_a for s in secrets), out_a[-300:])
+        # ---------- rename ----------
+        r = cli('name', 'Bravo Two', env=ENV_B)
+        check('rename: name takes a new name, normalized', r.returncode == 0 and control_status(ENV_B).get('name') == 'bravo-two' and agent_json(ENV_B)['name'] == 'bravo-two', r.stdout + r.stderr)
+        check(
+            'rename: Tools > Shells shows the new name under the same agent id',
+            bool(wait_for(lambda: any(n == 'bravo-two' and oc == f'Linux · {id_b[:8]}' for n, oc, _ in rows(shells) or []), 60)),
+            str(rows(shells)),
+        )
+        r = cli('run', '-', '--lan', '--', 'echo RENAMED', stdin=link(CODE, 'bravo-two') + '\n')
+        check('rename: a link by the new name reaches it', r.returncode == 0 and r.stdout.strip() == 'RENAMED', f'{r.returncode} {r.stdout} {r.stderr[-300:]}')
+        d1.context.close()
 
-        # ---------- start, with another key ----------
-        agent_json(key=new_key())
-        r = cli('start', '--lan', '--allow-root')
-        v3 = info(r.stdout)
-        secrets += [v3['link']]
+        # ---------- turning itself off when unused ----------
+        # 2 minutes of 3 s each. A command running holds terminal access on past that; once it
+        # ends the clock restarts and access turns off.
+        dl = Agent(ENV_D, '--room', CODE_I, '--name', 'delta-pc', '--lan', '--allow-root')
+        id_d = info(cli('status', env=ENV_D).stdout)['agent']
+        cli('ask', 'off', env=ENV_D)
+        held_run = spawn('run', '-', '--lan', '--', 'sleep 14; echo IDLE-DONE', stdin=link(CODE_I, id_d) + '\n')
+        running = wait_for(lambda: 'a command since' in cli('status', env=ENV_D).stdout, CONNECT_TIMEOUT)
+        r = cli('idle', '2', env=ENV_D)
+        check('idle: idle takes minutes, answers with the status and saves them', bool(running) and r.returncode == 0 and control_status(ENV_D).get('idle') == 2 and agent_json(ENV_D).get('idle') == 2, f'{running} {r.stdout}{r.stderr}')
+        time.sleep(8)
+        check('idle: a command running keeps terminal access on past the idle time', control_status(ENV_D).get('access') is True, str(control_status(ENV_D))[:200])
+        rc, out, err = held_run.result(60)
+        ended_at = time.time()
+        check('idle: and the command ends normally', rc == 0 and ''.join(line for _, line in out).strip() == 'IDLE-DONE', f'{rc} {out} {err[-300:]}')
+        off_at = wait_for(lambda: time.time() if control_status(ENV_D).get('access') is False else None, 40, 0.5)
         check(
-            'start: it starts the agent in the background and prints the same values with the new agent id',
-            r.returncode == 0 and (v3['room'], v3['name'], v3['password']) == (v2['room'], name, v2['password']) and v3['agent'] and v3['agent'] != v2['agent'],
-            r.stdout + r.stderr,
+            'idle: once nothing runs, terminal access turns itself off after the idle time, and that is saved',
+            bool(off_at) and off_at - ended_at >= 4 and agent_json(ENV_D).get('access') is False,
+            f'{off_at and round(off_at - ended_at, 1)} {control_status(ENV_D)}',
         )
-        saved = json.load(open(os.path.join(STATE, 'agent.json')))
-        log = os.path.join(STATE, 'agent.log')
-        check('start: its options are saved and its log is private', saved['lan'] is True and saved['allowRoot'] is True and oct(os.stat(log).st_mode & 0o777) == '0o600', str({k: saved[k] for k in ('lan', 'allowRoot')}))
-        r = cli('start')
-        check('start: a second start finds it running and prints its values', r.returncode == 0 and info(r.stdout)['agent'] == v3['agent'], r.stdout + r.stderr)
-        changed = spawn('run', '--lan', '--timeout', '40', '--', 'true', env=typed)
-        other = spawn('run', '-', '--lan', '--timeout', '40', '--', 'true', stdin=re.sub(r'/[0-9a-f]{16}$', '/' + v2['agent'], v3['link']) + '\n')
-        # Leave cleared the values, so a reload shows the form.
-        tk.reload()
-        fill_form(tk, v2)
+        r = cli('idle', 'never', env=ENV_D)
+        check('idle: never is 0', r.returncode == 0 and control_status(ENV_D).get('idle') == 0, r.stdout + r.stderr)
+        r = cli('idle', '-5', env=ENV_D)
+        check('idle: a value that is not minutes exits 2', r.returncode == 2, f'{r.returncode} {r.stderr[-200:]}')
+        printed_d = dl.stop()
+
+        # ---------- the control channel ----------
+        state_b = ENV_B['URLETC_TERM_HOME']
+        ctl = json.load(open(os.path.join(state_b, 'run', 'control.json')))
         check(
-            "pin: the browser refuses another computer's key for pinned values",
-            bool(wait_for(lambda: status(tk).startswith('This is not the computer these values reached before: its key changed.'), CONNECT_TIMEOUT)),
-            f'{status(tk)} | {note(tk)}',
+            'control: control.json and the socket are this account\'s alone',
+            oct(os.stat(os.path.join(state_b, 'run', 'control.json')).st_mode & 0o777) == '0o600' and oct(os.stat(ctl['pipe']).st_mode & 0o777) == '0o600',
         )
-        tk.context.close()
-        rc, _, err = changed.result()
-        check('pin: so does the command line, with exit 255', rc == 255 and 'its key changed' in err, f'{rc} {err[-300:]}')
-        r = cli('run', '-', '--lan', '--', 'echo', 'NEWKEY', env=CLIENT, stdin=v3['link'] + '\n')
-        check('pin: a link naming the agent reaches it whatever is pinned', r.returncode == 0 and r.stdout.strip() == 'NEWKEY', f'{r.returncode} {r.stdout} {r.stderr[-200:]}')
-        rc, _, err = other.result()
-        check('pin: a link naming another agent is refused with exit 255', rc == 255 and 'not the one this link names' in err, f'{rc} {err[-300:]}')
-        r = cli('stop')
-        st = cli('status')
-        check('stop: the background agent stops, and status then exits 3', r.returncode == 0 and 'Stopped.' in r.stdout and st.returncode == 3, f'{r.stdout}{r.stderr} | {st.returncode}')
+        check('control: a request without the token is closed unanswered', control_request(state_b, {'op': 'status'}, token='0' * 32) == b'')
+        ans = json.loads(control_request(state_b, {'op': 'status'}) or b'{}')
+        check(
+            'control: status answers with version 3, the room, name, access, link, agent id and devices',
+            ans.get('v') == 3 and ans.get('code') == CODE and ans.get('name') == 'bravo-two' and ans.get('access') is True and ans.get('link') == link(CODE, id_b) and ans.get('agent') == id_b and isinstance(ans.get('devices'), list),
+            str(ans)[:300],
+        )
+        check('control: a bad room is refused with its reason', json.loads(control_request(state_b, {'op': 'room', 'code': 'abc'}) or b'{}').get('error', '').startswith('That is not a room link or code'))
+        ans = json.loads(control_request(state_b, {'op': 'ask', 'on': True}) or b'{}')
+        check('control: ask {on} turns asking on again', not ans.get('error') and control_status(ENV_B).get('ask') is True, str(ans)[:200])
+        ans = json.loads(control_request(state_b, {'op': 'name', 'name': '--'}) or b'{}')
+        check('control: a name normName refuses is refused with its reason', bool(ans.get('error')) and control_status(ENV_B).get('name') == 'bravo-two', str(ans)[:200])
+
+        # ---------- stop ----------
+        r = cli('stop', env=ENV_B)
+        check('stop: it stops the foreground agent, which exits 0', r.returncode == 0 and 'Stopped.' in r.stdout and exit_code(b.proc, 20) == 0, f'{r.stdout}{r.stderr} {b.proc.poll()}')
+        r = cli('stop', env=ENV_A)
+        st = cli('status', env=ENV_A)
+        check('stop: the background agent stops, and status then exits 3', r.returncode == 0 and 'Stopped.' in r.stdout and st.returncode == 3 and 'not running' in st.stderr, f'{r.stdout}{r.stderr} | {st.returncode}')
 
         # ---------- addresses ----------
+        printed_c = c.stop()
+        c = Agent(ENV_C, '--room', CODE, '--name', 'alpha-pc', '--allow-root')
         # Without --lan the agent's own interface addresses never reach the browser. Read from
         # what the browser is handed once the agent's description has arrived, plus a few
-        # seconds of trickled candidates. The agent gathers host candidates on every network,
-        # while a server-reflexive one needs a STUN answer that some networks never give
-        # (werift's STUN requests go unanswered on GitHub's runners), so this holds whether or
-        # not the two can meet without host candidates.
-        agent_json(lan=False)
-        a = Agent('--allow-root')
-        link = info(cli('status').stdout)['link']
+        # seconds of trickled candidates, with nothing else left in the room. The agent gathers
+        # host candidates on every network, while a server-reflexive one needs a STUN answer
+        # that some networks never give (werift's STUN requests go unanswered on GitHub's
+        # runners), so this holds whether or not the two can meet without host candidates.
         ctx = browser.new_context()
         ctx.add_init_script(
             "window.__cands=[];window.__described=0;const add=RTCPeerConnection.prototype.addIceCandidate;"
@@ -780,34 +1207,40 @@ try:
             "RTCPeerConnection.prototype.setRemoteDescription=function(d){window.__described++;for(const l of String((d&&d.sdp)||'').split('\\r\\n'))if(l.startsWith('a=candidate'))window.__cands.push(l);return srd.apply(this,arguments)}"
         )
         pg = ctx.new_page()
-        pg.goto(link)
+        pg.goto(link(CODE, id_c))
         described = wait_for(lambda: pg.evaluate('window.__described'), CONNECT_TIMEOUT)
         time.sleep(5)
-        cands = [c for c in pg.evaluate('window.__cands') if ' typ ' in c]
+        cands = [x for x in pg.evaluate('window.__cands') if ' typ ' in x]
         check(
             'addresses: without --lan the browser gets no host or IPv6 candidate from the agent',
-            bool(described) and not any(' typ host' in c for c in cands) and not any(re.search(r' [0-9a-fA-F]*:[0-9a-fA-F:]+ \d+ typ ', c) for c in cands),
+            bool(described) and not any(' typ host' in x for x in cands) and not any(re.search(r' [0-9a-fA-F]*:[0-9a-fA-F:]+ \d+ typ ', x) for x in cands),
             f'agent description {"arrived" if described else "never arrived"}, tab {status(pg)!r}, candidates {cands[:4]}',
         )
         ctx.close()
-        a.stop()
+        printed_c += c.stop()
         browser.close()
 
     # ---------- what stays behind ----------
-    audit_file = os.path.join(STATE, 'audit.jsonl')
-    audit = open(audit_file).read()
-    events = {json.loads(line)['ev'] for line in audit.splitlines() if line.strip()}
-    want = {'start', 'connect', 'leave', 'end', 'busy', 'evict', 'run', 'exit', 'new-password', 'changed', 'stop'}
-    check('audit: shells, drops, commands, busy, eviction, new-password and stop are recorded', want <= events, str(sorted(want - events)))
-    check('audit: no password or link is in it, and it is private to this account', not any(s and s in audit for s in secrets) and oct(os.stat(audit_file).st_mode & 0o777) == '0o600')
-    check('audit: no command text or output is in it', 'out-1' not in audit and 'PINNED' not in audit and 'SUM-' not in audit)
+    audits = {k: open(os.path.join(e['URLETC_TERM_HOME'], 'audit.jsonl')).read() for k, e in (('a', ENV_A), ('b', ENV_B), ('c', ENV_C), ('d', ENV_D))}
+    events = {json.loads(line)['ev'] for a in audits.values() for line in a.splitlines() if line.strip()}
+    want = {'start', 'connect', 'leave', 'end', 'busy', 'evict', 'run', 'exit', 'changed', 'access-on', 'access-off', 'room', 'stop'}
+    want |= {'ask-on', 'ask-off', 'allow', 'deny', 'password-on', 'password-new', 'password-off', 'name', 'idle', 'wrong-password'}
+    check('audit: shells, drops, commands, busy, eviction, changes, access, room, the options, answers and stop are recorded', want <= events, str(sorted(want - events)))
+    check(
+        'audit: no code, link or password is in it, and it is private to this account',
+        not any(s in a for a in audits.values() for s in secrets) and all(oct(os.stat(os.path.join(e['URLETC_TERM_HOME'], 'audit.jsonl')).st_mode & 0o777) == '0o600' for e in (ENV_A, ENV_B, ENV_C, ENV_D)),
+        str([s for a in audits.values() for s in secrets if s in a]),
+    )
+    check('audit: no command text or output is in it', not any(w in a for a in audits.values() for w in ('out-1', 'SUM-', 'BACK', 'HOME=', 'late')))
+    printed = open(log_a).read() + b.text() + printed_c + printed_d
+    check('agent: it never printed a code, a link or a password', not any(s in printed for s in secrets), printed[-300:])
     check('end: script(1) wrote no typescript file', not glob.glob(os.path.join(WORK, '**', 'typescript'), recursive=True))
 except Exception:
     import traceback
     check('the run itself completes', False, traceback.format_exc()[-1500:])
 finally:
-    for home in (STATE, os.path.join(WORK, 'asked')):
-        subprocess.run(['node', AGENT, 'stop'], cwd=WORK, env={**ENV, 'URLETC_TERM_HOME': home}, capture_output=True, timeout=60)
+    for home in homes:
+        subprocess.run(['node', AGENT, 'stop'], cwd=WORK, env={**BASE_ENV, 'HOME': WORK, 'URLETC_TERM_HOME': home}, capture_output=True, timeout=60)
     for pr in procs:
         if pr.poll() is None:
             pr.kill()

@@ -1,10 +1,11 @@
 // Terminal access without a network (src/p2p/term-core.mjs, scripts/urletc.mjs,
-// ARCHITECTURE 5.8): the room, name and password and the link that holds them, room derivation,
-// what the sealed channel refuses, the agent's arguments, files and host rules (environment, ICE
-// candidates, root-equivalent accounts, terminal output), and the single-file build the app
-// serves. Node 22.18+ (it imports a TypeScript module).
+// ARCHITECTURE 5.8): join codes and the links that carry them, the shell room derivation and
+// its separation from the app's code rooms, what the sealed channel refuses, the agent's
+// arguments, its agent.json and the commands that need no agent, host rules (environment, ICE
+// candidates, root-equivalent accounts, terminal output), key links, and the single-file build
+// the app serves. Node 22.18+ (it imports a TypeScript module).
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, pbkdf2Sync } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -15,7 +16,10 @@ import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
 import { cleanWinEnv, OWN_RUN_LABEL, questionAnswer, questionArgs, splitOwnRun, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
 import { FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
 import {
+  ACCESS_DEFAULT,
+  BAD_ROOM,
   cleanEnv,
+  clipboardRoom,
   DECLINED,
   dropSequences,
   HOST_DROPPED,
@@ -44,49 +48,46 @@ const rejects = async (p) =>
   )
 const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
 const hex = (b) => createHash('sha256').update(b).digest('hex')
+const json = (v) => JSON.stringify(v)
 
-// ---------- values ----------
-check('protocol: version 2, kind shell', core.TERM_VERSION === 2 && core.TERM_KIND === 'shell')
+// ---------- codes and names ----------
+check('protocol: version 3, kind shell', core.TERM_VERSION === 3 && core.TERM_KIND === 'shell')
 check(
   'protocol: frame types as agent and devices number them',
-  JSON.stringify(core.F) === JSON.stringify({ OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8 }),
+  JSON.stringify(core.F) === JSON.stringify({ OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9 }),
   JSON.stringify(core.F),
 )
+check('protocol: the two systems an agent says it runs on', json(core.OSES) === json(['linux', 'windows']))
+check('protocol: terminal access is on unless agent.json says otherwise', ACCESS_DEFAULT === true)
 const discovery = readFileSync(new URL('../src/p2p/discovery.ts', import.meta.url), 'utf8')
 check(
-  "values: the alphabet is the join codes', with no 0, o, 1, i or l",
+  "codes: the alphabet is the join codes', with no 0, o, 1, i or l",
   discovery.includes(`CODE_ALPHABET = '${core.ALPHABET}'`) && !/[01oil]/.test(core.ALPHABET) && core.ALPHABET.length === 31,
 )
-const rooms = Array.from({ length: 200 }, core.newRoom)
-const passwords = Array.from({ length: 200 }, core.newPassword)
-const inAlphabet = (s) => [...s].every((c) => core.ALPHABET.includes(c))
+const CODE = 'v5npwa47'
 check(
-  'values: a room is 8 characters of the alphabet',
-  rooms.every((r) => r.length === 8 && inAlphabet(r) && core.normRoom(r) === r),
+  'codes: a join code as the app normalizes one, case, spaces and dashes dropped',
+  core.normCode(' V5NP-WA47 ') === CODE && core.normCode('v5np wa47') === CODE && core.normCode('V5N_P.W/A47') === CODE,
 )
 check(
-  'values: a password is 12 characters of the alphabet',
-  passwords.every((p) => p.length === 12 && inAlphabet(p) && core.normPassword(p) === p),
-)
-check('values: generated ones do not repeat', new Set(rooms).size === rooms.length && new Set(passwords).size === passwords.length)
-const P = passwords[0]
-const shown = core.showPassword(P)
-check('password: shown as xxxx-xxxx-xxxx', /^[2-9a-z]{4}-[2-9a-z]{4}-[2-9a-z]{4}$/.test(shown) && shown.replace(/-/g, '') === P, shown)
-check(
-  'password: typed with spaces, dashes or capitals it is the same password',
-  core.normPassword(shown) === P && core.normPassword(` ${shown.toUpperCase().replace(/-/g, ' ')} `) === P,
-)
-check(
-  'password: a wrong length or a character outside the alphabet is refused',
-  core.normPassword(P.slice(1)) === null && core.normPassword(`${P}2`) === null && core.normPassword(`${P.slice(1)}0`) === null && core.normPassword(undefined) === null,
+  'codes: 8 to 32 letters and digits, any of them when typed by hand',
+  core.normCode('abc12345') === 'abc12345' &&
+    core.normCode('o0il1o0i') === 'o0il1o0i' &&
+    core.normCode('a'.repeat(32)) === 'a'.repeat(32) &&
+    core.normCode('abc1234') === null &&
+    core.normCode('a'.repeat(33)) === null &&
+    core.normCode('') === null &&
+    core.normCode(undefined) === null &&
+    core.normCode('ção-ñ-é') === null,
 )
 check(
-  'room and name: typed text becomes lowercase words joined by single dashes',
-  core.normRoom('  Team  Room ') === 'team-room' && core.normName("Ana's PC.local") === 'anas-pc-local' && core.normName('a__b..c') === 'a-b-c',
-)
-check(
-  'room and name: a room needs 4 to 32, a name 1 to 32',
-  core.normRoom('abc') === null && core.normRoom('abcd') === 'abcd' && core.normName('x') === 'x' && core.normName('') === null && core.normRoom('a'.repeat(33)) === null,
+  'names: typed text becomes lowercase words joined by single dashes, 1 to 32 of them',
+  core.normName("Ana's PC.local") === 'anas-pc-local' &&
+    core.normName('a__b..c') === 'a-b-c' &&
+    core.normName('x') === 'x' &&
+    core.normName('') === null &&
+    core.normName('!!!') === null &&
+    core.normName('a'.repeat(33)) === null,
 )
 const names = ['DESKTOP-7Q2M1K', "Ana's MacBook Pro.local", 'ip-10-0-0-1.ec2.internal', '---', '', undefined, 'Ünïcødé', 'x'.repeat(31) + '.y', 'a'.repeat(50)]
 const defaults = names.map(core.defaultName)
@@ -107,54 +108,100 @@ check(
 )
 
 // ---------- links ----------
+const ORIGIN = 'https://urletc.vercel.app'
 const AID = 'a1b2c3d4e5f60718'
-const link = core.shellLink('https://urletc.vercel.app/', 'team-room', 'ana-pc', P, AID)
-const parsed = core.parseShellLink(link)
+const byId = core.shellLink(`${ORIGIN}/`, CODE, AID)
+const byName = core.shellLink(ORIGIN, CODE, 'ana-pc')
+const roomOnly = core.shellLink(ORIGIN, CODE)
 check(
-  'link: #/shell/<room>/<name>/<password>/<agent id>, and it parses back',
-  link === `https://urletc.vercel.app/#/shell/team-room/ana-pc/${P}/${AID}` &&
-    JSON.stringify(parsed) === JSON.stringify({ room: 'team-room', name: 'ana-pc', password: P, agent: AID }),
-  link,
+  'link: #/shell/<code>/<agent id>, #/shell/<code>/<name> and #/shell/<code>',
+  byId === `${ORIGIN}/#/shell/${CODE}/${AID}` && byName === `${ORIGIN}/#/shell/${CODE}/ana-pc` && roomOnly === `${ORIGIN}/#/shell/${CODE}`,
+  json([byId, byName, roomOnly]),
 )
 check(
-  'link: without the agent id it parses with none, and a bare fragment parses',
-  core.parseShellLink(`#/shell/team-room/ana-pc/${P}`)?.agent === '' && core.parseShellLink(link.slice(link.indexOf('#')))?.agent === AID,
+  'link: each parses back; 16 hex is an agent id, anything else a name',
+  json(core.parseShellLink(byId)) === json({ code: CODE, id: AID, name: '' }) &&
+    json(core.parseShellLink(byName)) === json({ code: CODE, id: '', name: 'ana-pc' }) &&
+    json(core.parseShellLink(roomOnly)) === json({ code: CODE, id: '', name: '' }),
 )
 check(
-  'link: the password as shown, and capitals, parse to the same values',
-  JSON.stringify(core.parseShellLink(`#/shell/Team-Room/ANA-PC/${shown.toUpperCase()}/${AID.toUpperCase()}`)) === JSON.stringify(parsed),
+  'link: a bare fragment, a path without the #, capitals, a trailing slash and a query parse the same',
+  json(core.parseShellLink(`#/shell/${CODE.toUpperCase()}/${AID.toUpperCase()}/`)) === json(core.parseShellLink(byId)) &&
+    json(core.parseShellLink(`${ORIGIN}/shell/${CODE}/Ana-PC`)) === json(core.parseShellLink(byName)) &&
+    json(core.parseShellLink(`${roomOnly}/?x=1`)) === json(core.parseShellLink(roomOnly)) &&
+    json(core.parseShellLink(`  ${byId}\n`)) === json(core.parseShellLink(byId)),
 )
 check(
-  'link: a password of the wrong length or alphabet, a short room or no values is no link',
-  core.parseShellLink(`#/shell/team-room/ana-pc/${P.slice(1)}`) === null &&
-    core.parseShellLink(`#/shell/team-room/ana-pc/${P.slice(1)}0`) === null &&
-    core.parseShellLink(`#/shell/abc/ana-pc/${P}`) === null &&
-    core.parseShellLink('#/shell') === null,
+  'link: a code outside 8 to 32, a name normName refuses, more path or no code is no link',
+  core.parseShellLink(`#/shell/v5npwa4/${AID}`) === null &&
+    core.parseShellLink(`#/shell/${'a'.repeat(33)}`) === null &&
+    core.parseShellLink(`#/shell/${CODE}/---`) === null &&
+    core.parseShellLink(`#/shell/${CODE}/ana-pc/more`) === null &&
+    core.parseShellLink('#/shell') === null &&
+    core.parseShellLink('#/shell/') === null &&
+    core.parseShellLink(`#/join/${CODE}`) === null,
+)
+// A password of the earlier shape: 12 characters of the alphabet, shown dashed in fours.
+const P = 'k7m2p9x4q3w8'
+const shown = `${P.slice(0, 4)}-${P.slice(4, 8)}-${P.slice(8)}`
+const oldLinks = [`${ORIGIN}/#/shell/team-room/ana-pc/${P}/${AID}`, `#/shell/teamroom/ana-pc/${shown}`, `${ORIGIN}/#/shell/team-room/ana-pc/${P}`]
+check(
+  'old link: #/shell/<room>/<name>/<password>[/<agent id>] is recognised as an earlier version and parses as no link',
+  oldLinks.every((l) => core.isOldShellLink(l) && core.parseShellLink(l) === null),
+  json(oldLinks.map((l) => [core.isOldShellLink(l), core.parseShellLink(l)])),
 )
 check(
-  'link: a damaged agent id fails the whole link instead of dropping the check',
-  core.parseShellLink(`#/shell/team-room/ana-pc/${P}/${AID}0`) === null &&
-    core.parseShellLink(`#/shell/team-room/ana-pc/${P}/${AID.slice(1)}`) === null &&
-    core.parseShellLink(`#/shell/team-room/ana-pc/${P}/zz`) === null &&
-    core.parseShellLink(`#/shell/team-room/ana-pc/${P}/${AID}/`)?.agent === AID,
+  'old link: a link of this version, the bare form or a join link is not one',
+  [byId, byName, roomOnly, '#/shell', `#/join/${CODE}`].every((l) => !core.isOldShellLink(l)),
+)
+check(
+  'room input: a #/join/ or #/shell/ link, or the code typed with spaces, dashes or capitals, gives the code',
+  [`${ORIGIN}/#/join/${CODE.toUpperCase()}`, `#/join/${CODE}?p=1&private`, byId, byName, roomOnly, 'V5NP WA47', 'v5np-wa47', ` ${CODE}\n`].every((s) => core.parseRoomInput(s) === CODE),
+  json([`#/join/${CODE}?p=1&private`, 'V5NP WA47'].map(core.parseRoomInput)),
+)
+check(
+  "room input: a persistent room's #/r/ link, a short code, an old shell link or other text is none",
+  [`${ORIGIN}/#/r/${'A'.repeat(22)}`, 'abc', `#/join/abc`, oldLinks[0], 'https://example.com/page', 'not a code at all!', '', undefined].every((s) => core.parseRoomInput(s) === null),
+  json([`${ORIGIN}/#/r/${'A'.repeat(22)}`, 'abc', oldLinks[0], 'https://example.com/page'].map(core.parseRoomInput)),
+)
+check(
+  'clipboard: Windows start takes only a whole <origin>/#/shell/<code> link, what Download App copies',
+  clipboardRoom(`${roomOnly}\r\n`, ORIGIN) === CODE &&
+    clipboardRoom(byName, `${ORIGIN}/`) === CODE &&
+    clipboardRoom(`${ORIGIN}/#/join/${CODE}`, ORIGIN) === null &&
+    clipboardRoom(`https://example.com/#/shell/${CODE}`, ORIGIN) === null &&
+    clipboardRoom(`see ${roomOnly}`, ORIGIN) === null &&
+    clipboardRoom(CODE, ORIGIN) === null &&
+    clipboardRoom(oldLinks[0], ORIGIN) === null &&
+    clipboardRoom(undefined, ORIGIN) === null,
 )
 
 // ---------- rooms ----------
-const base = await core.deriveShellRoom('team-room', 'ana-pc', P)
-const again = await core.deriveShellRoom('team-room', 'ana-pc', P)
+const base = await core.deriveShellRoom(CODE)
+const again = await core.deriveShellRoom(CODE)
 check(
-  'rooms: the same values derive the same room, SDP password and key',
-  base.roomId === again.roomId && base.password === again.password && eq(base.psk, again.psk) && /^shell-[A-Za-z0-9_-]{22}$/.test(base.roomId) && base.psk.length === 32,
+  "rooms: a code derives the same shell room, SDP password and key every time",
+  base.roomId === again.roomId && base.password === again.password && eq(base.psk, again.psk) && /^shell3-[A-Za-z0-9_-]{22}$/.test(base.roomId) && base.psk.length === 32,
   base.roomId,
 )
-const others = await Promise.all([
-  core.deriveShellRoom('team-roon', 'ana-pc', P),
-  core.deriveShellRoom('team-room', 'ana-pd', P),
-  core.deriveShellRoom('team-room', 'ana-pc', passwords[1]),
-])
+const other = await core.deriveShellRoom('v5npwa48')
+check('rooms: another code changes all three', other.roomId !== base.roomId && other.password !== base.password && !eq(other.psk, base.psk))
+// The app's code room for the same code (codeRoom, src/p2p/discovery.ts), with the salt and
+// iteration count read from its source.
+const appSalt = /salt: enc\.encode\('([^']+)'\), iterations: CODE_KDF_ITERATIONS/.exec(discovery)?.[1]
+const appIterations = Number(/const CODE_KDF_ITERATIONS = ([\d_]+)/.exec(discovery)?.[1].replace(/_/g, ''))
+const appBits = appSalt && appIterations ? pbkdf2Sync(CODE, appSalt, appIterations, 32, 'sha256') : Buffer.alloc(0)
+const appRoom = { roomId: `wt-code2-${appBits.subarray(0, 12).toString('hex')}`, password: appBits.subarray(12).toString('base64') }
+const shellSalt = /const SALT = enc\.encode\('([^']+)'\)/.exec(readFileSync(new URL('../src/p2p/term-core.mjs', import.meta.url), 'utf8'))?.[1]
 check(
-  'rooms: changing the room, the name or the password changes all three',
-  others.every((o) => o.roomId !== base.roomId && o.password !== base.password && !eq(o.psk, base.psk)),
+  "rooms: a code's shell room is not its app room: another salt, so neither room id, password nor key gives the other",
+  appBits.length === 32 &&
+    shellSalt === 'urletc/term/v3' &&
+    appSalt !== shellSalt &&
+    base.roomId !== appRoom.roomId &&
+    base.password !== appRoom.password &&
+    ![appBits.subarray(0, 12), appBits.subarray(12)].some((b) => Buffer.from(base.psk).includes(b) || base.roomId.includes(b.toString('hex'))),
+  json({ appSalt, appIterations, shellSalt }),
 )
 const akPair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])
 const akPub = new Uint8Array(await crypto.subtle.exportKey('raw', akPair.publicKey))
@@ -163,20 +210,29 @@ check(
   (await core.agentId(akPub)) === hex(akPub).slice(0, 16) && (await core.deviceCode(akPub)) === hex(akPub).slice(0, 8),
 )
 check(
-  'ids: the pin for a set of values hashes the PBKDF2-derived room id, not the password',
-  (await core.pinKey(base)) === hex(`urletc/term/v2|pin|${base.roomId}`) && (await core.pinKey(base)) !== (await core.pinKey({ roomId: `${base.roomId}x` })),
+  'ids: a pin hashes the PBKDF2-derived room id and the name, not the code',
+  (await core.pinKey(base, 'ana-pc')) === hex(`urletc/term/v3|pin|${base.roomId}|ana-pc`) &&
+    (await core.pinKey(base, 'ana-pc')) !== (await core.pinKey(base, 'ana-pd')) &&
+    (await core.pinKey(base, 'ana-pc')) !== (await core.pinKey(other, 'ana-pc')) &&
+    !(await core.pinKey(base, 'ana-pc')).includes(CODE),
 )
 
 // ---------- handshake ----------
 const eph = new Uint8Array(32).fill(7)
-const hello = core.helloTranscript('shell', base.roomId, eph, 'sha-256 AA', 'sha-256 BB')
+const hello = core.helloTranscript('shell', base.roomId, eph, 'sha-256 AA', 'sha-256 BB', 'ana-pc', 'linux')
 const sig = await core.signWith(akPair.privateKey, hello)
 check('handshake: the agent signature verifies on its own transcript', await core.verifyWith(akPub, sig, hello))
 check(
   'handshake: the signature fails on another connection, room or kind',
-  !(await core.verifyWith(akPub, sig, core.helloTranscript('shell', base.roomId, eph, 'sha-256 AA', 'sha-256 CC'))) &&
-    !(await core.verifyWith(akPub, sig, core.helloTranscript('shell', others[0].roomId, eph, 'sha-256 AA', 'sha-256 BB'))) &&
-    !(await core.verifyWith(akPub, sig, core.helloTranscript('watch', base.roomId, eph, 'sha-256 AA', 'sha-256 BB'))),
+  !(await core.verifyWith(akPub, sig, core.helloTranscript('shell', base.roomId, eph, 'sha-256 AA', 'sha-256 CC', 'ana-pc', 'linux'))) &&
+    !(await core.verifyWith(akPub, sig, core.helloTranscript('shell', other.roomId, eph, 'sha-256 AA', 'sha-256 BB', 'ana-pc', 'linux'))) &&
+    !(await core.verifyWith(akPub, sig, core.helloTranscript('watch', base.roomId, eph, 'sha-256 AA', 'sha-256 BB', 'ana-pc', 'linux'))),
+)
+check(
+  'handshake: the hello signs the name and OS it states, so a list cannot be told another',
+  !(await core.verifyWith(akPub, sig, core.helloTranscript('shell', base.roomId, eph, 'sha-256 AA', 'sha-256 BB', 'ana-pd', 'linux'))) &&
+    !(await core.verifyWith(akPub, sig, core.helloTranscript('shell', base.roomId, eph, 'sha-256 AA', 'sha-256 BB', 'ana-pc', 'windows'))) &&
+    !(await core.verifyWith(akPub, sig, core.helloTranscript('shell', base.roomId, eph, 'sha-256 AA', 'sha-256 BB', 'ana-pc|os|windows', 'linux'))),
 )
 const agentEph = new Uint8Array(32).fill(9)
 const join = core.joinTranscript('shell', base.roomId, eph, agentEph, 'sha-256 BB', 'sha-256 AA')
@@ -228,8 +284,8 @@ async function pair(psk = base.psk) {
   const own = await ag5.seal(core.F.OUT, new Uint8Array(4))
   check('channel: a frame cannot be reflected back to its sender', await rejects(ag5.open(own)))
   const { agent: ag6 } = await pair(base.psk)
-  const { peer: pe6 } = await pair(others[2].psk)
-  check('channel: another password opens nothing', await rejects(pe6.open(await ag6.seal(core.F.OUT, new Uint8Array(1)))))
+  const { peer: pe6 } = await pair(other.psk)
+  check("channel: another code's key opens nothing", await rejects(pe6.open(await ag6.seal(core.F.OUT, new Uint8Array(1)))))
   const { agent: ag7, peer: pe7 } = await pair()
   const burst = await Promise.all(Array.from({ length: 20 }, (_, i) => ag7.seal(core.F.OUT, new Uint8Array(i * 300))))
   const opened = await Promise.all(burst.map((f) => pe7.open(f)))
@@ -260,24 +316,50 @@ check(
     core.decodeSize(new Uint8Array(3)) === null,
 )
 
+
 // ---------- arguments ----------
 const d = parseArgs([])
 check(
   'args: no command is start, with nothing set',
-  d.cmd === 'start' && !d.room && !d.name && !d.lan && !d.allowRoot && d.tray && d.timeout === 60_000 && !d.link && !d.command.length,
+  d.cmd === 'start' && !d.room && !d.name && !d.lan && !d.allowRoot && d.tray && !d.hidden && d.timeout === 60_000 && !d.link && !d.command.length,
   JSON.stringify(d),
 )
-const s = parseArgs(['--room', 'Team Room', '--name', 'Ana PC', '--lan', '--allow-root'])
-check('args: options alone start, normalized', s.cmd === 'start' && s.room === 'team-room' && s.name === 'ana-pc' && s.lan && s.allowRoot, JSON.stringify(s))
+const s = parseArgs(['--room', `${ORIGIN}/#/join/V5NPWA47`, '--name', 'Ana PC', '--lan', '--allow-root'])
+check('args: options alone start, normalized, and --room takes a #/join/ link', s.cmd === 'start' && s.room === CODE && s.name === 'ana-pc' && s.lan && s.allowRoot, JSON.stringify(s))
+check(
+  'args: --room takes the code as typed or a #/shell/ link, on start and agent',
+  parseArgs(['start', '--room', 'V5NP-WA47']).room === CODE && parseArgs(['agent', '--room', byName]).room === CODE && parseArgs(['agent', '--room', roomOnly, '--no-tray']).room === CODE,
+)
+const badRoom = parseArgs(['start', '--room', 'abc'])
+check(
+  'args: a room that is no code or link is refused with its one-line reason, a #/r/ link and an old shell link too',
+  badRoom.error === BAD_ROOM &&
+    badRoom.brief === true &&
+    [`${ORIGIN}/#/r/${'A'.repeat(22)}`, oldLinks[0], 'https://example.com/page'].every((r) => parseArgs(['agent', '--room', r]).error === BAD_ROOM) &&
+    !!parseArgs(['agent', '--room']).error,
+  JSON.stringify(badRoom),
+)
+check('args: a name that normalizes to nothing valid is refused', !!parseArgs(['start', '--name', '!!!']).error && !!parseArgs(['agent', '--name']).error)
 check('args: agent takes --no-tray, start does not', parseArgs(['agent', '--no-tray']).tray === false && !!parseArgs(['start', '--no-tray']).error)
 check('args: start takes --hidden, agent does not', parseArgs(['start', '--hidden']).hidden === true && parseArgs([]).hidden === false && !!parseArgs(['agent', '--hidden']).error)
 check(
-  'args: a room or name that normalizes to nothing valid is refused',
-  !!parseArgs(['start', '--room', 'abc']).error && !!parseArgs(['start', '--name', '!!!']).error && !!parseArgs(['agent', '--room']).error,
+  'args: status and stop take no options',
+  ['status', 'stop'].every((c) => parseArgs([c]).cmd === c && !!parseArgs([c, '--lan']).error && !!parseArgs([c, CODE]).error),
 )
 check(
-  'args: status, new-password and stop take no options',
-  ['status', 'new-password', 'stop'].every((c) => parseArgs([c]).cmd === c && !!parseArgs([c, '--lan']).error),
+  'args: access takes on or off and nothing else',
+  parseArgs(['access', 'on']).access === true &&
+    parseArgs(['access', 'off']).access === false &&
+    [['access'], ['access', 'yes'], ['access', 'on', 'off'], ['access', 'on', '--lan']].every((a) => !!parseArgs(a).error),
+)
+check(
+  'args: room takes a code or link, or "-" for standard input',
+  parseArgs(['room', byId]).room === CODE &&
+    parseArgs(['room', 'V5NP WA47']).room === CODE &&
+    parseArgs(['room', '-']).roomStdin === true &&
+    !!parseArgs(['room']).error &&
+    !!parseArgs(['room', CODE, '--lan']).error &&
+    parseArgs(['room', 'abc']).error === BAD_ROOM,
 )
 const r = parseArgs(['run', '-', '--lan', '--timeout', '5', '--', 'ls', '--', '-la'])
 check(
@@ -294,32 +376,54 @@ check(
 )
 check(
   'args: connect takes one link and no command',
-  parseArgs(['connect', 'https://x/#/shell/a']).link === 'https://x/#/shell/a' && !!parseArgs(['connect', 'a', 'b']).error && !!parseArgs(['connect', '--', 'x']).error,
+  parseArgs(['connect', byName]).link === byName && !!parseArgs(['connect', 'a', 'b']).error && !!parseArgs(['connect', '--', 'x']).error,
 )
-check('args: start options are not client options, nor the reverse', !!parseArgs(['connect', '--room', 'abcd']).error && !!parseArgs(['start', '--timeout', '5']).error)
-check('args: an unknown command or option is refused', !!parseArgs(['share']).error && !!parseArgs(['screen']).error && !!parseArgs(['start', '--control']).error)
+check('args: start options are not client options, nor the reverse', !!parseArgs(['connect', '--room', CODE]).error && !!parseArgs(['start', '--timeout', '5']).error)
+check(
+  'args: an unknown command or option is refused, the removed new-password included',
+  !!parseArgs(['share']).error && !!parseArgs(['screen']).error && !!parseArgs(['new-password']).error && !!parseArgs(['start', '--control']).error,
+)
 
-// ---------- the agent's files and commands, with nothing running ----------
+// ---------- the agent's files and the commands that need no agent ----------
 {
   const home = mkdtempSync(path.join(os.tmpdir(), 'urletc-check-'))
   const env = { PATH: process.env.PATH, HOME: home, URLETC_TERM_HOME: path.join(home, 'state') }
-  const cli = (...args) => spawnSync(process.execPath, [path.join(SCRIPTS, 'urletc.mjs'), ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 })
-  const help = cli('--help')
+  const cli = (args, input) =>
+    spawnSync(process.execPath, [path.join(SCRIPTS, 'urletc.mjs'), ...args], {
+      encoding: 'utf8',
+      env,
+      input,
+      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      timeout: 30_000,
+    })
+  const help = cli(['--help'])
   check(
-    'usage: names the seven commands and how to keep a link out of shell history',
+    'usage: names the commands, access and room, and how to keep a link out of shell history',
     help.status === 0 &&
-      ['start', 'agent', 'status', 'new-password', 'stop', 'connect', 'run', '--no-tray', '--allow-root', '--timeout', 'URLETC_TERM_LINK', 'shell history'].every((w) =>
+      ['start', 'agent', 'status', 'stop', 'access on|off', 'room <code|link|->', 'connect', 'run', '--room', '--no-tray', '--allow-root', '--timeout', 'Tools > Shells', 'URLETC_TERM_LINK'].every((w) =>
         help.stdout.includes(w),
-      ),
+      ) &&
+      /shell\s+history/.test(help.stdout),
     help.stdout + help.stderr,
   )
-  const bad = cli('share')
-  check('usage: an unknown command exits 2 with the usage', bad.status === 2 && bad.stderr.includes('usage:'), bad.stderr)
-  const st = cli('status')
+  check('usage: no new-password command; the password is the optional one, set with password on', !help.stdout.includes('new-password') && /password on\|off\|new\|show/.test(help.stdout), help.stdout)
+  const bad = cli(['share'])
+  const removed = cli(['new-password'])
+  check(
+    'usage: an unknown command, new-password included, exits 2 with the usage',
+    bad.status === 2 && bad.stderr.includes('usage:') && removed.status === 2 && removed.stderr.includes('unknown command new-password'),
+    bad.stderr + removed.stderr,
+  )
+  const st = cli(['status'])
   check('status: with no agent running it says so and exits 3', st.status === 3 && /not running/.test(st.stderr), st.stdout + st.stderr)
-  const stop = cli('stop')
+  const stop = cli(['stop'])
   check('stop: with no agent running it exits 0', stop.status === 0 && /not running/.test(stop.stdout), stop.stdout + stop.stderr)
-  const np1 = cli('new-password')
+  const start = cli(['start'])
+  check(
+    'start: with no room saved and no terminal to ask on, it exits 2 naming --room',
+    start.status === 2 && start.stderr.trim() === 'No room: node scripts/urletc.mjs --room <code>' && cli(['status']).status === 3,
+    start.stdout + start.stderr,
+  )
   const file = path.join(env.URLETC_TERM_HOME, 'agent.json')
   const c1 = JSON.parse(readFileSync(file, 'utf8'))
   let machine = ''
@@ -330,17 +434,19 @@ check('args: an unknown command or option is refused', !!parseArgs(['share']).er
       /* the next one */
     }
   check(
-    'files: agent.json is made on first use, tied to this machine, with a key and generated values',
-    Object.keys(c1).join() === 'v,machine,room,name,password,lan,allowRoot,key' &&
-      c1.v === 1 &&
+    'files: agent.json is made on first use, tied to this machine, with a key, terminal access on, ask on, no password, 60 idle minutes and no room',
+    Object.keys(c1).join() === 'v,machine,name,lan,allowRoot,access,ask,password,idle,key' &&
+      c1.ask === true &&
+      c1.password === null &&
+      c1.idle === 60 &&
+      c1.v === 3 &&
       c1.machine === machine &&
-      core.normRoom(c1.room) === c1.room &&
-      c1.room.length === 8 &&
       c1.name === core.defaultName(os.hostname()) &&
-      core.normPassword(c1.password) === c1.password &&
+      c1.access === true &&
       !c1.lan &&
-      !c1.allowRoot,
-    JSON.stringify({ ...c1, password: '…', key: '…' }),
+      !c1.allowRoot &&
+      typeof c1.key === 'string',
+    JSON.stringify({ ...c1, key: '…' }),
   )
   const mode = (f) => statSync(f).mode & 0o777
   check(
@@ -348,25 +454,69 @@ check('args: an unknown command or option is refused', !!parseArgs(['share']).er
     mode(env.URLETC_TERM_HOME) === 0o700 && mode(file) === 0o600,
     `${mode(env.URLETC_TERM_HOME).toString(8)} ${mode(file).toString(8)}`,
   )
-  const np2 = cli('new-password')
+  const ag = cli(['agent', '--no-tray'])
+  check('agent: with no room it exits 2 at once, naming --room', ag.status === 2 && ag.stderr.includes('No room:') && ag.stderr.includes('--room <code>'), ag.stdout + ag.stderr)
+  const badStart = cli(['start', '--room', `${ORIGIN}/#/r/${'A'.repeat(22)}`])
+  check('start: a room that is no code or link exits 2 with only its reason', badStart.status === 2 && badStart.stderr.trim() === BAD_ROOM, badStart.stderr)
+  const rm = cli(['room', `${ORIGIN}/#/join/V5NPWA47`])
   const c2 = JSON.parse(readFileSync(file, 'utf8'))
   check(
-    'new-password: with no agent running it changes only the password and prints it',
-    np1.status === 0 &&
-      np2.status === 0 &&
-      c2.password !== c1.password &&
-      c2.room === c1.room &&
-      c2.key === c1.key &&
-      np2.stdout.includes(core.showPassword(c2.password)) &&
-      !np2.stdout.includes(c1.password),
-    np2.stdout + np2.stderr,
+    'room: with no agent running a #/join/ link is saved as the code for the next start, nothing else changing',
+    rm.status === 0 && rm.stdout.includes('joins room V5NPWA47 from its next start') && c2.code === CODE && c2.key === c1.key && c2.name === c1.name && c2.access === true,
+    rm.stdout + rm.stderr,
   )
-  writeFileSync(file, JSON.stringify({ ...c2, machine: 'another-computer' }))
-  cli('new-password')
+  const rm2 = cli(['room', '-'], `${ORIGIN}/#/shell/abcd2345efgh/ana-pc\n`)
+  const rm3 = cli(['room', '-'], 'abc\n')
+  check(
+    'room: "-" reads the link from standard input; one that is no room exits 2 and keeps the saved code',
+    rm2.status === 0 && rm3.status === 2 && rm3.stderr.includes(BAD_ROOM) && JSON.parse(readFileSync(file, 'utf8')).code === 'abcd2345efgh',
+    rm2.stdout + rm2.stderr + rm3.stderr,
+  )
+  const off = cli(['access', 'off'])
   const c3 = JSON.parse(readFileSync(file, 'utf8'))
   check(
-    'files: agent.json written on another computer gets a fresh room, password and key',
-    c3.machine === machine && c3.room !== c2.room && c3.password !== c2.password && c3.key !== c2.key && mode(file) === 0o600,
+    'access: with no agent running off is saved for the next start',
+    off.status === 0 && off.stdout.includes('Terminal access is off from its next start') && c3.access === false && c3.code === 'abcd2345efgh' && c3.key === c1.key,
+    off.stdout + off.stderr,
+  )
+  const lnk = cli(['connect', roomOnly])
+  const old = cli(['run', '-', '--', 'true'], `${oldLinks[0]}\n`)
+  const none = cli(['run', '--', 'true'])
+  check(
+    'connect and run: a link naming no computer exits 2; an old link and no link exit 255, before any network',
+    lnk.status === 2 &&
+      lnk.stderr.includes('Name a computer: …/#/shell/<code>/<name>') &&
+      old.status === 255 &&
+      old.stderr.includes('made by an earlier version of urletc') &&
+      none.status === 255 &&
+      none.stderr.includes('URLETC_TERM_LINK'),
+    [lnk, old, none].map((x) => `${x.status} ${x.stderr.trim()}`).join(' | '),
+  )
+  // agent.json of the version before shell rooms: {v: 1, …, room, password}.
+  writeFileSync(file, JSON.stringify({ v: 1, machine, room: 'team-room', name: 'ana-pc', password: P, lan: true, allowRoot: true, key: c1.key }))
+  const on = cli(['access', 'on'])
+  const c4 = JSON.parse(readFileSync(file, 'utf8'))
+  check(
+    'files: agent.json of the earlier version keeps its key, name and options; its room and password are dropped and no room is set',
+    on.status === 0 &&
+      Object.keys(c4).join() === 'v,machine,name,lan,allowRoot,access,ask,password,idle,key' &&
+      c4.password === null &&
+      c4.v === 3 &&
+      c4.key === c1.key &&
+      c4.name === 'ana-pc' &&
+      c4.lan === true &&
+      c4.allowRoot === true &&
+      c4.access === true &&
+      !JSON.stringify(c4).includes(P),
+    JSON.stringify({ ...c4, key: c4.key === c1.key ? 'kept' : 'changed' }),
+  )
+  writeFileSync(file, JSON.stringify({ ...c3, machine: 'another-computer', lan: true }))
+  cli(['access', 'off'])
+  const c5 = JSON.parse(readFileSync(file, 'utf8'))
+  check(
+    'files: agent.json written on another computer gets a fresh key and no room or options',
+    c5.machine === machine && c5.key !== c3.key && c5.code === undefined && c5.lan === false && c5.name === core.defaultName(os.hostname()) && mode(file) === 0o600,
+    JSON.stringify({ ...c5, key: '…' }),
   )
   rmSync(home, { recursive: true, force: true })
 }
@@ -445,13 +595,15 @@ check(
   )
   const dialog = rootQuestion(why)
   const typed = rootQuestion('sudo works without a password right now', true)
+  const accessOn = rootQuestion('sudo works without a password right now', true, 'Turn terminal access on anyway?')
   check(
-    'root: the question says what the values give, then asks; the terminal one says what the default is',
+    'root: the question says what the room gives, then asks; the terminal one says what the default is',
     dialog ===
-      'The account is an administrator that Windows elevates without asking, so whoever has the room, name and password could take over this whole computer, not just this account.\n\nStart anyway?' &&
-      typed.startsWith('Sudo works without a password right now, so whoever') &&
-      typed.endsWith('not just this account.\nStart anyway? [y/N] '),
-    JSON.stringify([dialog, typed]),
+      'The account is an administrator that Windows elevates without asking, so anyone in the room this computer joins could take over this whole computer, not just this account.\n\nStart anyway?' &&
+      typed.startsWith('Sudo works without a password right now, so anyone in the room') &&
+      typed.endsWith('not just this account.\nStart anyway? [y/N] ') &&
+      accessOn.endsWith('not just this account.\nTurn terminal access on anyway? [y/N] '),
+    JSON.stringify([dialog, typed, accessOn]),
   )
   check(
     'root: y or yes in any case is yes; anything else, an empty line or end of input, is No',
@@ -552,39 +704,65 @@ const relays = /const NOSTR_RELAYS = \[([^\]]*)\]/
 check('relays: the agent rendezvous on the same relays as the app', JSON.stringify(relays) === JSON.stringify(core.TERM_RELAYS), JSON.stringify(relays))
 const stun = /const STUN_SERVERS: RTCIceServer\[\] = (\[[^\n]*\])/.exec(session)?.[1]
 check('relays: and gather from the same STUN servers', !!stun && core.STUN_SERVERS.every((s) => stun.includes(s.urls)))
-const msg = `see ${link} now`
+const msg = `see ${byId} now`
+const TERM_NOTE = '[urletc terminal link removed: it opens a shared terminal]'
 check(
   'key links: a terminal link counts as a key link and is masked',
-  carriesKeyLink(msg) && carriesTermLink(msg) && maskKeyLinks(msg) === 'see [urletc terminal link removed: it opens a shared terminal] now',
+  carriesKeyLink(msg) && carriesTermLink(msg) && maskKeyLinks(msg) === `see ${TERM_NOTE} now`,
   maskKeyLinks(msg),
 )
 check(
-  'key links: through %23 and a redirector, and cut off inside the password, still a terminal link',
-  carriesTermLink(`https://www.google.com/url?q=https://urletc.vercel.app/%23/shell/team-room/ana-pc/${P}`) &&
-    carriesTermLink(`https://urletc.vercel.app/#/shell/team-room/ana-pc/${P.slice(0, 2)}`) &&
-    carriesTermLink(`https%3A%2F%2Furletc.vercel.app%2F%23%2Fshell%2Fteam-room%2Fana-pc%2F${shown}`),
+  "key links: a link to a computer by id or by name, or to the room's list, is a terminal link",
+  [byId, byName, roomOnly, `#/shell/${CODE}`, `${ORIGIN}/#/shell/${'a1'.repeat(16)}`].every(carriesTermLink),
+)
+const invite = `${ORIGIN}/#/join/${CODE}`
+check(
+  'key links: the #/join invite with the same code is an ordinary link and stays shareable',
+  !carriesKeyLink(invite) && !carriesKeyLink(`${invite}?p=1&private`) && maskKeyLinks(`join ${invite} or ${roomOnly}`) === `join ${invite} or ${TERM_NOTE}`,
+  maskKeyLinks(`join ${invite} or ${roomOnly}`),
 )
 check(
-  'key links: without the # only a whole /shell/ path with a generated password counts',
-  carriesTermLink(`https://urletc.vercel.app/shell/team-room/ana-pc/${shown}`) &&
-    !carriesTermLink('https://example.com/shell/scripts/bin/install-sh') &&
-    !carriesTermLink(`https://example.com/shell/team-room/ana-pc/${P.slice(0, 8)}`) &&
-    !carriesTermLink('https://example.com/shell/scripts/deploy/standard-setup') &&
+  'key links: cased, bracketed, through %23, encoded twice or behind a redirector, still a terminal link',
+  carriesTermLink(byId.toUpperCase()) &&
+    carriesTermLink(`(${byName}).`) &&
+    carriesTermLink(`<${roomOnly}>`) &&
+    carriesTermLink(`https://www.google.com/url?q=${ORIGIN}/%23/shell/${CODE}&sa=D`) &&
+    carriesTermLink(encodeURIComponent(encodeURIComponent(byName))) &&
+    carriesTermLink(`https://www.google.com/url?q=${encodeURIComponent(byId)}&sa=D`),
+)
+check(
+  'key links: without the # only a whole /shell/<code>/<agent id> path counts, not ordinary /shell/ paths',
+  carriesTermLink(`${ORIGIN}/shell/${CODE}/${AID}`) &&
+    carriesTermLink(`${ORIGIN}/shell/${CODE.toUpperCase()}/${AID}/`) &&
+    !carriesTermLink(`${ORIGIN}/shell/${CODE}`) &&
+    !carriesTermLink(`${ORIGIN}/shell/${CODE}/ana-pc`) &&
+    ['/more', '.html', '_v2', '%2Fmore'].every((tail) => !carriesTermLink(`https://example.com/shell/${CODE}/${AID}${tail}`)) &&
+    ['https://example.com/shell/scripts', 'https://example.com/shell/scripts/bin/install-sh', 'https://example.com/shell/commands/install', 'https://example.com/shell/scripts/deploy/standard-setup'].every(
+      (u) => !carriesKeyLink(u),
+    ),
+)
+check(
+  'key links: the bare #/shell form, a code too short to be one and a room link are not terminal links',
+  !carriesKeyLink(`${ORIGIN}/#/shell`) &&
+    !carriesKeyLink(`${ORIGIN}/#/shell/`) &&
+    !carriesTermLink(`${ORIGIN}/#/shell/v5npwa4`) &&
+    !carriesTermLink(`${ORIGIN}/#/r/${'A'.repeat(22)}`),
+)
+check(
+  'key links: an old link holding a password is still masked, in every form urletc printed it',
+  oldLinks.every(carriesTermLink) &&
+    carriesTermLink(`https://www.google.com/url?q=${ORIGIN}/%23/shell/team-room/ana-pc/${P}`) &&
+    carriesTermLink(`${ORIGIN}/#/shell/team-room/ana-pc/${P.slice(0, 2)}`) &&
+    carriesTermLink(`https%3A%2F%2Furletc.vercel.app%2F%23%2Fshell%2Fteam-room%2Fana-pc%2F${shown}`) &&
+    carriesTermLink(`${ORIGIN}/shell/team-room/ana-pc/${shown.toUpperCase()}`) &&
+    carriesTermLink(`${ORIGIN}/shell/team-room/ana-pc/${P}/${AID}/`) &&
+    maskKeyLinks(oldLinks[0]) === TERM_NOTE,
+)
+check(
+  'key links: without the # an old path counts only whole and with a password of the generated shape',
+  !carriesTermLink(`https://example.com/shell/team-room/ana-pc/${P.slice(0, 8)}`) &&
     ['/more', '.html', '_v2', '%2Fmore'].every((tail) => !carriesTermLink(`https://example.com/shell/team-room/ana-pc/${P}${tail}`)) &&
     !carriesTermLink(`https://example.com/shell/team-room/ana-pc/${P.slice(0, 4)}-${P.slice(4)}`),
-)
-check(
-  'key links: every form the agent prints is caught, cased, bracketed, encoded or redirected',
-  carriesTermLink(`https://urletc.vercel.app/shell/team-room/ana-pc/${shown.toUpperCase()}`) &&
-    carriesTermLink(`https://urletc.vercel.app/shell/team-room/ana-pc/${P}/${AID}/`) &&
-    carriesTermLink(`(https://urletc.vercel.app/shell/team-room/ana-pc/${P}).`) &&
-    carriesTermLink(encodeURIComponent(encodeURIComponent(`https://urletc.vercel.app/shell/team-room/ana-pc/${shown}`))) &&
-    carriesTermLink(`https://www.google.com/url?q=${encodeURIComponent(`https://urletc.vercel.app/shell/team-room/ana-pc/${P}/${AID}`)}&sa=D`) &&
-    carriesTermLink(link),
-)
-check(
-  'key links: the bare #/shell form and a room link are not terminal links',
-  !carriesKeyLink('https://urletc.vercel.app/#/shell') && !carriesTermLink('https://urletc.vercel.app/#/r/AAAAAAAAAAAAAAAAAAAAAA'),
 )
 
 // ---------- Windows persistence report ----------

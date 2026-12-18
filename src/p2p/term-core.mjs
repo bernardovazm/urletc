@@ -1,19 +1,16 @@
 // Terminal access (ARCHITECTURE section 5.8): what the agent (scripts/urletc.mjs), its
-// command-line client and the browser view (src/term/view.ts) must agree on. Plain
-// JavaScript on WebCrypto, so Node 22+ and the browser run the same code: names, room
-// derivation, the handshake transcripts and the sealed frame format.
+// command-line client and the browser ends (src/term/view.ts, src/tools/shells.ts) must agree
+// on. Plain JavaScript on WebCrypto, so Node 22+ and the browser run the same code: codes and
+// links, the shell room derivation, the handshake transcripts and the sealed frame format.
 //
-// An agent is reached with three values: a room, a name and a password, or the link that
-// holds them, #/shell/<room>/<name>/<password>. All three go through PBKDF2 into the Trystero
-// room, its SDP password and the channel pre-shared key, so only a holder of all three finds
-// the agent, and each end proves the password to the other by opening the other's sealed
-// frames. The room and the name only tell agents apart; the password is the secret, always
-// generated (12 characters, about 2^59.5), since relays publish a hash of the room id that
-// anyone who knows the room and the name, a past holder included, can test guesses against
-// offline. Every holder of the three can also pose as the agent to another holder, so a
-// device accepts one agent key: the one the link names, or the first it met for these values.
+// An agent sits in the shell room of one join code, the code of a room in the app: every
+// device that holds the code derives the same Trystero room, SDP password and channel
+// pre-shared key, so holding the code is the whole authorization, and each end proves it to
+// the other by opening the other's sealed frames. Several agents share a room; each says its
+// name and OS in a hello signed by its own key, and a device talks to one agent key: the one a
+// link names, or the one it first met under that name in that room.
 
-export const TERM_VERSION = 2
+export const TERM_VERSION = 3
 export const TERM_KIND = 'shell'
 // The rendezvous relays of src/p2p/session.ts (NOSTR_RELAYS); scripts/term-check.mjs asserts
 // the two lists agree, since the agent cannot import session.ts.
@@ -22,7 +19,7 @@ export const STUN_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: '
 
 /** Frame types. OUT, ERR, STATE and EXIT come from the agent; IN, RESIZE and EXEC from the
  *  device; BYE from either. */
-export const F = { OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8 }
+export const F = { OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9 }
 export const MAX_IN = 4096 // bytes of keyboard input per frame
 // Plaintext is padded to one of these sizes, so frame length shows a size class and never a
 // keystroke count or a password's length.
@@ -31,7 +28,7 @@ const HEADER = 5 // type u8, payload length u32
 export const MAX_PAYLOAD = BUCKETS[BUCKETS.length - 1] - HEADER
 
 const enc = new TextEncoder()
-const SALT = enc.encode('urletc/term/v2')
+const SALT = enc.encode('urletc/term/v3')
 
 export const toB64u = (b) =>
   btoa(String.fromCharCode(...b))
@@ -59,27 +56,51 @@ async function hkdf(ikm, salt, info, n) {
   return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode(info) }, key, n * 8))
 }
 
-// ---------- room, name and password ----------
+// ---------- codes, names and links ----------
 
 // The join-code alphabet of src/p2p/discovery.ts: no 0/o, 1/i/l, so a value read aloud or
-// off a screen is typed back right.
+// off a screen is typed back right. Rooms the app makes have 8 of these; a code typed by hand
+// can be any letters and digits, and a shell room takes one of at least 8.
 export const ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'
-export const ROOM_LENGTH = 8
-export const PASSWORD_LENGTH = 12
+export const CODE_MIN = 8
+export const CODE_MAX = 32
+export const OSES = ['linux', 'windows']
 const KDF_ITERATIONS = 200_000
+export const PASSWORD_LENGTH = 12
 
 function randomChars(n) {
   let out = ''
   while (out.length < n) for (const b of crypto.getRandomValues(new Uint8Array(n * 2))) if (b < 248 && out.length < n) out += ALPHABET[b % ALPHABET.length]
   return out
 }
-export const newRoom = () => randomChars(ROOM_LENGTH)
+
+/** A computer's optional password: always generated (12 characters, about 2^59.5), since
+ *  whoever holds the code can test guesses at it offline against the agent's first sealed
+ *  frame. */
 export const newPassword = () => randomChars(PASSWORD_LENGTH)
 
-// Room and name: lowercase letters, digits and single dashes, so they sit in a URL path and
-// in a "|"-joined KDF input without escaping. Spaces, dots and underscores become dashes, and
-// anything else is dropped, so a computer name like "Ana's PC.local" still makes one.
-function label(raw, min) {
+/** The password as typed: case, spaces and dashes do not matter. */
+export function normPassword(raw) {
+  const s = String(raw ?? '')
+    .toLowerCase()
+    .replace(/[\s-]+/g, '')
+  return s.length === PASSWORD_LENGTH && [...s].every((c) => ALPHABET.includes(c)) ? s : null
+}
+export const showPassword = (p) => (p.match(/.{1,4}/g) ?? []).join('-')
+
+/** A join code as the app normalizes one (normalizeJoinCode): lowercase letters and digits,
+ *  anything else dropped; null when shorter than CODE_MIN or longer than CODE_MAX. */
+export function normCode(raw) {
+  const s = String(raw ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+  return s.length >= CODE_MIN && s.length <= CODE_MAX ? s : null
+}
+
+// A computer's name: lowercase letters, digits and single dashes, so it sits in a URL path
+// and in a "|"-joined transcript without escaping. Spaces, dots and underscores become
+// dashes, and anything else is dropped, so a computer name like "Ana's PC.local" still makes one.
+export function normName(raw) {
   const s = String(raw ?? '')
     .trim()
     .toLowerCase()
@@ -87,10 +108,8 @@ function label(raw, min) {
     .replace(/[^a-z0-9-]/g, '')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
-  return s.length >= min && s.length <= 32 ? s : null
+  return s.length >= 1 && s.length <= 32 ? s : null
 }
-export const normRoom = (raw) => label(raw, 4)
-export const normName = (raw) => label(raw, 1)
 
 /** A name for this computer from its host name, which may be a long FQDN or hold characters
  *  normName refuses when typed. */
@@ -104,36 +123,50 @@ export function defaultName(hostname) {
   return s || 'computer'
 }
 
-/** The password as typed: case, spaces and dashes do not matter. */
-export function normPassword(raw) {
-  const s = String(raw ?? '')
-    .toLowerCase()
-    .replace(/[\s-]+/g, '')
-  return s.length === PASSWORD_LENGTH && [...s].every((c) => ALPHABET.includes(c)) ? s : null
-}
-export const showPassword = (p) => (p.match(/.{1,4}/g) ?? []).join('-')
+/** #/shell/<code> lists the room's computers; #/shell/<code>/<agent> opens one, by its agent
+ *  id (16 hex) or its name. */
+export const shellLink = (origin, code, agent = '') => `${origin.replace(/\/+$/, '')}/#/shell/${code}${agent ? `/${agent}` : ''}`
 
-export const shellLink = (origin, room, name, password, agent = '') => `${origin.replace(/\/+$/, '')}/#/shell/${room}/${name}/${password}${agent ? `/${agent}` : ''}`
+const AGENT_ID = /^[0-9a-f]{16}$/
 
-/** {room, name, password, agent} from a full URL or a fragment, or null; agent is '' when the
- *  link names none. */
+/** {code, id, name} from a full URL or a fragment, or null; id and name are '' when the link
+ *  names no computer, and only one of them is set otherwise. */
 export function parseShellLink(input) {
-  const m = /(?:^|#|\/)shell\/([A-Za-z0-9-]{4,32})\/([A-Za-z0-9-]{1,32})\/([A-Za-z0-9-]{12,14})(?:\/([0-9a-fA-F]{16}))?\/?(?![A-Za-z0-9/-])/.exec(String(input ?? ''))
+  const m = /(?:^|#|\/)shell\/([A-Za-z0-9]{1,32})(?:\/([A-Za-z0-9-]{1,32}))?\/?(?:[?#]|$)/.exec(String(input ?? '').trim())
   if (!m) return null
-  const room = normRoom(m[1])
-  const name = normName(m[2])
-  const password = normPassword(m[3])
-  return room && name && password ? { room, name, password, agent: (m[4] ?? '').toLowerCase() } : null
+  const code = normCode(m[1])
+  if (!code) return null
+  const agent = (m[2] ?? '').toLowerCase()
+  if (!agent) return { code, id: '', name: '' }
+  if (AGENT_ID.test(agent)) return { code, id: agent, name: '' }
+  const name = normName(agent)
+  return name ? { code, id: '', name } : null
 }
 
-/** The Trystero room, its SDP password and the channel pre-shared key for one agent. PBKDF2
- *  makes each offline guess at a password cost 200k HMACs: with the room and the name known,
- *  the whole space is some 300,000 GPU-years. */
-export async function deriveShellRoom(room, name, password) {
-  const base = await crypto.subtle.importKey('raw', enc.encode(`${room}|${name}|${password}`), 'PBKDF2', false, ['deriveBits'])
+/** A link made by urletc before shell rooms, #/shell/<room>/<name>/<password>[/<agent id>]:
+ *  it reaches nothing now, and the view says so rather than "not a link". */
+export const isOldShellLink = (input) => /(?:^|#|\/)shell\/[A-Za-z0-9-]{4,32}\/[A-Za-z0-9-]{1,32}\/[A-Za-z0-9-]{12,14}(?:\/[0-9a-fA-F]{16})?\/?$/.test(String(input ?? '').trim())
+
+/** The code a person gives for a room: a #/join/<code> or #/shell/<code>… link, or the code
+ *  itself; null for anything else, a persistent room's #/r/ link included. */
+export function parseRoomInput(input) {
+  const s = String(input ?? '').trim()
+  const shell = parseShellLink(s)
+  if (shell) return shell.code
+  const join = /(?:^|#|\/)join\/([A-Za-z0-9-]{1,40})\/?(?:[?#]|$)/.exec(s)
+  if (join) return normCode(join[1])
+  return /^[A-Za-z0-9 -]{1,40}$/.test(s) ? normCode(s) : null
+}
+
+/** The Trystero room, its SDP password and the channel pre-shared key of a code's shell room.
+ *  The relays publish a hash of the room id, so anyone watching them can test guesses at the
+ *  code offline; PBKDF2 makes each guess cost 200k HMACs, as the app's code rooms do, under
+ *  its own salt, so a table built for the app's rooms does not open shell rooms. */
+export async function deriveShellRoom(code) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(code), 'PBKDF2', false, ['deriveBits'])
   const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: SALT, iterations: KDF_ITERATIONS }, base, 256))
   return {
-    roomId: `shell-${toB64u(await hkdf(seed, SALT, 'room', 16))}`,
+    roomId: `shell3-${toB64u(await hkdf(seed, SALT, 'room', 16))}`,
     password: toB64u(await hkdf(seed, SALT, 'sdp', 16)),
     psk: await hkdf(seed, SALT, 'psk', 32),
   }
@@ -143,18 +176,32 @@ export async function deriveShellRoom(room, name, password) {
  *  that device, and what the device itself shows, so the two can be compared. */
 export const deviceCode = async (pubRaw) => toHex(await sha256(pubRaw)).slice(0, 8)
 
-/** 16 hex of SHA-256 of the agent's key: the 4th part of a link, which then admits only that
- *  agent. */
+/** 16 hex of SHA-256 of the agent's key: the last part of a link, which then admits only
+ *  that agent. */
 export const agentId = async (pubRaw) => toHex(await sha256(pubRaw)).slice(0, 16)
 
-/** Where a device pins the first agent key it met for these values: a hash of the derived room
- *  id, so a stored pin costs a guess at the password the same PBKDF2 as the relays' view does. */
-export const pinKey = async (derived) => toHex(await sha256(enc.encode(`urletc/term/v2|pin|${derived.roomId}`)))
+/** Where a device pins the agent id it first met under a name in a shell room: a hash of the
+ *  derived room id and the name, so a stored pin costs a guess at the code the same PBKDF2 as
+ *  the relays' view does. */
+export const pinKey = async (derived, name) => toHex(await sha256(enc.encode(`urletc/term/v3|pin|${derived.roomId}|${name}`)))
+
+/** The channel pre-shared key of a computer that requires a password, used in place of
+ *  derived.psk at both ends: a holder of the code without the password cannot open the
+ *  agent's first sealed frame, and each offline guess at the password costs another 200k
+ *  HMACs. The salt names the room and the agent, so one guess tests one computer. */
+export async function passwordPsk(derived, agentIdHex, password) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits'])
+  const salt = enc.encode(`urletc/term/v3|pw|${derived.roomId}|${agentIdHex}`)
+  const stretched = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: KDF_ITERATIONS }, base, 256))
+  return hkdf(concat(derived.psk, stretched), SALT, 'psk-pw', 32)
+}
 
 // ---------- handshake ----------
 //
-// The agent speaks first on every connection: hello = {v, kind, ak, eph, sig} with sig by the
-// agent's key over helloTranscript. The device answers once the signature holds: join =
+// The agent speaks first on every connection: hello = {v, kind, ak, eph, sig, name, os, pw,
+// ask} with sig by the agent's key over helloTranscript, which covers its name, its OS and
+// whether it requires a password (pw) and asks before each connection (ask), so a device can
+// list the room's computers from their hellos without opening a channel to any of them. The device answers once the signature holds: join =
 // {v, eph, dev, sig} with sig by its device key over joinTranscript. Neither key is known in
 // advance; what authenticates both ends is the pre-shared key, which salts the channel keys,
 // so a device sends nothing but its join until a sealed frame from the agent has opened. Both cover the DTLS certificate fingerprints of the connection they are
@@ -169,11 +216,11 @@ export function dtlsFingerprints(pc) {
   return mine && theirs ? [mine, theirs] : null
 }
 
-export const helloTranscript = (kind, roomId, eph, signerFp, otherFp) =>
-  concat(enc.encode(`urletc/term/v2|hello|${kind}|${roomId}|`), eph, enc.encode(`|dtls|${signerFp}|${otherFp}`))
+export const helloTranscript = (kind, roomId, eph, signerFp, otherFp, name, os, pw, ask) =>
+  concat(enc.encode(`urletc/term/v3|hello|${kind}|${roomId}|`), eph, enc.encode(`|dtls|${signerFp}|${otherFp}|name|${name}|os|${os}|pw|${pw ? 1 : 0}|ask|${ask ? 1 : 0}`))
 
 export const joinTranscript = (kind, roomId, eph, agentEph, signerFp, otherFp) =>
-  concat(enc.encode(`urletc/term/v2|join|${kind}|${roomId}|`), eph, agentEph, enc.encode(`|dtls|${signerFp}|${otherFp}`))
+  concat(enc.encode(`urletc/term/v3|join|${kind}|${roomId}|`), eph, agentEph, enc.encode(`|dtls|${signerFp}|${otherFp}`))
 
 export async function signWith(privateKey, data) {
   return new Uint8Array(await crypto.subtle.sign('Ed25519', privateKey, data))
@@ -218,7 +265,7 @@ export class TermChannel {
   /** Both directions. `agent` picks which key this side sends with. */
   static async create(shared, psk, transcriptHash, agent) {
     const ikm = new Uint8Array(shared)
-    const okm = await hkdf(ikm, psk, `urletc/term/v2|keys|${toHex(transcriptHash)}`, 64)
+    const okm = await hkdf(ikm, psk, `urletc/term/v3|keys|${toHex(transcriptHash)}`, 64)
     const key = (b) => crypto.subtle.importKey('raw', b, 'AES-GCM', false, ['encrypt', 'decrypt'])
     const toPeer = await key(okm.slice(0, 32))
     const toAgent = await key(okm.slice(32, 64))

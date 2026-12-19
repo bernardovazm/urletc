@@ -1348,8 +1348,23 @@ async function agent(o) {
 
   // ----- persistence: one baseline from the first shell or command until the last one ends -----
   let watch = null
+  // On Windows the snapshot takes seconds (schtasks alone 7 s on a Celeron N4120), which the
+  // first shell or command would wait for, so one is taken as a device connects, and the last
+  // session's closing one is kept, to serve a request that comes within EARLY_BASE_MS. A
+  // request still waits for its baseline to be complete before anything runs, and one taken
+  // earlier can add a change made in between to the report, never leave one out.
+  const EARLY_BASE_MS = 60_000
+  let early = null
+  function prepareBase() {
+    if (watch || (early && Date.now() - early.at < EARLY_BASE_MS)) return
+    early = { at: Date.now(), base: snapshot() }
+  }
   function watchStart(code) {
-    watch ??= { n: 0, devices: new Set(), base: snapshot() }
+    if (!watch) {
+      const base = early && Date.now() - early.at < EARLY_BASE_MS ? early.base : snapshot()
+      early = null
+      watch = { n: 0, devices: new Set(), base }
+    }
     watch.n++
     watch.devices.add(code)
     return watch
@@ -1361,7 +1376,11 @@ async function agent(o) {
   }
   async function report(w) {
     const before = await w.base
-    const after = await snapshot()
+    // Taken once the last session ended, it is also the next one's baseline, if one comes soon:
+    // a client running commands one after another waits for no snapshot of its own.
+    const next = snapshot()
+    if (WIN && !watch && !early) early = { at: Date.now(), base: next }
+    const after = await next
     if (!before || !after) return audit('changed', { error: 'the persistence points could not be read' })
     // The Start with Windows value is left out only when the tray changed it in this interval and
     // it still holds what that change left; a device that writes it, even with the agent's own
@@ -1814,6 +1833,12 @@ async function agent(o) {
     const fps = core.dtlsFingerprints(r.room.getPeers()[peerId])
     if (!fps) return drop(p, 'no certificates')
     p.fps = fps
+    // Someone in the room may open a shell or run a command: a helper waits compiled for it,
+    // and a persistence baseline is taken.
+    if (WIN) {
+      win.warmHelper(stateDir())
+      prepareBase()
+    }
     await sendHello(p)
   }
 
@@ -2012,6 +2037,7 @@ async function agent(o) {
   }
   /** Leaves a room; shells of devices still in it wait for them to come back. */
   async function leaveRoom(r) {
+    if (WIN) win.coolHelper()
     for (const p of [...peers.values()]) if (p.room.room === r.room) drop(p, 'room left')
     if (Object.keys(r.room.getPeers()).length) await sleep(600)
     await r.room.leave().catch(() => {})
@@ -2205,6 +2231,7 @@ async function agent(o) {
     clearTimeout(idleTimer)
     for (const q of questions.values()) clearTimeout(q.timer)
     endAll(BYE.stopped)
+    if (WIN) win.coolHelper()
     await sleep(600)
     await current?.room.leave().catch(() => {})
     for (let i = 0; i < 10 && work.size; i++) await Promise.race([Promise.allSettled([...work]), sleep(60_000)])

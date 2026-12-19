@@ -15,9 +15,10 @@ backslashes over two lines as typed, and the allow-listed environment; what a co
 started dies with its job object; `connect` on a pseudo console of its own opens PowerShell in
 the home folder and leaves with Ctrl+] q; a new file in the Startup folder is reported, and so is
 the Run value urletc, under its own Start with Windows label, whether a device writes the
-agent's own command there or other data; `stop`; the agent never prints the room's code. Before
-them, the persistence snapshot of the Run key on reg.exe's output on this computer, and the
-client's refusals of a link without a computer and of an earlier version's link.
+agent's own command there or other data; `stop`, which leaves no helper behind, the one kept
+compiled included; the agent never prints the room's code. Before them, the persistence
+snapshot of the Run key on reg.exe's output on this computer, and the client's refusals of a
+link without a computer and of an earlier version's link.
 
 Then the exe as a person starts it, with its tray. start --room asks the administrator question
 on this runner's account and shows nothing else: the tray runs with its icon window and no
@@ -217,6 +218,16 @@ def tray_pids(env=None):
     out = ps(
         "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*UrletcTray*'" + mine + ' } | ForEach-Object ProcessId',
         env={**os.environ, 'E2E_HOME': env['URLETC_TERM_HOME']} if env else None,
+    )
+    return [int(x) for x in out.split()]
+
+
+def helper_pids(env):
+    """The Windows PowerShell processes running a helper of the agent with state folder `env`'s:
+    its source file lies there, so the path is in their command line."""
+    out = ps(
+        "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*UrletcHelper*' -and $_.CommandLine.Contains($env:E2E_HOME) } | ForEach-Object ProcessId",
+        env={**os.environ, 'E2E_HOME': env['URLETC_TERM_HOME']},
     )
     return [int(x) for x in out.split()]
 
@@ -850,6 +861,7 @@ def suite(label, argv, own, own_label):
     except subprocess.TimeoutExpired:
         rc = None
     check(f'{label}: stop reaches the agent through its pipe and it exits 0', r.returncode == 0 and b'Stopped.' in r.stdout and rc == 0, f'{r.stdout} {r.stderr} {rc} | {a.text()[-300:]}')
+    check(f'{label}: and no helper is left, the one kept compiled for the next request included', bool(wait_for(lambda: not helper_pids(env), 15)), str(helper_pids(env)))
     out_a = a.text()
     check(f"{label}: the agent never printed the room's code or the link", code not in out_a and link not in out_a, out_a[-300:])
 

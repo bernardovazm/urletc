@@ -417,7 +417,15 @@ function compileFailure(what, output) {
 export async function startHelper(dir) {
   const source = helperSource()
   const file = path.join(dir, `helper-${digest(source)}.cs`)
-  writeFileSync(file, source, { mode: 0o600 })
+  // Rewritten only when it differs: a spare helper may be compiling this file meanwhile, and a
+  // rewrite truncates it first.
+  let held = ''
+  try {
+    held = readFileSync(file, 'utf8')
+  } catch {
+    // not written yet
+  }
+  if (held !== source) writeFileSync(file, source, { mode: 0o600 })
   const command = `$ErrorActionPreference='Stop'; Add-Type -Path ${psQuote(file)}; exit [UrletcHelper]::Run()`
   const child = spawn(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], {
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -436,7 +444,13 @@ export async function startHelper(dir) {
     if (w >= 0) waiting.splice(w, 1)[0].resolve(payload)
     handlers.get(type)?.(payload)
   })
-  const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code ?? 1)))
+  let gone = false
+  const exited = new Promise((resolve) =>
+    child.on('exit', (code) => {
+      gone = true
+      resolve(code ?? 1)
+    }),
+  )
   const ready = new Promise((resolve, reject) => {
     child.stdout.on('data', (b) => {
       if (started) return reader.push(b)
@@ -466,6 +480,7 @@ export async function startHelper(dir) {
     on: (type, fn) => handlers.set(type, fn),
     next: (type) => new Promise((resolve) => waiting.push({ type, resolve })),
     exited,
+    alive: () => !gone && child.stdin.writable,
     error: () => errText,
     quit() {
       if (!child.stdin.writable) return
@@ -474,6 +489,62 @@ export async function startHelper(dir) {
       setTimeout(() => child.kill(), 3000).unref()
     },
   }
+}
+
+// ---------- a helper compiled ahead ----------
+// Each shell or command runs in a helper of its own, and starting one is Windows PowerShell's
+// start plus the C# compile: 1.7 s and 1.8 s on a Celeron N4120, before the shell's own
+// PowerShell starts. While devices are in the room one helper waits compiled, so the next shell
+// or command takes it at once. It is the same program the request would start, started
+// earlier: nothing is cached on disk. Taking it starts the next a few seconds later, and one
+// unused for SPARE_MS ends, so an agent nobody uses holds no extra process.
+const SPARE_MS = 10 * 60_000
+const REWARM_MS = 4_000
+let spare = null
+let rewarm = null
+
+/** Starts a spare helper unless one is up or starting; one that is up waits SPARE_MS more. */
+export function warmHelper(dir) {
+  if (spare) return void spare.timer.refresh()
+  const s = { ready: startHelper(dir), timer: setTimeout(coolHelper, SPARE_MS) }
+  s.timer.unref()
+  spare = s
+  const forget = () => {
+    if (spare === s) {
+      clearTimeout(s.timer)
+      spare = null
+    }
+  }
+  s.ready.then((h) => h.exited.then(forget), forget)
+}
+
+/** Ends the spare helper, if any: access went off, the room changed or the agent stops. */
+export function coolHelper() {
+  clearTimeout(rewarm)
+  const s = spare
+  spare = null
+  if (!s) return
+  clearTimeout(s.timer)
+  void s.ready.then(
+    (h) => h.quit(),
+    () => {},
+  )
+}
+
+/** The spare helper if one is up or starting, else a new one; either way the next spare
+ *  follows REWARM_MS later, since a request came. */
+async function takeHelper(dir) {
+  const s = spare
+  spare = null
+  clearTimeout(rewarm)
+  rewarm = setTimeout(() => warmHelper(dir), REWARM_MS)
+  rewarm.unref()
+  if (s) {
+    clearTimeout(s.timer)
+    const h = await s.ready.catch(() => null)
+    if (h?.alive()) return h
+  }
+  return startHelper(dir)
 }
 
 const strings = (...list) =>
@@ -536,7 +607,7 @@ async function stop(h) {
 
 /** A shell on a Windows pseudo console: the same shape as the Linux PTY in urletc.mjs. */
 export async function winPty({ dir, argv, cwd, env, cols, rows }) {
-  const h = await startHelper(dir)
+  const h = await takeHelper(dir)
   const pid = await begin(h, 1, cols, rows, windowsCommandLine(argv), cwd, env)
   return {
     pid,
@@ -565,7 +636,7 @@ export async function winExec({ dir, command, cwd, env }) {
   const line = windowsCommandLine([powershell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script])
   // CreateProcess takes at most 32767 characters.
   if (line.length >= 32767) throw new Error(`The command is too long for Windows PowerShell: ${command.length} characters, at most about 32000.`)
-  const h = await startHelper(dir)
+  const h = await takeHelper(dir)
   const early = []
   let dataFn = (stream, b) => early.push([stream, b])
   h.on(T.OUT, (b) => dataFn('out', b))

@@ -407,10 +407,12 @@ public static class UrletcTray
             AddButton(buttons, L.Allow, em, AnswerYes);
             deny.TabIndex = 0;
             grid.Controls.Add(buttons);
+            Controls.Add(grid);
             AcceptButton = deny;
             CancelButton = deny;
+            // Only a control already on the form can be made active: set before the Add, this
+            // threw and ended the tray, and the agent with it, at the first device that asked.
             ActiveControl = deny;
-            Controls.Add(grid);
             FormClosed += delegate (object sender, FormClosedEventArgs e)
             {
                 if (!Silent && e.CloseReason != CloseReason.ApplicationExitCall)

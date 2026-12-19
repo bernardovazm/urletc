@@ -23,8 +23,10 @@ Then the exe as a person starts it, with its tray. start --room asks the adminis
 on this runner's account and shows nothing else: the tray runs with its icon window and no
 window is visible; the Run value urletc of another file is taken over; access off (run then
 exits 255) and on, and room changes through `room -` and `start --room`, all saved and kept
-across restarts; status exits 3 with no agent; a WM_CLOSE to the icon's hidden window and
-taskkill without /F end the tray and the agent; the audit log names no room code. A fresh start
+across restarts; with ask on, a device's run opens the tray's question with Deny and Allow
+while the tray stays up, and Allow lets it in; status exits 3 with no agent; a WM_CLOSE to the
+icon's hidden window and taskkill without /F end the tray and the agent; the audit log names no
+room code. A fresh start
 takes the room of an <origin>/#/shell/<code> link on the clipboard, while an ordinary #/join/
 link there is left alone and the Join window opens instead: SC_CLOSE hides it, a second start
 shows it again, an entry that is no room keeps it open with the reason, and the room's link
@@ -105,6 +107,9 @@ user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindowVisible.restype = wintypes.BOOL
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.PostMessageW.restype = wintypes.BOOL
+user32.EnumChildWindows.argtypes = [wintypes.HWND, WNDENUMPROC, wintypes.LPARAM]
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPWSTR]
+user32.SendMessageW.restype = ctypes.c_ssize_t
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
@@ -135,6 +140,21 @@ def top_windows(pid):
 def shown(*pids):
     """The visible top-level windows of the processes `pids`."""
     return [w for p in pids if p for w in top_windows(p) if user32.IsWindowVisible(w[0])]
+
+
+def child_texts(hwnd):
+    """The child windows of `hwnd` as (hwnd, text). WM_GETTEXT, which Windows carries across
+    processes, reads a WinForms control's text; GetWindowText does not ask another process."""
+    found = []
+
+    def each(child, _):
+        text = ctypes.create_unicode_buffer(1024)
+        user32.SendMessageW(child, 0x000D, 1024, text)  # WM_GETTEXT
+        found.append((child, text.value))
+        return True
+
+    user32.EnumChildWindows(hwnd, WNDENUMPROC(each), 0)
+    return found
 
 
 def icon_windows(pid):
@@ -932,6 +952,34 @@ def tray_suite():
         rc == 0 and s['room'] == code3.upper() and saved_config(env).get('code') == code3 and not seen and not j['visible'],
         f'{rc} {out[-300:]!r} | {text[-300:]!r} | {seen} {j["raw"][-200:]}',
     )
+
+    # A device that has to ask: the tray shows its question and stays up, and Allow lets it in.
+    r = cli('ask', 'on', env=env, timeout=90)
+    m = info(r.stdout.decode('utf-8', 'replace'))
+    check('tray: ask on answers with ask first on and saves it', r.returncode == 0 and m['ask'] == 'on' and saved_config(env).get('ask') is True, f'{r.returncode} {(r.stdout + r.stderr)[-300:]!r}')
+    asked = {}
+    runner = threading.Thread(target=lambda: asked.update(r=run(link_of(code3, s['agent']), "Write-Output 'allowed'")), daemon=True)
+    runner.start()
+    question_windows = wait_for(lambda: [w for w in shown(pid) if w[2] == 'urletc'], 90) or []
+    parts = child_texts(question_windows[0][0]) if question_windows else []
+    allow = [h for h, t in parts if t == 'Allow']
+    check(
+        'tray: a device asking opens one question with Deny and Allow, and the tray stays up',
+        len(question_windows) == 1 and len(allow) == 1 and any(t == 'Deny' for _, t in parts) and tray_pids(env) == [pid],
+        f'{question_windows} {[t for _, t in parts]} {tray_pids(env)} {shown(pid)}',
+    )
+    if allow:
+        user32.PostMessageW(allow[0], 0x00F5, 0, 0)  # BM_CLICK
+    runner.join(150)
+    rc, out, err = asked.get('r', (-1, '', 'run did not end'))
+    shown_as = re.search(r'shows there as (\w+)', err)
+    check(
+        "tray: Allow lets the run in, the question named the device by the code its run printed, and closes",
+        rc == 0 and out.strip() == 'allowed' and bool(shown_as) and any(shown_as.group(1) in t for _, t in parts) and not [w for w in shown(pid) if w[2] == 'urletc'],
+        f'{rc} {out!r} {err[-300:]!r} {[t for _, t in parts]}',
+    )
+    r = cli('ask', 'off', env=env, timeout=90)
+    check('tray: ask off turns it off again', r.returncode == 0 and saved_config(env).get('ask') is False, f'{r.returncode} {(r.stdout + r.stderr)[-300:]!r}')
 
     # ---------- the tray ended from outside ----------
     audit_file = os.path.join(env['URLETC_TERM_HOME'], 'audit.jsonl')

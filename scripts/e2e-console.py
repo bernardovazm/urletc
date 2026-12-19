@@ -886,10 +886,10 @@ with sync_playwright() as p:
     check('modal: device-check shortcut', modal.locator('button', has_text='Test mic & camera').count() == 1)
 
     # random regenerate (old code stops working)
-    big_before = modal.locator('.code-big').inner_text() if modal.locator('.code-big').count() else ''
+    big_before = modal.locator('input.code-big').input_value() if modal.locator('input.code-big').count() else ''
     modal.locator('button', has_text='Random code').click()
     page.wait_for_timeout(1200)
-    big_after = page.locator('.modal .code-big').inner_text() if page.locator('.modal .code-big').count() else ''
+    big_after = page.locator('.modal input.code-big').input_value() if page.locator('.modal input.code-big').count() else ''
     check('modal: Random code regenerates', bool(big_after) and big_after != big_before, f'{big_before!r}->{big_after!r}')
     check('code chip follows new code', page.locator('button.code-chip').inner_text().strip().lower() == big_after.lower())
 
@@ -899,9 +899,27 @@ with sync_playwright() as p:
     page.locator('.modal input.mono-input').fill(f'{OWN_CODE[:3].upper()}-{OWN_CODE[3:].upper()}!')
     page.locator('.modal button[title^="Connect with whoever uses this code"]').click()
     page.wait_for_timeout(1200)
-    custom = page.locator('.modal .code-big').inner_text().strip().lower()
+    custom = page.locator('.modal input.code-big').input_value().strip().lower()
     check('user can define own code', custom == OWN_CODE, custom)
     check('chip shows custom code', page.locator('button.code-chip').inner_text().strip().lower() == OWN_CODE)
+    # The code shown under "Or have them join you" is a field: a code typed over it and
+    # Enter move the room there, and a too-short one is refused and put back.
+    typed_over = OWN_CODE[::-1]
+    page.locator('.modal input.code-big').fill(typed_over.upper())
+    page.locator('.modal input.code-big').press('Enter')
+    page.wait_for_timeout(1200)
+    chip_now = page.locator('button.code-chip').inner_text().strip().lower()
+    check('the shown code is editable: Enter moves the room to the code typed over it',
+          chip_now == typed_over and page.locator('.modal input.code-big').input_value().lower() == typed_over, chip_now)
+    page.locator('.modal input.code-big').fill('ab')
+    page.locator('.modal input.code-big').press('Enter')
+    page.wait_for_timeout(600)
+    check('the shown code refuses one under 4 characters and keeps the room',
+          page.locator('button.code-chip').inner_text().strip().lower() == typed_over and page.locator('.modal input.code-big').input_value().lower() == typed_over,
+          page.locator('.modal input.code-big').input_value())
+    page.locator('.modal input.code-big').fill(OWN_CODE)
+    page.locator('.modal input.code-big').press('Enter')
+    page.wait_for_timeout(1200)
     page.screenshot(path=f'{SNAP}/e2e-connect.png')
     page.keyboard.press('Escape')
     page.mouse.click(10, 300)
@@ -5212,7 +5230,7 @@ with sync_playwright() as p:
     poll(lambda: rc_chip() == RC_START, 20)
     rc_a.locator('.topbar button[data-tool="connect"]').click()
     rc_a.locator('.modal button', has_text='New random code').dblclick()
-    rc_settled = poll(lambda: rc_chip() not in ('', RC_START) and rc_a.locator('.modal .code-big').inner_text().strip().lower() == rc_chip(), 20)
+    rc_settled = poll(lambda: rc_chip() not in ('', RC_START) and rc_a.locator('.modal input.code-big').input_value().strip().lower() == rc_chip(), 20)
     rc_a.keyboard.press('Escape')
     rc_code = rc_chip()
     check('the chip settles on a new code', bool(rc_settled), rc_code)
@@ -5540,7 +5558,7 @@ with sync_playwright() as p:
     open_launcher()
     # Share screen is a launcher entry like the tools: listed, pinned, and unpinnable.
     check('pin: the launcher lists Share screen as a pinned entry',
-          pin_toggle('Share screen').count() == 1 and pin_toggle('Share screen').inner_text() == 'Unpin',
+          pin_toggle('Share screen').count() == 1 and pin_toggle('Share screen').get_attribute('aria-pressed') == 'true',
           '%d entries' % pin_toggle('Share screen').count())
     pin_toggle('Share screen').click()
     pp.wait_for_timeout(400)
@@ -5566,17 +5584,20 @@ with sync_playwright() as p:
     # Pinning a second tool has to reach the bar on the spot, not on the next load.
     open_launcher()
     check('pin: an unpinned tool offers to be pinned',
-          pin_toggle('Base64').inner_text() == 'Pin'
-          and pin_toggle('Base64').get_attribute('aria-pressed') == 'false',
-          '%r' % pin_toggle('Base64').inner_text())
+          pin_toggle('Base64').get_attribute('title') == 'Put Base64 on the topbar'
+          and pin_toggle('Base64').get_attribute('aria-label') == 'Pin Base64'
+          and pin_toggle('Base64').get_attribute('aria-pressed') == 'false'
+          and pin_toggle('Base64').inner_text().strip() == '' and pin_toggle('Base64').locator('svg.ico').count() == 1,
+          '%r' % pin_toggle('Base64').get_attribute('title'))
     pin_toggle('Base64').click()
     pp.wait_for_timeout(500)
     check('pin: pinning from the launcher adds the button with no reload',
           pin_ids() == [av_id, 'base64'], str(pin_ids()))
     check('pin: the launcher item flips to the pinned state',
-          pin_toggle('Base64').inner_text() == 'Unpin'
-          and pin_toggle('Base64').get_attribute('aria-pressed') == 'true',
-          '%r' % pin_toggle('Base64').inner_text())
+          pin_toggle('Base64').get_attribute('title') == 'Take Base64 off the topbar'
+          and pin_toggle('Base64').get_attribute('aria-pressed') == 'true'
+          and pin_toggle('Base64').locator('svg.ico.filled').count() == 1,
+          '%r' % pin_toggle('Base64').get_attribute('title'))
     pp.keyboard.press('Escape')
     pp.wait_for_timeout(300)
     pp.locator('.topbar button.tool-pin[data-tool="base64"]').click()
@@ -6991,8 +7012,8 @@ with sync_playwright() as p:
           (cn_entry.inner_text() if cn_entry.count() else '') == 'Connect' and cn_entry.locator('svg.ico').count() == 1,
           repr(cn_entry.inner_text()[:40] if cn_entry.count() else 'no entry'))
     check('connect: entry carries one pin toggle', cn_toggle().count() == 1, '%d toggles' % cn_toggle().count())
-    check('connect: pinned entry toggle offers Unpin', (cn_toggle().inner_text().strip() if cn_toggle().count() else '') == 'Unpin',
-          repr(cn_toggle().inner_text()[:40] if cn_toggle().count() else 'no toggle'))
+    check('connect: pinned entry toggle offers to take it off', (cn_toggle().get_attribute('title') if cn_toggle().count() else '') == 'Take Connect off the topbar',
+          repr(cn_toggle().get_attribute('title') if cn_toggle().count() else 'no toggle'))
     check('connect: pinned entry toggle pressed', (cn_toggle().get_attribute('aria-pressed') if cn_toggle().count() else '') == 'true',
           repr(cn_toggle().get_attribute('aria-pressed') if cn_toggle().count() else 'no toggle'))
     if cn_entry.count():
@@ -7029,8 +7050,8 @@ with sync_playwright() as p:
           cnp.locator('.topbar button.tool-pin[data-tool="connect"]').count() == 0,
           '%d pins' % cnp.locator('.topbar button.tool-pin[data-tool="connect"]').count())
     cn_launcher()
-    check('connect: unpinned entry toggle offers Pin', (cn_toggle().inner_text().strip() if cn_toggle().count() else '') == 'Pin',
-          repr(cn_toggle().inner_text()[:40] if cn_toggle().count() else 'no toggle'))
+    check('connect: unpinned entry toggle offers to pin it', (cn_toggle().get_attribute('title') if cn_toggle().count() else '') == 'Put Connect on the topbar',
+          repr(cn_toggle().get_attribute('title') if cn_toggle().count() else 'no toggle'))
     if cn_toggle().count():
         cn_toggle().first.click()
     check('connect: re-pin restores the topbar pin',

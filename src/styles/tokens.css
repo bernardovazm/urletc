@@ -961,6 +961,8 @@ details.card > .card-body {
 
 /* join codes */
 .code-big {
+  width: 100%;
+  background: transparent;
   font-family: var(--mono);
   font-size: 1.6rem;
   letter-spacing: 0.35em;
@@ -2057,14 +2059,26 @@ pre {
 }
 .menu.tool-grid .tool-item > button.pin-toggle {
   flex: 0 0 auto;
+  align-self: center;
   width: auto;
-  padding: 0.35rem 0.35rem;
-  font-size: 0.7rem;
+  border-color: transparent;
   color: var(--fg-mute);
 }
+.menu.tool-grid .tool-item > button.pin-toggle:hover,
+.menu.tool-grid .tool-item > button.pin-toggle:focus-visible,
 .menu.tool-grid .tool-item > button.pin-toggle[aria-pressed='true'] {
   color: var(--fg);
-  border-color: var(--border-strong);
+}
+/* With a pointer that hovers, an unpinned entry shows its pin only while the entry is under
+   it or holds focus, so the grid reads as tools; touch screens keep every pin visible. */
+@media (hover: hover) {
+  .menu.tool-grid .tool-item > button.pin-toggle[aria-pressed='false'] {
+    opacity: 0;
+  }
+  .menu.tool-grid .tool-item:hover > button.pin-toggle,
+  .menu.tool-grid .tool-item:focus-within > button.pin-toggle {
+    opacity: 1;
+  }
 }
 @media (max-width: 560px) {
   .menu.tool-grid {

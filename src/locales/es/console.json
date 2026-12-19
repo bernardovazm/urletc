@@ -269,7 +269,6 @@
   "Join a room, rejoin a recent one, pair devices, test mic & cam, device name": "Únete a una sala, vuelve a una reciente, vincula dispositivos, prueba micrófono y cámara, nombre del dispositivo",
   "Quick copy": "Copia rápida",
   "Could not load: {error}": "No se pudo cargar: {error}",
-  "Pin": "Fijar",
   "Take {name} off the topbar": "Quitar {name} de la barra superior",
   "Put {name} on the topbar": "Poner {name} en la barra superior",
   "{description} (drag to reorder)": "{description} (arrastra para reordenar)",
@@ -521,5 +520,7 @@
   "none": "ninguno",
   "by {author}": "por {author}",
   "SHA-256: {hash}": "SHA-256: {hash}",
-  "Capabilities requested:": "Capacidades solicitadas:"
+  "Capabilities requested:": "Capacidades solicitadas:",
+  "Your join code": "Tu código",
+  "Type your own code over it and press Enter.": "Escribe tu propio código encima y pulsa Enter."
 }

@@ -3020,18 +3020,21 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const pinToggle = (id: string, name: string) => {
       // The pin toggle is a sibling of the entry's button, not a child: a button cannot
       // nest another one, and the wrapper is what the grid lays out.
+      // An icon, filled while pinned: one word per entry read as clutter down the grid. The
+      // name stays fixed and aria-pressed carries the state; the title says what a click does.
       const pinned = toolPins.includes(id)
       const pin = button(
-        pinned ? tr('Unpin') : tr('Pin'),
+        icon(Pin, pinned ? 'filled' : ''),
         () => {
           toolPins = pinned ? toolPins.filter((x) => x !== id) : [...toolPins, id]
           void setItem('tool-pins', toolPins)
           renderPins()
           renderItems()
         },
-        'ghost pin-toggle',
+        'ghost icon sm pin-toggle',
         pinned ? tr('Take {name} off the topbar', { name }) : tr('Put {name} on the topbar', { name }),
       )
+      pin.setAttribute('aria-label', tr('Pin {name}', { name }))
       pin.setAttribute('aria-pressed', String(pinned))
       return pin
     }
@@ -4364,8 +4367,35 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // The invite link spares the other person any typing: it opens urletc
         // already joined to this room (#/join/<code>, see the router).
         const invite = inviteLink(codeLabel)
+        // The code is editable where it shows: another one typed over it becomes the room, as
+        // joining it above would, on Enter or on leaving the field (the change event).
+        const mine = el('input', {
+          type: 'text',
+          class: 'code-big',
+          value: codeLabel,
+          maxlength: '20',
+          spellcheck: 'false',
+          autocomplete: 'off',
+          autocapitalize: 'characters',
+          'aria-label': tr('Your join code'),
+          'aria-describedby': 'code-edit-hint',
+        }) as HTMLInputElement
+        let moved = codeLabel
+        mine.addEventListener('change', async () => {
+          const code = normalizeJoinCode(mine.value)
+          if (code === moved) return
+          if (code.length < 4) {
+            toast(tr('Use at least 4 letters or digits'))
+            mine.value = moved
+            return
+          }
+          moved = code
+          if (await setCode(code)) sys(tr('Your join code is now {code}.', { code: code.toUpperCase() }))
+          void render()
+        })
         content.append(
-          el('div', { class: 'code-big', text: codeLabel }),
+          mine,
+          el('div', { class: 'muted small', id: 'code-edit-hint', text: tr('Type your own code over it and press Enter.') }),
           el('div', { class: 'row' }, [
             button(tr('Copy code'), () => void copyText(codeLabel), 'ghost', tr('Send it over any channel, then they type it on their device')),
             button(tr('Copy invite link'), () => void copyText(invite), 'ghost', tr('Zero typing for them: the link opens urletc already joined to your room')),

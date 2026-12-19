@@ -18,8 +18,8 @@
 //   ask <DEVICE> <account> | unask <DEVICE> | join [bad | failed <detail>]
 //   rename [bad] | show
 // The tray answers ready, access, ask, password, idle, name, room, allow, autostart, details
-// (asking for one, 1 to open the window) and quit. The state is in the menu, the tooltip and
-// balloons; the Details, Join, Rename and Show password windows and the approval dialogs only
+// (asking for one, 1 to open the window) and quit. The state is in the menu, the tooltip, the
+// icon's badge and balloons; the Details, Join, Rename and Show password windows and the approval dialogs only
 // appear on request. Its process takes an AppUserModelID of its own, so the taskbar shows these
 // windows with the urletc icon rather than as Windows PowerShell.
 // End of input closes the tray, and the agent exits when the tray does. Closing a form's X
@@ -28,6 +28,9 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -84,6 +87,13 @@ public static class UrletcTray
     static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+    [DllImport("user32.dll")]
+    static extern bool DestroyIcon(IntPtr hicon);
+
+    // The icon drawn for the current state, and the handle behind it, freed once replaced.
+    static Icon drawnIcon;
+    static IntPtr drawnHandle = IntPtr.Zero;
+    static string drawnFor = "";
     [DllImport("user32.dll")]
     static extern bool ShowWindow(IntPtr hwnd, int cmd);
 
@@ -420,6 +430,7 @@ public static class UrletcTray
         showMenu = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
         icon.MouseClick += delegate (object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowMenu(); };
         icon.Visible = true;
+        UpdateIcon();
         // taskkill without /F posts WM_CLOSE to every top-level window of the process, the icon's
         // hidden one too, whose DefWindowProc destroys it; NotifyIcon then deletes the icon and
         // never adds it back. NotifyIcon keeps that window in a private field.
@@ -531,6 +542,7 @@ public static class UrletcTray
                     Say("allow\t" + Code + "\t0");
                 }
                 asks.Remove(Code);
+                UpdateIcon();
             };
         }
 
@@ -619,6 +631,7 @@ public static class UrletcTray
             (access ? string.Format(L.TipConnected, connected.ToString(CultureInfo.InvariantCulture)) : L.TipAccessOff);
         // NotifyIcon refuses a tooltip longer than 63 characters.
         icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+        UpdateIcon();
         haveState = true;
         FillDetails();
         if (showPending)
@@ -678,6 +691,114 @@ public static class UrletcTray
     static void Balloon(string title, string text)
     {
         icon.ShowBalloonTip(10000, title.Length > 0 ? title : L.Title, text, ToolTipIcon.Info);
+    }
+
+    // The icon says the state at a glance, as the tooltip does on hover: an amber badge with
+    // "!" while a device waits for an answer, a green one with the number of devices
+    // connected (9+ past nine), and the picture greyed while terminal access is off.
+    static void UpdateIcon()
+    {
+        if (icon == null) return;
+        int connected = devices.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Length;
+        bool waitingNow = asks.Count > 0;
+        bool dim = haveState && !access;
+        string key = (waitingNow ? "w" : "") + (dim ? "d" : "") + connected.ToString(CultureInfo.InvariantCulture);
+        if (key == drawnFor) return;
+        Size size = SystemInformation.SmallIconSize;
+        int w = size.Width, h = size.Height;
+        IntPtr handle;
+        using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+        {
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                Bitmap art = IconPicture(w);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                if (dim)
+                {
+                    ColorMatrix grey = new ColorMatrix(new float[][] {
+                        new float[] { 0.3f, 0.3f, 0.3f, 0, 0 },
+                        new float[] { 0.59f, 0.59f, 0.59f, 0, 0 },
+                        new float[] { 0.11f, 0.11f, 0.11f, 0, 0 },
+                        new float[] { 0, 0, 0, 0.6f, 0 },
+                        new float[] { 0, 0, 0, 0, 1 },
+                    });
+                    using (ImageAttributes attributes = new ImageAttributes())
+                    {
+                        attributes.SetColorMatrix(grey);
+                        g.DrawImage(art, new Rectangle(0, 0, w, h), 0, 0, art.Width, art.Height, GraphicsUnit.Pixel, attributes);
+                    }
+                }
+                else g.DrawImage(art, new Rectangle(0, 0, w, h));
+                if (waitingNow || (connected > 0 && !dim))
+                {
+                    int d = Math.Max(9, (w * 5 + 4) / 8);
+                    Rectangle badge = new Rectangle(w - d, h - d, d - 1, d - 1);
+                    Color fill = waitingNow ? Color.FromArgb(0xF5, 0x9E, 0x0B) : Color.FromArgb(0x22, 0xC5, 0x5E);
+                    using (SolidBrush brush = new SolidBrush(fill)) g.FillEllipse(brush, badge);
+                    using (Pen ring = new Pen(Color.FromArgb(0x10, 0x10, 0x10), Math.Max(1f, w / 16f))) g.DrawEllipse(ring, badge);
+                    string text = waitingNow ? "!" : connected > 9 ? "9+" : connected.ToString(CultureInfo.InvariantCulture);
+                    float points = (text.Length > 1 ? d * 0.5f : d * 0.68f) * 72f / g.DpiY;
+                    using (Font font = new Font(FontFamily.GenericSansSerif, points, FontStyle.Bold, GraphicsUnit.Point))
+                    using (StringFormat center = new StringFormat())
+                    using (SolidBrush ink = new SolidBrush(Color.FromArgb(0x10, 0x10, 0x10)))
+                    {
+                        center.Alignment = StringAlignment.Center;
+                        center.LineAlignment = StringAlignment.Center;
+                        g.DrawString(text, font, ink, new RectangleF(badge.X, badge.Y + 0.5f, badge.Width + 1, badge.Height + 1), center);
+                    }
+                }
+            }
+            handle = bmp.GetHicon();
+        }
+        Icon next = Icon.FromHandle(handle);
+        icon.Icon = next;
+        if (drawnIcon != null) drawnIcon.Dispose();
+        if (drawnHandle != IntPtr.Zero) DestroyIcon(drawnHandle);
+        drawnIcon = next;
+        drawnHandle = handle;
+        drawnFor = key;
+    }
+
+    // The icon file's frames are PNG, which Icon.ToBitmap in .NET Framework decodes as noise,
+    // so the frame nearest `size` (the smallest at least that big) is read as a PNG. Kept for
+    // the next redraw; the size only changes with the display scale.
+    static Bitmap picture;
+    static int pictureSize;
+    static Bitmap IconPicture(int size)
+    {
+        if (picture != null && pictureSize == size) return picture;
+        Bitmap made = null;
+        try
+        {
+            byte[] data = File.ReadAllBytes(iconPath);
+            int count = BitConverter.ToUInt16(data, 4);
+            int best = -1, bestSize = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int side = data[6 + 16 * i] == 0 ? 256 : data[6 + 16 * i];
+                bool better = best < 0 || (side >= size && (bestSize < size || side < bestSize)) || (bestSize < size && side > bestSize);
+                if (better)
+                {
+                    best = i;
+                    bestSize = side;
+                }
+            }
+            int entry = 6 + 16 * best;
+            int length = BitConverter.ToInt32(data, entry + 8), offset = BitConverter.ToInt32(data, entry + 12);
+            using (MemoryStream png = new MemoryStream(data, offset, length))
+            using (Image image = Image.FromStream(png))
+                made = new Bitmap(image);
+        }
+        catch (Exception)
+        {
+            using (Icon sized = new Icon(iconPath, new Size(size, size))) made = sized.ToBitmap();
+        }
+        if (picture != null) picture.Dispose();
+        picture = made;
+        pictureSize = size;
+        return picture;
     }
 
     static void ShowMenu()
@@ -779,6 +900,7 @@ public static class UrletcTray
         if (asks.ContainsKey(code) || asks.Count >= 3) return;
         AskForm form = new AskForm(code, account);
         asks.Add(code, form);
+        UpdateIcon();
         Reveal(form);
         form.FocusDeny();
     }
@@ -788,6 +910,7 @@ public static class UrletcTray
         AskForm form;
         if (!asks.TryGetValue(code, out form)) return;
         asks.Remove(code);
+        UpdateIcon();
         form.Silent = true;
         form.Close();
     }

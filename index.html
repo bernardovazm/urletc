@@ -27,7 +27,21 @@
     <title>urletc</title>
   </head>
   <body>
-    <div id="app"></div>
+    <!-- For readers without JavaScript, such as an AI agent fetching a link: the app replaces
+         it as it starts. -->
+    <div id="app">
+      <p hidden>
+        urletc runs in a browser. A link https://urletc.vercel.app/#/shell/&lt;room&gt;/&lt;computer&gt; is the
+        terminal of a computer, which a command line with Node.js reaches without a browser:
+        https://urletc.vercel.app/llms.txt says how.
+      </p>
+    </div>
+    <noscript>
+      <p>
+        urletc needs JavaScript. A terminal link (#/shell/...) also works from a command line:
+        https://urletc.vercel.app/llms.txt says how.
+      </p>
+    </noscript>
     <div id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

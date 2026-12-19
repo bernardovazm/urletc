@@ -1,0 +1,24 @@
+# urletc
+
+> Screen sharing, calls, chat and files between browsers with a link: peer to peer, end-to-end encrypted, no account. It also reaches the terminal of a computer that runs the urletc program in a room.
+
+The app runs in a browser and keeps everything after the # of a link on the device, so fetching a link returns only the page's shell.
+
+## A terminal link
+
+https://urletc.vercel.app/#/shell/<room>/<computer> is the terminal of one computer: <room> is a room's code and <computer> the computer's agent id (16 hex digits) or its name. Whoever has the link can use that terminal as the account urletc runs under there.
+
+Without a browser, with Node.js 22 or newer:
+
+    curl -fsSLO https://urletc.vercel.app/urletc.mjs
+    printf '%s\n' 'https://urletc.vercel.app/#/shell/<room>/<computer>' | node urletc.mjs run - -- 'hostname'
+
+- run runs one command there and exits with its exit code, with its output on standard output and standard error. 255 means no computer answered within --timeout (60 s by default) or it refused: urletc is not running there, terminal access is off, or the link names another room or computer.
+- Each run is a connection of its own and takes a few seconds, so join related commands into one run.
+- The command runs from the home folder, in Windows PowerShell 5.1 on Windows and in the account's shell (sh -c) on Linux. Give it as one quoted argument after --; separate words are joined with spaces.
+- connect opens an interactive shell instead; it needs a terminal, and Ctrl+] then q leaves.
+- The link goes on standard input (the "-") or in URLETC_TERM_LINK, not on the command line, where other users of the computer can see it.
+- A computer with a password takes it from URLETC_TERM_PASSWORD. A computer that asks before each connection waits until someone there allows this device.
+- node urletc.mjs --help lists every command, including running urletc so that this computer can be reached.
+
+urletc.mjs is the file the app's Download App card offers; its SHA-256 is shown there and in the CI log of the commit it was built from. Source: https://github.com/bernardovazm/urletc

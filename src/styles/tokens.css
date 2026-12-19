@@ -828,6 +828,71 @@ details.card > .card-body {
 .msg > button {
   margin-top: 0.25rem;
 } /* inline affordances under a bubble (e.g. Join code) */
+/* The Clipboard tool's history: when, what, copy again, delete. */
+.clip-history-head {
+  align-items: center;
+  margin-top: 0.75rem;
+}
+.clip-history-head button.armed {
+  color: var(--bg);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.clip-history {
+  max-height: 24rem;
+  overflow-y: auto;
+}
+.clip-entry {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.clip-when {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.clip-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.85rem;
+}
+.clip-thumb {
+  max-width: 100%;
+  max-height: 4rem;
+  justify-self: start;
+  border-radius: var(--radius-sm);
+}
+/* Who your message or file went to, or that it is still only here. */
+.sent-to {
+  font-size: 0.72rem;
+}
+.send-file {
+  align-items: center;
+  gap: 0.5rem;
+}
+/* A roster row's remove, armed by its first press: the second removes. The state is in the
+   accessible name and aria-pressed too, so colour is not the only signal. */
+button.icon.drop.armed {
+  color: var(--bg);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+/* Find everyone again, while the rooms are being rejoined. */
+button.refresh-rooms.busy > .ico {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .sys {
   font-size: 0.82rem;
   color: var(--fg-mute);
@@ -1475,6 +1540,23 @@ video.tile {
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
+}
+/* Beside your own source's name: how many devices it goes to, names in the title. It takes
+   the pointer so the title shows on hover. */
+.tile-name:has(+ .tile-audience) {
+  margin-inline-end: 0;
+}
+.tile-audience {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-end: auto;
+  padding: 0.05rem 0.4rem;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  background: var(--plate);
+  color: #fff;
+  pointer-events: auto;
 }
 /* Up to five controls (spotlight, full screen, windowed mode, mute, remove or stop), right
    of the name, wrapping onto rows of their own rather than running off the left edge of a

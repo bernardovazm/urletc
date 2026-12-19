@@ -28,6 +28,7 @@ import {
   Copy,
   Dices,
   Download,
+  Eye,
   Image as ImageIcon,
   Link as LinkIcon,
   Lock,
@@ -44,6 +45,7 @@ import {
   Plus,
   Power,
   RadioTower,
+  RefreshCw,
   ScreenShare,
   ScreenShareOff,
   ShieldCheck,
@@ -365,21 +367,22 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         .map((p) => p.pubKeyHex),
     )
 
-  async function sendChatAll(text: string, id: string): Promise<number> {
-    const sent = droppedKeys()
-    const skipped = sent.size
+  /** The identity keys reached, so a sender can be told who got it. */
+  async function sendChatAll(text: string, id: string): Promise<string[]> {
+    const skipped = droppedKeys()
+    const sent = new Set(skipped)
     for (const tier of BROADCAST_TIERS) {
       const s = sessions.get(tier)
       if (s) for (const k of await s.sendChat(text, sent, id)) sent.add(k)
     }
-    return sent.size - skipped
+    return [...sent].filter((k) => !skipped.has(k))
   }
   /** Per tier, and one tier's failure must not swallow the others: these run in sequence
    *  so a device reachable on two tiers is not sent the same megabytes twice, which also
    *  meant a throw on the first tier silently cancelled the file for every later one. */
-  async function sendFileAll(file: File): Promise<number> {
-    const sent = droppedKeys()
-    const skipped = sent.size
+  async function sendFileAll(file: File): Promise<string[]> {
+    const skipped = droppedKeys()
+    const sent = new Set(skipped)
     const failed: string[] = []
     for (const tier of BROADCAST_TIERS) {
       const s = sessions.get(tier)
@@ -390,16 +393,37 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         failed.push(`${tier}: ${(e as Error).message}`)
       }
     }
-    if (failed.length && sent.size === skipped) throw new Error(failed.join('; '))
+    if (failed.length && sent.size === skipped.size) throw new Error(failed.join('; '))
     if (failed.length) sys(tr('Some devices did not get "{name}" ({errors}).', { name: file.name, errors: failed.join('; ') }))
-    return sent.size - skipped
+    return [...sent].filter((k) => !skipped.has(k))
+  }
+
+  /** Who a message or file went to, by the names the roster shows. A send that reached
+   *  nobody, or a pasted image that never left this device, read like one everyone got. */
+  const namesOf = (keys: readonly string[]): string => {
+    const names = keys.map((k) => {
+      const hit = mergedPeers().find((x) => x.peer.pubKeyHex === k)
+      return hit ? peerLabel(hit.peer, hit.tier) : tr('a device that left')
+    })
+    const shown = names.length > 5 ? [...names.slice(0, 4), trp(names.length - 4, '{n} other', '{n} others')] : names
+    return new Intl.ListFormat(locale(), { type: 'conjunction' }).format(shown)
+  }
+  const deliveryLine = (text: string) => el('div', { class: 'sent-to muted small', text })
+  /** `keys` null: queued until a device joins. */
+  const setDelivery = (line: HTMLElement, keys: readonly string[] | null) => {
+    line.textContent =
+      keys === null
+        ? tr('Not sent yet: no device is connected. It goes to the first one that joins.')
+        : keys.length
+          ? tr('Sent to {names}', { names: namesOf(keys) })
+          : tr('Sent to no one: no device is connected.')
   }
 
   // Messages typed while no one is connected are queued and delivered as soon as a
   // device joins. The composer never refuses to send.
   // Each entry remembers the code room it was typed in. One typed for room A and still
   // queued after a switch went to the first peer of room B, a stranger's room included.
-  const outbox: Array<{ text: string; id: string; code: string }> = []
+  const outbox: Array<{ text: string; id: string; code: string; line?: HTMLElement }> = []
   let flushingOutbox = false
   async function flushOutbox() {
     if (flushingOutbox || !outbox.length || reachableCount() === 0) return
@@ -407,9 +431,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     let delivered = 0
     try {
       while (outbox.length && reachableCount() > 0) {
-        const n = await sendChatAll(outbox[0].text, outbox[0].id)
-        if (!n) break
-        outbox.shift()
+        const keys = await sendChatAll(outbox[0].text, outbox[0].id)
+        if (!keys.length) break
+        const done = outbox.shift()
+        if (done?.line) setDelivery(done.line, keys)
         delivered++
       }
     } finally {
@@ -1229,6 +1254,43 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return tr('device {id}', { id: deviceId.slice(0, 6) })
   }
 
+  // Removing a device takes two presses, as a feed card's delete does: a stray click took a
+  // peer out of the room until the page was reloaded. The roster is rebuilt on every event,
+  // so the armed row is held here by peerId and a rebuilt button comes back armed.
+  const DROP_ARM_MS = 3000
+  let armedDrop = ''
+  let armedDropTimer = 0
+  const dropTitle = (who: string, armed: boolean) =>
+    armed ? tr('Press again to remove {who}', { who }) : tr('Remove {who} from this list and stop their audio and video', { who })
+  const dropButton = (p: RosterPeer, tier: Tier, who: string) => {
+    const armed = armedDrop === p.peerId
+    const b = button(
+      icon(Trash),
+      () => {
+        if (armedDrop !== p.peerId) {
+          armedDrop = p.peerId
+          b.classList.add('armed')
+          b.setAttribute('aria-pressed', 'true')
+          b.title = dropTitle(who, true)
+          b.setAttribute('aria-label', b.title)
+          window.clearTimeout(armedDropTimer)
+          armedDropTimer = window.setTimeout(() => {
+            armedDrop = ''
+            renderRoster()
+          }, DROP_ARM_MS)
+          return
+        }
+        armedDrop = ''
+        window.clearTimeout(armedDropTimer)
+        dropPeer(p, tier)
+      },
+      `icon sm drop${armed ? ' armed' : ''}`,
+      dropTitle(who, armed),
+    )
+    b.setAttribute('aria-pressed', String(armed))
+    return b
+  }
+
   const peerRow = (p: RosterPeer, tier: Tier) => {
     const media = peerMedia.get(p.peerId) ?? []
     const who = peerLabel(p, tier)
@@ -1287,7 +1349,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       )
     }
     if (p.ready && p.pubKeyHex && !isVerified) ctl.append(button(icon(ShieldCheck), () => verifyPeer(p), 'icon sm', tr('Verify {who} by comparing safety numbers', { who })))
-    if (p.deviceId) ctl.append(button(icon(Trash), () => dropPeer(p, tier), 'icon sm', tr('Remove {who} from this list and stop their audio and video', { who })))
+    if (p.deviceId) ctl.append(dropButton(p, tier, who))
     const [word, cls] = peerState(p, tier, pending)
     const state = el('span', { class: `badge peer-state${cls}`, text: PEER_STATE_WORDS[word]?.() ?? word, title: PEER_STATE_TITLES[word] })
     // Its own badge beside the state word rather than a different word, so 'connected' keeps
@@ -1670,48 +1732,56 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       ? button(
           tr('Send to devices'),
           () => {
-            void sendChatAll(get(), crypto.randomUUID()).then((n) => toast(n ? tr('Sent to {n}', { n }) : tr('No one connected')))
+            void sendChatAll(get(), crypto.randomUUID()).then((keys) => toast(keys.length ? tr('Sent to {names}', { names: namesOf(keys) }) : tr('No one connected')))
           },
           'ghost',
         )
       : null
 
-  const sendFileBtn = (file: () => File) =>
-    p2pReady
-      ? button(
-          tr('Send to devices'),
-          () => {
-            const f = file()
-            const rooms = openRooms() // where it was sent from, not where this ends up when the send settles
-            void sendFileAll(f)
-              .catch((e: unknown) => {
-                // A peer dropping mid-file rejects the whole send, and without this the
-                // failure surfaces only as an unhandled rejection. Report it where the
-                // click happened.
-                toast(tr('Could not send {name}: {error}', { name: f.name || tr('the file'), error: (e as Error).message }))
-                return 0
+  // The button comes with a line saying where the file is: a pasted image is only on this
+  // device until it is sent, and people took the card in their own feed for a message the
+  // others had received.
+  const sendFileBtn = (file: () => File) => {
+    if (!p2pReady) return null
+    const line = el('span', { class: 'sent-to muted small', text: tr('Only on this device') })
+    const b = button(
+      tr('Send to devices'),
+      () => {
+        const f = file()
+        const rooms = openRooms() // where it was sent from, not where this ends up when the send settles
+        line.textContent = tr('Sending...')
+        void sendFileAll(f)
+          .catch((e: unknown) => {
+            // A peer dropping mid-file rejects the whole send, and without this the
+            // failure surfaces only as an unhandled rejection. Report it where the
+            // click happened.
+            toast(tr('Could not send {name}: {error}', { name: f.name || tr('the file'), error: (e as Error).message }))
+            return [] as string[]
+          })
+          .then((keys) => {
+            const n = keys.length
+            line.textContent = n ? tr('Sent to {names}', { names: namesOf(keys) }) : tr('Only on this device: no device is connected.')
+            toast(n ? tr('Sending to {n}...', { n }) : tr('No one connected'))
+            // A reference only. Bytes are never persisted: a blob URL does not survive
+            // a reload, and re-sending megabytes to every late joiner is not history.
+            if (n)
+              remember({
+                id: crypto.randomUUID(),
+                deviceId: selfDeviceId(),
+                name: displayName,
+                text: f.name,
+                ts: Date.now(),
+                kind: 'file',
+                size: f.size,
+                tier: 'me',
+                rooms,
               })
-              .then((n) => {
-                toast(n ? tr('Sending to {n}...', { n }) : tr('No one connected'))
-                // A reference only. Bytes are never persisted: a blob URL does not survive
-                // a reload, and re-sending megabytes to every late joiner is not history.
-                if (n)
-                  remember({
-                    id: crypto.randomUUID(),
-                    deviceId: selfDeviceId(),
-                    name: displayName,
-                    text: f.name,
-                    ts: Date.now(),
-                    kind: 'file',
-                    size: f.size,
-                    tier: 'me',
-                    rooms,
-                  })
-              })
-          },
-          'ghost',
-        )
-      : null
+          })
+      },
+      'ghost',
+    )
+    return el('span', { class: 'row send-file' }, [b, line])
+  }
 
   // Images that land in the feed are usually here for their text (screenshots of
   // errors, receipts, slides), so OCR runs proactively and, by default, the result
@@ -2045,6 +2115,27 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return same.length > 1 ? same.indexOf(t) + 1 : 0
   }
 
+  /** Every ready device on a tier that carries media: what your own sources go to. Removing a
+   *  device from the list stops what it sends here, not what this device sends it, so it
+   *  counts. One device reachable on two tiers counts once. */
+  const audience = (): string[] => {
+    const seen = new Set<string>()
+    const names: string[] = []
+    for (const tier of MEDIA_TIERS)
+      for (const p of rosters.get(tier) ?? []) {
+        const k = p.pubKeyHex || p.peerId
+        if (!p.ready || seen.has(k)) continue
+        seen.add(k)
+        names.push(peerLabel(p, tier))
+      }
+    return names
+  }
+  /** Own tiles' audience counts, refreshed with the roster; a tile gone from the page drops out. */
+  const audienceSyncs = new Set<() => void>()
+  const syncAudience = () => {
+    for (const f of [...audienceSyncs]) f()
+  }
+
   /** Re-read every source's name. Names change after a tile is built (a rename, or the
    *  roster catching up), and a nameplate fixed at build time kept the old one. A sender
    *  no longer in the roster keeps the last name it had. */
@@ -2211,7 +2302,29 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // showing this stage still says whose feed is whose. Name and controls share one bar
       // along the bottom edge, the name on the left and the controls on the right.
       const plate = el('div', { class: 'tile-name' })
-      const foot = el('div', { class: 'tile-foot' }, [plate, ctl])
+      // Your own source says who it goes to: a count on the bar, the names in its title.
+      const reach = opts.peerId === null ? el('span', { class: 'tile-audience', role: 'status' }) : null
+      if (reach) {
+        let built = false
+        const sync = () => {
+          if (built && !reach.isConnected) {
+            audienceSyncs.delete(sync) // the tile is gone
+            return
+          }
+          built = true
+          const names = audience()
+          reach.replaceChildren(icon(Eye, 'xs'), String(names.length))
+          reach.title = names.length
+            ? tr('Goes to {names}. Devices other than yours show it covered until they press Show.', {
+                names: new Intl.ListFormat(locale(), { type: 'conjunction' }).format(names),
+              })
+            : tr('Goes to no one yet: no device is connected.')
+          reach.setAttribute('aria-label', reach.title)
+        }
+        audienceSyncs.add(sync)
+        sync()
+      }
+      const foot = el('div', { class: 'tile-foot' }, reach ? [plate, reach, ctl] : [plate, ctl])
       // A remote screen that carries sound says so: of two screens from one person, the one
       // with the music is the one a viewer turns down.
       const withSound = opts.peerId !== null && opts.kind === 'screen' && opts.stream.getAudioTracks().length > 0
@@ -2897,6 +3010,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // per profile, including a profile that saved its pins before the seed existed, and
   // 'pin-seeds' records which were offered so an unpinned seed never comes back.
   const PIN_SEEDS = [SCREEN_ENTRY, CONNECT_ENTRY]
+  // A generator pinned from its row: 'gen:<id>' (tools/generators.ts GEN_PIN, kept as a
+  // literal so the generators chunk loads only when one is pinned).
+  const GEN_PIN = 'gen:'
   const storedPins = await getItem<string[]>('tool-pins')
   let toolPins: string[] = Array.isArray(storedPins) ? [...new Set(storedPins.filter((id) => typeof id === 'string').map(currentId))] : []
   {
@@ -3026,9 +3142,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const pin = button(
         icon(Pin, pinned ? 'filled' : ''),
         () => {
-          toolPins = pinned ? toolPins.filter((x) => x !== id) : [...toolPins, id]
-          void setItem('tool-pins', toolPins)
-          renderPins()
+          savePins(pinned ? toolPins.filter((x) => x !== id) : [...toolPins, id])
           renderItems()
         },
         'ghost icon sm pin-toggle',
@@ -3208,9 +3322,52 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  text group. Called on every pin change, so the bar follows the launcher without a
    *  reload. tokens.css sheds them below 560px, where the bar has no room for them and
    *  Tools reaches the same tool. */
+  /** Store the pins, redraw the bar, and tell the generator rows (tools/generators.ts). */
+  function savePins(next: string[]): void {
+    toolPins = next
+    void setItem('tool-pins', toolPins)
+    renderPins()
+    window.dispatchEvent(new CustomEvent('wt:pins', { detail: [...toolPins] }))
+  }
+  window.addEventListener('wt:toggle-pin', (e) => {
+    const id = (e as CustomEvent<unknown>).detail
+    if (typeof id !== 'string' || !id.startsWith(GEN_PIN)) return
+    savePins(toolPins.includes(id) ? toolPins.filter((x) => x !== id) : [...toolPins, id])
+  })
+  /** A pinned generator: one press copies a new value. The module is loaded with the bar,
+   *  so the press writes the clipboard while it still counts as the user's gesture. */
+  const genPin = (id: string): HTMLElement => {
+    const key = id.slice(GEN_PIN.length)
+    const b = button(key.toUpperCase(), () => void copyGenerated(), 'ghost tool-pin')
+    b.dataset.tool = id
+    const gens = import('../tools/generators')
+    const found = gens.then((g) => g.pinnedGenerator(key))
+    const describe = (label: string) => {
+      b.textContent = label
+      b.title = tr('Copy a new {label}. Pinned to the bar; unpin it in Generators under Tools.', { label })
+    }
+    void found.then((g) => (g ? describe(g.label) : b.remove())).catch(() => {})
+    async function copyGenerated() {
+      const g = await found
+      if (!g) return
+      const value = g.gen()
+      try {
+        await navigator.clipboard.writeText(value)
+        toast(tr('Copied {label}: {value}', { label: g.label, value: value.length > 40 ? `${value.slice(0, 40)}…` : value }))
+      } catch {
+        toast(tr('Could not copy. {label}: {value}', { label: g.label, value }), 8000)
+      }
+    }
+    return b
+  }
+
   function renderPins() {
     topbar.querySelectorAll<HTMLElement>('button.tool-pin').forEach((old) => old.remove())
     for (const id of toolPins) {
+      if (id.startsWith(GEN_PIN)) {
+        topbar.insertBefore(genPin(id), toolsBtn)
+        continue
+      }
       if (id === SCREEN_ENTRY) {
         if (screenCapture) topbar.insertBefore(screenBtn, toolsBtn)
         continue
@@ -3283,6 +3440,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         if (ok) toast(tr('Joined code {code}', { code: code.toUpperCase() }))
       })
     if (c && !auto) node.append(button(tr('Join code {code}', { code: c.code.toUpperCase() }), () => join(c.code), 'ghost small', tr('Connect using this as a join code')))
+    const reachable = !(c && auto) && reachableCount() > 0
+    // A token shaped like a generated code is never queued: whoever arrives first, a nearby
+    // stranger included, would be handed it. Other digit-bearing words ("10min") are ordinary
+    // replies.
+    const queued = !(c && auto) && !reachable && (!c || c.code.length !== CODE_LENGTH || !/^[2-9a-hj-km-np-z]+$/.test(c.code))
+    // The delivery line goes in before the card is added: appended after, it grew the card
+    // past the bottom the feed had just scrolled to.
+    const line = reachable || queued ? deliveryLine(tr('Sending...')) : null
+    if (line) {
+      if (queued) setDelivery(line, null)
+      node.append(line)
+    }
     addCard(node)
     if (c && auto) {
       // Joining, not sharing: the code goes to this person's own devices only, so they can
@@ -3291,13 +3460,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       void sessions.get('personal')?.sendChat(text, undefined, id)
       sys(tr('"{code}" is a join code. Connecting...', { code: c.code }))
       join(c.code)
-    } else if (reachableCount() > 0) {
-      void sendChatAll(text, id)
-    } else if (!c || c.code.length !== CODE_LENGTH || !/^[2-9a-hj-km-np-z]+$/.test(c.code)) {
-      // A token shaped like a generated code is never queued: whoever arrives first, a
-      // nearby stranger included, would be handed it. Other digit-bearing words ("10min")
-      // are ordinary replies.
-      outbox.push({ text, id, code: codeLabel })
+    } else if (reachable && line) {
+      void sendChatAll(text, id).then((keys) => setDelivery(line, keys))
+    } else if (queued && line) {
+      outbox.push({ text, id, code: codeLabel, line })
       toast(logged ? tr('Saving to the room history. No device is connected right now.') : tr('No one connected. Message queued; sends when a device joins'))
     }
     ta.value = ''
@@ -3581,6 +3747,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       settleInvites()
       renderRoster()
       relabelTiles()
+      syncAudience()
       updateStatus()
       void flushOutbox()
     },
@@ -4149,7 +4316,46 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     dropPeerMedia(p.peerId)
     renderRoster()
     updateStatus()
-    toast(tr('Removed {name}', { name: peerLabel(p, tier) }))
+    toast(tr('Removed {name}. To bring them back, press the refresh button at the top of this panel.', { name: peerLabel(p, tier) }), 5000)
+  }
+
+  /** Find everyone again: every room is left and joined anew, over fresh relay sockets and
+   *  peer connections. A device is announced to a room when it joins, so a peer whose
+   *  announcement was lost (a relay that dropped it, a connection that died half-way) stays
+   *  out of the list until one side rejoins; this is that rejoin without reloading the page.
+   *  Devices removed from the list come back too. Queued with the rooms on/off switch, so the
+   *  two never interleave. */
+  let refreshing = false
+  function refreshRooms(): Promise<void> {
+    const run = offlineSwitch.then(async () => {
+      if (refreshing || logView || stageView) return
+      if (offline) {
+        toast(tr('Rooms are off. Turn them on first.'))
+        return
+      }
+      refreshing = true
+      refreshBtn.classList.add('busy')
+      refreshBtn.setAttribute('aria-busy', 'true')
+      try {
+        await codeSwitch
+        // leaveTier('code') clears the label; held so connectRooms joins the same room again.
+        if (codeLabel) pendingCode = codeLabel
+        dropped.clear()
+        for (const tier of [...sessions.keys()]) await leaveTier(tier)
+        engine?.disconnectAll()
+        engine?.reconnect()
+        sys(tr('Looking for everyone again...'))
+        await connectRooms(false)
+      } finally {
+        refreshing = false
+        refreshBtn.classList.remove('busy')
+        refreshBtn.removeAttribute('aria-busy')
+        renderRoster()
+        updateStatus()
+      }
+    })
+    offlineSwitch = run.catch(() => {})
+    return run
   }
 
   // ---------- this device's name ----------
@@ -4780,10 +4986,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     setSidebarOpen(true)
     sideOffline.focus()
   })
+  const refreshBtn = button(icon(RefreshCw), () => void refreshRooms(), 'icon sm refresh-rooms', tr('Find everyone again: rejoin every room'))
   const sidebar = el('aside', { class: 'sidebar', 'aria-label': tr('Devices & people') }, [
     el('div', { class: 'side-head' }, [
       el('h4', { text: tr('Devices & people') }),
       el('span', { class: 'spacer' }),
+      refreshBtn,
       button(icon(PanelRightClose), () => setSidebarOpen(false), 'icon sm', tr('Hide this panel')),
     ]),
     sideTools,

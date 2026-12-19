@@ -264,6 +264,11 @@ export type Permission =
   it is a direct object; for sandboxed tools it is the postMessage RPC surface enumerated in
   section 8.2. Either way it exposes only declared and consented capabilities, with the
   per-method checks listed in 8.2.
+- Tools pinned to the top bar are stored as their ids in `tool-pins`. A Generators row can be
+  pinned too, as `gen:<generator id>`: its top-bar button copies a fresh value in one press and
+  names it in a toast, without opening the tool. The id is looked up among the national ids
+  first and then the current region's generators, so a pinned CPF keeps working when the region
+  is changed.
 
 ---
 
@@ -292,6 +297,14 @@ therefore progressive enhancement rather than one-tap-only:
   an HTML-tag regex, capped at the first 10 KB.
 - Each action is toggleable and on by default. Continuous "watch clipboard" mode (re-read on
   `focus` or poll) stays off by default and is disclosed.
+- The Clipboard tool keeps what it reads, newest first, in the encrypted local store
+  (`src/tools/clipboard/history.ts`): at most 100 entries, text up to 100 000 characters and
+  `text/html` stripped to its text, images as data URLs under keys of their own, at most 20 and
+  4 MiB each. A repeat moves to the top instead of adding a line; images are told apart by the
+  SHA-256 of their bytes. It is on by default and switched off on the card itself, which also
+  deletes one entry or, with two presses, all of them: whatever was copied is kept, passwords
+  included. The card also carries the auto-OCR choice Settings holds (read and copy, read only,
+  off with a Run OCR button).
 - Detected URLs are never auto-fetched, which would leak the clipboard to a third party;
   preview is a manual button. `text/html` is parsed via `DOMParser` and only `textContent` is read back.
   Never `innerHTML`. `DOMParser.parseFromString` is itself a TrustedHTML sink and needs a
@@ -1307,6 +1320,9 @@ key, the handshake transcripts and the frame format.
   hidden, and message boxes are drawn by the system on the active desktop (DefaultDesktopOnly).
   The process sets the AppUserModelID `urletc.terminal` before any window, so the taskbar groups
   its windows under their own icon instead of powershell.exe's.
+  The icon is redrawn with the state: an amber badge with `!` while a device waits for an
+  answer, a green one with the number of devices connected (`9+` past nine), and the picture
+  greyed while terminal access is off.
   End of input closes the tray, and the agent exits when the tray does. Start with Windows writes
   or deletes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `urletc` with reg.exe
   by full path, as the quoted exe (or node.exe and the script) plus ` start --hidden`, and reads it
@@ -1353,6 +1369,13 @@ key, the handshake transcripts and the frame format.
   peer is reachable waits in an in-memory outbox (`src/shell/console.ts`) and is sent when
   one connects; a reload drops it. There is no store-and-forward guarantee, since there is
   no server to hold them.
+- **Who got it:** each sent message, and each image or file sent from the feed, carries a line
+  naming the devices it reached by their roster names (`sendChatAll` and `sendFileAll` return
+  the keys that took it), "only on this device" for a pasted file not sent yet, and "not sent
+  yet" for a queued message until the outbox delivers it. An own camera or screen tile carries
+  a count of the devices it goes to, with their names on hover. Removing a device from the
+  roster takes two presses within 3 s; the refresh button at the top of the people panel
+  forgets removals, leaves every room, reconnects the rendezvous sockets and joins again.
 - **VoIP and screen-share:** `getUserMedia` and `getDisplayMedia` (HTTPS is satisfied;
   `getDisplayMedia` is unavailable on iOS Safari, so degrade gracefully). Lazy-acquire tracks
   and call `track.stop()` on call end.

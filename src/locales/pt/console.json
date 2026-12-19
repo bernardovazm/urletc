@@ -169,7 +169,6 @@
   "from {who}": "de {who}",
   "{name}, from {who}": "{name}, de {who}",
   "Send to devices": "Enviar para dispositivos",
-  "Sent to {n}": "Enviado para {n}",
   "No one connected": "Ninguém conectado",
   "Could not send {name}: {error}": "Não foi possível enviar {name}: {error}",
   "the file": "o arquivo",
@@ -365,7 +364,6 @@
   "Refuse this invite and tell them so": "Recusar este convite e avisar a pessoa",
   "{who}, calling itself \"{name}\", wants to connect.": "{who}, que se identifica como \"{name}\", quer se conectar.",
   "{who} wants to connect.": "{who} quer se conectar.",
-  "Removed {name}": "{name} removido",
   "You now appear as \"{name}\"": "Agora você aparece como \"{name}\"",
   "Device name": "Nome do dispositivo",
   "The name other devices see": "O nome que outros dispositivos veem",
@@ -522,5 +520,26 @@
   "SHA-256: {hash}": "SHA-256: {hash}",
   "Capabilities requested:": "Capacidades solicitadas:",
   "Your join code": "Seu código de entrada",
-  "Type your own code over it and press Enter.": "Digite seu próprio código por cima e pressione Enter."
+  "Type your own code over it and press Enter.": "Digite seu próprio código por cima e pressione Enter.",
+  "a device that left": "um dispositivo que saiu",
+  "{n} others": {
+    "one": "{n} outro",
+    "other": "{n} outros"
+  },
+  "Not sent yet: no device is connected. It goes to the first one that joins.": "Ainda não foi enviado: nenhum dispositivo está conectado. Vai para o primeiro que entrar.",
+  "Sent to {names}": "Enviado para {names}",
+  "Sent to no one: no device is connected.": "Não enviado para ninguém: nenhum dispositivo está conectado.",
+  "Press again to remove {who}": "Pressione de novo para remover {who}",
+  "Only on this device": "Só neste dispositivo",
+  "Sending...": "Enviando...",
+  "Only on this device: no device is connected.": "Só neste dispositivo: nenhum dispositivo está conectado.",
+  "Goes to {names}. Devices other than yours show it covered until they press Show.": "Vai para {names}. Dispositivos que não são os seus o mostram coberto até pressionarem Mostrar.",
+  "Goes to no one yet: no device is connected.": "Ainda não vai para ninguém: nenhum dispositivo está conectado.",
+  "Copy a new {label}. Pinned to the bar; unpin it in Generators under Tools.": "Copie um {label} novo. Fixado na barra; desafixe em Geradores, dentro de Ferramentas.",
+  "Copied {label}: {value}": "{label} copiado: {value}",
+  "Could not copy. {label}: {value}": "Não foi possível copiar. {label}: {value}",
+  "Removed {name}. To bring them back, press the refresh button at the top of this panel.": "{name} removido. Para trazer de volta, pressione o botão de atualização no topo deste painel.",
+  "Rooms are off. Turn them on first.": "As salas estão desligadas. Ligue-as primeiro.",
+  "Looking for everyone again...": "Procurando todos de novo...",
+  "Find everyone again: rejoin every room": "Encontrar todos de novo: reentrar em todas as salas"
 }

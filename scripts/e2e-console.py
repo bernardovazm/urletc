@@ -619,6 +619,24 @@ with sync_playwright() as p:
     cpf_row.locator('button[title^="New"]').click()
     new_val = cpf_row.locator('button.gen-value').inner_text()
     check('regenerate produces new valid CPF', new_val != cpf_val and cpf_valid(new_val), new_val)
+    # A generator pinned to the top bar copies a fresh value in one press from anywhere.
+    cpf_pin = cpf_row.locator('button[aria-label="Pin CPF"]')
+    check('the CPF row offers a pin, not pressed', cpf_pin.count() == 1 and cpf_pin.get_attribute('aria-pressed') == 'false')
+    top_cpf = page.locator('.topbar button.tool-pin[data-tool="gen:cpf"]')
+    if cpf_pin.count() == 1:
+        cpf_pin.click()
+        check('pinning puts CPF on the top bar, named CPF',
+              bool(poll_page(page, lambda: top_cpf.count() == 1 and top_cpf.inner_text() == 'CPF', 5))
+              and cpf_pin.get_attribute('aria-pressed') == 'true', f'{top_cpf.count()} top-bar buttons')
+        if top_cpf.count() == 1:
+            top_cpf.click()
+            top_val = clip_after(page, lambda t: cpf_valid(t) and t not in (cpf_val, new_val))
+            check('one press on the top-bar CPF copies a new valid CPF', cpf_valid(top_val) and top_val not in (cpf_val, new_val), top_val)
+            check('and the toast names what it copied', page.locator('.toast', has_text=f'Copied CPF: {top_val}').count() >= 1,
+                  str(page.locator('.toast').all_inner_texts())[:200])
+        cpf_pin.click()
+        check('pressing the pin again takes CPF off the top bar',
+              bool(poll_page(page, lambda: top_cpf.count() == 0, 5)) and cpf_pin.get_attribute('aria-pressed') == 'false')
     check('no standalone Generate button in topbar', page.locator('.topbar button', has_text='Generate').count() == 0)
     page.screenshot(path=f'{SNAP}/e2e-generators.png')
 
@@ -1030,6 +1048,10 @@ with sync_playwright() as p:
         check('with no device connected the message is queued, and says so',
               page.locator('.toast', has_text='queued').count() >= 1,
               'no queued toast and no connected device')
+        _line = page.locator('.msg.me').last.locator('.sent-to')
+        check('and the message itself says it was not sent yet',
+              _line.count() == 1 and _line.inner_text().startswith('Not sent yet: no device is connected.'),
+              _line.inner_text() if _line.count() else 'no delivery line')
     check('message has hover timestamp', bool(page.locator('.msg.me').last.get_attribute('title')))
 
     # --- 13f. sidebar: starts collapsed, single Connect entry point, no status noise ---
@@ -1062,6 +1084,9 @@ with sync_playwright() as p:
     check('image card has preview', last_card.locator('img.preview').count() == 1)
     sendbtn = last_card.locator('button', has_text='Send to devices')
     check('send button is offered whether or not anyone is connected', sendbtn.count() == 1)
+    _fline = last_card.locator('.send-file .sent-to')
+    check('a pasted image says it is only on this device until it is sent',
+          _fline.count() == 1 and _fline.inner_text() == 'Only on this device', _fline.inner_text() if _fline.count() else 'no line')
     sendbtn.click()
     page.wait_for_timeout(600)
     # Same non-hermetic nearby tier as above, so the assertion is that the button never
@@ -1072,6 +1097,9 @@ with sync_playwright() as p:
     check('sending a file always answers, with a destination or with "no one connected"',
           any('No one connected' in t or 'Sending to' in t or 'Could not send' in t for t in toasts),
           str(toasts)[:200] or 'no toast at all')
+    _ftext = _fline.inner_text() if _fline.count() else ''
+    check('and the line under it says where it went, or that it stayed here',
+          _ftext.startswith('Sent to ') or _ftext == 'Only on this device: no device is connected.' or _ftext == 'Sending...', _ftext)
     # Proactive OCR, default "copy": no manual button, the output area is revealed at once.
     pre = last_card.locator('pre')
     check('proactive OCR replaces manual button', last_card.locator('button', has_text='Run OCR').count() == 0)
@@ -5339,6 +5367,67 @@ with sync_playwright() as p:
     mctx_a.close()
     mctx_b.close()
 
+    # --- who got it: a sent message, a live tile, and the two-press remove with its way back ---
+    # People took a message or a pasted image for one everyone got; each now says which
+    # devices it reached, and an own tile which devices it goes to. Removing a device took
+    # one stray click and lasted until a reload; it now takes two presses, and Find everyone
+    # again, at the top of the people panel, rejoins every room and brings it back.
+    RV_CODE = 'x' + os.urandom(3).hex()
+    rvctx_a, rvctx_b = browser.new_context(), browser.new_context()
+    rv_a, rv_b = rvctx_a.new_page(), rvctx_b.new_page()
+    rv_names = {}
+    for _tag, _pg in (('a', rv_a), ('b', rv_b)):
+        _pg.goto(f'{BASE}/#/join/{RV_CODE}')
+        _pg.wait_for_selector('.composer', timeout=30000)
+        _pg.locator('.topbar button[title*="devices & people"]').click()
+        rv_names[_tag] = f'rv{_tag}' + os.urandom(3).hex()
+        _pg.locator('.sidebar input[aria-label="This device name"]').fill(rv_names[_tag])
+        _pg.locator('.sidebar input[aria-label="This device name"]').press('Enter')
+    rv_row = rv_b.locator('.sidebar .peer', has_text=rv_names['a'])
+    rv_ok = bool(poll(lambda: rv_row.count() == 1 and rv_a.locator('.sidebar .peer', has_text=rv_names['b']).count() == 1
+                      and 'connected' in (rv_a.locator('.topbar .badge').inner_text() or ''), 150))
+    check('who got it: two devices in one room list each other by name', rv_ok, rv_b.locator('.sidebar').inner_text()[:200])
+    if rv_ok:
+        rv_msg = 'rv hello ' + os.urandom(3).hex()
+        rv_a.locator('.composer textarea').fill(rv_msg)
+        rv_a.locator('.composer textarea').press('Enter')
+        rv_line = rv_a.locator('.msg.me', has_text=rv_msg).locator('.sent-to')
+        check('who got it: the sender sees the message went to the other device, by name',
+              bool(poll(lambda: rv_line.count() == 1 and rv_line.inner_text() == f'Sent to {rv_names["b"]}', 30)),
+              rv_line.inner_text() if rv_line.count() else 'no delivery line')
+        check('who got it: and that device really has it', bool(poll(lambda: rv_msg in feed_text(rv_b), 30)))
+        rv_a.locator('.composer .bar button[title^="Share your camera"]').click()
+        rv_aud = rv_a.locator('.tile-audience')
+        check('who got it: an own camera tile shows how many devices it goes to, and which',
+              bool(poll(lambda: rv_aud.count() == 1 and rv_aud.inner_text().strip() == '1'
+                        and (rv_aud.get_attribute('title') or '').startswith(f'Goes to {rv_names["b"]}.'), 60)),
+              f'{rv_aud.count()} badges; {rv_aud.first.get_attribute("title") if rv_aud.count() else ""!r}')
+        rv_drop = rv_row.locator('button.drop')
+        rv_drop.click()
+        check('remove: the first press only arms it, and says to press again',
+              rv_row.count() == 1 and rv_drop.get_attribute('aria-pressed') == 'true'
+              and (rv_drop.get_attribute('title') or '').startswith(f'Press again to remove {rv_names["a"]}'),
+              f'{rv_row.count()} rows; {rv_drop.get_attribute("title") if rv_drop.count() else ""!r}')
+        check('remove: left alone it disarms after a few seconds, the device still listed',
+              bool(poll(lambda: rv_drop.count() == 1 and rv_drop.get_attribute('aria-pressed') == 'false', 8)) and rv_row.count() == 1)
+        rv_drop.click()
+        rv_drop.click()
+        check('remove: two presses take the device off the list',
+              bool(poll(lambda: rv_row.count() == 0, 10)) and rv_b.locator('.toast', has_text='press the refresh button').count() >= 1,
+              str(rv_b.locator('.toast').all_inner_texts())[:200])
+        rv_refresh = rv_b.locator('.sidebar button.refresh-rooms')
+        check('remove: the people panel has a Find everyone again button',
+              rv_refresh.count() == 1 and (rv_refresh.get_attribute('title') or '').startswith('Find everyone again'))
+        rv_refresh.click()
+        check('remove: Find everyone again brings the removed device back',
+              bool(poll(lambda: rv_row.count() == 1, 150)), rv_b.locator('.sidebar').inner_text()[:200])
+        rv_msg2 = 'rv again ' + os.urandom(3).hex()
+        rv_a.locator('.composer textarea').fill(rv_msg2)
+        rv_a.locator('.composer textarea').press('Enter')
+        check('remove: and messages reach it again', bool(poll(lambda: rv_msg2 in feed_text(rv_b), 60)))
+    rvctx_a.close()
+    rvctx_b.close()
+
     # --- an answered history prompt leaves nothing behind in the feed ---
     # Answering removed the prompt's card but not the feed item around it, which kept a
     # gap and a focusable "Remove from feed" control with nothing left to remove. Both
@@ -8500,6 +8589,53 @@ with sync_playwright() as p:
     check('clipboard: refocusing with unchanged content appends nothing',
           card_count(gpg) == gcards2 and gpg.locator(CLIP_TOOL).count() == 1,
           f'{card_count(gpg)} cards (was {gcards2}), {gpg.locator(CLIP_TOOL).count()} tool cards')
+    # History: what the card read stays on this device, newest first, with Copy again, a
+    # delete per entry, a two-press Clear all and a switch that stops recording.
+    _hist = gpg.locator(CLIP_TOOL + ' .clip-history')
+    _hentries = _hist.locator('.clip-entry')
+    _htext = _hentries.filter(has_text=CLIP_TEXT)
+    # Newest first: the boot text is the oldest read. In the default OCR mode the image's text
+    # was copied and read back on a later focus, so it may sit above the image.
+    check('clipboard history: the text and the image it read are both kept, the boot text last',
+          bool(poll_page(gpg, lambda: _hentries.count() >= 2 and _htext.count() == 1, 10))
+          and _hist.locator('img.clip-thumb').count() == 1 and CLIP_TEXT in _hentries.last.inner_text(),
+          _hist.inner_text()[:200] if _hist.count() else 'no history list')
+    _hn = _hentries.count()
+    check('clipboard history: the count says how many are saved',
+          gpg.locator(CLIP_TOOL + ' .clip-history-head').inner_text().find(f'{_hn} saved on this device') >= 0,
+          gpg.locator(CLIP_TOOL + ' .clip-history-head').inner_text()[:120])
+    if _htext.count() == 1:
+        _htext.locator('button[title="Copy this again"]').click()
+        check('clipboard history: Copy again puts the old text back on the clipboard',
+              clip_after(gpg, CLIP_TEXT) == CLIP_TEXT)
+        _htext.locator('button[title="Delete this from the history"]').click()
+        check('clipboard history: deleting one entry takes only that one',
+              bool(poll_page(gpg, lambda: _htext.count() == 0 and _hentries.count() == _hn - 1, 5)),
+              f'{_hentries.count()} entries (was {_hn})')
+    _hclear = gpg.locator(CLIP_TOOL + ' .clip-history-head button', has_text=re.compile('Clear all|Press again'))
+    _hclear.click()
+    check('clipboard history: the first press on Clear all only arms it',
+          _hclear.inner_text() == 'Press again to clear all' and _hentries.count() >= 1, _hclear.inner_text())
+    _hclear.click()
+    check('clipboard history: the second press clears it',
+          bool(poll_page(gpg, lambda: _hentries.count() == 0, 5)) and 'Nothing yet' in _hist.inner_text(),
+          _hist.inner_text()[:120])
+    gpg.locator(CLIP_TOOL + ' label', has_text='Keep a history').locator('input[type=checkbox]').uncheck()
+    _off_text = 'urletc clipboard off probe ' + os.urandom(3).hex()
+    gpg.evaluate('t => navigator.clipboard.writeText(t)', _off_text)
+    gpg.evaluate("() => window.dispatchEvent(new Event('focus'))")
+    poll_page(gpg, lambda: _off_text in feed_text(gpg), 8)
+    gpg.wait_for_timeout(800)
+    check('clipboard history: turned off, what the card reads is shown but not kept',
+          _off_text in feed_text(gpg) and _hentries.count() == 0 and 'History is off.' in _hist.inner_text(),
+          f'{_hentries.count()} entries; {_hist.inner_text()[:80]!r}')
+    gpg.reload()
+    gpg.wait_for_selector(CLIP_TOOL + ' .clip-history', timeout=30000)
+    gpg.wait_for_timeout(1500)
+    _keep = gpg.locator(CLIP_TOOL + ' label', has_text='Keep a history').locator('input[type=checkbox]')
+    check('clipboard history: off stays off across a reload, with nothing recorded',
+          not _keep.is_checked() and _hentries.count() == 0, f'checked={_keep.is_checked()} entries={_hentries.count()}')
+    _keep.check()
     check('clipboard: no page error on the granted path', not gerrs, ' | '.join(gerrs)[:200])
     check('clipboard: loading and refocusing raised no dialog', not gdialogs, str(gdialogs))
     gctx.close()
@@ -8605,26 +8741,29 @@ with sync_playwright() as p:
           (_lans or lcard.inner_text().lower())[:220].replace('\n', ' / '))
     check('clipboard: the parts breakdown is kept, under the verdict and not instead of it',
           lcard.locator('.url-check-parts').count() >= 1)
-    # The switch the console reads before it overwrites the clipboard with OCR output. The
-    # contract is that it moves the preference the other surface reads, not that a checkbox
-    # exists, so it is asserted in Settings in both directions rather than in storage.
-    _ac = lcard.locator('label.row', has_text='images').locator('input[type=checkbox]')
-    check('clipboard: the auto-copy switch is on the clipboard card itself',
-          _ac.count() == 1, f'{_ac.count()} matching switches')
+    # The choice the console reads before it overwrites the clipboard with OCR output, offered
+    # on the card in full (copy / show / off) since a copy-only checkbox left no way to stop
+    # images being read from here. The contract is that it moves the preference the other
+    # surface reads, so it is asserted in Settings in both directions rather than in storage.
+    _ac = lcard.locator('select.ocr-select[aria-label="Text in images (OCR)"]')
+    check('clipboard: the OCR choice is on the clipboard card itself',
+          _ac.count() == 1, f'{_ac.count()} matching selects')
     if _ac.count() == 1:
-        check('clipboard: it starts checked, matching the shipped default', _ac.is_checked())
-        _ac.uncheck()
+        check('clipboard: it starts on read and copy, the shipped default', _ac.input_value() == 'copy', _ac.input_value())
+        _opts = _ac.evaluate('s => [...s.options].map(o => o.value)')
+        check('clipboard: it offers copy, show and off', _opts == ['copy', 'show', 'off'], str(_opts))
+        _ac.select_option('off')
         lpg.wait_for_timeout(600)
         lpg.evaluate("location.hash = '#/t/settings'")
-        lpg.wait_for_selector('select.ocr-select', timeout=20000)
+        lpg.wait_for_selector('details.card[data-tool="settings"] select.ocr-select', timeout=20000)
         lpg.wait_for_timeout(400)
-        _sel = lpg.locator('select.ocr-select').last
-        check('clipboard: unticking it moves the preference the console actually reads',
-              _sel.input_value() == 'show', f'settings select = {_sel.input_value()!r}')
+        _sel = lpg.locator('details.card[data-tool="settings"] select.ocr-select').last
+        check('clipboard: choosing off there moves the preference the console actually reads',
+              _sel.input_value() == 'off', f'settings select = {_sel.input_value()!r}')
         _sel.select_option('copy')
         lpg.wait_for_timeout(500)
         check('clipboard: changing it in Settings updates the open clipboard card live',
-              _ac.is_checked(), f'checked={_ac.is_checked()}')
+              _ac.input_value() == 'copy', f'card select = {_ac.input_value()!r}')
     check('clipboard: no page error on the URL and auto-copy path', not lerrs, ' | '.join(lerrs)[:200])
     lctx.close()
 

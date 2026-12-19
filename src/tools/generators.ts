@@ -8,7 +8,7 @@
 // Both surfaces (the tool card and the Tools-launcher flyout) read and write one store key,
 // `gen-region`, so they cannot disagree.
 
-import { RefreshCw } from 'lucide'
+import { Pin, RefreshCw } from 'lucide'
 import { locale, t } from '../core/i18n'
 import { getItem, setItem } from '../core/store'
 import { icon } from '../shell/icons'
@@ -319,6 +319,8 @@ function lorem(words = 12): string {
 const hexColor = () => `#${[...crypto.getRandomValues(new Uint8Array(3))].map((b) => b.toString(16).padStart(2, '0')).join('')}`
 
 export interface Generator {
+  /** Stable across regions and languages: what a top-bar pin stores ('gen:<id>'). */
+  id: string
   label: string
   gen: () => string
 }
@@ -329,15 +331,15 @@ const NATIONAL_IDS: ReadonlyArray<readonly [Region, readonly Generator[]]> = [
   [
     'br',
     [
-      { label: 'CPF', gen: cpf },
-      { label: 'CNPJ', gen: cnpj },
+      { id: 'cpf', label: 'CPF', gen: cpf },
+      { id: 'cnpj', label: 'CNPJ', gen: cnpj },
     ],
   ],
   [
     'us',
     [
-      { label: 'SSN', gen: ssn },
-      { label: 'EIN', gen: ein },
+      { id: 'ssn', label: 'SSN', gen: ssn },
+      { id: 'ein', label: 'EIN', gen: ein },
     ],
   ],
 ]
@@ -350,24 +352,24 @@ export function generatorsFor(region: Region): Generator[] {
   const list: Generator[] = []
   for (const [r, ids] of NATIONAL_IDS) if (r === region) list.push(...ids)
   list.push(
-    { label: t('Name'), gen: () => fullName(region) },
-    { label: t('Email'), gen: () => email(region) },
-    { label: t('Username'), gen: () => username(region) },
-    { label: t('Phone'), gen: () => phone(region) },
-    { label: postalLabel(region), gen: () => postal(region) },
+    { id: 'name', label: t('Name'), gen: () => fullName(region) },
+    { id: 'email', label: t('Email'), gen: () => email(region) },
+    { id: 'username', label: t('Username'), gen: () => username(region) },
+    { id: 'phone', label: t('Phone'), gen: () => phone(region) },
+    { id: 'postal', label: postalLabel(region), gen: () => postal(region) },
   )
   list.push(
-    { label: t('Password'), gen: () => password(16) },
-    { label: 'PIN', gen: pin },
-    { label: 'UUID', gen: () => crypto.randomUUID() },
-    { label: t('Credit card'), gen: creditCard },
-    { label: t('Company'), gen: company },
-    { label: 'IPv4', gen: ipv4 }, // i18n-ignore
-    { label: 'MAC', gen: mac },
-    { label: t('Hex color'), gen: hexColor },
-    { label: 'Lorem', gen: () => lorem(12) }, // i18n-ignore
-    { label: t('Timestamp'), gen: () => String(Date.now()) },
-    { label: t('ISO date'), gen: () => new Date().toISOString() },
+    { id: 'password', label: t('Password'), gen: () => password(16) },
+    { id: 'pin', label: 'PIN', gen: pin },
+    { id: 'uuid', label: 'UUID', gen: () => crypto.randomUUID() },
+    { id: 'card', label: t('Credit card'), gen: creditCard },
+    { id: 'company', label: t('Company'), gen: company },
+    { id: 'ipv4', label: 'IPv4', gen: ipv4 }, // i18n-ignore
+    { id: 'mac', label: 'MAC', gen: mac },
+    { id: 'color', label: t('Hex color'), gen: hexColor },
+    { id: 'lorem', label: 'Lorem', gen: () => lorem(12) }, // i18n-ignore
+    { id: 'timestamp', label: t('Timestamp'), gen: () => String(Date.now()) },
+    { id: 'isodate', label: t('ISO date'), gen: () => new Date().toISOString() },
   )
   // Off-region IDs come last and carry their flag, so the selected region's own IDs stay
   // the prominent, unqualified ones.
@@ -448,6 +450,52 @@ export interface GenRow {
 }
 
 /** One generator row: label, click-to-copy value, per-row refresh. `write` gates the copy. */
+// ---------- top-bar pins ----------
+// A pinned generator is a top-bar button that copies a fresh value (console.ts, 'gen:<id>'
+// among the tool pins). The console owns the pin list: rows ask it through TOGGLE_PIN_EVENT
+// and follow PINS_EVENT, so the tool card and the launcher flyout show the same state.
+export const GEN_PIN = 'gen:'
+export const PINS_EVENT = 'wt:pins'
+export const TOGGLE_PIN_EVENT = 'wt:toggle-pin'
+let pinned = new Set<string>()
+const pinButtons = new Map<HTMLElement, string>()
+const paintPin = (b: HTMLElement, id: string, label: string) => {
+  const on = pinned.has(id)
+  b.replaceChildren(icon(Pin, on ? 'filled' : ''))
+  b.setAttribute('aria-pressed', String(on))
+  b.title = on ? t('Take {label} off the top bar', { label }) : t('Put {label} on the top bar: one press copies a new one', { label })
+}
+const repaintPins = () => {
+  for (const [b, id] of [...pinButtons]) {
+    if (!b.isConnected) pinButtons.delete(b)
+    else paintPin(b, id, b.dataset.label ?? '')
+  }
+}
+void getItem<string[]>('tool-pins').then((ids) => {
+  if (Array.isArray(ids)) pinned = new Set(ids)
+  repaintPins()
+})
+window.addEventListener(PINS_EVENT, (e) => {
+  const ids = (e as CustomEvent<unknown>).detail
+  if (Array.isArray(ids)) pinned = new Set(ids.filter((x): x is string => typeof x === 'string'))
+  repaintPins()
+})
+function pinButton(g: Generator): HTMLElement {
+  const id = GEN_PIN + g.id
+  const b = button(icon(Pin), () => window.dispatchEvent(new CustomEvent(TOGGLE_PIN_EVENT, { detail: id })), 'icon sm gen-pin')
+  b.dataset.label = g.label
+  b.setAttribute('aria-label', t('Pin {label}', { label: g.label }))
+  paintPin(b, id, g.label)
+  pinButtons.set(b, id)
+  return b
+}
+
+/** The generator a pin names, under its own label (no region flag), for the top-bar button. */
+export async function pinnedGenerator(id: string): Promise<Generator | null> {
+  for (const [, ids] of NATIONAL_IDS) for (const g of ids) if (g.id === id) return g
+  return generatorsFor(await loadRegion()).find((g) => g.id === id) ?? null
+}
+
 export function generatorRow(g: Generator, write?: (t: string) => Promise<void>): GenRow {
   let value = g.gen()
   const valueBtn = el('button', { class: 'gen-value', text: value, title: t('Copy {label}', { label: g.label }) })
@@ -458,7 +506,7 @@ export function generatorRow(g: Generator, write?: (t: string) => Promise<void>)
   }
   const refresh = button(icon(RefreshCw), set, 'icon sm', t('New {label}', { label: g.label }))
   return {
-    el: el('div', { class: 'gen-row' }, [el('span', { class: 'gen-label', text: g.label }), valueBtn, refresh]),
+    el: el('div', { class: 'gen-row' }, [el('span', { class: 'gen-label', text: g.label }), valueBtn, refresh, pinButton(g)]),
     regenerate: set,
     current: () => value,
   }

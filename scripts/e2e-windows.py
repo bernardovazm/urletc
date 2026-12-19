@@ -23,10 +23,11 @@ Then the exe as a person starts it, with its tray. start --room asks the adminis
 on this runner's account and shows nothing else: the tray runs with its icon window and no
 window is visible; the Run value urletc of another file is taken over; access off (run then
 exits 255) and on, and room changes through `room -` and `start --room`, all saved and kept
-across restarts; with ask on, a device's run opens the tray's question with Deny and Allow
-while the tray stays up, and Allow lets it in; status exits 3 with no agent; a WM_CLOSE to the
-icon's hidden window and taskkill without /F end the tray and the agent; the audit log names no
-room code. A fresh start
+across restarts; a start with nothing to change opens the Details window, with the agent id and
+relays, and its X hides it; with ask on, a device's run opens the tray's question with Deny and
+Allow while the tray stays up, and Allow lets it in; status exits 3 with no agent; a WM_CLOSE to
+the icon's hidden window and taskkill without /F end the tray and the agent; the audit log names
+no room code. A fresh start
 takes the room of an <origin>/#/shell/<code> link on the clipboard, while an ordinary #/join/
 link there is left alone and the Join window opens instead: SC_CLOSE hides it, a second start
 shows it again, an entry that is no room keeps it open with the reason, and the room's link
@@ -952,6 +953,19 @@ def tray_suite():
         rc == 0 and s['room'] == code3.upper() and saved_config(env).get('code') == code3 and not seen and not j['visible'],
         f'{rc} {out[-300:]!r} | {text[-300:]!r} | {seen} {j["raw"][-200:]}',
     )
+    # A start with nothing to change, as a second launch of the exe, opens the Details window:
+    # the state and what the agent can tell about being reached.
+    rc, out = start(env=env)
+    det = wait_for(lambda: [w for w in shown(pid) if w[2] == 'urletc \u00b7 details'], 15) or []
+    names = [n for n in join_window(pid)['names'] if n] if det else []
+    check(
+        'tray: start on the running agent with nothing to change opens the Details window, with its agent id and relays',
+        rc == 0 and len(det) == 1 and 'Relays' in names and s['agent'] in names and any(re.fullmatch(r'\d of \d connected', n) for n in names),
+        f'{rc} {det} {out[-200:]!r} | {names[:40]}',
+    )
+    if det:
+        user32.PostMessageW(det[0][0], 0x0112, 0xF060, 0)  # WM_SYSCOMMAND SC_CLOSE, the window's X
+        check('tray: the X hides the Details window', bool(wait_for(lambda: not user32.IsWindowVisible(det[0][0]), 10)), str(top_windows(pid)))
 
     # A device that has to ask: the tray shows its question and stays up, and Allow lets it in.
     r = cli('ask', 'on', env=env, timeout=90)

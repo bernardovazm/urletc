@@ -9,13 +9,19 @@
 // The agent sends message keys and values; this tray words them in the display language:
 //   state <code> <name> <access 0|1> <link> <autostart 0|1> <devices>
 //         <ask 0|1> <password as shown, or empty> <idle minutes, 0 for never>
+//         <ask forced by a short room code 0|1>
+//   details <open 0|1> <agent id> <relays open> <relays> <local IPv4> <public address seen 0|1>
+//           <local addresses shared 0|1> <connections tried> <connected> <failed>
+//           <last failure HH:MM, or empty> <devices waiting for an answer>
 //   notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw
 //          | error <access|setting|autostart|room> <detail>
 //   ask <DEVICE> <account> | unask <DEVICE> | join [bad | failed <detail>]
 //   rename [bad] | show
-// The tray answers ready, access, ask, password, idle, name, room, allow, autostart and quit.
-// The tray has no window of its own: the state is in the menu, the tooltip and balloons. The
-// Join, Rename and Show password windows and the approval dialogs only appear on request.
+// The tray answers ready, access, ask, password, idle, name, room, allow, autostart, details
+// (asking for one, 1 to open the window) and quit. The state is in the menu, the tooltip and
+// balloons; the Details, Join, Rename and Show password windows and the approval dialogs only
+// appear on request. Its process takes an AppUserModelID of its own, so the taskbar shows these
+// windows with the urletc icon rather than as Windows PowerShell.
 // End of input closes the tray, and the agent exits when the tray does. Closing a form's X
 // hides it; a WM_CLOSE from another program (taskkill without /F) ends the tray.
 
@@ -42,6 +48,10 @@ public static class UrletcTray
     static TextBox nameBox;
     static Label nameError;
     static Form passwordWindow;
+    static Form detailsWindow;
+    static Label[] detailValues;
+    static Label detailsHint;
+    static System.Windows.Forms.Timer detailsTimer;
     static TextBox passwordBox;
     static Label passwordHeading;
     static ToolStripMenuItem header, accessItem, askItem, requirePassword, showPassword, newPassword;
@@ -50,9 +60,10 @@ public static class UrletcTray
     static MethodInfo showMenu;
     static readonly Dictionary<string, AskForm> asks = new Dictionary<string, AskForm>();
     static readonly Text L = ChooseText();
-    static string iconPath = "", code = "", name = "", link = "", password = "";
-    static int idle;
-    static bool access, ask, haveState, showPending, asking, exiting;
+    static string iconPath = "", code = "", name = "", link = "", password = "", devices = "";
+    static string agentId = "", relaysOpen = "", relaysAll = "", localAddress = "", lastFailed = "", waiting = "";
+    static int idle, tried, connected, failed;
+    static bool access, ask, askForced, haveState, haveDetails, showPending, asking, exiting, publicSeen, lanShared;
 
     const int WM_CLOSE = 0x0010, WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060;
 
@@ -71,6 +82,8 @@ public static class UrletcTray
 
     [DllImport("user32.dll")]
     static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
     [DllImport("user32.dll")]
     static extern bool ShowWindow(IntPtr hwnd, int cmd);
 
@@ -90,6 +103,11 @@ public static class UrletcTray
         public string JoinTitle, JoinHelp, RoomBoxName, Cancel, JoinButton, NotARoom;
         public string NewPasswordConfirm, PasswordOffConfirm, CopyLinkFailed, CopyPasswordFailed;
         public string Minute, Minutes, Hour, Hours;
+        public string Details, DetailsTitle, AskForcedItem, AskForced, On, Off, None, PasswordOn, PasswordOff;
+        public string LabelRoom, LabelName, LabelAgent, LabelDevices, LabelWaiting;
+        public string LabelRelays, LabelLocal, LabelPublic, LabelConnections;
+        public string RelaysValue, LocalShared, LocalKept, NoAddress, PublicFound, PublicMissing;
+        public string ConnectionsValue, LastFailure, HintNoRelays, HintAccessOff, HintFailed;
     }
 
     static Text ChooseText()
@@ -158,6 +176,35 @@ public static class UrletcTray
             Minutes = "minutes",
             Hour = "hour",
             Hours = "hours",
+            Details = "Details\u2026",
+            DetailsTitle = "urletc \u00b7 details",
+            AskForcedItem = "Ask before each connection (short room code)",
+            AskForced = "On: the room code is short enough to guess. A password or a code of 8 or more characters lifts this.",
+            On = "On",
+            Off = "Off",
+            None = "None",
+            PasswordOn = "Required",
+            PasswordOff = "Off",
+            LabelRoom = "Room",
+            LabelName = "Name",
+            LabelAgent = "Agent id",
+            LabelDevices = "Connected devices",
+            LabelWaiting = "Waiting for an answer",
+            LabelRelays = "Relays",
+            LabelLocal = "Local address",
+            LabelPublic = "Public address",
+            LabelConnections = "Connections",
+            RelaysValue = "{0} of {1} connected",
+            LocalShared = "{0}, shared with devices",
+            LocalKept = "{0}, kept back",
+            NoAddress = "None found",
+            PublicFound = "Found",
+            PublicMissing = "Not found yet: no STUN server answered",
+            ConnectionsValue = "Tried {0} \u00b7 connected {1} \u00b7 failed {2}",
+            LastFailure = " (last failure at {0})",
+            HintNoRelays = "No relay answers, so devices cannot find this computer. Check the internet connection and any firewall.",
+            HintAccessOff = "Terminal access is off, so devices cannot open this computer's terminal.",
+            HintFailed = "Devices found this computer but could not connect to it. A firewall or a network that blocks direct connections can cause this.",
         };
     }
 
@@ -219,6 +266,35 @@ public static class UrletcTray
             Minutes = "minutos",
             Hour = "hora",
             Hours = "horas",
+            Details = "Detalhes\u2026",
+            DetailsTitle = "urletc \u00b7 detalhes",
+            AskForcedItem = "Perguntar antes de cada conex\u00e3o (c\u00f3digo de sala curto)",
+            AskForced = "Ligado: o c\u00f3digo da sala \u00e9 curto o bastante para ser adivinhado. Uma senha ou um c\u00f3digo de 8 ou mais caracteres dispensa isso.",
+            On = "Ligado",
+            Off = "Desligado",
+            None = "Nenhum",
+            PasswordOn = "Exigida",
+            PasswordOff = "Desligada",
+            LabelRoom = "Sala",
+            LabelName = "Nome",
+            LabelAgent = "Id do agente",
+            LabelDevices = "Dispositivos conectados",
+            LabelWaiting = "Aguardando resposta",
+            LabelRelays = "Relays",
+            LabelLocal = "Endere\u00e7o local",
+            LabelPublic = "Endere\u00e7o p\u00fablico",
+            LabelConnections = "Conex\u00f5es",
+            RelaysValue = "{0} de {1} conectados",
+            LocalShared = "{0}, compartilhado com os dispositivos",
+            LocalKept = "{0}, n\u00e3o compartilhado",
+            NoAddress = "Nenhum encontrado",
+            PublicFound = "Encontrado",
+            PublicMissing = "Ainda n\u00e3o encontrado: nenhum servidor STUN respondeu",
+            ConnectionsValue = "Tentadas: {0} \u00b7 conectadas: {1} \u00b7 com falha: {2}",
+            LastFailure = " (\u00faltima falha \u00e0s {0})",
+            HintNoRelays = "Nenhum relay responde, ent\u00e3o os dispositivos n\u00e3o encontram este computador. Verifique a conex\u00e3o com a internet e o firewall.",
+            HintAccessOff = "O acesso ao terminal est\u00e1 desligado, ent\u00e3o os dispositivos n\u00e3o podem abrir o terminal deste computador.",
+            HintFailed = "Dispositivos encontraram este computador, mas n\u00e3o conseguiram se conectar. Um firewall ou uma rede que bloqueia conex\u00f5es diretas pode causar isso.",
         };
     }
 
@@ -280,12 +356,46 @@ public static class UrletcTray
             Minutes = "minutos",
             Hour = "hora",
             Hours = "horas",
+            Details = "Detalles\u2026",
+            DetailsTitle = "urletc \u00b7 detalles",
+            AskForcedItem = "Preguntar antes de cada conexi\u00f3n (c\u00f3digo de sala corto)",
+            AskForced = "Activado: el c\u00f3digo de la sala es lo bastante corto para adivinarlo. Una contrase\u00f1a o un c\u00f3digo de 8 o m\u00e1s caracteres lo evita.",
+            On = "Activado",
+            Off = "Desactivado",
+            None = "Ninguno",
+            PasswordOn = "Exigida",
+            PasswordOff = "Desactivada",
+            LabelRoom = "Sala",
+            LabelName = "Nombre",
+            LabelAgent = "Id del agente",
+            LabelDevices = "Dispositivos conectados",
+            LabelWaiting = "Esperando respuesta",
+            LabelRelays = "Rel\u00e9s",
+            LabelLocal = "Direcci\u00f3n local",
+            LabelPublic = "Direcci\u00f3n p\u00fablica",
+            LabelConnections = "Conexiones",
+            RelaysValue = "{0} de {1} conectados",
+            LocalShared = "{0}, compartida con los dispositivos",
+            LocalKept = "{0}, sin compartir",
+            NoAddress = "Ninguna encontrada",
+            PublicFound = "Encontrada",
+            PublicMissing = "A\u00fan no encontrada: ning\u00fan servidor STUN respondi\u00f3",
+            ConnectionsValue = "Intentadas: {0} \u00b7 conectadas: {1} \u00b7 fallidas: {2}",
+            LastFailure = " (\u00faltimo fallo a las {0})",
+            HintNoRelays = "Ning\u00fan rel\u00e9 responde, as\u00ed que los dispositivos no encuentran este equipo. Revisa la conexi\u00f3n a internet y el firewall.",
+            HintAccessOff = "El acceso a la terminal est\u00e1 desactivado, as\u00ed que los dispositivos no pueden abrir la terminal de este equipo.",
+            HintFailed = "Hay dispositivos que encontraron este equipo pero no pudieron conectarse. Un firewall o una red que bloquea conexiones directas puede causarlo.",
         };
     }
 
     public static int Run(string iconFile)
     {
         iconPath = iconFile;
+        // Before any window: the taskbar groups this process's windows under this id and shows
+        // them with their own icon instead of powershell.exe's.
+        try { SetCurrentProcessExplicitAppUserModelID("urletc.terminal"); }
+        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { }
         Application.EnableVisualStyles();
         // An exception ends the tray, and with it the agent, instead of waiting on a WinForms
         // error dialog.
@@ -463,6 +573,7 @@ public static class UrletcTray
     {
         if (f == null) ExitTray();
         else if (f[0] == "state" && f.Length >= 10) SetState(f);
+        else if (f[0] == "details" && f.Length >= 13) SetDetails(f);
         else if (f[0] == "notify" && f.Length >= 2) Notification(f);
         else if (f[0] == "ask" && f.Length >= 3) OpenAsk(f[1], f[2]);
         else if (f[0] == "unask" && f.Length >= 2) Unask(f[1]);
@@ -483,8 +594,9 @@ public static class UrletcTray
         access = f[3] == "1";
         link = f[4];
         autostart.Checked = f[5] == "1";
-        string devices = f[6];
+        devices = f[6];
         ask = f[7] == "1";
+        askForced = f.Length >= 11 && f[10] == "1";
         password = f[8];
         int minutes;
         idle = int.TryParse(f[9], NumberStyles.Integer, CultureInfo.InvariantCulture, out minutes) && minutes >= 0 ? minutes : 0;
@@ -494,6 +606,9 @@ public static class UrletcTray
         header.Text = code.Length > 0 ? string.Format(L.RoomHeader, room, name) : L.NoRoom;
         accessItem.Checked = access;
         askItem.Checked = ask;
+        // A short room code makes the agent ask whatever the setting says; the item says why.
+        askItem.Enabled = !askForced;
+        askItem.Text = askForced ? L.AskForcedItem : L.AskBefore;
         requirePassword.Checked = password.Length > 0;
         showPassword.Enabled = password.Length > 0;
         newPassword.Enabled = password.Length > 0;
@@ -505,6 +620,7 @@ public static class UrletcTray
         // NotifyIcon refuses a tooltip longer than 63 characters.
         icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         haveState = true;
+        FillDetails();
         if (showPending)
         {
             showPending = false;
@@ -583,6 +699,7 @@ public static class UrletcTray
         ContextMenuStrip menu = new ContextMenuStrip();
         header = new ToolStripMenuItem(L.NoRoom);
         header.Enabled = false;
+        ToolStripMenuItem details = new ToolStripMenuItem(L.Details, null, delegate { OpenDetails(); });
         // Checked follows the agent's state lines only: turning access or the password on can end
         // in the administrator question or a refusal, and a No leaves the setting unchanged.
         accessItem = new ToolStripMenuItem(L.TerminalAccess, null, delegate { Say("access\t" + (accessItem.Checked ? "0" : "1")); });
@@ -624,7 +741,7 @@ public static class UrletcTray
         autostart = new ToolStripMenuItem(L.StartWithWindows, null, delegate { Say("autostart\t" + (autostart.Checked ? "0" : "1")); });
         ToolStripMenuItem quit = new ToolStripMenuItem(L.Quit, null, delegate { Say("quit"); ExitTray(); });
         menu.Items.AddRange(new ToolStripItem[] {
-            header, new ToolStripSeparator(), accessItem, askItem, passwords, idleMenu,
+            header, details, new ToolStripSeparator(), accessItem, askItem, passwords, idleMenu,
             rename, copyItem, changeRoom, autostart, new ToolStripSeparator(), quit,
         });
         return menu;
@@ -731,7 +848,7 @@ public static class UrletcTray
         roomBox.AccessibleDescription = text.Length > 0 ? text : null;
     }
 
-    // The code in what was pasted or typed, lowercase letters and digits, 8 to 32 of them, or
+    // The code in what was pasted or typed, lowercase letters and digits, 1 to 32 of them, or
     // null. The agent checks it again with parseRoomInput; this keeps an obvious mistake in the
     // window that can say so.
     static string RoomCode(string input)
@@ -741,7 +858,74 @@ public static class UrletcTray
         if (!m.Success) m = JoinLink.Match(s);
         string raw = m.Success ? m.Groups[1].Value : BareCode.IsMatch(s) ? s : "";
         string c = Regex.Replace(raw.ToLowerInvariant(), "[^a-z0-9]", "");
-        return c.Length >= 8 && c.Length <= 32 ? c : null;
+        return c.Length >= 1 && c.Length <= 32 ? c : null;
+    }
+
+    static void SetDetails(string[] f)
+    {
+        agentId = f[2];
+        relaysOpen = f[3];
+        relaysAll = f[4];
+        localAddress = f[5];
+        publicSeen = f[6] == "1";
+        lanShared = f[7] == "1";
+        tried = Count(f[8]);
+        connected = Count(f[9]);
+        failed = Count(f[10]);
+        lastFailed = f[11];
+        waiting = f[12];
+        haveDetails = true;
+        if (f[1] == "1") OpenDetails();
+        else FillDetails();
+    }
+
+    static int Count(string s)
+    {
+        int n;
+        return int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out n) && n >= 0 ? n : 0;
+    }
+
+    // Shown at once with what the tray knows, then refreshed from the agent every 2 seconds
+    // while it stays open.
+    static void OpenDetails()
+    {
+        if (detailsWindow == null) BuildDetailsWindow();
+        FillDetails();
+        // On top for a moment, as the Join window: a process in the background cannot bring a
+        // window in front of the one in use otherwise.
+        detailsWindow.TopMost = true;
+        Reveal(detailsWindow);
+        detailsWindow.TopMost = false;
+        Say("details\t0");
+        detailsTimer.Start();
+    }
+
+    static void FillDetails()
+    {
+        if (detailsWindow == null) return;
+        string pending = "\u2026";
+        string[] values = new string[] {
+            code.Length > 0 ? code.ToUpperInvariant() : L.NoRoom,
+            name,
+            haveDetails ? agentId : pending,
+            access ? L.On : L.Off,
+            askForced ? L.AskForced : ask ? L.On : L.Off,
+            password.Length > 0 ? L.PasswordOn : L.PasswordOff,
+            idle == 0 ? L.Never : string.Format(L.After, IdlePhrase(idle)),
+            devices.Length > 0 ? devices.ToUpperInvariant().Replace(",", ", ") : L.None,
+            !haveDetails ? pending : waiting.Length > 0 ? waiting.Replace(",", ", ") : L.None,
+            haveDetails ? string.Format(L.RelaysValue, relaysOpen, relaysAll) : pending,
+            !haveDetails ? pending : localAddress.Length == 0 ? L.NoAddress : string.Format(lanShared ? L.LocalShared : L.LocalKept, localAddress),
+            !haveDetails ? pending : publicSeen ? L.PublicFound : L.PublicMissing,
+            !haveDetails ? pending : string.Format(L.ConnectionsValue, tried, connected, failed) + (lastFailed.Length > 0 ? string.Format(L.LastFailure, lastFailed) : ""),
+        };
+        for (int i = 0; i < values.Length; i++) detailValues[i].Text = values[i];
+        string hint = "";
+        if (haveDetails && relaysOpen == "0") hint = L.HintNoRelays;
+        else if (code.Length > 0 && !access) hint = L.HintAccessOff;
+        else if (failed > 0 && connected == 0) hint = L.HintFailed;
+        detailsHint.Text = hint;
+        detailsHint.Visible = hint.Length > 0;
     }
 
     static void OpenRename(string message)
@@ -963,6 +1147,55 @@ public static class UrletcTray
         passwordWindow.AcceptButton = copy;
         passwordWindow.CancelButton = close;
         passwordWindow.Controls.Add(grid);
+    }
+
+    static void BuildDetailsWindow()
+    {
+        detailsWindow = NewSmallWindow();
+        detailsWindow.Text = L.DetailsTitle;
+        int em = detailsWindow.Font.Height;
+        TableLayoutPanel grid = NewGrid();
+
+        TableLayoutPanel table = new TableLayoutPanel();
+        table.AutoSize = true;
+        table.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        table.ColumnCount = 2;
+        string[] labels = new string[] {
+            L.LabelRoom, L.LabelName, L.LabelAgent, L.TerminalAccess, L.AskBefore, L.Password, L.TurnOffIdle,
+            L.LabelDevices, L.LabelWaiting, L.LabelRelays, L.LabelLocal, L.LabelPublic, L.LabelConnections,
+        };
+        detailValues = new Label[labels.Length];
+        Font bold = new Font(detailsWindow.Font, FontStyle.Bold);
+        for (int i = 0; i < labels.Length; i++)
+        {
+            Label key = Line(labels[i], em);
+            key.Font = bold;
+            key.MaximumSize = new Size(em * 12, 0);
+            Label value = Line("", em);
+            value.MaximumSize = new Size(em * 22, 0);
+            table.Controls.Add(key, 0, i);
+            table.Controls.Add(value, 1, i);
+            detailValues[i] = value;
+        }
+        grid.Controls.Add(table);
+
+        detailsHint = Line("", em);
+        detailsHint.MaximumSize = new Size(em * 34, 0);
+        detailsHint.Margin = new Padding(3, 9, 3, 3);
+        detailsHint.Visible = false;
+        grid.Controls.Add(detailsHint);
+
+        FlowLayoutPanel buttons = NewButtons();
+        Button close = AddButton(buttons, L.Close, em, delegate { detailsWindow.Hide(); });
+        grid.Controls.Add(buttons);
+        detailsWindow.AcceptButton = close;
+        detailsWindow.CancelButton = close;
+        detailsWindow.Controls.Add(grid);
+
+        detailsTimer = new System.Windows.Forms.Timer();
+        detailsTimer.Interval = 2000;
+        detailsTimer.Tick += delegate { Say("details\t0"); };
+        detailsWindow.VisibleChanged += delegate { if (!detailsWindow.Visible) detailsTimer.Stop(); };
     }
 
     static Label Line(string text, int em)

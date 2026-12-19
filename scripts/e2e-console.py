@@ -8717,16 +8717,20 @@ with sync_playwright() as p:
     lpg.evaluate("location.hash = '#/t/clipboard'")
     lpg.wait_for_selector(CLIP_TOOL, timeout=20000)
     lcard = lpg.locator(CLIP_TOOL).last
-    _scan = lcard.locator('button', has_text='Scan clipboard')
-    if _scan.count():
-        _scan.first.click()
-    try:
-        lcard.locator('.url-check-structural').first.wait_for(timeout=20000)
-    except Exception:
-        pass
+    # In some full runs the first read came back without the URL while a rerun passed, so
+    # the clipboard is written and scanned once more before a missing verdict counts.
+    for _ in range(2):
+        _scan = lcard.locator('button', has_text='Scan clipboard')
+        if _scan.count():
+            _scan.first.click()
+        try:
+            lcard.locator('.url-check-structural').first.wait_for(timeout=20000)
+            break
+        except Exception:
+            lpg.evaluate("() => navigator.clipboard.writeText('https://urletc.vercel.app/docs')")
     check('clipboard: a URL on the clipboard gets the structural verdict, not just a parse',
           lcard.locator('.url-check-structural').count() >= 1,
-          lcard.inner_text()[:220].replace('\n', ' / '))
+          lcard.inner_text()[-300:].replace('\n', ' / '))
     # The card says "Checking blocklist feeds..." until the lookup settles, so the answer
     # is read off the feed result, or off the placeholder once it names the feeds as down.
     def _lfeed():

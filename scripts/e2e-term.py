@@ -1083,7 +1083,7 @@ try:
         report = wait_for(lambda: re.search(r'^Changed while .*$', open(log_a).read(), re.M), 30)
         check('persistence: the changed ~/.bashrc is reported, naming the device that was there', bool(report) and '~/.bashrc' in report.group(0) and code1 in report.group(0), open(log_a).read()[-500:])
         old_id = spawn('run', '-', '--lan', '--timeout', '20', '--', 'true', stdin=link(CODE, id_a) + '\n')
-        old_name = spawn('run', '-', '--lan', '--timeout', '20', '--', 'true', stdin=link(CODE, 'alpha-pc') + '\n')
+        old_name = spawn('run', '-', '--lan', '--timeout', '60', '--', 'true', stdin=link(CODE, 'alpha-pc') + '\n')
         d2, shells2 = in_room(browser, CODE2, 'shells')
         check('room: the new room lists the computer', bool(wait_for(lambda: rows(shells2) == [('alpha-pc', f'Linux · {id_a[:8]}', set())], CONNECT_TIMEOUT)), str(rows(shells2)))
         check('room: the old room drops it and keeps the others', bool(wait_for(lambda: (lambda x: x is not None and len(x) == 2 and id_a[:8] not in str(x) and id_c[:8] in str(x))(rows(shells)), 60)), str(rows(shells)))

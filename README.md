@@ -10,61 +10,39 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
 
 ## Features
 
-- Each tool is lazily loaded and has its own deep link: clipboard router, image to text,
-  speech to text, text to speech, HTML to text, URL check (blocklist feeds plus a
-  structural read), subtitle conversion and retiming, disposable email, link shortener,
-  market prices, weather, text tools, JSON, Base64, hashing, diff, timestamps, regional
-  test data generators, session uptime, microphone and camera check, and a two-player
-  game over the peer channel. Everything runs on the device except the disposable email,
-  the link shortener, Markets and Weather, whose tool list entries name the service they
-  use; model weights and blocklist feeds download from their sources and never carry
-  anything you typed.
-- Markets asks CoinGecko, Frankfurter, Coinbase and currency-api for prices, sending only
-  item ids and the quote currency. Weather asks Open-Meteo, sending only a place name you
-  typed with your interface language, or coordinates rounded to about 1 km, and reads your
-  position only when you press Use my location. Prices and weather pinned to the top bar
-  keep refreshing with their card closed, only while the tab is visible.
-- Discovery works over same-network peers, an eight character code for anyone anywhere, or a
-  permanent pairing between your own devices. The presence list is opt-in.
-- Text and files are end to end encrypted with a per-session HKDF ratchet for forward
-  secrecy. Audio, video and screen use the browser's own DTLS-SRTP transport.
-- A room can be made persistent under Connect. Its chat is then saved encrypted on 5 public
-  Nostr relays, and two links reach it: the member link (`#/r/…`) reads and posts, the read
-  link (`#/v/…`) only reads. Anyone holding either link can read the whole history with
-  nobody online and without asking, so treat them like passwords; deleting is a request to
-  the relays, and history expires after 90 days. A code room (`#/join/…`) saves nothing.
-- Agents with a shell read or post with `node scripts/urletc-room.mjs read <link>`
-  (`--since`, `--limit`, `--json`), `sync <link>` and
-  `post <member-link> --from NAME TEXT`, on plain Node 22 or later. Pasting a link into an
-  AI tool gives that company the key.
-- Terminal access (Tools, Download App): urletc on a Linux or Windows computer joins the shell
-  room of this room's join code, so any device there finds it under Tools > Shells and asks to use
-  its terminal as that account. Approving each device key once per run (`ask on`), a generated
-  password and `idle` are options, all off by default; `access off` cuts everyone off. It asks before starting on a
-  root-equivalent account. On Windows it is `urletc.exe`, a GitHub release asset with Node inside:
-  its icon goes to the notification area; a browser download meets SmartScreen (More info, Run
-  anyway), a `curl.exe` download does not. On Linux, or Windows with Node 22+, it is one file,
-  `urletc.mjs`: `node urletc.mjs --room <code>`; `status`, `ask`, `password`, `idle`, `allow`,
-  `deny`, `stop`, `connect` and `run` manage or reach computers. End to end over WebRTC; see
-  ARCHITECTURE 5.8 for what it refuses and why.
-- The stage has multi source grid, spotlight and solo layouts, per source fullscreen and
-  recording, plus a link usable as an OBS browser source. A screen share takes the stage
-  over the feed on its own and gives it back when it ends. Video from outside your own
-  devices arrives covered until you press Show, since a room link seen on a stream lets
-  anyone join; a room link with `?private` (`#/join/<code>?private`) opens that room
-  uncovered.
-- A peer joining later can be sent what was already in the feed. Paired devices sync by
-  default; a code room shares only when you turn it on, because a code travels to whoever
-  it is forwarded to.
-- Workshop tools are Ed25519-signed, shared between peers, verified before display, and
-  run in a null-origin sandbox behind two separate approvals.
-- Installable, with the service worker in `src/sw.ts` precaching the app shell and
-  re-applying the isolation headers on cached navigations, so the local tools keep working
-  with no network.
-- Local data is encrypted in IndexedDB under a non-extractable device key, or under a
-  passphrase you set in Settings, which also holds the proactivity switches.
-- The interface is in English, Brazilian Portuguese or Spanish, following the browser's
-  language unless Settings names one; dates, numbers and currency names follow it too.
+- Tools: clipboard and image text, speech, text and data utilities, URL check, test data
+  generators, markets and weather, disposable email and link shortener, a two-player game.
+  All run on the device except disposable email, link shortener, Markets and Weather, which
+  call outside services; model weights and blocklist feeds download from their sources and
+  never carry what you typed.
+- Discovery: same network, a join code for anyone anywhere, or permanent pairing of your
+  own devices; the online presence list is opt-in.
+- End-to-end encryption: text and files use a per-session ratchet (forward secrecy);
+  audio, video and screen use the browser's DTLS-SRTP.
+- Persistent rooms: chat saved encrypted on public Nostr relays; member link (`#/r/…`)
+  reads and posts, read link (`#/v/…`) only reads; either reads all history: treat
+  them like passwords. History expires after 90 days; a code room (`#/join/…`) saves
+  nothing; pasting a link into an AI tool gives that company the key.
+  `node scripts/urletc-room.mjs` lets a shell read and post.
+- Terminal access: urletc on Linux or Windows (urletc.exe from GitHub releases, or
+  `node urletc.mjs`) joins the room's shell room, opened from Tools > Shells. Options,
+  off by default: asking before each device, a password and idle turn-off; codes under 8
+  characters always ask unless a password is set; it asks before starting on an
+  administrator/root-equivalent account. See ARCHITECTURE 5.8.
+- Stage: video from outside your devices arrives covered until you press Show;
+  `#/join/<code>?private` opens the room uncovered; the stage link is an OBS browser
+  source.
+- Late joiners: paired devices get the earlier feed by default; code rooms only when
+  turned on.
+- Workshop tools: Ed25519-signed, verified, and run in a null-origin sandbox behind two
+  approvals.
+- Installable PWA: local tools work offline. Local data is encrypted in IndexedDB under a
+  non-extractable device key or a passphrase.
+- Clipboard history: what the Clipboard tool reads, text and images, stays on the device,
+  encrypted; it can be turned off, and entries deleted one by one or all at once.
+- Interface: English, Brazilian Portuguese and Spanish.
+
+Details, threat model and limits: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Develop
 

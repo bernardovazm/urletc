@@ -460,11 +460,11 @@ check(
       /* the next one */
     }
   check(
-    'files: agent.json is made on first use, tied to this machine, with a key, terminal access on, ask on, no password, 60 idle minutes and no room',
+    'files: agent.json is made on first use, tied to this machine, with a key, terminal access on, ask off, no password, no idle turn-off and no room',
     Object.keys(c1).join() === 'v,machine,name,lan,allowRoot,access,ask,password,idle,key' &&
-      c1.ask === true &&
+      c1.ask === false &&
       c1.password === null &&
-      c1.idle === 60 &&
+      c1.idle === 0 &&
       c1.v === 3 &&
       c1.machine === machine &&
       c1.name === core.defaultName(os.hostname()) &&

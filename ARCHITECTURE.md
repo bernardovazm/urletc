@@ -878,8 +878,8 @@ plain Node 22+ on Linux and Windows, and on Windows also `urletc.exe`, the same 
 which needs nothing installed. While its agent runs with terminal access on, it sits in the shell
 room derived from one app room's join code and shows under that room's Tools > Shells. Any device
 holding the code can list the room's computers and ask to use one's terminal as the account running
-urletc. The person at the computer approves each device key once per agent run by default; a
-generated password, an idle switch and an access switch are the other controls. The other end is
+urletc. Approving each device key once per agent run, a generated password and an idle switch
+are options, all off by default; the access switch cuts everyone off. The other end is
 the app at `#/shell` (`src/term/view.ts` with xterm 6) or the same program's `connect` and `run`.
 The agent joins a Trystero room on the app's rendezvous relays with werift as its
 RTCPeerConnection. Nothing in between sees the terminal: signalling is SDP sealed with a password
@@ -905,9 +905,9 @@ key, the handshake transcripts and the frame format.
   in the notification area, and names the browser's Keep and SmartScreen's More info, Run anyway;
   on Linux it gives the single file with Node, its SHA-256 and commit (`virtual:term-agent`) and
   `node urletc.mjs --room <code>`. Without a room it says to join or create one first, or that
-  urletc asks for the link or code when it starts. One line says it asks before each device
-  connects and that its icon menu, or the commands under More options, turns that off, sets a
-  password or a time to turn itself off. More options holds the prompt-free `curl.exe` download of
+  urletc asks for the link or code when it starts. One line says anyone in the room can use its
+  terminal and that its icon menu, or the commands under More options, can make it ask before
+  each device connects, require a password or turn itself off when unused. More options holds the prompt-free `curl.exe` download of
   the exe, the Node way on Windows, the curl lines for the single file (`curl.exe` on Windows,
   where PowerShell 5.1 aliases `curl` to Invoke-WebRequest), the commands and the warning that
   while terminal access is on anyone in this room can ask to use that computer's terminal. On a
@@ -1040,7 +1040,8 @@ key, the handshake transcripts and the frame format.
   confirmation before Open. A link with a 16-hex agent id admits only that key. The list follows
   room changes and leaves the shell room when the card closes, and follows the device's
   relay-only and Rooms off settings.
-- **Ask before a connection.** Ask is on by default (`ASK_DEFAULT`): before the device's first
+- **Ask before a connection.** Ask is off by default (`ASK_DEFAULT`), like the password and the
+  idle turn-off, so until one is on the join code is the only key. With ask on, before the device's first
   shell or command its first frame opens and the agent sends WAIT, holds the frame and asks the
   person at the computer. That device key stays allowed until access turns off, the room or the
   password changes, or the agent stops; a reloaded tab reattaches without another question. The
@@ -1062,8 +1063,8 @@ key, the handshake transcripts and the frame format.
   refuse every join for 60 s, with a tray balloon and an audit line, never the password. A device
   that guesses wrong hears nothing, since BYE needs the key; `password off` drops it.
 - **Idle and rename.** Terminal access is on by default (`ACCESS_DEFAULT`) and turns itself off
-  after `idle` minutes with no shell, command or question open; the default is 60, the tray offers
-  15, 60, 240 and never, and 0 means never. The clock restarts when access turns on and when the
+  after `idle` minutes with no shell, command or question open; the default is never
+  (`IDLE_DEFAULT` 0), and the tray offers 15, 60, 240 and never. The clock restarts when access turns on and when the
   last session or question ends. Turning off sends BYE `Terminal access was turned off on that
   computer.`, ends every shell and command, leaves the room and keeps the agent running with its
   icon; a balloon or terminal line names the number of unused minutes. `name` takes 1 to 32
@@ -1270,7 +1271,7 @@ key, the handshake transcripts and the frame format.
   `name <name>` and `allow <code> 0|1`. There is no window holding values. The tooltip reads
   `urletc · <name> · room <CODE> · N connected` (or `no room`, or `terminal access off`). The
   menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Terminal access` (checked),
-  `Ask before each connection` (checked), a `Password` submenu with `Require a password`,
+  `Ask before each connection` (unchecked by default), a `Password` submenu with `Require a password`,
   `Show password…` and `New password…` behind a confirmation, a `Turn off when idle` submenu
   with `After 15 minutes`, `After 1 hour`, `After 4 hours` and `Never`, `Rename…`, `Copy link`,
   `Change room…`, `Start with Windows` (checked) and `Quit`. The Join window ("Join a room",
@@ -1808,9 +1809,9 @@ short list to check a change against.
   signature.** Anything else under the tag is dropped before it reaches a renderer, and every
   field shown is length-checked and set as text.
 - **A room code carries a shell.** A join code alone lets any device in the room ask to use a
-  computer's terminal as the account running urletc, so someone at that computer approves each
-  device key once per agent run by default, a generated password can be required and terminal
-  access turns off when idle; a device accepts only the agent key its link names or the one it
+  computer's terminal as the account running urletc. Approval of each device key once per agent
+  run, a generated password and turning access off when idle are options, off by default, so
+  until one is on the code alone opens the shell; a device accepts only the agent key its link names or the one it
   pinned first under that name, and terminal links are key links: never shortened, replayed,
   copied out or saved to a room log (5.8).
 - **A session joined by code never touches the room log.** The log module loads only for

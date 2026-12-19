@@ -16,10 +16,11 @@
 // `start` runs `agent` in the background. The agent sits in the shell room of an app room's
 // join code under this computer's name, and the room's Tools > Shells lists it. On Windows it
 // shows an icon in the notification area (scripts/term-tray.cs). A room's 8-character code
-// behind one fixed-salt PBKDF2 can be tabled once for every room, so the code alone does not
-// open a shell:
+// behind one fixed-salt PBKDF2 can be tabled once for every room, so the code alone is weak
+// protection. Every option below is off by default, which leaves the code as the only key
+// until one is turned on:
 //   - Before a device's first shell or command, someone at this computer allows that device
-//     (ask, on by default): the tray asks on Windows, `allow` and `deny` answer anywhere. A key
+//     (ask): the tray asks on Windows, `allow` and `deny` answer anywhere. A key
 //     allowed stays allowed until access turns off, the room or password changes, or the agent
 //     stops.
 //   - An optional generated password salts the channel key, so a holder of the code without it
@@ -27,7 +28,7 @@
 //     passwords, and 5 in 10 minutes refuse every join for a minute.
 //   - `access off` (or the tray's Terminal access) ends every shell and command at once and
 //     leaves the room; a room or password change does the same first. Access turns itself off
-//     after `idle` minutes (60 by default) with nothing running and nobody waiting.
+//     after `idle` minutes with nothing running and nobody waiting (never by default).
 //   - Shells and commands get an allow-listed environment: no ssh-agent, display, D-Bus or
 //     tokens.
 //   - Ending a shell or command kills everything it started, setsid and nohup jobs included (on
@@ -119,12 +120,12 @@ const NOTIFY_MS = 10 * 60_000 // one "opened a terminal" balloon per device in t
 /** Terminal access when agent.json does not say: on, so a fresh install is reachable from the
  *  room it was downloaded in. */
 export const ACCESS_DEFAULT = true
-/** Ask before each connection when agent.json does not say: the room's code alone must not open
- *  a shell on a computer somebody is sitting at. */
-export const ASK_DEFAULT = true
+/** Ask before each connection when agent.json does not say: off, like the password and the
+ *  idle turn-off, so a fresh install answers anyone in its room until one of them is on. */
+export const ASK_DEFAULT = false
 /** Minutes with no shell, command or question before terminal access turns itself off; 0 is
- *  never. */
-export const IDLE_DEFAULT = 60
+ *  never, the default. */
+export const IDLE_DEFAULT = 0
 export const IDLE_MAX = 7 * 24 * 60
 // Tests only: an idle minute lasts this many seconds.
 const IDLE_UNIT_MS = Number(process.env.URLETC_TERM_IDLE_SECONDS) > 0 ? Number(process.env.URLETC_TERM_IDLE_SECONDS) * 1000 : 60_000
@@ -168,10 +169,10 @@ link --room gives, under this computer's name${WIN ? ', with an icon in the noti
 devices in that room find it under Tools > Shells and can run commands here as this account;
 access off cuts everyone off, and room moves it to another room. Options given to start are
 saved; agent's apply to that run only.${WIN ? ' --hidden starts it without a word, as Windows does at sign-in.' : ''}
-Before a device's first shell or command, someone here allows it (ask on, the default):${WIN ? ' the tray asks, and' : ''}
+With ask on, someone here allows each device before its first shell or command:${WIN ? ' the tray asks, and' : ''}
 allow or deny answers the device code status lists. password on makes devices give this
 computer's password too; show prints it, new replaces it. idle turns terminal access off after
-that many minutes with nothing running (60 by default). Each of these is saved.
+that many minutes with nothing running. All three are off by default, and each is saved.
 On an account that can become root or administrator without a password, start and access on
 ask before going on (No exits ${DECLINED}); a yes, or start's --allow-root, is saved.
 

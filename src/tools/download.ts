@@ -12,9 +12,9 @@ import { copyButton, el } from '../shell/ui'
 // link also copies this room's #/shell link, which a fresh install reads from the clipboard
 // when it first starts, so a double-clicked exe needs no room typed in. Linux, and Windows
 // with Node, get the single file the build serves from this origin (scripts/term-bundle.mjs),
-// whose SHA-256 and commit this card states, and a command with the room's code. urletc asks
-// the person at the computer before each device connects; the card says where that, a
-// password and turning off when unused are set: the exe's icon menu, or the commands.
+// whose SHA-256 and commit this card states, and a command with the room's code. Asking before
+// each device connects, a password and turning off when unused are all off by default; the
+// card says where they are set: the exe's icon menu, or the commands.
 // scripts/e2e-term.py downloads that file through this card and checks every command here
 // against the program's own usage.
 
@@ -27,8 +27,8 @@ const RELEASE = `${REPO}/releases/latest`
 
 const COMMANDS: [() => string, string][] = [
   [() => t('Its room, name, options and link, who is connected and who is waiting:'), `node ${AGENT} status`],
+  [() => t('Ask you before each device connects:'), `node ${AGENT} ask on`],
   [() => t('Let in a device that is waiting, by the code its tab shows:'), `node ${AGENT} allow <device>`],
-  [() => t('Stop asking before each device connects:'), `node ${AGENT} ask off`],
   [() => t('Require a password, which it shows:'), `node ${AGENT} password on`],
   [() => t('Turn terminal access off after 15 minutes unused:'), `node ${AGENT} idle 15`],
   [() => t('Turn terminal access off, which ends every shell there at once:'), `node ${AGENT} access off`],
@@ -61,8 +61,11 @@ const small = (text: string): HTMLElement => el('span', { class: 'muted small', 
 const heading = (text: string): HTMLElement => el('p', { class: 'term-for', text })
 
 const OPTIONS: Record<'icon' | 'commands', () => string> = {
-  icon: () => t("It asks you before each device connects. Its icon's menu turns that off, sets a password or a time it turns itself off."),
-  commands: () => t('It asks you before each device connects. The commands under More options let a device in, turn that off, set a password or a time it turns itself off.'),
+  icon: () => t("Anyone in this room can use its terminal. Its icon's menu can make it ask you before each device connects, require a password or turn itself off when unused."),
+  commands: () =>
+    t(
+      'Anyone in this room can use its terminal. The commands under More options can make it ask you before each device connects, require a password or turn itself off when unused.',
+    ),
 }
 
 /** Splits `text` on {name} placeholders and inserts each matching node. */
@@ -237,8 +240,8 @@ function render(container: HTMLElement, ctx: ToolContext, code: string | null): 
     el('p', {
       class: 'term-warn small',
       text: code
-        ? t("While terminal access is on, anyone in this room can ask to use that computer's terminal.")
-        : t("While terminal access is on, anyone in its room can ask to use that computer's terminal."),
+        ? t("While terminal access is on, anyone in this room can use that computer's terminal.")
+        : t("While terminal access is on, anyone in its room can use that computer's terminal."),
     }),
   )
 }

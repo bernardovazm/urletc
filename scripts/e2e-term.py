@@ -13,11 +13,12 @@ under this build's namespace (VITE_RENDEZVOUS_NS), which every process is given 
 
 Asserted: the card names the room, its commands are ones the program's usage takes, the Linux
 file is the served one with the SHA-256 it states, the Windows download copies the room's
-#/shell link on the click (Windows, and the Windows section of another system), and it says the
-program asks before each device connects and where that is changed; on an account that can
+#/shell link on the click (Windows, and the Windows section of another system), and it says
+anyone in the room can use the program's terminal and where asking first, a password and
+turning off when unused are turned on; on an account that can
 become root without a password, start asks for the room on a terminal, then "Start anyway?
-[y/N]", n exits 4 and y saves allowRoot, and without a terminal it refuses; a fresh agent asks
-before each connection, has no password and turns off after 60 idle minutes; Tools > Shells
+[y/N]", n exits 4 and y saves allowRoot, and without a terminal it refuses; a fresh agent does
+not ask first, has no password and never turns off on its own; with ask on, Tools > Shells
 lists the room's computers with name, OS, code and Asks first; Open in a tab of its own waits,
 saying how the device shows on the computer, until `allow` lets it in, `deny` ends it with its
 reason, and `run` waits the same way; a device once allowed reattaches without a new question;
@@ -604,12 +605,12 @@ try:
         check('card: on Linux it says the program joins this room and keeps running', 'Run it. It joins this room and keeps running in the background.' in text, text[:400])
         check(
             "card: the warning line says what terminal access gives the room",
-            "While terminal access is on, anyone in this room can ask to use that computer's terminal." in text,
+            "While terminal access is on, anyone in this room can use that computer's terminal." in text,
             text[-300:],
         )
         check(
-            'card: on Linux it says it asks before each device connects and that its commands change that',
-            'It asks you before each device connects. The commands under More options let a device in, turn that off, set a password or a time it turns itself off.' in text,
+            'card: on Linux it says anyone in the room can use it and that its commands turn on asking, a password or turning off',
+            'Anyone in this room can use its terminal. The commands under More options can make it ask you before each device connects, require a password or turn itself off when unused.' in text,
             text[:600],
         )
         check('card: on Linux it asks for nothing else and offers no Windows program', not card.locator('.term-elsewhere').count() and not card.locator('a.term-exe').count())
@@ -632,10 +633,10 @@ try:
             if (i == 0 and not w.startswith('-') and w not in words) or (i == 1 and c[0] in ('access', 'ask', 'password') and w not in words) or (w.startswith('--') and len(w) > 2 and w not in flags)
         ]
         check(
-            'card: the room command and status, allow, ask off, password on, idle, access off, stop, connect and run are all shown',
+            'card: the room command and status, ask on, allow, password on, idle, access off, stop, connect and run are all shown',
             ['--room', CODE] in shown_cmds
             and {c[0] for c in shown_cmds if c} >= {'status', 'allow', 'ask', 'password', 'idle', 'access', 'stop', 'connect', 'run'}
-            and all(c in shown_cmds for c in (['access', 'off'], ['ask', 'off'], ['password', 'on'])),
+            and all(c in shown_cmds for c in (['access', 'off'], ['ask', 'on'], ['password', 'on'])),
             str(cmds),
         )
         check(
@@ -674,8 +675,8 @@ try:
         check('card: and it says the exe joins this room and where its icon goes', 'Open it. It joins this room and sits in the notification area.' in win['text'], win['text'][:400])
         check('card: and it names the SmartScreen prompt and the buttons that get past it', all(w in win['text'] for w in ('Windows protected your PC', 'More info', 'Run anyway')), win['text'][:300])
         check(
-            "card: and that it asks before each device connects, which its icon's menu changes",
-            "It asks you before each device connects. Its icon's menu turns that off, sets a password or a time it turns itself off." in win['text'],
+            "card: and that anyone in the room can use it, and its icon's menu turns on asking, a password or turning off",
+            "Anyone in this room can use its terminal. Its icon's menu can make it ask you before each device connects, require a password or turn itself off when unused." in win['text'],
             win['text'][:600],
         )
         check(
@@ -765,15 +766,21 @@ try:
         check(
             'status: room from a bare code, name, terminal access on, link by agent id, and nobody connected',
             st.returncode == 0 and vb['room'] == CODE.upper() and vb['name'] == 'bravo-pc' and vb['access'] == 'on' and vb['link'] == link(CODE, id_b) and id_b != id_a
-            and 'none connected' in st.stdout and f"anyone in this room can ask to use this computer's terminal as {user}." in st.stdout,
+            and 'none connected' in st.stdout and f"anyone in this room can use this computer's terminal as {user}." in st.stdout,
             st.stdout + st.stderr,
         )
         check('agent: its --room applies to that run only', 'code' not in json.load(open(os.path.join(ENV_B['URLETC_TERM_HOME'], 'agent.json'))))
         ans = control_status(ENV_B)
         check(
-            'options: by default it asks before each connection, has no password and turns off after 60 minutes unused',
-            ans.get('ask') is True and ans.get('password') is None and ans.get('idle') == 60 and not ans.get('waiting'),
+            'options: by default it does not ask first, has no password and never turns off on its own',
+            ans.get('ask') is False and ans.get('password') is None and ans.get('idle') == 0 and not ans.get('waiting'),
             str(ans)[:300],
+        )
+        ons = [cli('ask', 'on', env=env) for env in (ENV_A, ENV_B)]
+        check(
+            'ask on: it is on on both computers, in status and saved',
+            all(r.returncode == 0 for r in ons) and all(control_status(env).get('ask') is True and agent_json(env).get('ask') is True for env in (ENV_A, ENV_B)),
+            ' | '.join((r.stdout + r.stderr)[-200:] for r in ons),
         )
 
         # ---------- Tools > Shells, and a terminal in a tab ----------
@@ -954,7 +961,6 @@ try:
         # ---------- a second agent takes a pinned name ----------
         c = Agent(ENV_C, '--room', JOIN, '--name', 'alpha-pc', '--lan', '--allow-root')
         id_c = info(cli('status', env=ENV_C).stdout)['agent']
-        cli('ask', 'off', env=ENV_C)
         three = wait_for(lambda: (lambda x: x if x and len(x) == 3 else None)(rows(shells)), CONNECT_TIMEOUT)
         flagged = [rw for rw in (three or []) if 'changed' in rw[2]]
         check(
@@ -1141,7 +1147,6 @@ try:
         # ends the clock restarts and access turns off.
         dl = Agent(ENV_D, '--room', CODE_I, '--name', 'delta-pc', '--lan', '--allow-root')
         id_d = info(cli('status', env=ENV_D).stdout)['agent']
-        cli('ask', 'off', env=ENV_D)
         held_run = spawn('run', '-', '--lan', '--', 'sleep 14; echo IDLE-DONE', stdin=link(CODE_I, id_d) + '\n')
         running = wait_for(lambda: 'a command since' in cli('status', env=ENV_D).stdout, CONNECT_TIMEOUT)
         r = cli('idle', '2', env=ENV_D)

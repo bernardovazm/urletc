@@ -39,8 +39,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   AI tool gives that company the key.
 - Terminal access (Tools, Download App): urletc on a Linux or Windows computer joins the shell
   room of this room's join code, so any device there finds it under Tools > Shells and asks to use
-  its terminal as that account. Someone there approves each device key once per run by default; a
-  generated password, `idle` and `access off` are the other controls. It asks before starting on a
+  its terminal as that account. Approving each device key once per run (`ask on`), a generated
+  password and `idle` are options, all off by default; `access off` cuts everyone off. It asks before starting on a
   root-equivalent account. On Windows it is `urletc.exe`, a GitHub release asset with Node inside:
   its icon goes to the notification area; a browser download meets SmartScreen (More info, Run
   anyway), a `curl.exe` download does not. On Linux, or Windows with Node 22+, it is one file,

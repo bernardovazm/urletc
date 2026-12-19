@@ -360,7 +360,14 @@ def info(text):
     def field(label, pattern=r'\S+'):
         m = re.search(r'^' + label + r'\s+(' + pattern + r')', text, re.M)
         return m.group(1) if m else ''
-    return {'room': field('Room'), 'name': field('Name'), 'access': field('Terminal access', 'on|off'), 'link': field('Link'), 'agent': field('Agent id', '[0-9a-f]{16}')}
+    return {
+        'room': field('Room'),
+        'name': field('Name'),
+        'access': field('Terminal access', 'on|off'),
+        'ask': field('Ask first', 'on|off'),
+        'link': field('Link'),
+        'agent': field('Agent id', '[0-9a-f]{16}'),
+    }
 
 
 def status(env):
@@ -726,8 +733,8 @@ def suite(label, argv, own, own_label):
     print(f'  [{label}] agent up in {time.time() - t0:.1f} s', flush=True)
     st, v, text = status(env)
     check(
-        f'{label}: status prints the room, name, terminal access, link and agent id',
-        st == 0 and v['room'] == code.upper() and bool(v['name']) and v['access'] == 'on' and v['link'] == link_of(code, v['agent']),
+        f'{label}: status prints the room, name, terminal access, ask first (off by default), link and agent id',
+        st == 0 and v['room'] == code.upper() and bool(v['name']) and v['access'] == 'on' and v['ask'] == 'off' and v['link'] == link_of(code, v['agent']),
         text[-500:],
     )
     saved = saved_config(env)
@@ -1094,6 +1101,7 @@ def upgrade_suite():
         f'{was["agent"]} | {text[-300:]!r} | {json.dumps(saved)[-200:]}',
     )
     check('upgrade: the Run value the earlier version wrote now starts this exe', runs_exe(run_value()), f'{run_value()!r}')
+    check('upgrade: the new agent does not ask first, as nothing in the earlier agent.json turned that on', v['ask'] == 'off', text[-300:])
     rc, out, err = run(v['link'], "Write-Output 'upgraded'")
     check('upgrade: and the new agent answers in that room', rc == 0 and out.strip() == 'upgraded', f'{rc} {out!r} {err[-300:]!r}')
     cli('stop', env=env, timeout=60)

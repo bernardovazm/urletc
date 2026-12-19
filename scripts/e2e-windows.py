@@ -447,6 +447,25 @@ param([int]$procId, [string]$action, [string]$text)
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -Namespace E2e -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l); [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)] public static extern IntPtr SendText(IntPtr hWnd, int msg, IntPtr w, string l);'
+# The form's EDIT child windows straight from Win32: UI Automation, reaching WinForms through
+# MSAA, need not list a TextBox as an Edit, or name it.
+Add-Type -TypeDefinition @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+namespace E2e { public static class Children {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc f, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  public static IntPtr[] Edits(IntPtr parent) {
+    List<IntPtr> found = new List<IntPtr>();
+    EnumChildWindows(parent, delegate (IntPtr h, IntPtr l) {
+      StringBuilder c = new StringBuilder(256); GetClassName(h, c, 256);
+      if (c.ToString().ToUpperInvariant().Contains("EDIT")) found.Add(h);
+      return true;
+    }, IntPtr.Zero);
+    return found.ToArray();
+  }
+} }
+"@
 $A = [Windows.Automation.AutomationElement]
 $below = [Windows.Automation.TreeScope]::Descendants
 $byPid = New-Object Windows.Automation.PropertyCondition($A::ProcessIdProperty, $procId)
@@ -472,6 +491,10 @@ if ($form -and $action -eq 'join') {
     if ($vp) { try { $now = $vp.Current.Value } catch { } }
     if ($now -cne $text -and $h -ne [IntPtr]::Zero) { [void][E2e.User32]::SendText($h, 0x000C, [IntPtr]::Zero, $text); $typed += '+wm_settext' }
   }
+  else {
+    $edit = @([E2e.Children]::Edits([IntPtr]$form.Current.NativeWindowHandle))[0]
+    if ($edit) { [void][E2e.User32]::SendText($edit, 0x000C, [IntPtr]::Zero, $text); $typed = 'win32+wm_settext' }
+  }
   "typed`t$typed"
   $clicked = 'none'
   foreach ($b in $form.FindAll($below, (New-Object Windows.Automation.PropertyCondition($A::NameProperty, 'Join')))) {
@@ -484,6 +507,7 @@ if ($form -and $action -eq 'join') {
 }
 foreach ($w in Get-TrayWindows) {
   "window`t$($w.Current.Name)`t$($w.Current.IsOffscreen)"
+  "edits`t$(@([E2e.Children]::Edits([IntPtr]$w.Current.NativeWindowHandle)).Count)"
   foreach ($e in $w.FindAll($below, [Windows.Automation.Condition]::TrueCondition)) {
     [object]$vp = $null
     $value = ''
@@ -506,7 +530,7 @@ def join_window(pid, action='', text=''):
     return {
         'visible': any(x[1] == 'urletc' and x[2] == 'False' for x in windows),
         'names': [x[1] for x in elements],
-        'box': any(x[0] == 'ControlType.Edit' or x[1] == 'Room link or code' for x in elements),
+        'box': any(x[0] == 'ControlType.Edit' or x[1] == 'Room link or code' for x in elements) or any(x[0] == 'edits' and len(x) == 2 and x[1] not in ('', '0') for x in lines),
         'typed': next((x[1] for x in lines if x[0] == 'typed' and len(x) == 2), ''),
         'clicked': next((x[1] for x in lines if x[0] == 'clicked' and len(x) == 2), ''),
         'raw': (out.stdout + out.stderr).decode('utf-8', 'replace')[-600:],
@@ -617,6 +641,11 @@ def saved_config(env):
         return json.load(open(os.path.join(env['URLETC_TERM_HOME'], 'agent.json'), encoding='utf-8'))
     except (OSError, ValueError):
         return {}
+
+
+def config_text(c):
+    """agent.json for a check's detail, which CI publishes: without the agent's private key."""
+    return json.dumps({k: ('<key>' if k == 'key' else v) for k, v in c.items()})
 
 
 def agent_pid(env):
@@ -739,7 +768,7 @@ def suite(label, argv, own, own_label):
     )
     saved = saved_config(env)
     check(f"{label}: agent.json is tied to this computer's MachineGuid", saved.get('machine') == machine_guid(), str(saved.get('machine')))
-    check(f"{label}: agent's --room applies to that run only", saved.get('v') == 3 and 'code' not in saved, json.dumps(saved)[-300:])
+    check(f"{label}: agent's --room applies to that run only", saved.get('v') == 3 and 'code' not in saved, config_text(saved)[-300:])
     link = v['link']
 
     t1 = time.time()
@@ -835,7 +864,7 @@ def tray_suite():
         rc == 0 and st == 0 and v['room'] == code.upper() and v['access'] == 'on' and v['link'] == link_of(code, v['agent']),
         f'{rc} {out[-300:]!r} | {text[-400:]!r}',
     )
-    check('tray: start saves the room it was given', saved_config(env).get('code') == code, json.dumps(saved_config(env))[-300:])
+    check('tray: start saves the room it was given', saved_config(env).get('code') == code, config_text(saved_config(env))[-300:])
     pids = wait_for(lambda: tray_pids(env), 15) or []
     check('tray: one Windows PowerShell runs the tray', len(pids) == 1, str(pids))
     pid = pids[0] if pids else 0
@@ -1003,7 +1032,7 @@ def join_suite():
     check(
         "join: it asks for the room's link or code, with a text box, Join and Cancel",
         {'Join a room', "Paste the room's link or type its code.", 'Join', 'Cancel'} <= set(w['names']) and w['box'],
-        str(w['names']),
+        f"{w['names']} | {w['raw'][-300:]}",
     )
     join_window(pid, 'close')
     hidden = wait_for(lambda: not join_window(pid)['visible'], 10)
@@ -1023,7 +1052,7 @@ def join_suite():
     check(
         "join: the room's invite link entered in the window joins it: the window hides and the room is saved",
         not w['visible'] and bool(joined) and saved_config(env).get('code') == code,
-        f"{w['typed']} {w['clicked']} {w['visible']} {joined} {json.dumps(saved_config(env))[-200:]}",
+        f"{w['typed']} {w['clicked']} {w['visible']} {joined} {config_text(saved_config(env))[-200:]}",
     )
     _, v, _ = status(env)
     rc, out, err = run(v['link'], "Write-Output 'joined'")
@@ -1098,7 +1127,7 @@ def upgrade_suite():
     check(
         'upgrade: the new agent runs in the room given, saved, with the agent id the earlier one had',
         st == 0 and v['room'] == code.upper() and v['agent'] == was['agent'] and saved.get('v') == 3 and saved.get('code') == code,
-        f'{was["agent"]} | {text[-300:]!r} | {json.dumps(saved)[-200:]}',
+        f'{was["agent"]} | {text[-300:]!r} | {config_text(saved)[-200:]}',
     )
     check('upgrade: the Run value the earlier version wrote now starts this exe', runs_exe(run_value()), f'{run_value()!r}')
     check('upgrade: the new agent does not ask first, as nothing in the earlier agent.json turned that on', v['ask'] == 'off', text[-300:])

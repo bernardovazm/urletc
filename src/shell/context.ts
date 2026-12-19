@@ -37,6 +37,7 @@ export function createContext(m: ToolManifest, room: RoomCaps): ToolContext {
       read: async () => (can('clipboard-read') ? navigator.clipboard.read() : deny('clipboard-read')),
       readText: async () => (can('clipboard-read') ? navigator.clipboard.readText() : deny('clipboard-read')),
       write: async (text: string) => (can('clipboard-write') ? navigator.clipboard.writeText(text) : deny('clipboard-write')),
+      writeImage: async (png: Blob) => (can('clipboard-write') ? navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]) : deny('clipboard-write')),
     },
   }
 }

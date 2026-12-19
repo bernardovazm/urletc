@@ -41,7 +41,6 @@
   "Clipboard read blocked. Press Ctrl/Cmd+V to paste here, or click Scan clipboard.": "Leitura da área de transferência bloqueada. Pressione Ctrl/Cmd+V para colar aqui ou clique em Ler área de transferência.",
   "Scan clipboard": "Ler área de transferência",
   "Re-scan the clipboard when this tab regains focus": "Ler a área de transferência de novo quando esta aba voltar ao foco",
-  "Replace my clipboard with text found in images (OCR)": "Substituir minha área de transferência pelo texto encontrado nas imagens (OCR)",
   "Auto-reads on supported browsers once permission is granted; otherwise paste or scan.": "Lê automaticamente em navegadores compatíveis quando a permissão é concedida; caso contrário, cole ou leia.",
   "Press Ctrl/Cmd+V to paste here, or click Scan clipboard.": "Pressione Ctrl/Cmd+V para colar aqui ou clique em Ler área de transferência.",
   "clipboard image": "imagem da área de transferência",
@@ -719,5 +718,26 @@
   "Join a room in Messenger to share tools with peers over P2P.": "Entre em uma sala no Messenger para compartilhar ferramentas com pares por P2P.",
   "Create a tool": "Criar uma ferramenta",
   "Sign & install": "Assinar e instalar",
-  "Import a signed tool": "Importar uma ferramenta assinada"
+  "Import a signed tool": "Importar uma ferramenta assinada",
+  "Text in images (OCR)": "Texto em imagens (OCR)",
+  "Read it and copy it": "Ler e copiar",
+  "Read it, never copy": "Ler, mas nunca copiar",
+  "Off: a Run OCR button instead": "Desligado: no lugar disso, um botão Executar OCR",
+  "History": "Histórico",
+  "Keep a history": "Manter um histórico",
+  "Clear all": "Limpar tudo",
+  "Press again to clear all": "Pressione de novo para limpar tudo",
+  "{n} saved on this device": {
+    "one": "{n} item salvo neste dispositivo",
+    "other": "{n} itens salvos neste dispositivo"
+  },
+  "Nothing yet. What this card reads lands here.": "Nada ainda. O que este card lê aparece aqui.",
+  "History is off.": "O histórico está desligado.",
+  "Copy this again": "Copiar de novo",
+  "Delete this from the history": "Excluir isso do histórico",
+  "Could not copy: {error}": "Não foi possível copiar: {error}",
+  "the image is gone": "a imagem não existe mais",
+  "Take {label} off the top bar": "Tirar {label} da barra superior",
+  "Put {label} on the top bar: one press copies a new one": "Colocar {label} na barra superior: um clique copia um valor novo",
+  "Pin {label}": "Fixar {label}"
 }

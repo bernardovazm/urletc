@@ -48,6 +48,8 @@ export interface ClipboardCaps {
   readText(): Promise<string>
   /** Plain-text write, gated by 'clipboard-write'. */
   write(text: string): Promise<void>
+  /** Image write (PNG, the one image type every Clipboard API takes), gated by 'clipboard-write'. */
+  writeImage(png: Blob): Promise<void>
 }
 
 /** The join code of the code room this device is in, a persistent room's live code included;

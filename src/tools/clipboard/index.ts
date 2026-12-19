@@ -1,10 +1,24 @@
+import { Copy, Trash } from 'lucide'
 import { detectItems, detectText, kindIcon, kindLabel, type Detected } from '../../core/clipboard'
 import { toHex } from '../../core/crypto'
 import { locale, t, tp } from '../../core/i18n'
-import { OCR_MODE_EVENT, getOcrMode, setOcrMode } from '../../core/prefs'
+import { OCR_MODE_EVENT, getOcrMode, setOcrMode, type OcrMode } from '../../core/prefs'
 import { icon } from '../../shell/icons'
 import type { ToolContext, ToolModule } from '../../shell/registry'
 import { button, copyButton, el } from '../../shell/ui'
+import {
+  addToHistory,
+  asPng,
+  clearHistory,
+  dataUrlBlob,
+  historyImageUrl,
+  historyOn,
+  loadHistory,
+  removeFromHistory,
+  setHistoryOn,
+  type HistoryEntry,
+  type HistoryKind,
+} from './history'
 
 // The clipboard router (ARCHITECTURE section 4.1). On activation it tries a
 // permission-gated read, which succeeds on Chromium once granted; it always registers a
@@ -70,20 +84,22 @@ const tool: ToolModule = {
       void ctx.storage.set(WATCH_KEY, watch.checked).catch(() => ctx.toast(t('Could not save that preference')))
     })
 
-    // Auto-OCR lives in Settings as a three-way (off / read / read and copy), and the
-    // state worth reaching quickly is repeated here, because this card is what refocusing
-    // the tab opens and 'copy' replaces whatever was held with the text found in an image.
-    // A preference that overwrites the clipboard belongs beside the switch that decides
-    // when the clipboard is read at all. Checked maps to 'copy' and unchecked to 'show',
-    // so unticking it stops the overwrite without also switching image reading off; 'off'
-    // stays reachable in Settings.
-    const autoCopy = el('input', { type: 'checkbox' }) as HTMLInputElement
-    autoCopy.checked = (await getOcrMode()) === 'copy'
-    autoCopy.addEventListener('change', () => {
-      void setOcrMode(autoCopy.checked ? 'copy' : 'show').catch(() => ctx.toast(t('Could not save that preference')))
+    // Auto-OCR is the same three-way choice Settings holds (read and copy / read / off),
+    // repeated here because this card is what refocusing the tab opens, and 'copy' replaces
+    // whatever was held with the text found in an image. All three are offered: a checkbox
+    // that only switched the copy left no way to stop images being read from here.
+    const ocrSel = el('select', { class: 'ocr-select', 'aria-label': t('Text in images (OCR)') }) as HTMLSelectElement
+    ocrSel.append(
+      el('option', { value: 'copy', text: t('Read it and copy it') }),
+      el('option', { value: 'show', text: t('Read it, never copy') }),
+      el('option', { value: 'off', text: t('Off: a Run OCR button instead') }),
+    )
+    ocrSel.value = await getOcrMode()
+    ocrSel.addEventListener('change', () => {
+      void setOcrMode(ocrSel.value as OcrMode).catch(() => ctx.toast(t('Could not save that preference')))
     })
     const onOcrMode = (e: Event) => {
-      autoCopy.checked = (e as CustomEvent<'off' | 'show' | 'copy'>).detail === 'copy'
+      ocrSel.value = (e as CustomEvent<OcrMode>).detail
     }
     window.addEventListener(OCR_MODE_EVENT, onOcrMode)
     local.push(() => window.removeEventListener(OCR_MODE_EVENT, onOcrMode))
@@ -98,11 +114,123 @@ const tool: ToolModule = {
           items.map(async (d) => (d.blob ? `${d.kind}:${toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', await d.blob.arrayBuffer())))}` : `${d.kind}:${d.text}`)),
         )
       ).join('\n')
+    // ---------- history ----------
+    const keep = el('input', { type: 'checkbox' }) as HTMLInputElement
+    keep.checked = await historyOn().catch(() => false)
+    keep.addEventListener('change', () => {
+      void setHistoryOn(keep.checked).catch(() => ctx.toast(t('Could not save that preference')))
+      paintHistory()
+    })
+    let entries = await loadHistory().catch(() => [] as HistoryEntry[])
+    const histList = el('div', { class: 'stack clip-history' })
+    const histCount = el('span', { class: 'muted small' })
+    // Two presses, as a feed card's delete: one stray click would take the whole list.
+    let clearArmed = false
+    let clearTimer = 0
+    const clearBtn = button(
+      t('Clear all'),
+      () => {
+        if (!clearArmed) {
+          clearArmed = true
+          clearBtn.textContent = t('Press again to clear all')
+          clearBtn.classList.add('armed')
+          window.clearTimeout(clearTimer)
+          clearTimer = window.setTimeout(disarmClear, 3000)
+          return
+        }
+        disarmClear()
+        void clearHistory().then(() => {
+          entries = []
+          paintHistory()
+        })
+      },
+      'ghost small',
+    )
+    const disarmClear = () => {
+      clearArmed = false
+      window.clearTimeout(clearTimer)
+      clearBtn.textContent = t('Clear all')
+      clearBtn.classList.remove('armed')
+    }
+    local.push(() => window.clearTimeout(clearTimer))
+    const when = (ts: number) => {
+      const d = new Date(ts)
+      const today = d.toDateString() === new Date().toDateString()
+      return new Intl.DateTimeFormat(locale(), today ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' }).format(d)
+    }
+    const copyEntry = async (e: HistoryEntry) => {
+      try {
+        if (e.kind === 'image') {
+          const url = await historyImageUrl(e.id)
+          if (!url) throw new Error(t('the image is gone'))
+          await ctx.clipboard.writeImage(await asPng(dataUrlBlob(url)))
+        } else await ctx.clipboard.write(e.text)
+        ctx.toast(t('Copied'))
+      } catch (err) {
+        ctx.toast(t('Could not copy: {error}', { error: (err as Error).message }))
+      }
+    }
+    const entryRow = (e: HistoryEntry) => {
+      let preview: HTMLElement
+      if (e.kind === 'image') {
+        const img = el('img', { class: 'clip-thumb', alt: t('clipboard image') }) as HTMLImageElement
+        void historyImageUrl(e.id).then((u) => {
+          if (u) img.src = u
+        })
+        preview = img
+      } else preview = el('span', { class: 'clip-text', text: e.text.length > 400 ? `${e.text.slice(0, 400)}…` : e.text })
+      return el('div', { class: 'clip-entry' }, [
+        el('span', { class: 'muted small clip-when', text: when(e.ts) }),
+        preview,
+        button(icon(Copy), () => void copyEntry(e), 'icon sm', t('Copy this again')),
+        button(
+          icon(Trash),
+          () =>
+            void removeFromHistory(e.id).then((next) => {
+              entries = next
+              paintHistory()
+            }),
+          'icon sm',
+          t('Delete this from the history'),
+        ),
+      ])
+    }
+    function paintHistory() {
+      histCount.textContent = entries.length ? tp(entries.length, '{n} saved on this device', '{n} saved on this device') : ''
+      clearBtn.classList.toggle('hidden', !entries.length)
+      histList.replaceChildren(
+        ...(entries.length
+          ? entries.map(entryRow)
+          : [el('div', { class: 'muted small', text: keep.checked ? t('Nothing yet. What this card reads lands here.') : t('History is off.') })]),
+      )
+    }
+    paintHistory()
+    /** Saves what the card just read, oldest first so the newest ends on top. */
+    const record = async (items: Detected[]) => {
+      if (!keep.checked) return
+      for (const d of [...items].reverse()) {
+        try {
+          if (d.kind === 'image' && d.blob) {
+            const sig = `image:${toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', await d.blob.arrayBuffer())))}`
+            entries = await addToHistory({ kind: 'image', blob: d.blob, sig })
+          } else if (d.text) {
+            const text = d.kind === 'html' ? (await import('../html-strip')).stripHtml(d.text) : d.text
+            const kind: HistoryKind = d.kind === 'url' || d.kind === 'json' ? d.kind : 'text'
+            entries = await addToHistory({ kind, text, sig: `text:${text}` })
+          }
+        } catch {
+          /* the store refused it (locked or full); the card itself still shows the item */
+        }
+      }
+      paintHistory()
+    }
+
     const render = (items: Detected[]) => {
       shown = ''
       void signature(items).then((sig) => (shown = sig))
       results.replaceChildren(...items.map((d) => renderItem(d, ctx, () => (shown = ''))))
       status.textContent = items.length ? '' : t('Clipboard is empty or holds an unsupported type.')
+      void record(items)
     }
 
     const scan = async () => {
@@ -144,11 +272,19 @@ const tool: ToolModule = {
       el('div', { class: 'row' }, [
         button(t('Scan clipboard'), () => void scan(), 'primary'),
         el('label', { class: 'row' }, [watch, el('span', { text: t('Re-scan the clipboard when this tab regains focus') })]),
-        el('label', { class: 'row' }, [autoCopy, el('span', { text: t('Replace my clipboard with text found in images (OCR)') })]),
+        el('label', { class: 'row' }, [el('span', { text: t('Text in images (OCR)') }), ocrSel]),
       ]),
       el('p', { class: 'muted', text: t('Auto-reads on supported browsers once permission is granted; otherwise paste or scan.') }),
       status,
       results,
+      el('div', { class: 'row clip-history-head' }, [
+        el('strong', { text: t('History') }),
+        histCount,
+        el('span', { class: 'spacer' }),
+        el('label', { class: 'row small' }, [keep, el('span', { text: t('Keep a history') })]),
+        clearBtn,
+      ]),
+      histList,
     )
 
     // Open with the clipboard already read, but only where the permission is already

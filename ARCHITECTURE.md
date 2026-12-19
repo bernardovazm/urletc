@@ -942,7 +942,7 @@ key, the handshake transcripts and the frame format.
   sizes) and its version strings with urletc's, so Explorer, Task Manager and the firewall's
   prompt, which names a program by its FileDescription, say "urletc" rather than "Node.js
   JavaScript Runtime"; the fixed version numbers stay Node's.
-- **Commands.** `start`, the default, saves its options (`--room`, `--name`, `--lan`,
+- **Commands.** `start`, the default, saves its options (`--room`, `--name`, `--no-lan`/`--lan`,
   `--allow-root`) to agent.json; `--hidden` (Windows) starts the agent without a window, which is
   how sign-in starts it. Its room, first that applies: `--room` (a link or code); the saved code; on
   Windows the clipboard, read once, accepted only when it holds exactly
@@ -966,9 +966,9 @@ key, the handshake transcripts and the frame format.
   `stop`, `access on|off`, `room <code|link|->`, `ask on|off`, `password on|off|new|show`, `idle
   <minutes>|never`, `name <name>`, `allow <device>` and `deny <device>` act on the running agent,
   or save for its next start when none runs. Changes are served one at a time, so no change saves
-  while an earlier one's kills run. `connect [<link> | -] [--lan] [--timeout S]` opens another
+  while an earlier one's kills run. `connect [<link> | -] [--no-lan] [--timeout S]` opens another
   computer's terminal here (Ctrl+] then q leaves; Ctrl+] twice sends Ctrl+]); `run [<link> | -]
-  [--lan] [--timeout S] -- <command…>` runs one command there, streams output and error, and exits
+  [--no-lan] [--timeout S] -- <command…>` runs one command there, streams output and error, and exits
   with its exit code, or 255 when no agent answered within 60 s, the agent refused or the
   connection dropped. Both take the link as an argument, `-` from standard input, or
   `URLETC_TERM_LINK`; a link without a computer exits 2 with `Name a computer:
@@ -981,9 +981,9 @@ key, the handshake transcripts and the frame format.
   or error closes (`run … | head`) it ends the command and exits 141.
 - **State.** Under `%LOCALAPPDATA%\urletc\term` or `$XDG_STATE_HOME/urletc/term`
   (`URLETC_TERM_HOME` replaces it for tests): directory 0700, files 0600, set again on every write.
-  `agent.json` is v3 `{v, machine, code, name, lan, allowRoot, access, ask, password, idle, key}`,
+  `agent.json` is v3 `{v, machine, code, name, hideLan, allowRoot, access, ask, password, idle, key}`,
   `key` being the agent's Ed25519 private key (PKCS#8). A file from the earlier version keeps
-  machine, name, lan, allowRoot and key, so pins and the control pipe's name stay; its room and
+  machine, name, allowRoot and key, so pins and the control pipe's name stay; its room and
   password reach nothing now and are dropped, `code` is unset, and the settings it lacked take
   their defaults. A file that is missing, broken or was written on another computer is made again
   with a fresh key and no room. `machine` is `/etc/machine-id` (or `/var/lib/dbus/machine-id`), on
@@ -1015,7 +1015,9 @@ key, the handshake transcripts and the frame format.
   it; the relays publish a hash of the room id, so the code faces offline guessing. One table over
   all 31^8 codes (about 8.5 x 10^11, each a 200k HMAC-SHA256) costs roughly 0.6 years of one RTX
   4090, some US$2,000 rented, and is done once for every room, since the salt is fixed. Codes typed
-  by hand are weaker; a code under 8 characters is refused (`normCode` takes 8 to 32). A
+  by hand are weaker. `normCode` takes 1 to 32 characters, since the app makes a room of any
+  code and older app rooms have 6; in a room whose code is under 8 characters (`weakCode`) the
+  agent asks before each device unless a password is set, and `status` and the tray say why. A
   computer's name comes from the host name, lowercased, other characters made dashes, cut to 32
   (`defaultName`, "computer" when nothing is left), and is announced in every hello, so it carries
   no secret. Holding the code lets a device list the room's computers under Tools > Shells and ask to
@@ -1182,10 +1184,15 @@ key, the handshake transcripts and the frame format.
   codes; never input, a command, the code, the password or a link. A connection's failed handshake
   or request, or a frame that is not bytes, ends that connection, and agent.log gets the error's
   name or code, not its message, which can quote a command.
-- **Network.** Host candidates are dropped from the descriptions and ICE events of the agent,
-  `connect` and `run`, and IPv6 is off, so only server-reflexive (and relay) addresses reach the
-  other side; `--lan` sends host candidates, which two devices behind one NAT without hairpinning
-  need. The agent counts inbound bytes per connection before Trystero reassembles anything (its
+- **Network.** ICE gathers on one interface, the one the default route leaves by (`routeSource`:
+  a UDP socket connected to 1.1.1.1:53, or 2606:4700:4700::1111 for IPv6, read back every 30 s),
+  passed to werift as `iceInterfaceAddresses`. werift's default wildcard sockets never get a STUN
+  answer on Windows, so an agent there had no server-reflexive address either. Host candidates
+  and a global IPv6 address are sent by default, because two devices behind one NAT that does not
+  loop connections back meet only through them; `--no-lan` drops host candidates from the
+  descriptions and ICE events of the agent, `connect` and `run` and turns IPv6 off, so only
+  server-reflexive (and relay) addresses reach the other side. agent.json stores it as `hideLan`;
+  the `lan: false` earlier versions wrote by default is ignored. The agent counts inbound bytes per connection before Trystero reassembles anything (its
   reassembly is uncapped) and closes a connection past 1 MiB/s; it drops a device past 400 frames
   a second, a device without a shell that sends more than 8 frames, and one 2 MiB behind on
   output. Trystero waits at most 10 s for a full data channel and then drops the rest of a message
@@ -1264,14 +1271,22 @@ key, the handshake transcripts and the frame format.
 - **Windows tray.** `scripts/term-tray.cs` runs in a Windows PowerShell of its own, started with
   `-STA` and the only one that references System.Windows.Forms and System.Drawing, so the helper
   never loads WinForms. It speaks TAB-separated UTF-8 lines on stdio: the agent sends `state`
-  (code, name, access, link, autostart, devices, ask, password, idle), `notify` (opened, changed,
-  idle, wrongpw or an error), `join` (show the Join window), `rename`, `show` (a balloon with the
-  state), `ask <device> <account>` and `unask <device>`; the tray sends `ready`, `access 0|1`,
-  `room <code>`, `autostart 0|1`, `quit`, `ask 0|1`, `password on|off|new`, `idle <minutes>`,
-  `name <name>` and `allow <code> 0|1`. There is no window holding values. The tooltip reads
+  (code, name, access, link, autostart, devices, ask, password, idle, ask forced by a short code),
+  `notify` (opened, changed, idle, wrongpw or an error), `join` (show the Join window), `rename`,
+  `show` (a balloon with the state), `details` (agent id, relays open of all, the route
+  interface's IPv4, whether STUN gave a public address, whether local addresses are shared,
+  connections tried, connected and failed with the last failure's time, devices waiting; its
+  first field opens the window), `ask <device> <account>` and `unask <device>`; the tray sends
+  `ready`, `access 0|1`, `room <code>`, `autostart 0|1`, `quit`, `ask 0|1`, `password
+  on|off|new`, `idle <minutes>`, `name <name>`, `allow <code> 0|1` and `details`, every 2 s while
+  the Details window is open. Details lists the state and those counts with a hint when no relay
+  answers, access is off, or devices found the computer and none connected; a start with nothing
+  to change on a running agent (a second launch of the exe) opens it, and one that changes
+  something shows the balloon. The tooltip reads
   `urletc · <name> · room <CODE> · N connected` (or `no room`, or `terminal access off`). The
-  menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Terminal access` (checked),
-  `Ask before each connection` (unchecked by default), a `Password` submenu with `Require a password`,
+  menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Details…`, `Terminal access`
+  (checked), `Ask before each connection` (unchecked by default; checked, disabled and marked
+  `(short room code)` while a short code forces it), a `Password` submenu with `Require a password`,
   `Show password…` and `New password…` behind a confirmation, a `Turn off when idle` submenu
   with `After 15 minutes`, `After 1 hour`, `After 4 hours` and `Never`, `Rename…`, `Copy link`,
   `Change room…`, `Start with Windows` (checked) and `Quit`. The Join window ("Join a room",
@@ -1290,6 +1305,8 @@ key, the handshake transcripts and the frame format.
   pt-BR), with English fallback; CLI output stays English. The tray's process starts hidden and
   Windows applies that to the first window it shows, so the windows call ShowWindow again while
   hidden, and message boxes are drawn by the system on the active desktop (DefaultDesktopOnly).
+  The process sets the AppUserModelID `urletc.terminal` before any window, so the taskbar groups
+  its windows under their own icon instead of powershell.exe's.
   End of input closes the tray, and the agent exits when the tray does. Start with Windows writes
   or deletes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `urletc` with reg.exe
   by full path, as the quoted exe (or node.exe and the script) plus ` start --hidden`, and reads it

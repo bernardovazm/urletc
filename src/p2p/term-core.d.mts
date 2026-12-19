@@ -16,6 +16,8 @@ export function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer>
 export const ALPHABET: string
 export const CODE_MIN: number
 export const CODE_MAX: number
+export const STRONG_CODE: number
+export function weakCode(code: string | null | undefined): boolean
 export const OSES: string[]
 export const PASSWORD_LENGTH: number
 export function newPassword(): string

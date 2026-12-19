@@ -37,8 +37,12 @@
 //     (shell rc files, authorized_keys, crontab, user units, this program's own files; on
 //     Windows the Run keys, the Startup folder, scheduled tasks, PowerShell profiles) are
 //     compared, and what changed goes to the audit log and the tray.
-//   - No local network addresses reach the other side (host ICE candidates are dropped and IPv6
-//     is off) unless --lan.
+//   - ICE runs on the interface of the default route only (routeSource): no VPN, container or
+//     virtual-switch address is gathered, and werift's wildcard sockets, whose STUN requests
+//     go unanswered on Windows, are not used. That interface's address and its IPv6 one go to
+//     the other side, since two devices behind one home router reach each other only through
+//     them (few routers loop a connection back to their own public address); --no-lan keeps
+//     them back, leaving the addresses the STUN servers saw.
 //   - On an account that can become root or administrator without a password, start, `access
 //     on` and on Windows the agent with its tray ask before going on, and a yes is saved; where
 //     nobody can answer, it is refused unless --allow-root.
@@ -48,6 +52,7 @@
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import dgram from 'node:dgram'
 import {
   appendFileSync,
   chmodSync,
@@ -156,13 +161,13 @@ export const DECLINED = 4
 // Set on the agent start spawns: start asked already, before its wait began, so the agent
 // refuses instead of asking while start waits.
 const NO_ASK = 'URLETC_TERM_NO_ASK'
-const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--lan] [--allow-root]${WIN ? ' [--hidden]' : ''}
+const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--no-lan] [--allow-root]${WIN ? ' [--hidden]' : ''}
        ${RUN} status | stop | access on|off | room <code|link|->
        ${RUN} ask on|off | password on|off|new|show | idle <minutes>|never | name <name>
        ${RUN} allow <device> | deny <device>
-       ${RUN} agent [--no-tray] [--room <code|link>] [--name N] [--lan] [--allow-root]
-       ${RUN} connect [<link> | -] [--lan] [--timeout S]
-       ${RUN} run [<link> | -] [--lan] [--timeout S] -- <command…>
+       ${RUN} agent [--no-tray] [--room <code|link>] [--name N] [--no-lan] [--allow-root]
+       ${RUN} connect [<link> | -] [--no-lan] [--timeout S]
+       ${RUN} run [<link> | -] [--no-lan] [--timeout S] -- <command…>
 
 start keeps this computer's terminal reachable in the background, in the room whose code or
 link --room gives, under this computer's name${WIN ? ', with an icon in the notification area' : ''}. While terminal access is on,
@@ -175,6 +180,8 @@ computer's password too; show prints it, new replaces it. idle turns terminal ac
 that many minutes with nothing running. All three are off by default, and each is saved.
 On an account that can become root or administrator without a password, start and access on
 ask before going on (No exits ${DECLINED}); a yes, or start's --allow-root, is saved.
+--no-lan keeps this computer's local and IPv6 addresses from the other side; a device behind
+the same router then reaches it only if the router loops connections back, which few do.
 
 connect opens another computer's terminal here (Ctrl+] then q leaves); run runs one command
 there and exits with its exit code, or 255 when no agent answered within --timeout (60 s) or
@@ -185,7 +192,7 @@ shell history: put it in URLETC_TERM_LINK or give "-" and paste it on standard i
 
 const COMMANDS = ['start', 'agent', 'status', 'stop', 'access', 'room', 'ask', 'password', 'idle', 'name', 'allow', 'deny', 'connect', 'run']
 /** The one-line reason a room given on the command line is refused with. */
-export const BAD_ROOM = "That is not a room link or code: give the room's link, or its code of 8 to 32 letters and digits."
+export const BAD_ROOM = "That is not a room link or code: give the room's link, or its code of 1 to 32 letters and digits."
 export const BAD_NAME = 'A name is 1 to 32 letters, digits and dashes.'
 const DEVICE_CODE = /^[0-9a-f]{8}$/
 
@@ -203,7 +210,7 @@ export function parseArgs(argv) {
     idle: null,
     device: '',
     name: '',
-    lan: false,
+    lan: null,
     allowRoot: false,
     tray: true,
     hidden: false,
@@ -253,7 +260,8 @@ export function parseArgs(argv) {
       o.command = argv.slice(i + 1)
       break
     }
-    if (a === '--lan' && (client || configures)) o.lan = true
+    // --lan is what a start or agent before --no-lan took to share addresses, now the default.
+    if ((a === '--lan' || a === '--no-lan') && (client || configures)) o.lan = a === '--lan'
     else if (configures && a === '--allow-root') o.allowRoot = true
     else if (configures && a === '--room') {
       o.room = core.parseRoomInput(argv[++i]) ?? ''
@@ -488,7 +496,7 @@ function saveConfig(c) {
   const { machine, code, name, lan, allowRoot, access, ask, password, idle, key } = c
   writePrivate(
     statePath('agent.json'),
-    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, lan, allowRoot, access, ask, password: password || null, idle, key }, null, 2)}\n`,
+    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, hideLan: !lan, allowRoot, access, ask, password: password || null, idle, key }, null, 2)}\n`,
   )
 }
 
@@ -522,7 +530,8 @@ async function loadConfig() {
     machine,
     code: (v3 && core.normCode(c.code)) || '',
     name: (same && core.normName(c.name)) || core.defaultName(os.hostname()),
-    lan: same && !!c.lan,
+    // hideLan replaced lan, whose false was the default every install saved: lan is ignored.
+    lan: !(same && c.hideLan === true),
     allowRoot: same && !!c.allowRoot,
     access: same && typeof c.access === 'boolean' ? c.access : ACCESS_DEFAULT,
     ask: v3 && typeof c.ask === 'boolean' ? c.ask : ASK_DEFAULT,
@@ -535,7 +544,7 @@ async function loadConfig() {
     machine: c.machine,
     code: c.code || '',
     name: c.name,
-    lan: c.lan,
+    lan: typeof c.hideLan === 'boolean' ? !c.hideLan : undefined,
     allowRoot: c.allowRoot,
     access: c.access,
     ask: c.ask,
@@ -817,9 +826,57 @@ const persistenceDiff = (before, after) => [...new Set([...before.keys(), ...aft
 
 // ---------- WebRTC ----------
 
-/** werift's RTCPeerConnection with this program's transport rules: host candidates stay off the
- *  wire unless --lan, and on the agent inbound bytes are counted per connection before Trystero
- *  buffers anything (its reassembly has no cap). */
+/** The local address of the default route for `family` (4 or 6), or '': a connected UDP socket
+ *  takes the address the routing table would send from, and connecting sends nothing. */
+function routeSource(family) {
+  return new Promise((resolve) => {
+    const s = dgram.createSocket(family === 6 ? 'udp6' : 'udp4')
+    const done = (a) => {
+      try {
+        s.close()
+      } catch {
+        /* closed */
+      }
+      resolve(a)
+    }
+    s.on('error', () => done(''))
+    try {
+      s.connect(53, family === 6 ? '2606:4700:4700::1111' : '1.1.1.1', () => {
+        try {
+          done(s.address().address)
+        } catch {
+          done('')
+        }
+      })
+    } catch {
+      done('')
+    }
+  })
+}
+
+/** The default route's addresses, read again every 30 s so a change of network is followed by
+ *  the next connection. */
+const ROUTE = { udp4: '', udp6: '' }
+/** What the agent saw of its connections since it started, for the tray's Details window. */
+const NET = { tried: 0, connected: 0, failed: 0, lastFailed: 0, srflx: false }
+let routeTimer = null
+export async function watchRoute() {
+  const read = async () => {
+    const [udp4, udp6] = await Promise.all([routeSource(4), routeSource(6)])
+    ROUTE.udp4 = udp4
+    // A link-local or unique-local IPv6 source reaches nothing outside this network.
+    ROUTE.udp6 = /^(fe80|fc|fd)/i.test(udp6) ? '' : udp6
+  }
+  await read()
+  if (!routeTimer) {
+    routeTimer = setInterval(() => void read(), 30_000)
+    routeTimer.unref?.()
+  }
+}
+
+/** werift's RTCPeerConnection with this program's transport rules: ICE on the default route's
+ *  interface (ROUTE), host and IPv6 candidates kept back under --no-lan, and on the agent inbound
+ *  bytes counted per connection before Trystero buffers anything (its reassembly has no cap). */
 function peerConnection(Base, lan, metered) {
   const meter = (channel, pc) => {
     let inner = null
@@ -849,7 +906,22 @@ function peerConnection(Base, lan, metered) {
   }
   return class extends Base {
     constructor(config = {}) {
-      super({ ...config, iceUseIpv4: true, iceUseIpv6: lan })
+      const udp6 = lan ? ROUTE.udp6 : ''
+      const iface = ROUTE.udp4 ? { iceInterfaceAddresses: { udp4: ROUTE.udp4, ...(udp6 ? { udp6 } : {}) } } : {}
+      super({ ...config, iceUseIpv4: true, iceUseIpv6: !!udp6, ...iface })
+      if (metered) {
+        this.connectionStateChange?.subscribe?.((state) => {
+          if (state === 'connecting') NET.tried++
+          else if (state === 'connected') NET.connected++
+          else if (state === 'failed') {
+            NET.failed++
+            NET.lastFailed = Date.now()
+          }
+        })
+        this.onIceCandidate?.subscribe?.((c) => {
+          if (/ typ srflx\b/.test(c?.candidate ?? '')) NET.srflx = true
+        })
+      }
     }
     get localDescription() {
       const d = super.localDescription
@@ -1127,7 +1199,7 @@ async function agent(o) {
   const problem = platformProblem()
   if (problem) return fail(problem, 1)
   let saved = await loadConfig()
-  const cfg = { ...saved, code: o.room || saved.code, name: o.name || saved.name, lan: o.lan || saved.lan, allowRoot: o.allowRoot || saved.allowRoot }
+  const cfg = { ...saved, code: o.room || saved.code, name: o.name || saved.name, lan: o.lan ?? saved.lan, allowRoot: o.allowRoot || saved.allowRoot }
   const useTray = WIN && o.tray
   // Only the tray can ask for a room once running; elsewhere a room has to be known up front.
   if (!cfg.code && !useTray) return fail(NO_ROOM(), 2)
@@ -1153,7 +1225,8 @@ async function agent(o) {
   const audit = auditLog()
   const OS = WIN ? 'windows' : 'linux'
   const account = os.userInfo().username
-  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
+  const [{ joinRoom, getRelaySockets }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
+  await watchRoute()
   const PC = peerConnection(RTCPeerConnection, cfg.lan, true)
   /** @type {Map<string, any>} connections by Trystero peer id */
   const peers = new Map()
@@ -1190,13 +1263,18 @@ async function agent(o) {
     ...[...peers.values()].filter((p) => p.mode).map((p) => ({ code: p.code, kind: p.mode, since: p.since, connected: true })),
     ...[...shells.values()].filter((s) => !s.peer).map((s) => ({ code: s.code, kind: 'shell', since: s.since, connected: false })),
   ]
+  // A room whose code is short enough to guess (core.weakCode) asks before each connection
+  // unless a password guards it too; the ask setting is kept for the next room.
+  const askForced = () => core.weakCode(cfg.code) && !cfg.password
+  const asking = () => cfg.ask || askForced()
   const info = () => ({
     v: core.TERM_VERSION,
     pid: process.pid,
     code: cfg.code,
     name: cfg.name,
     access: cfg.access,
-    ask: cfg.ask,
+    ask: asking(),
+    askForced: askForced(),
     password: cfg.password ? core.showPassword(cfg.password) : null,
     idle: cfg.idle,
     waiting: [...questions.values()].map((q) => q.code),
@@ -1219,10 +1297,31 @@ async function agent(o) {
         .filter((d) => d.connected)
         .map((d) => d.code)
         .join(','),
-      cfg.ask ? '1' : '0',
+      asking() ? '1' : '0',
       cfg.password ? core.showPassword(cfg.password) : '',
       String(cfg.idle),
+      askForced() ? '1' : '0',
     ])
+  // The tray's Details window: what the state line lacks, and what the agent can tell about
+  // being reached. `open` shows the window; otherwise it refreshes one already open.
+  const sendDetails = (open) => {
+    const relays = Object.values(getRelaySockets?.() ?? {})
+    tray?.send([
+      'details',
+      open ? '1' : '0',
+      keys.id,
+      String(relays.filter((w) => w?.readyState === 1).length),
+      String(relays.length || core.TERM_RELAYS.length),
+      ROUTE.udp4,
+      NET.srflx ? '1' : '0',
+      cfg.lan ? '1' : '0',
+      String(Math.max(NET.tried, NET.connected + NET.failed)),
+      String(NET.connected),
+      String(NET.failed),
+      NET.lastFailed ? hhmm(NET.lastFailed) : '',
+      [...questions.values()].map((q) => q.code.toUpperCase()).join(','),
+    ])
+  }
   /** What the person at a Linux computer is told: the agent's output, and a desktop
    *  notification when notify-send is there. */
   const announce = (text, summary = '') => {
@@ -1732,7 +1831,8 @@ async function agent(o) {
     const password = cfg.password
     const psk = password ? await passwordKey(r, password) : r.psk
     if (p.gone || p.gen !== gen || pwChanging || cfg.password !== password) return
-    const { name, ask } = cfg
+    const { name } = cfg
+    const ask = asking()
     const hello = core.helloTranscript(core.TERM_KIND, r.roomId, ephRaw, p.fps[0], p.fps[1], name, OS, !!password, ask)
     const sig = await core.signWith(keys.privateKey, hello)
     if (p.gone || p.gen !== gen) return
@@ -1871,7 +1971,7 @@ async function agent(o) {
       clearTimeout(p.timer)
       const req = readRequest(f)
       if (!req) return drop(p, 'bad request')
-      if (cfg.ask && !allowed.has(p.dev)) return askFor(p, req)
+      if (asking() && !allowed.has(p.dev)) return askFor(p, req)
       return begin(p, req)
     }
     const s = p.mode === 'shell' && p.shell
@@ -2055,7 +2155,7 @@ async function agent(o) {
       cfg.ask = on
       audit(on ? 'ask-on' : 'ask-off')
       // Off means nobody is asked: the devices waiting go through as a new one would now.
-      if (!on) for (const q of [...questions.values()]) decide(q, true, 'ask turned off')
+      if (!asking()) for (const q of [...questions.values()]) decide(q, true, 'ask turned off')
       rehello()
       showState()
       return info()
@@ -2137,8 +2237,12 @@ async function agent(o) {
         if (tray) {
           autostart = win.autostartOn()
           showState()
-          // With no room the one thing to show is where to give one.
-          tray.send([cfg.code ? 'show' : 'join'])
+          // With no room the one thing to show is where to give one. A start with nothing to
+          // change, as a second launch of the program, opens Details; one that changed
+          // something says so in a balloon.
+          if (!cfg.code) tray.send(['join'])
+          else if (req.details === true) sendDetails(true)
+          else tray.send(['show'])
         }
         return { ok: true }
       }
@@ -2195,6 +2299,7 @@ async function agent(o) {
         icon: trayIcon(),
         onLine: (f) => {
           if (f[0] === 'quit') void shutdown('quit from the tray')
+          else if (f[0] === 'details') sendDetails(f[1] === '1')
           else if (f[0] === 'access') fromTray('access', setAccess(f[1] === '1'))
           else if (f[0] === 'ask') fromTray('setting', setAsk(f[1] === '1'))
           else if (f[0] === 'password') fromTray('setting', setPassword(f[1]))
@@ -2318,7 +2423,7 @@ function printInfo(i, extra = []) {
       `Room             ${i.code ? roomLabel(i.code) : `none (\`${RUN} room <code>\` sets one)`}`,
       `Name             ${i.name}`,
       `Terminal access  ${i.access ? 'on' : `off (\`${RUN} access on\` turns it on)`}`,
-      `Ask first        ${i.ask ? 'on' : `off (\`${RUN} ask on\` turns it on)`}`,
+      `Ask first        ${i.ask ? (i.askForced ? `on: a room code shorter than ${core.STRONG_CODE} characters can be guessed, so this room asks unless a password is set` : 'on') : `off (\`${RUN} ask on\` turns it on)`}`,
       `Password         ${i.password ? `required (\`${RUN} password show\` prints it)` : 'off'}`,
       `Idle turn-off    ${idleLabel(i.idle)}`,
       ...(i.link ? [`Link             ${i.link}`] : []),
@@ -2415,8 +2520,8 @@ async function start(o) {
   const lanBefore = cfg.lan
   // The room is saved further down: a running agent saves a new one itself, once the shells of
   // the old room are dead, since a process they started can read agent.json.
-  if (o.name || o.lan || o.allowRoot) {
-    cfg = { ...cfg, name: o.name || cfg.name, lan: o.lan || cfg.lan, allowRoot: o.allowRoot || cfg.allowRoot }
+  if (o.name || o.lan !== null || o.allowRoot) {
+    cfg = { ...cfg, name: o.name || cfg.name, lan: o.lan ?? cfg.lan, allowRoot: o.allowRoot || cfg.allowRoot }
     saveConfig(cfg)
   }
   let running = await control('status')
@@ -2446,8 +2551,9 @@ async function start(o) {
       const renamed = await control('name', 60_000, { name: o.name })
       if (current3(renamed)) running = renamed
     }
-    if (o.lan && !lanBefore) process.stderr.write(`Saved. The running agent keeps --lan off until it starts again: \`${RUN} stop\`, then \`${RUN} start\`.\n`)
-    if (WIN && (!o.hidden || !running.code)) await control('show', TRAY_WAIT_MS)
+    if (o.lan !== null && o.lan !== lanBefore)
+      process.stderr.write(`Saved. The running agent ${lanBefore ? 'shares' : 'keeps back'} its local addresses until it starts again: \`${RUN} stop\`, then \`${RUN} start\`.\n`)
+    if (WIN && (!o.hidden || !running.code)) await control('show', TRAY_WAIT_MS, { details: !o.room && !o.name && o.lan === null })
     else if (!WIN) printInfo(running, [SHELLS_HINT])
     return 0
   }
@@ -2647,8 +2753,8 @@ const knownFile = () => statePath('known.json')
  * and onRefuse, then wait. After a drop the same key is answered again, so a shell comes back to
  * the same device key.
  */
-export async function reachAgent(t, { lan = false, key = null, password = async () => null } = {}) {
-  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
+export async function reachAgent(t, { lan = true, key = null, password = async () => null } = {}) {
+  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift'), watchRoute()])
   const derived = await core.deriveShellRoom(t.code)
   const dev = key ?? (await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']))
   const devPub = new Uint8Array(await crypto.subtle.exportKey('raw', dev.publicKey))
@@ -2882,7 +2988,7 @@ async function client(o) {
       else timer = setTimeout(() => void finish(255, unreachable()), o.timeout)
       return pw
     })())
-  const s = await reachAgent(t, { lan: o.lan, password })
+  const s = await reachAgent(t, { lan: o.lan ?? true, password })
   // What the computer is called here: its name, from the link or else from its STATE.
   let label = t.name || `agent ${t.id}`
   const tty = o.cmd === 'connect' && process.stdin.isTTY

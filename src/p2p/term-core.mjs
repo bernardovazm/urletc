@@ -60,10 +60,15 @@ async function hkdf(ikm, salt, info, n) {
 
 // The join-code alphabet of src/p2p/discovery.ts: no 0/o, 1/i/l, so a value read aloud or
 // off a screen is typed back right. Rooms the app makes have 8 of these; a code typed by hand
-// can be any letters and digits, and a shell room takes one of at least 8.
+// can be any letters and digits, as in the app, and older rooms have 6. A shell room takes any
+// of them, but a code shorter than STRONG_CODE can be guessed (31^6 codes behind the room KDF are
+// a few GPU-hours, see src/p2p/discovery.ts), so in such a room the agent asks before each
+// device connects unless a password guards it too (weakCode).
 export const ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'
-export const CODE_MIN = 8
+export const CODE_MIN = 1
 export const CODE_MAX = 32
+export const STRONG_CODE = 8
+export const weakCode = (code) => !!code && code.length < STRONG_CODE
 export const OSES = ['linux', 'windows']
 const KDF_ITERATIONS = 200_000
 export const PASSWORD_LENGTH = 12

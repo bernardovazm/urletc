@@ -9,7 +9,7 @@ the bare code, and a third agent later takes alpha's name. Each has its own stat
 the persistence check edits that HOME's ~/.bashrc. The command-line clients get a state folder
 of their own, so the agent ids they pin are theirs. Rendezvous goes through the real relays
 under this build's namespace (VITE_RENDEZVOUS_NS), which every process is given as URLETC_NS.
---lan is on where only meeting on this host matters.
+--lan is passed where only meeting on this host matters, though it is the default.
 
 Asserted: the card names the room, its commands are ones the program's usage takes, the Linux
 file is the served one with the SHA-256 it states, the Windows download copies the room's
@@ -37,7 +37,7 @@ URLETC_TERM_PASSWORD, a new password ends open shells with its reason and turnin
 the lock; a rename shows in the list under the same agent id; a room change moves the agent, its
 old links reach nothing and the new room lists it; an old link shows the earlier-version
 message; #/shell typed or assigned in a console tab is taken; status, start, stop and the
-control channel; no host candidates leave without --lan; and the audit log holds no code, link
+control channel; no host candidates leave with --no-lan; and the audit log holds no code, link
 or password.
 """
 import base64
@@ -753,8 +753,8 @@ try:
         log_a = os.path.join(ENV_A['URLETC_TERM_HOME'], 'agent.log')
         check(
             'start: its room and options are saved and its log is private',
-            saved.get('code') == CODE and saved['name'] == 'alpha-pc' and saved['lan'] is True and saved['allowRoot'] is True and saved['access'] is True and oct(os.stat(log_a).st_mode & 0o777) == '0o600',
-            str({k: saved.get(k) for k in ('code', 'name', 'lan', 'allowRoot', 'access')}),
+            saved.get('code') == CODE and saved['name'] == 'alpha-pc' and saved.get('hideLan') is False and saved['allowRoot'] is True and saved['access'] is True and oct(os.stat(log_a).st_mode & 0o777) == '0o600',
+            str({k: saved.get(k) for k in ('code', 'name', 'hideLan', 'allowRoot', 'access')}),
         )
         r = cli('start', env=ENV_A)
         check('start: a second start finds it running and prints its status', r.returncode == 0 and info(r.stdout)['agent'] == id_a and info(r.stdout)['room'] == CODE.upper(), r.stdout + r.stderr)
@@ -1182,7 +1182,7 @@ try:
             ans.get('v') == 3 and ans.get('code') == CODE and ans.get('name') == 'bravo-two' and ans.get('access') is True and ans.get('link') == link(CODE, id_b) and ans.get('agent') == id_b and isinstance(ans.get('devices'), list),
             str(ans)[:300],
         )
-        check('control: a bad room is refused with its reason', json.loads(control_request(state_b, {'op': 'room', 'code': 'abc'}) or b'{}').get('error', '').startswith('That is not a room link or code'))
+        check('control: a bad room is refused with its reason', json.loads(control_request(state_b, {'op': 'room', 'code': 'not a code!'}) or b'{}').get('error', '').startswith('That is not a room link or code'))
         ans = json.loads(control_request(state_b, {'op': 'ask', 'on': True}) or b'{}')
         check('control: ask {on} turns asking on again', not ans.get('error') and control_status(ENV_B).get('ask') is True, str(ans)[:200])
         ans = json.loads(control_request(state_b, {'op': 'name', 'name': '--'}) or b'{}')
@@ -1197,8 +1197,8 @@ try:
 
         # ---------- addresses ----------
         printed_c = c.stop()
-        c = Agent(ENV_C, '--room', CODE, '--name', 'alpha-pc', '--allow-root')
-        # Without --lan the agent's own interface addresses never reach the browser. Read from
+        c = Agent(ENV_C, '--room', CODE, '--name', 'alpha-pc', '--no-lan', '--allow-root')
+        # With --no-lan the agent's own interface addresses never reach the browser. Read from
         # what the browser is handed once the agent's description has arrived, plus a few
         # seconds of trickled candidates, with nothing else left in the room. The agent gathers
         # host candidates on every network, while a server-reflexive one needs a STUN answer
@@ -1217,7 +1217,7 @@ try:
         time.sleep(5)
         cands = [x for x in pg.evaluate('window.__cands') if ' typ ' in x]
         check(
-            'addresses: without --lan the browser gets no host or IPv6 candidate from the agent',
+            'addresses: with --no-lan the browser gets no host or IPv6 candidate from the agent',
             bool(described) and not any(' typ host' in x for x in cands) and not any(re.search(r' [0-9a-fA-F]*:[0-9a-fA-F:]+ \d+ typ ', x) for x in cands),
             f'agent description {"arrived" if described else "never arrived"}, tab {status(pg)!r}, candidates {cands[:4]}',
         )

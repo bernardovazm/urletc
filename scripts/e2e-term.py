@@ -22,7 +22,9 @@ not ask first, has no password and never turns off on its own; with ask on, Tool
 lists the room's computers with name, OS, code and Asks first; Open in a tab of its own waits,
 saying how the device shows on the computer, until `allow` lets it in, `deny` ends it with its
 reason, and `run` waits the same way; a device once allowed reattaches without a new question;
-with asking off a terminal opens at once with the allow-listed environment; a reload reattaches
+with asking off a terminal opens at once with the allow-listed environment; Open gives it
+inside the Shells card too, as a device of its own beside the tab, with the list kept above it,
+one terminal per computer, and Leave ending the shell there; a reload reattaches
 to the same shell, two tabs and a duplicated tab get shells of their own, a failed key exchange
 drops only that connection, and Leave returns to the list; `connect` works through a
 pseudo-terminal; a fourth device is told the computer is busy, a tab closed without Leave keeps
@@ -478,10 +480,24 @@ def row_of(card, agent_id):
 
 
 def open_from(card, agent_id, ctx):
-    """Open on that computer's row; the tab it opens."""
+    """Open in a new tab on that computer's row; the tab it opens."""
     with ctx.expect_page(timeout=15000) as tab:
-        row_of(card, agent_id).get_by_role('button', name=re.compile('^Open ')).click()
+        row_of(card, agent_id).get_by_role('button', name=re.compile(r'^Open .* in a new tab$')).click()
     return watch(tab.value)
+
+
+def embed_screen(card):
+    """The text of the terminal inside the Shells card."""
+    try:
+        return card.evaluate("c => [...c.querySelectorAll('.term-embed .xterm-rows > div')].map(d => d.textContent).join('\\n')")
+    except Exception:
+        return ''
+
+
+def type_in_card(card, text):
+    card.locator('.term-embed .xterm-helper-textarea').focus()
+    card.page.keyboard.type(text)
+    card.page.keyboard.press('Enter')
 
 
 def leave(pg):
@@ -971,11 +987,11 @@ try:
         dialogs = []
         d1.once('dialog', lambda dg: (dialogs.append(dg.message), dg.dismiss()))
         pages = len(d1.context.pages)
-        row_of(shells, id_c).get_by_role('button', name='Open alpha-pc').click()
+        row_of(shells, id_c).get_by_role('button', name='Open alpha-pc', exact=True).click()
         time.sleep(2)
         check(
             'shells: Open on the flagged row asks first, and No opens nothing',
-            dialogs and 'is not the computer this device opened under that name before' in dialogs[0] and len(d1.context.pages) == pages,
+            dialogs and 'is not the computer this device opened under that name before' in dialogs[0] and len(d1.context.pages) == pages and shells.locator('.term-embed').count() == 0,
             f'{dialogs} {len(d1.context.pages)} {pages}',
         )
         r = cli('run', '-', '--lan', '--', 'echo "HOME=$HOME"', stdin=link(CODE, 'alpha-pc') + '\n')
@@ -993,6 +1009,28 @@ try:
         t5 = open_from(shells, id_b, d1.context)
         code5 = connected(t5, 'bravo-pc')
         check('browser: Open on another row reaches that computer', bool(code5) and shell_home(t5, 'HB') == ENV_B['HOME'], f'{status(t5)} | {note(t5)}')
+
+        # ---------- a terminal inside the Shells card ----------
+        pages = len(d1.context.pages)
+        row_of(shells, id_b).get_by_role('button', name='Open bravo-pc', exact=True).click()
+        emb = shells.locator('.term-embed')
+        code_e = wait_for(lambda: (lambda m: m.group(1) if m and 'term$' in embed_screen(shells) else '')(re.fullmatch(r'bravo-pc · this device shows there as ([0-9a-f]{8})', status(emb))), CONNECT_TIMEOUT)
+        check('card: Open gives that terminal inside the Shells card, in the same tab', bool(code_e) and len(d1.context.pages) == pages and emb.count() == 1, f'{status(emb)} | {note(emb)} | {len(d1.context.pages)}')
+        type_in_card(shells, 'echo EMB-$HOME-')
+        m = wait_for(lambda: re.search(r'EMB-(/\S+)-', embed_screen(shells)), 15)
+        check('card: what is typed there runs on that computer', bool(m) and m.group(1) == ENV_B['HOME'], embed_screen(shells)[-300:])
+        check('card: the list stays above it with every computer', id_a[:8] in str(rows(shells)) and id_b[:8] in str(rows(shells)), str(rows(shells)))
+        check('card: the agent counts it as a device of its own, beside the tab', bool(code_e) and code_e != code5 and code_e in cli('status', env=ENV_B).stdout, cli('status', env=ENV_B).stdout[-300:])
+        row_of(shells, id_b).get_by_role('button', name='Open bravo-pc', exact=True).click()
+        time.sleep(1)
+        check('card: a second Open of that computer keeps the one terminal', emb.count() == 1, str(emb.count()))
+        emb.get_by_role('button', name='Leave').click()
+        check(
+            'card: Leave ends the shell there and removes the terminal',
+            bool(wait_for(lambda: emb.count() == 0, 20)) and bool(wait_for(lambda: code_e not in cli('status', env=ENV_B).stdout, 20)),
+            f'{emb.count()} | {cli("status", env=ENV_B).stdout[-300:]}',
+        )
+        check('card: the computer stays listed after', bool(wait_for(lambda: id_b[:8] in str(rows(shells)), CONNECT_TIMEOUT)), str(rows(shells)))
         long_run = spawn('run', '-', '--lan', '--', f'{SLEEPS[2]}; echo late', stdin=link(CODE, id_b) + '\n')
         wait_for(lambda: 'a command since' in cli('status', env=ENV_B).stdout, CONNECT_TIMEOUT)
         r = cli('access', 'off', env=ENV_B)

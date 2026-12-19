@@ -927,7 +927,8 @@ key, the handshake transcripts and the frame format.
   device that is neither Linux nor Windows it shows both ways and says the program belongs on the
   computer to reach. Its last line says a link on the command line is visible to other users of
   the computer and stays in shell history, so connect and run read it from standard input or
-  `URLETC_TERM_LINK`. Tools > Shells opens `#/shell` in a tab of its own. `#/t/term-share`, the id
+  `URLETC_TERM_LINK`. Tools > Shells opens a computer's terminal inside its card, or in a tab of
+  its own (`#/shell`) from the icon beside Open. `#/t/term-share`, the id
   this card had as Terminal access, redirects there (`FORMER_IDS` in `src/shell/registry.ts`, which
   also carries pins and the launcher order over), so its views count under `/t/download` only.
 - **urletc.exe.** `scripts/term-exe.mjs` puts the single file into the official Node.js 26.14.0 for
@@ -1236,6 +1237,22 @@ key, the handshake transcripts and the frame format.
   device shows there as <code>`. A touch screen gets Esc, Tab, Ctrl and arrow keys; a link to this
   app printed in the terminal is never followed, since any `cat` can print a pairing or join link,
   and other links open after a confirm. A deployed update waits while the tab is connected.
+- **Inside the console.** Tools > Shells (`src/tools/shells.ts`) mounts the same session in its
+  card with `openTerminal` (view.ts), one per computer, under the list: the console page's device
+  key, nothing in sessionStorage, Leave ends the shell there and removes the terminal, and a change
+  of room or the card going away ends it without a goodbye, as closing a tab does, so opening that
+  computer again within the 2 minutes reattaches. Trystero hands out one Room per room id, so the
+  list and every terminal of one code in a page share a join through `useShellRoom`
+  (`src/term/shells.ts`), which fans frames, hellos and leaves out to each user and hands a new
+  user the latest hello of each peer already connected. One join per connection is the agent's
+  rule, so a terminal that goes away without a goodbye closes its agent's connection, and the
+  fresh connection Trystero then makes brings a fresh hello.
+- **For agents and other readers without JavaScript.** Everything after `#` stays on the device,
+  so fetching a terminal link returns the page's shell alone. `index.html` carries a hidden
+  paragraph in `#app`, replaced as the app starts, and a `noscript`, both pointing to
+  `/llms.txt` (`public/llms.txt`), which gives the `curl` and `run` lines for a link. A model given
+  only a link with no such pointer reached the computer by installing Playwright and typing into
+  the xterm, in 9 minutes.
 - **CSP.** xterm 6 writes one style attribute and three `<style>` elements, which `style-src
   'self'` refuses (rows rendered invisible in a fallback font). The `xterm-csp` transform in
   vite.config.ts turns the attribute write into a CSSOM write and the elements into
@@ -1263,7 +1280,12 @@ key, the handshake transcripts and the frame format.
   longer command is refused before anything starts. On the Node way the only binaries that
   run are node.exe and powershell.exe, both signed by their publishers, and a file fetched with
   `curl.exe` carries no mark of the web, so nothing reaches SmartScreen; the exe compiles the
-  same helper the same way. A policy that puts PowerShell in Constrained Language Mode
+  same helper the same way. Starting a helper is Windows PowerShell's start and the compile, 1.7 s
+  and 1.8 s on a Celeron N4120, so while devices are in the room one helper waits compiled
+  (`warmHelper`): a device connecting starts it, the next shell or command takes it and starts
+  the next 4 s later, and one unused for 10 minutes ends, as does the spare when the room is left
+  or the agent stops. It is the helper the request would start, started earlier; nothing compiled
+  is kept on disk. A policy that puts PowerShell in Constrained Language Mode
   (AppLocker, App Control) refuses Add-Type, and the agent then says so. The shell gets an
   allow-listed environment (system paths and profile folders, not PSModulePath, which
   PowerShell 7 sets in a form that breaks Windows PowerShell). whoami, reg and schtasks run
@@ -1277,7 +1299,13 @@ key, the handshake transcripts and the frame format.
   command, is reported. reg.exe and schtasks output is read as latin1, one character per byte,
   since they write a legacy code page and UTF-8 would merge every non-ASCII byte into U+FFFD; a
   character outside that code page prints as `?`, so a change between two such characters is
-  not seen. The pseudo console asks its terminal for win32-input-mode (CSI ? 9001 h) when it
+  not seen. On that Celeron the snapshot takes about 10 s, 7 of them `schtasks /query`, so the
+  agent on Windows takes one as a device connects and keeps the one that closes a report, and a
+  shell or command starting within 60 s of either uses it as its baseline. The request still waits
+  for the baseline to be complete before anything starts, so a baseline taken earlier can only add
+  a change made in between to the report. Measured there, `run -- hostname` from Linux went from
+  16 to 17 s per run to 4.6 s with both ready and 8 to 9 s for runs 3 s apart, and a terminal
+  opened from Tools > Shells 12 s after the list showed its prompt in 3.4 s instead of 15.3 s. The pseudo console asks its terminal for win32-input-mode (CSI ? 9001 h) when it
   starts; `connect` removes that request, wherever it appears, from what it writes to its own
   console, whose input would otherwise turn into one escape sequence per key event, Ctrl+]
   included, so it could no longer leave.

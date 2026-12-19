@@ -10,11 +10,11 @@
 // loads this alone.
 
 import type { Room } from 'trystero/nostr'
-import { Lock } from 'lucide'
+import { ExternalLink, Lock } from 'lucide'
 import { t } from '../core/i18n'
 import * as core from '../p2p/term-core.mjs'
-import { namedIcon } from '../shell/icons'
-import { button, copyText, el } from '../shell/ui'
+import { icon, namedIcon } from '../shell/icons'
+import { button, copyText, el, waitingText } from '../shell/ui'
 
 type Derived = Awaited<ReturnType<typeof core.deriveShellRoom>>
 
@@ -125,6 +125,131 @@ export async function pin(code: string, name: string, id: string, replace = fals
   localStorage.setItem(PINS_KEY, JSON.stringify(pins))
 }
 
+// ---------- one room per code ----------
+
+type Th = { [k: string]: string | number }
+
+/** A list's or a terminal's way into `code`'s shell room. Trystero hands out one Room per room
+ *  id, so every list and terminal of one code in a page shares it: frames, hellos and leaves go
+ *  to each user, and a user that sets onHello is handed the latest hello of each peer connected
+ *  already, which the agent sent as that connection opened. */
+export interface ShellRoomUse {
+  /** Resolves to the derived room once it is joined; rejects with why it could not be. */
+  ready: Promise<Derived>
+  peers(): Record<string, RTCPeerConnection>
+  sendTh(data: Th, target: string): Promise<unknown>
+  sendTf(data: Uint8Array<ArrayBuffer>, target: string): Promise<unknown>
+  onHello: ((data: unknown, peerId: string) => void) | null
+  onFrame: ((data: unknown, peerId: string) => void) | null
+  onLeave: ((peerId: string) => void) | null
+  /** Stops this user. The room is left once no list or terminal of the page uses it; the
+   *  promise resolves once it is. */
+  release(): Promise<void>
+}
+
+interface Joined {
+  room: Room
+  derived: Derived
+  th: { send(data: Th, o: { target: string }): Promise<unknown> }
+  tf: { send(data: Uint8Array<ArrayBuffer>, o: { target: string }): Promise<unknown> }
+}
+interface Hub {
+  users: Set<ShellRoomUse>
+  hellos: Map<string, unknown>
+  joined: Joined | null
+  ready: Promise<Joined>
+  close(): Promise<void>
+}
+
+const hubs = new Map<string, Hub>()
+const leaving = new Map<string, Promise<void>>()
+
+function openHub(code: string, relayOnly: boolean): Hub {
+  let closed = false
+  const hub: Hub = {
+    users: new Set(),
+    hellos: new Map(),
+    joined: null,
+    ready: Promise.resolve(null as unknown as Joined),
+    async close() {
+      closed = true
+      await hub.ready.catch(() => {})
+      await hub.joined?.room.leave().catch(() => {})
+    },
+  }
+  hub.ready = (async () => {
+    await leaving.get(code)
+    const engine = await import('../p2p/session')
+    const derived = await shellRoom(code)
+    if (closed) throw new Error(t('This room could not be joined.'))
+    const room = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
+    const th = room.makeAction<Th>('th')
+    const tf = room.makeAction<Uint8Array<ArrayBuffer>>('tf')
+    th.onMessage = (data, ctx) => {
+      hub.hellos.set(ctx.peerId, data)
+      for (const u of [...hub.users]) u.onHello?.(data, ctx.peerId)
+    }
+    tf.onMessage = (data, ctx) => {
+      for (const u of [...hub.users]) u.onFrame?.(data, ctx.peerId)
+    }
+    room.onPeerLeave = (peerId) => {
+      hub.hellos.delete(peerId)
+      for (const u of [...hub.users]) u.onLeave?.(peerId)
+    }
+    return (hub.joined = { room, derived, th, tf })
+  })()
+  return hub
+}
+
+/** Joins `code`'s shell room for one list or terminal, or shares this page's join of it. */
+export function useShellRoom(code: string, relayOnly: boolean): ShellRoomUse {
+  let hub = hubs.get(code)
+  if (!hub) {
+    hub = openHub(code, relayOnly)
+    hubs.set(code, hub)
+  }
+  const h = hub
+  let onHello: ShellRoomUse['onHello'] = null
+  let released = false
+  const use: ShellRoomUse = {
+    ready: h.ready.then((j) => j.derived),
+    peers: () => (released ? {} : (h.joined?.room.getPeers() ?? {})),
+    sendTh: (data, target) => h.ready.then((j) => (released ? undefined : j.th.send(data, { target }))),
+    sendTf: (data, target) => h.ready.then((j) => (released ? undefined : j.tf.send(data, { target }))),
+    get onHello() {
+      return onHello
+    },
+    set onHello(fn) {
+      onHello = fn
+      void h.ready.then(
+        () =>
+          queueMicrotask(() => {
+            if (released || onHello !== fn || !fn) return
+            for (const [peerId, data] of [...h.hellos]) fn(data, peerId)
+          }),
+        () => {},
+      )
+    },
+    onFrame: null,
+    onLeave: null,
+    async release() {
+      if (released) return
+      released = true
+      onHello = null
+      use.onFrame = null
+      use.onLeave = null
+      if (!h.users.delete(use) || h.users.size) return
+      if (hubs.get(code) === h) hubs.delete(code)
+      const done = h.close()
+      leaving.set(code, done)
+      await done
+      if (leaving.get(code) === done) leaving.delete(code)
+    },
+  }
+  h.users.add(use)
+  return use
+}
+
 // ---------- watching a room ----------
 
 interface Sub {
@@ -138,73 +263,70 @@ interface Watch {
   close(): Promise<void>
 }
 
-// Trystero hands out one Room per room id, so every list of one code in this page shares a
-// watch, and a room being left is joined again only once the leave is done.
+// Every list of one code in this page shares a watch.
 const watches = new Map<string, Watch>()
-const leaving = new Map<string, Promise<void>>()
 
 function openWatch(code: string, relayOnly: boolean): Watch {
   let closed = false
-  let room: Room | null = null
-  const w: Watch = { subs: new Set(), list: [], error: '', close }
-  const ready = (async () => {
-    await leaving.get(code)
-    const engine = await import('../p2p/session')
-    const derived = await shellRoom(code)
-    if (closed) return
-    const r = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
-    room = r
-    const byPeer = new Map<string, ShellAgent>()
-    // One verification at a time per peer, then the latest hello that came meanwhile: a
-    // rename sends a fresh one, and a peer sending many costs one verification each in turn.
-    // A leave drops the peer's inbox, so a verification that ends after it lists nothing.
-    const inbox = new Map<string, { next: unknown; has: boolean }>()
-    const update = () => {
-      // An agent that rejoined can briefly hold two connections; it is listed once.
-      const byId = new Map<string, ShellAgent>()
-      for (const a of byPeer.values()) byId.set(a.id, a)
-      w.list = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
-      for (const s of [...w.subs]) s.onChange(w.list)
-    }
-    const hear = async (data: unknown, peerId: string) => {
-      if (closed) return
-      const busy = inbox.get(peerId)
-      if (busy) {
-        busy.next = data
-        busy.has = true
-        return
-      }
-      const box = { next: data, has: true }
-      inbox.set(peerId, box)
-      try {
-        while (box.has && !closed && inbox.get(peerId) === box) {
-          const d = box.next
-          box.has = false
-          const h = await readHello(d, r.getPeers()[peerId], derived.roomId)
-          if (!h || closed || inbox.get(peerId) !== box) continue
-          byPeer.set(peerId, { id: h.id, name: h.name, os: h.os, pw: h.pw, ask: h.ask, peerId })
-          update()
-        }
-      } finally {
-        if (inbox.get(peerId) === box) inbox.delete(peerId)
-      }
-    }
-    const th = r.makeAction<{ [k: string]: string | number }>('th')
-    th.onMessage = (data, ctx) => void hear(data, ctx.peerId).catch(() => {})
-    r.onPeerLeave = (peerId) => {
-      inbox.delete(peerId)
-      if (byPeer.delete(peerId)) update()
-    }
-  })().catch((e: unknown) => {
-    if (closed) return
-    w.error = (e as Error).message || t('This room could not be joined.')
-    for (const s of [...w.subs]) s.onError(w.error)
-  })
-  async function close(): Promise<void> {
-    closed = true
-    await ready
-    await room?.leave().catch(() => {})
+  const use = useShellRoom(code, relayOnly)
+  const w: Watch = {
+    subs: new Set(),
+    list: [],
+    error: '',
+    close() {
+      closed = true
+      return use.release()
+    },
   }
+  const byPeer = new Map<string, ShellAgent>()
+  // One verification at a time per peer, then the latest hello that came meanwhile: a rename
+  // sends a fresh one, and a peer sending many costs one verification each in turn. A leave
+  // drops the peer's inbox, so a verification that ends after it lists nothing.
+  const inbox = new Map<string, { next: unknown; has: boolean }>()
+  const update = () => {
+    // An agent that rejoined can briefly hold two connections; it is listed once.
+    const byId = new Map<string, ShellAgent>()
+    for (const a of byPeer.values()) byId.set(a.id, a)
+    w.list = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+    for (const s of [...w.subs]) s.onChange(w.list)
+  }
+  const hear = async (data: unknown, peerId: string, roomId: string) => {
+    if (closed) return
+    const busy = inbox.get(peerId)
+    if (busy) {
+      busy.next = data
+      busy.has = true
+      return
+    }
+    const box = { next: data, has: true }
+    inbox.set(peerId, box)
+    try {
+      while (box.has && !closed && inbox.get(peerId) === box) {
+        const d = box.next
+        box.has = false
+        const h = await readHello(d, use.peers()[peerId], roomId)
+        if (!h || closed || inbox.get(peerId) !== box) continue
+        byPeer.set(peerId, { id: h.id, name: h.name, os: h.os, pw: h.pw, ask: h.ask, peerId })
+        update()
+      }
+    } finally {
+      if (inbox.get(peerId) === box) inbox.delete(peerId)
+    }
+  }
+  use.ready.then(
+    (derived) => {
+      use.onHello = (data, peerId) => void hear(data, peerId, derived.roomId).catch(() => {})
+      use.onLeave = (peerId) => {
+        inbox.delete(peerId)
+        if (byPeer.delete(peerId)) update()
+      }
+    },
+    (e: unknown) => {
+      if (closed) return
+      w.error = (e as Error).message || t('This room could not be joined.')
+      for (const s of [...w.subs]) s.onError(w.error)
+    },
+  )
   return w
 }
 
@@ -231,11 +353,8 @@ export function watchShells(code: string, relayOnly: boolean, onChange: (list: S
   })
   return async () => {
     if (!watch.subs.delete(sub) || watch.subs.size) return
-    watches.delete(code)
-    const done = watch.close()
-    leaving.set(code, done)
-    await done
-    if (leaving.get(code) === done) leaving.delete(code)
+    if (watches.get(code) === watch) watches.delete(code)
+    await watch.close()
   }
 }
 
@@ -251,6 +370,8 @@ const empty = () => t('No computer in this room has urletc running with terminal
 export interface ListOptions {
   /** Opens that computer's terminal. */
   open(agent: ShellAgent): void
+  /** Opens it in a tab of its own instead, where the list offers that: the console's. */
+  openTab?(agent: ShellAgent): void
   /** The clipboard write Copy link uses: a tool passes its ctx.clipboard.write. */
   write(text: string): Promise<void>
 }
@@ -258,7 +379,7 @@ export interface ListOptions {
 /** Fills `host` with the computers in `code`'s shell room, each with Open and Copy link, until
  *  the returned stop is called; the stop resolves once the room is left. */
 export function mountShellList(host: HTMLElement, code: string, relayOnly: boolean, o: ListOptions): () => Promise<void> {
-  const status = el('p', { class: 'small shell-status muted', role: 'status', text: looking() })
+  const status = el('p', { class: 'small shell-status muted', role: 'status' }, waitingText(looking()))
   const rows = el('div', { class: 'shell-list' })
   host.append(status, rows)
   let list: ShellAgent[] = []
@@ -267,7 +388,7 @@ export function mountShellList(host: HTMLElement, code: string, relayOnly: boole
   let stopped = false
   let seq = 0
 
-  const open = async (a: ShellAgent, changed: boolean) => {
+  const open = async (a: ShellAgent, changed: boolean, inTab = false) => {
     if (changed) {
       const ok = confirm(
         t(
@@ -278,11 +399,14 @@ export function mountShellList(host: HTMLElement, code: string, relayOnly: boole
       if (!ok) return
       await pin(code, a.name, a.id, true).catch(() => {})
     }
-    if (!stopped) o.open(a)
+    if (stopped) return
+    if (inTab && o.openTab) o.openTab(a)
+    else o.open(a)
   }
   const row = (a: ShellAgent, changed: boolean): HTMLElement => {
     const openButton = button(t('Open'), () => void open(a, changed), 'small')
     openButton.setAttribute('aria-label', t('Open {name}', { name: a.name }))
+    const tab = o.openTab ? button(icon(ExternalLink), () => void open(a, changed, true), 'ghost icon sm', t('Open {name} in a new tab', { name: a.name })) : null
     const copy = button(t('Copy link'), () => void copyText(core.shellLink(location.origin, code, a.id), o.write), 'ghost small')
     copy.setAttribute('aria-label', t('Copy link to {name}', { name: a.name }))
     return el('div', { class: 'shell-row' }, [
@@ -293,6 +417,7 @@ export function mountShellList(host: HTMLElement, code: string, relayOnly: boole
       ...(a.ask ? [el('span', { class: 'muted small shell-ask', text: t('Asks first') })] : []),
       el('span', { class: 'spacer' }),
       openButton,
+      ...(tab ? [tab] : []),
       copy,
       ...(changed ? [el('span', { class: 'shell-changed small', text: t('Not the computer that had this name before') })] : []),
     ])
@@ -309,7 +434,7 @@ export function mountShellList(host: HTMLElement, code: string, relayOnly: boole
     rows.replaceChildren(...list.map((a, i) => row(a, changed[i])))
     status.classList.toggle('muted', !error)
     status.classList.toggle('term-error', !!error)
-    status.textContent = error || (list.length ? '' : waited ? empty() : looking())
+    status.replaceChildren(...waitingText(error || (list.length ? '' : waited ? empty() : looking())))
   }
   const timer = setTimeout(() => {
     waited = true

@@ -36,6 +36,17 @@ export function el(tag: string, attrs: Attrs = {}, children: (Node | string)[] =
   return node
 }
 
+/** A status line for something under way: a trailing "..." or "…" becomes three dots that
+ *  light up one after another, so the line reads as waiting rather than stuck. The dots are
+ *  drawn with opacity, so the text a test or a screen reader gets stays the same throughout;
+ *  reduced motion leaves all three lit. Text without the ellipsis comes back as it is. */
+export function waitingText(text: string): (Node | string)[] {
+  const m = /(?:\.\.\.|…)$/.exec(text)
+  if (!m) return text ? [text] : []
+  const dots = el('span', { class: 'wait-dots' }, [el('span', { text: '.' }), el('span', { text: '.' }), el('span', { text: '.' })])
+  return [text.slice(0, m.index), dots]
+}
+
 /** What a button shows: text, an icon (shell/icons.ts), or an icon and its text. */
 export type Label = string | Node | (string | Node)[]
 

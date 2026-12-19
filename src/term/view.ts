@@ -21,15 +21,14 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import { createStore, del, entries, get, set } from 'idb-keyval'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide'
-import type { Room } from 'trystero/nostr'
 import { t, tp } from '../core/i18n'
 import { getItem, setItem } from '../core/store'
 import { holdUpdateWhile } from '../core/update-hold'
 import * as core from '../p2p/term-core.mjs'
 import type { TermChannel } from '../p2p/term-core.mjs'
 import { icon } from '../shell/icons'
-import { button, el, setLabel, type Label } from '../shell/ui'
-import { AGENT_ID, mountShellList, pin, pinnedId, readHello, shellRoom, type Hello } from './shells'
+import { button, el, setLabel, waitingText, type Label } from '../shell/ui'
+import { AGENT_ID, mountShellList, pin, pinnedId, readHello, useShellRoom, type Hello } from './shells'
 
 // These keys keep their first names, so a tab's device key still counts.
 const TARGET_KEY = 'urletc-term-shell'
@@ -88,6 +87,28 @@ function storedTarget(): Target | 'old' | null {
 function backToList(code: string): void {
   store({ code, id: '', name: '', password: '' })
   location.reload()
+}
+
+/** What a terminal does that depends on where it is. A page of its own (#/shell) keeps its
+ *  target in the tab's storage, so a reload reattaches, and goes back to the room's list; one
+ *  in the console (Tools > Shells) keeps nothing and closes. */
+interface Place {
+  remember(target: Target): void
+  back(): void
+  backLabel(): string
+  /** Set by connect: ends the terminal without a goodbye, as closing its tab would. */
+  dispose?: () => void
+}
+const pagePlace = (code: string): Place => ({ remember: store, back: () => backToList(code), backLabel: () => t('Back to the list') })
+
+/** A terminal inside the console (Tools > Shells): the session a tab of its own would hold,
+ *  with this page's device key, so it reattaches like a reload when opened again within the
+ *  2 minutes the shell there waits. `done` removes it once left. The returned function ends it
+ *  without a goodbye, as closing a tab does, for a card that goes away. */
+export function openTerminal(host: HTMLElement, agent: { code: string; id: string; name: string }, done: () => void): () => void {
+  const place: Place = { remember: () => {}, back: done, backLabel: () => t('Close') }
+  void connect(host, { ...agent, password: '' }, place)
+  return () => place.dispose?.()
 }
 
 /** This tab's device key, which the agent keeps a shell under: a reload is the same device,
@@ -182,7 +203,7 @@ function frame(app: HTMLElement, body: HTMLElement): Frame {
   const bar = el('div', { class: 'term-bar' }, [el('strong', { text: t('Terminal') }), status])
   app.replaceChildren(el('div', { class: 'term-view' }, [bar, note, body]))
   const say = (text: string, hint = '') => {
-    status.textContent = text
+    status.replaceChildren(...waitingText(text))
     note.textContent = hint
   }
   return { bar, note, say }
@@ -276,35 +297,42 @@ async function showList(app: HTMLElement, code: string): Promise<void> {
   })
 }
 
-async function connect(app: HTMLElement, target: Target): Promise<void> {
+async function connect(app: HTMLElement, target: Target, place: Place = pagePlace(target.code)): Promise<void> {
+  let disposed = false
+  place.dispose = () => {
+    disposed = true
+  }
   const screen = el('div', { class: 'term-screen' })
   const f = frame(app, screen)
   const { bar, note, say } = f
   let label = target.name || t('the computer {id}', { id: target.id.slice(0, 8) })
   const looking = () => t('Looking for {name}…', { name: label })
   // Leaving is open from the start: a computer that never answers is left without waiting.
-  let onLeave = () => backToList(target.code)
+  let onLeave = () => place.back()
   const leaveButton = button(t('Leave'), () => onLeave(), 'ghost small')
   bar.append(el('span', { class: 'spacer' }), leaveButton)
   say(looking())
 
   const relayOnly = await network(f, 'terminal')
-  if (relayOnly === null) return void setLabel(leaveButton, t('Back to the list'))
-  const engine = await import('../p2p/session')
-  const derived = await shellRoom(target.code)
+  if (relayOnly === null) return void setLabel(leaveButton, place.backLabel())
   const dev = await deviceKey()
   const mark = await core.deviceCode(dev.pub)
   // By id, that agent only. By name, the agent pinned under that name in this room, or else
   // the first of that name to complete.
   const required = target.id || (await pinnedId(target.code, target.name))
-  let room: Room
+  if (disposed) return
+  // Shared with a list of the same room on this page, which Trystero joins once.
+  const room = useShellRoom(target.code, relayOnly)
+  let derived: Awaited<typeof room.ready>
   try {
-    room = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
+    derived = await room.ready
   } catch (e) {
+    void room.release()
     say(t('Not connected'), (e as Error).message)
-    setLabel(leaveButton, t('Back to the list'))
+    setLabel(leaveButton, place.backLabel())
     return
   }
+  if (disposed) return void room.release()
 
   const term = new Terminal({
     cursorBlink: true,
@@ -374,27 +402,25 @@ async function connect(app: HTMLElement, target: Target): Promise<void> {
   let connectedAs = ''
   let left: Promise<void> = Promise.resolve()
   let sendQ: Promise<unknown> = Promise.resolve()
-  const tf = room.makeAction<Uint8Array<ArrayBuffer>>('tf')
-  const th = room.makeAction<{ [k: string]: string | number }>('th')
   holdUpdateWhile(() => !!agentPeer && !ended)
 
   const send = (type: number, payload?: Uint8Array) => {
     const target = agentPeer
     const ch = peers.get(target)?.channel
     if (!ch || ended) return
-    sendQ = sendQ.then(async () => tf.send(await ch.seal(type, payload), { target })).catch(() => {})
+    sendQ = sendQ.then(async () => room.sendTf(await ch.seal(type, payload), target)).catch(() => {})
   }
   const close = (id: string) => {
     peers.delete(id)
-    room.getPeers()[id]?.close()
+    room.peers()[id]?.close()
   }
   const end = (text: string, hint = '') => {
     if (ended) return
     ended = true
     say(text, hint)
     term.options.disableStdin = true
-    setLabel(leaveButton, t('Back to the list'))
-    left = room.leave().catch(() => {})
+    setLabel(leaveButton, place.backLabel())
+    left = room.release().catch(() => {})
   }
   const refused = () => {
     otherKey = true
@@ -428,14 +454,14 @@ async function connect(app: HTMLElement, target: Target): Promise<void> {
 
   // A hello whose key exchange WebCrypto refuses (deriveBits throws on a small-order X25519
   // point) cannot come from a working agent: that peer is closed and the others still heard.
-  th.onMessage = (data, ctx) => {
-    void answerHello(data, ctx.peerId).catch(() => {
-      if (ctx.peerId !== agentPeer) close(ctx.peerId)
+  room.onHello = (data, id) => {
+    void answerHello(data, id).catch(() => {
+      if (id !== agentPeer) close(id)
     })
   }
   const answerHello = async (data: unknown, id: string) => {
     if (ended || agentPeer || peers.has(id) || answering.has(id)) return
-    const h = await readHello(data, room.getPeers()[id], derived.roomId)
+    const h = await readHello(data, room.peers()[id], derived.roomId)
     if (!h || ended || agentPeer || peers.has(id) || answering.has(id)) return
     if (target.id ? h.id !== target.id : h.name !== target.name) return
     const want = agentId || required
@@ -473,9 +499,9 @@ async function connect(app: HTMLElement, target: Target): Promise<void> {
       const join = core.joinTranscript(core.TERM_KIND, derived.roomId, mineRaw, h.eph, h.fps[0], h.fps[1])
       const joinSig = await core.signWith(dev.privateKey, join)
       const channel = await core.openTermChannel({ ephPair: mine, theirEph: h.eph, psk: await pskFor(h, pw), hello: h.transcript, join, agent: false })
-      if (ended || agentPeer || peers.has(id) || !room.getPeers()[id]) return
+      if (ended || agentPeer || peers.has(id) || !room.peers()[id]) return
       peers.set(id, { channel, id: h.id, name: h.name, opened: false, pw })
-      await th.send({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(dev.pub), sig: core.toB64u(joinSig) }, { target: id }).catch(() => {})
+      await room.sendTh({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(dev.pub), sig: core.toB64u(joinSig) }, id).catch(() => {})
     } finally {
       answering.delete(id)
     }
@@ -490,11 +516,11 @@ async function connect(app: HTMLElement, target: Target): Promise<void> {
       return
     }
     password = pw
-    store({ ...target, password })
+    place.remember({ ...target, password })
     hidePassword()
     const waiting = held
     held = null
-    if (waiting && room.getPeers()[waiting.id])
+    if (waiting && room.peers()[waiting.id])
       void answer(waiting.h, waiting.id, pw).catch(() => {
         if (waiting.id !== agentPeer) close(waiting.id)
       })
@@ -507,12 +533,12 @@ async function connect(app: HTMLElement, target: Target): Promise<void> {
     close(id)
     if (ended || agentPeer) return
     password = ''
-    store({ ...target, password: '' })
+    place.remember({ ...target, password: '' })
     askPassword(name, t('Wrong password.'))
   }
 
-  tf.onMessage = async (data, ctx) => {
-    const id = ctx.peerId
+  room.onFrame = (data, id) => void receive(data, id)
+  const receive = async (data: unknown, id: string) => {
     const p = peers.get(id)
     if (ended || !p || (p.opened && id !== agentPeer)) return
     // Only bytes: new Uint8Array() of an array-like object walks it element by element.
@@ -536,7 +562,7 @@ async function connect(app: HTMLElement, target: Target): Promise<void> {
       // The name opens this computer alone from now on, unless another was pinned under it
       // first; and a reload of this tab reaches this agent only.
       void pin(target.code, p.name, p.id).catch(() => {})
-      store({ code: target.code, id: p.id, name: p.name, password: p.pw })
+      place.remember({ code: target.code, id: p.id, name: p.name, password: p.pw })
       // The agent names this device by the same code, so the two can be compared.
       connectedAs = t('{name} · this device shows there as {mark}', { name: p.name, mark })
       say(connectedAs)
@@ -567,7 +593,7 @@ async function connect(app: HTMLElement, target: Target): Promise<void> {
     }
   }
 
-  room.onPeerLeave = (id) => {
+  room.onLeave = (id) => {
     peers.delete(id)
     if (held?.id === id) held = null
     if (id !== agentPeer || ended) return
@@ -615,11 +641,13 @@ async function connect(app: HTMLElement, target: Target): Promise<void> {
     row.addEventListener('click', () => term.focus())
     screen.after(row)
   }
+  // The screen, not the window: in the console the card's width sets it.
   let timer = 0
-  window.addEventListener('resize', () => {
+  const resized = new ResizeObserver(() => {
     clearTimeout(timer)
     timer = window.setTimeout(sendSize, 150)
   })
+  resized.observe(screen)
   // Ctrl+Shift+C copies the selection; plain Ctrl+C stays the terminal's interrupt.
   const copySelection = () => {
     const sel = term.getSelection()
@@ -638,17 +666,31 @@ async function connect(app: HTMLElement, target: Target): Promise<void> {
   // which leaving at once would drop with the connection.
   onLeave = () => {
     // Ended already (shell exited, busy, access turned off): nothing is left to tell the agent.
-    if (ended) return void left.then(() => backToList(target.code))
+    if (ended) return void left.then(() => place.back())
     send(core.F.BYE, core.encodeJson({ reason: 'left' }))
     void sendQ.then(() =>
       setTimeout(() => {
         end(t('Ended'), agentPeer ? t('You left. The shell there has ended.') : t('You left.'))
-        void left.then(() => backToList(target.code))
+        void left.then(() => place.back())
       }, 200),
     )
   }
   leaveButton.before(button(t('Copy selection'), copySelection, 'ghost small'))
-  setTimeout(() => {
+  place.dispose = () => {
+    if (!ended) {
+      // No goodbye: the shell there waits for this device, as for a closed tab. This page may
+      // stay in the room for its list, so the agent's connection is closed for it to see the
+      // device go, and a later open gets a fresh hello.
+      ended = true
+      if (agentPeer) room.peers()[agentPeer]?.close()
+    }
+    clearTimeout(hint)
+    clearTimeout(timer)
+    resized.disconnect()
+    void room.release()
+    term.dispose()
+  }
+  const hint = setTimeout(() => {
     if (!agentPeer && !ended && !otherKey && !asking)
       say(t('Still looking for {name}.', { name: label }), t('urletc has to be running on that computer, in this room, with terminal access on.'))
   }, HINT_MS)

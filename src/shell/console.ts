@@ -86,7 +86,7 @@ import { weatherTicker } from './ticker-weather'
 import { mountTickers } from './tickers'
 import { countView } from '../core/metrics'
 import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
-import { button, copyText, el, openModal, setLabel, toast, type Label } from './ui'
+import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
 import { icon, namedIcon, type IconNode } from './icons'
 
 type Tier = 'personal' | 'nearby' | 'code' | 'presence'
@@ -1399,7 +1399,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return
     }
     if (!sessions.size) {
-      peersBox.append(el('div', { class: 'muted small', text: p2pReady ? tr('Connecting...') : tr('P2P needs a newer browser.') }))
+      peersBox.append(el('div', { class: 'muted small' }, p2pReady ? waitingText(tr('Connecting...')) : [tr('P2P needs a newer browser.')]))
       return
     }
     const merged = mergedPeers()
@@ -1419,7 +1419,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       )
       const note = TIER_NOTE[tier]
       if (note && rows.length) group.append(el('div', { class: 'muted small pad-x' }, note()))
-      if (!rows.length) group.append(el('div', { class: 'muted small pad-x', text: TIER_EMPTY[tier] }))
+      if (!rows.length) group.append(el('div', { class: 'muted small pad-x' }, waitingText(TIER_EMPTY[tier])))
       for (const { peer } of rows) group.append(peerRow(peer, tier))
       peersBox.append(group)
     }

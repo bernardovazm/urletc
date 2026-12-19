@@ -8638,13 +8638,13 @@ with sync_playwright() as p:
     # (width, brand visible, room link visible, screen button and pins visible). The status
     # chip is only asserted where a rule hides it outright; above 470 its visibility is
     # connection state, not layout. The screen button is the widest thing the bar carries, so
-    # it sheds first, at the same 720 as the brand; at 560 the bar overflowed from 561 to
-    # 640px, which 600, 620 and 640 now cover.
+    # it sheds first, at 720; the brand goes at 800 (Portuguese and Spanish labels need the
+    # room); at 560 the bar overflowed from 561 to 640px, which 600, 620 and 640 now cover.
     for w, want_brand, want_link, want_pin in ((320, False, False, False), (360, False, False, False),
                                                (390, False, True, False), (600, False, True, False),
                                                (620, False, True, False), (640, False, True, False),
-                                               (700, False, True, False), (740, True, True, True),
-                                               (768, True, True, True)):
+                                               (700, False, True, False), (740, False, True, True),
+                                               (768, False, True, True), (820, True, True, True)):
         page.set_viewport_size({'width': w, 'height': 720})
         page.wait_for_timeout(350)
         tb = page.evaluate(TB)

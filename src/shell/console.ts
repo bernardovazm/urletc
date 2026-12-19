@@ -2809,14 +2809,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     ;(menu.querySelector('button') as HTMLElement | null)?.focus()
   }
   // The same label on the bar and in Tools, icon included: the share icon to start, the
-  // crossed one while pressing it stops something.
+  // crossed one while pressing it stops something. The text sits in its own span so a narrow
+  // bar can hide it from sight while it stays the button's name.
   const screenLabel = (): Label => {
     const n = localScreens().length
+    const text = (s: string) => el('span', { class: 'lbl', text: s })
     return n > 1
-      ? [icon(ScreenShareOff), trp(n, 'Sharing {n} screen', 'Sharing {n} screens'), icon(ChevronDown)]
+      ? [icon(ScreenShareOff), text(trp(n, 'Sharing {n} screen', 'Sharing {n} screens')), icon(ChevronDown)]
       : n
-        ? [icon(ScreenShareOff), tr('Stop sharing')]
-        : [icon(MonitorUp), tr('Share screen')]
+        ? [icon(ScreenShareOff), text(tr('Stop sharing'))]
+        : [icon(MonitorUp), text(tr('Share screen'))]
   }
   const screenTitle = () => {
     const n = localScreens().length
@@ -2827,7 +2829,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // Beside it while a screen is live: adding a second share was only reachable through an
   // unlabelled composer button that an expanded stage hides.
   const screenAddBtn = button(
-    [icon(Plus), tr('Add screen')],
+    [icon(Plus), el('span', { class: 'lbl', text: tr('Add screen') })],
     () => void startMedia('screen'),
     'ghost screen-add hidden',
     tr('Share another screen, window or tab alongside the current one'),

@@ -3064,9 +3064,13 @@ input.log-link-input {
    used. Below 860px Add screen goes (the stage head and each own-screen tile carry the same
    action). Below 720px the screen button and the pinned tools other than Connect go (the
    composer holds the same screen control, Tools opens every tool, and they are the widest
-   things on the bar) and the brand goes (decorative); with these at 560px the bar
-   overflowed by 4-64px from 561 to 640px, and by up to 37px to 700px with a status chip
-   and a share running. Below 470px the status chip goes (80px of text the roster drawer
+   things on the bar); with these at 560px the bar overflowed by 4-64px from 561 to 640px,
+   and by up to 37px to 700px with a status chip and a share running. Labels are longer in
+   Portuguese and Spanish: with a "1 conectado" chip, Spanish overflowed by up to 124px and
+   Portuguese by up to 107px between 721 and 860px, and while sharing, with Add screen on the
+   bar, by up to 69px between 961 and 1030px. So the screen button keeps only its icon below
+   960px and Add screen below 1100px (their text stays their accessible name), and below
+   800px the brand goes (decorative). Below 470px the status chip goes (80px of text the roster drawer
    also reports), below 360px the room link goes (Connect holds the same action, and the
    address bar holds the link). The code chip, the clear-feed button, the roster toggle,
    Tools and the Connect pin survive every step. The theme toggle lives in Settings and is
@@ -3078,12 +3082,34 @@ input.log-link-input {
     display: none;
   }
 }
+@media (max-width: 1100px) {
+  .topbar button.screen-add .lbl {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@media (max-width: 960px) {
+  .topbar button.screen-share .lbl {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@media (max-width: 800px) {
+  .topbar .brand {
+    display: none;
+  }
+}
 @media (max-width: 720px) {
   .topbar button.tool-pin:not([data-tool='connect']),
   .topbar button.screen-share {
-    display: none;
-  }
-  .topbar .brand {
     display: none;
   }
 }

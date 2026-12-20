@@ -194,7 +194,7 @@ const deviceKey = (): Promise<Device> =>
     throw e
   }))
 
-type Frame = { bar: HTMLElement; note: HTMLElement; say: (text: string, hint?: string) => void }
+type Frame = { bar: HTMLElement; note: HTMLElement; say: (text: string, hint?: string, title?: string) => void }
 
 /** The page's frame: a bar with a status line, a note under it, and the body. */
 function frame(app: HTMLElement, body: HTMLElement): Frame {
@@ -202,8 +202,9 @@ function frame(app: HTMLElement, body: HTMLElement): Frame {
   const note = el('div', { class: 'term-note muted' })
   const bar = el('div', { class: 'term-bar' }, [el('strong', { text: t('Terminal') }), status])
   app.replaceChildren(el('div', { class: 'term-view' }, [bar, note, body]))
-  const say = (text: string, hint = '') => {
+  const say = (text: string, hint = '', title = '') => {
     status.replaceChildren(...waitingText(text))
+    status.title = title
     note.textContent = hint
   }
   return { bar, note, say }
@@ -347,7 +348,13 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   })
   const fit = new FitAddon()
   term.loadAddon(fit)
-  term.open(screen)
+  // FitAddon sizes the terminal to its parent's computed height and width, which under
+  // border-box include the parent's padding, so a padded parent got a terminal about one
+  // row and one column too large and two scrollbars of its own beside xterm's. The padding
+  // stays on .term-screen and the terminal goes in an unpadded box inside it.
+  const host = el('div', { class: 'term-host' })
+  screen.append(host)
+  term.open(host)
   fit.fit()
 
   // The password of a computer that requires one: kept from this tab's storage, or typed here
@@ -399,7 +406,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   let ended = false
   // The agent sent WAIT: someone at the computer is being asked, until the shell's output.
   let approval = false
-  let connectedAs = ''
+  let connectedAs: [string, string, string] = ['', '', '']
   let left: Promise<void> = Promise.resolve()
   let sendQ: Promise<unknown> = Promise.resolve()
   holdUpdateWhile(() => !!agentPeer && !ended)
@@ -563,9 +570,11 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
       // first; and a reload of this tab reaches this agent only.
       void pin(target.code, p.name, p.id).catch(() => {})
       place.remember({ code: target.code, id: p.id, name: p.name, password: p.pw })
-      // The agent names this device by the same code, so the two can be compared.
-      connectedAs = t('{name} · this device shows there as {mark}', { name: p.name, mark })
-      say(connectedAs)
+      // The agent names this device by the same code, so the two can be compared. It matters
+      // while someone there is asked to allow it, which says it in full; once in, the name is
+      // enough on the bar and the code is on hover.
+      connectedAs = [p.name, '', t('This device shows there as {mark}.', { mark })]
+      say(...connectedAs)
       // The first frame asks for a shell; the agent replays its output on a reattach.
       sendSize()
       term.focus()
@@ -574,7 +583,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     // Output, or a fresh STATE, means the device was let in.
     if (approval && (f.type === core.F.OUT || f.type === core.F.STATE)) {
       approval = false
-      say(connectedAs)
+      say(...connectedAs)
     }
     if (f.type === core.F.OUT) term.write(f.payload)
     else if (f.type === core.F.WAIT) {

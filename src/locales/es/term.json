@@ -37,7 +37,6 @@
   "Wrong password.": "Contraseña incorrecta.",
   "Ended": "Finalizada",
   "The connection failed a security check and was closed.": "La conexión falló una comprobación de seguridad y se cerró.",
-  "{name} · this device shows there as {mark}": "{name} · este dispositivo aparece allí como {mark}",
   "Waiting for someone at {label} to allow this device. It shows there as {mark}.": "Esperando que alguien en {label} permita este dispositivo. Aparece allí como {mark}.",
   "{name} already has {n} devices connected.": {
     "one": "{name} ya tiene {n} dispositivo conectado.",
@@ -100,5 +99,6 @@
   "While terminal access is on, anyone in its room can use that computer's terminal.": "Mientras el acceso a la terminal está activado, cualquiera en su sala puede usar la terminal de esa computadora.",
   "Join a room first. Computers running urletc in it show here.": "Únete primero a una sala. Las computadoras que ejecuten urletc en ella se mostrarán aquí.",
   "Rooms are off on this device. Turn them on in Connect and join a room to see its computers.": "Las salas están desactivadas en este dispositivo. Actívalas en Conectar y únete a una sala para ver sus computadoras.",
-  "Open {name} in a new tab": "Abrir {name} en una pestaña nueva"
+  "Open {name} in a new tab": "Abrir {name} en una pestaña nueva",
+  "This device shows there as {mark}.": "Este dispositivo aparece allí como {mark}."
 }

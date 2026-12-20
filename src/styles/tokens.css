@@ -3348,11 +3348,19 @@ input.log-link-input {
   font-size: 0.85rem;
 }
 .term-screen {
+  display: flex;
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   padding: 0.3rem 0.4rem;
   background: #060707;
+}
+/* The unpadded box FitAddon measures (see connect in src/term/view.ts). xterm scrolls its own
+   scrollback, so nothing around it scrolls. */
+.term-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 .term-keys {
   display: flex;

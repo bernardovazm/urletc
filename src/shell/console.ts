@@ -271,10 +271,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // connection is the absence of an entry.
   const transports = new Map<string, { tier: Tier; state: TransportState }>()
   const transportKey = (tier: Tier, peerId: string) => `${tier}|${peerId}`
-  /** Connections that will not come back, keyed by identity key where the handshake got
-   *  far enough to have one and by peerId where it did not. Kept after the roster drops
-   *  the peer, because a dead connection is exactly what disappears from the roster. */
+  /** Connections that could never be built, by peerId, which the chip counts. Kept after
+   *  the attempt ends, because such a peer never reaches the roster at all. */
   const failures = new Map<string, Tier>()
+  /** Authenticated connections that broke, by identity key, so each is said once. Not
+   *  counted on the chip: a device that goes without saying goodbye (a laptop closed, a
+   *  phone that dropped the tab, a browser killed) breaks its connection exactly as a
+   *  network fault does, and a count of those only grew, so a room read "6 failed" for six
+   *  visitors that had left. What the chip counts is what a relay in Settings can fix. */
+  const lost = new Map<string, Tier>()
   /** The P2P engine once loaded. Its relay state is read from it when a failure is
    *  reported, since Settings can change the relay at any moment. */
   let engine: typeof import('../p2p/session') | null = null
@@ -1179,8 +1184,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // ("looking for devices...") add noise without information, so the chip hides.
     // Connected and visible are counted apart, because one number covering both reads as a
     // count of connections when the online list carries no traffic. Failures come from
-    // `failures` rather than from rows, because a connection that never came up has no row
-    // and one that broke has left the roster.
+    // `failures` rather than from rows, because a connection that never came up has no row.
     const n = rowsSaying('connected')
     const seen = rowsSaying('visible')
     const shaky = shakyCount()
@@ -3698,7 +3702,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  is the identity key wherever the handshake got far enough to establish one. */
   const clearFailure = (peerId: string, pubKeyHex: string) => {
     failures.delete(peerId)
-    if (pubKeyHex) failures.delete(pubKeyHex)
+    if (pubKeyHex) lost.delete(pubKeyHex)
   }
 
   /**
@@ -3713,12 +3717,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const noteFailure = (tier: Tier, t: PeerTransport) => {
     if (!(t.authed ? BROADCAST_TIERS : UNREACHABLE_TIERS).includes(tier)) return
     const key = t.pubKeyHex || t.peerId
-    if (failures.has(key)) return // one report per connection, however often it is retried
-    if (failures.size >= MAX_FAILURES) {
-      const oldest = failures.keys().next().value
-      if (oldest !== undefined) failures.delete(oldest)
+    const seen = t.authed ? lost : failures
+    if (seen.has(key)) return // one report per connection, however often it is retried
+    if (seen.size >= MAX_FAILURES) {
+      const oldest = seen.keys().next().value
+      if (oldest !== undefined) seen.delete(oldest)
     }
-    failures.set(key, tier)
+    seen.set(key, tier)
     if (t.authed) sys(tr('Lost the connection to {name}.', { name: t.name || TIER_ANON[tier]() }))
     else {
       // Read now rather than when the engine loaded: the relay can change in Settings.
@@ -3951,6 +3956,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // replaced by another, so its trouble must not outlive it in the chip.
     for (const [k, v] of [...transports]) if (v.tier === tier) transports.delete(k)
     for (const [k, v] of [...failures]) if (v === tier) failures.delete(k)
+    for (const [k, v] of [...lost]) if (v === tier) lost.delete(k)
     if (tier === 'code') setCodeLabel('')
     // Leaving a room emits no peer-leave for the peers it held, and their removed tracks
     // have no signalling path left to arrive on, so media from a peer no other media tier

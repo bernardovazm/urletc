@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -4233,6 +4234,50 @@ with sync_playwright() as p:
           f'paired={bool(i_paired)} lead={i_lead} new={sys_lines(i_new)[-2:]}')
     ictx_old.close()
     ictx_new.close()
+
+    # A device whose clock is off subscribed with its own "now" as Trystero's `since` and
+    # stamped its events with it, so the relays held back the room's answers from one running
+    # ahead, and the room dropped the events of one running behind, until the clocks met
+    # (src/p2p/clock-core.mjs). The page now takes the site's time from a Date header. The
+    # skew is a minute so the unfixed case cannot pass by chance: it waited the whole minute.
+    def code_count(pg, code):
+        m = re.search(rf'Code {code.upper()} \((\d+)\)', pg.evaluate("() => document.querySelector('.peers')?.textContent || ''"))
+        return int(m.group(1)) if m else 0
+
+    def skew_join(skew_ms):
+        code = 'k' + os.urandom(3).hex()
+        nonear = ("(() => { const t = setInterval(() => window.dispatchEvent(new CustomEvent('wt:nearby', "
+                  "{ detail: false })), 50); setTimeout(() => clearInterval(t), 8000) })()")
+        on_time, off = browser.new_context(), browser.new_context()
+        on_time.add_init_script(nonear)
+        off.add_init_script(nonear)
+        off.add_init_script("(() => { const real = Date.now.bind(Date); Date.now = () => real() + %d })()" % skew_ms)
+        a = on_time.new_page()
+        a.goto(f'{BASE}/#/join/{code}')
+        a.wait_for_selector('.composer', timeout=30000)
+        a.wait_for_timeout(3000)
+        b = off.new_page()
+        start = time.time()
+        b.goto(f'{BASE}/#/join/{code}')
+        met = poll(lambda: code_count(a, code) >= 1 and code_count(b, code) >= 1, 45)
+        return on_time, off, a, b, (time.time() - start) if met else None
+
+    for skew_ms, word in ((60000, 'ahead'), (-60000, 'behind')):
+        sk_on, sk_off, sk_a, sk_b, took = skew_join(skew_ms)
+        check(f'clock: a device whose clock runs a minute {word} meets the room within 20 s',
+              took is not None and took < 20, f'took={took} a={sys_lines(sk_a)[-2:]} b={sys_lines(sk_b)[-2:]}')
+        if skew_ms > 0:
+            # The device that runs ahead goes without saying goodbye: a closed context runs no
+            # unload, so Trystero's leave is never sent, as with a laptop closed mid-call.
+            sk_off.close()
+            lost_said = poll(lambda: [l for l in sys_lines(sk_a) if l.startswith('Lost the connection to')], 90)
+            check('failure: a peer that vanishes without a goodbye is said in the feed', bool(lost_said), str(sys_lines(sk_a)[-3:]))
+            check('failure: and is not counted on the chip as a failure, since it left',
+                  'failed' not in (chip_of(sk_a)[0] or '') and 'danger' not in (chip_of(sk_a)[1] or ''), str(chip_of(sk_a)))
+            sk_on.close()
+        else:
+            sk_on.close()
+            sk_off.close()
 
     # ============ sound the autoplay policy held back ============
     # Someone who opened an invite link and never clicked has no activation, and Chromium

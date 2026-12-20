@@ -426,9 +426,19 @@ def type_in(pg, text):
     pg.keyboard.press('Enter')
 
 
+def status_title(pg):
+    try:
+        return pg.locator('.term-status').get_attribute('title', timeout=2000) or ''
+    except Exception:
+        return ''
+
+
 def device(pg, name):
-    """This tab's device code once it is connected to `name`, else ''."""
-    m = re.fullmatch(re.escape(name) + r' · this device shows there as ([0-9a-f]{8})', status(pg))
+    """This tab's device code once it is connected to `name`, else ''. The bar names the
+    computer and the code is on hover, where the person at the computer can compare it."""
+    if status(pg) != name:
+        return ''
+    m = re.fullmatch(r'This device shows there as ([0-9a-f]{8})\.', status_title(pg))
     return m.group(1) if m else ''
 
 
@@ -492,6 +502,23 @@ def embed_screen(card):
         return card.evaluate("c => [...c.querySelectorAll('.term-embed .xterm-rows > div')].map(d => d.textContent).join('\\n')")
     except Exception:
         return ''
+
+
+# Elements that scroll, other than xterm's own scrollback. FitAddon sized the terminal to its
+# padded parent's border-box, so the parent scrolled both ways by a row and a column.
+SCROLLERS = """(root) => [root, ...root.querySelectorAll('*')].filter((e) => {
+  const s = getComputedStyle(e)
+  const y = /auto|scroll/.test(s.overflowY) && e.scrollHeight > e.clientHeight + 1
+  const x = /auto|scroll/.test(s.overflowX) && e.scrollWidth > e.clientWidth + 1
+  return (x || y) && !e.closest('.xterm')
+}).map((e) => `${e.className} ${e.scrollWidth}x${e.scrollHeight} in ${e.clientWidth}x${e.clientHeight}`)"""
+
+
+def scrollers(root):
+    try:
+        return root.evaluate(SCROLLERS)
+    except Exception as e:
+        return [str(e)]
 
 
 def type_in_card(card, text):
@@ -838,6 +865,10 @@ try:
         pid_b = shell_pid(t1, 'PIDB')
         check('reload: it is the same shell', bool(pid_a) and pid_a == pid_b, f'{pid_a} {pid_b}')
         check('ask: a device already allowed reattaches without a new question', bool(back) and not waiting(ENV_A), str(control_status(ENV_A).get('waiting')))
+        # After the reload checks, which look for earlier output in what is replayed.
+        type_in(t1, 'seq 1 300')
+        wait_for(lambda: re.search(r'^300$', screen(t1), re.M), 15)
+        check('browser: the terminal fits the page, so nothing scrolls but its own scrollback', scrollers(t1.locator('.term-view')) == [], str(scrollers(t1.locator('.term-view'))))
 
         # ---------- deny, a command that waits, and asking turned off ----------
         td = open_from(shells, id_b, d1.context)
@@ -962,6 +993,19 @@ try:
         check('run: a link in URLETC_TERM_LINK by agent id; the command and its output are UTF-8 and bytes as they are', r.returncode == 0 and r.stdout == utf8.encode() + b'\xff\x00x', f'{r.returncode} {r.stdout!r} {r.stderr[-300:]!r}')
         r = cli('run', '-', '--lan', '--', 'hostname', stdin=link(CODE, id_a) + '\n')
         check("run: the card's run - -- hostname prints the computer's name and exits 0", r.returncode == 0 and r.stdout.strip() == socket.gethostname(), f'{r.returncode} {r.stdout} {r.stderr[-300:]}')
+        # A client whose clock runs a minute ahead subscribed with a "since" the agent's events
+        # had not reached, and waited the whole minute; the bundle takes the site's time from a
+        # Date header (src/p2p/clock-core.mjs). Run from a checkout Trystero is unpatched.
+        shift = os.path.join(WORK, 'clock-ahead.mjs')
+        open(shift, 'w').write('const real = Date.now.bind(Date)\nDate.now = () => real() + 60000\n')
+        t0 = time.time()
+        r = subprocess.run(['node', '--import', 'file://' + shift, AGENT, 'run', '-', '--lan', '--timeout', '40', '--', 'echo CLOCK-OK'], cwd=WORK, env=CLIENT, input=link(CODE, id_a) + '\n', capture_output=True, text=True, errors='replace', timeout=90)
+        took = time.time() - t0
+        check(
+            'run: the downloaded program reaches the computer at once when its clock runs a minute ahead',
+            AGENT != os.path.join(REPO, 'scripts', 'urletc.mjs') and r.returncode == 0 and 'CLOCK-OK' in r.stdout and took < 20,
+            f'{took:.1f}s {r.returncode} {r.stdout[-100:]} {r.stderr[-300:]}',
+        )
         r = cli('run', '--lan', '--', 'true', env={**CLIENT, 'URLETC_TERM_LINK': link(CODE)})
         check('run: a link naming no computer exits 2 and says how to name one', r.returncode == 2 and 'Name a computer' in r.stderr, f'{r.returncode} {r.stderr[-300:]}')
 
@@ -1014,11 +1058,14 @@ try:
         pages = len(d1.context.pages)
         row_of(shells, id_b).get_by_role('button', name='Open bravo-pc', exact=True).click()
         emb = shells.locator('.term-embed')
-        code_e = wait_for(lambda: (lambda m: m.group(1) if m and 'term$' in embed_screen(shells) else '')(re.fullmatch(r'bravo-pc · this device shows there as ([0-9a-f]{8})', status(emb))), CONNECT_TIMEOUT)
+        code_e = wait_for(lambda: device(emb, 'bravo-pc') if 'term$' in embed_screen(shells) else '', CONNECT_TIMEOUT)
         check('card: Open gives that terminal inside the Shells card, in the same tab', bool(code_e) and len(d1.context.pages) == pages and emb.count() == 1, f'{status(emb)} | {note(emb)} | {len(d1.context.pages)}')
         type_in_card(shells, 'echo EMB-$HOME-')
         m = wait_for(lambda: re.search(r'EMB-(/\S+)-', embed_screen(shells)), 15)
         check('card: what is typed there runs on that computer', bool(m) and m.group(1) == ENV_B['HOME'], embed_screen(shells)[-300:])
+        type_in_card(shells, 'seq 1 300')
+        wait_for(lambda: re.search(r'^300$', embed_screen(shells), re.M), 15)
+        check('card: the terminal fits its box, so nothing around it scrolls but its own scrollback', scrollers(emb) == [], str(scrollers(emb)))
         check('card: the list stays above it with every computer', id_a[:8] in str(rows(shells)) and id_b[:8] in str(rows(shells)), str(rows(shells)))
         check('card: the agent counts it as a device of its own, beside the tab', bool(code_e) and code_e != code5 and code_e in cli('status', env=ENV_B).stdout, cli('status', env=ENV_B).stdout[-300:])
         row_of(shells, id_b).get_by_role('button', name='Open bravo-pc', exact=True).click()

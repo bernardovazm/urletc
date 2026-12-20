@@ -869,6 +869,10 @@ check(
     b1.code.includes(JSON.stringify(readFileSync(path.join(SCRIPTS, 'urletc.ico')).toString('base64'))) &&
     !/__URLETC_[A-Z_]+__/.test(b1.code),
 )
+check(
+  "bundle: Trystero stamps and filters rendezvous events with the site's clock (scripts/trystero-clock.mjs)",
+  b1.code.includes('created_at: nostrNow()') && /const since = nostrNow\(\) - \d+;/.test(b1.code) && !b1.code.includes('const now = () => Math.floor(Date.now() / 1e3);'),
+)
 const lone = mkdtempSync(path.join(os.tmpdir(), 'urletc-bundle-'))
 writeFileSync(path.join(lone, 'urletc.mjs'), b1.code)
 const loneEnv = { PATH: process.env.PATH, HOME: lone, URLETC_TERM_HOME: path.join(lone, 'state') }

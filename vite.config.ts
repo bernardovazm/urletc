@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { defineConfig, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { bundleTermAgent, TERM_AGENT } from './scripts/term-bundle.mjs'
+import { trysteroClock } from './scripts/trystero-clock.mjs'
 
 // Cross-origin isolation: enables SharedArrayBuffer / multithread WASM fast-paths.
 // COEP=credentialless, not require-corp, so no-CORP subresources still load
@@ -143,6 +144,7 @@ export default defineConfig({
   build: { target: 'es2022', sourcemap: true },
   plugins: [
     xtermCsp,
+    trysteroClock(),
     termAgent(),
     previewPathHeaders,
     VitePWA({

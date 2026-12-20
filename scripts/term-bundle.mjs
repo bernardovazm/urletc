@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rolldown } from 'rolldown'
+import { trysteroClock } from './trystero-clock.mjs'
 
 export const TERM_AGENT = 'urletc.mjs'
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -36,6 +37,7 @@ export async function bundleTermAgent(commit = buildCommit()) {
     cwd: REPO,
     platform: 'node',
     logLevel: 'warn',
+    plugins: [trysteroClock()],
     transform: {
       define: {
         __URLETC_BUILD__: JSON.stringify(commit || 'unknown'),

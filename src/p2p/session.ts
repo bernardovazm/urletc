@@ -23,6 +23,7 @@ import { getRelaySockets, joinRoom, pauseRelayReconnection, resumeRelayReconnect
 import { aesKeyFromBytes, b64ToBytes, bytesToB64, deriveSharedSecret, randomBytes, safetyNumber, sha256, signEd25519, toHex, verifyEd25519 } from '../core/crypto'
 import { loadOrCreateIdentity } from '../core/identity'
 import { holdUpdateWhile } from '../core/update-hold'
+import { syncClock } from './clock-core.mjs'
 import { ManifestSchema, verifyManifest, type Manifest } from '../workshop/manifest'
 import { normalizeJoinCode } from './discovery'
 import { SecureChannel, type SealedMessage } from './ratchet'
@@ -252,6 +253,17 @@ export function joinTermRoom(roomId: string, password: string, relayOnly: boolea
   RTC_CONFIG.iceTransportPolicy = policy
   policyFixed = true
   return joinRoom({ appId: `${APP_ID}/${roomId}`, password, relayConfig: { urls: NOSTR_RELAYS }, rtcConfig: RTC_CONFIG, rtcPolyfill: trackedPeerConnection() }, roomId)
+}
+// The clock rendezvous events are stamped and filtered with (clock-core.mjs): read from the
+// site's Date header as this module loads, and waited for before the first room reaches the
+// relays, since a subscription keeps the "since" it was sent with. A HEAD passes the service
+// worker untouched. Capped, so a slow answer delays a join by at most CLOCK_WAIT_MS and the
+// device's own clock is used.
+const CLOCK_WAIT_MS = 1500
+const clockSync = syncClock(fetch, '/llms.txt', CLOCK_WAIT_MS)
+/** Resolves once the clock is read, or CLOCK_WAIT_MS after this module loaded. */
+export function clockSynced(): Promise<unknown> {
+  return Promise.race([clockSync, new Promise((r) => setTimeout(r, CLOCK_WAIT_MS))])
 }
 let relayHealthReported = false
 
@@ -755,7 +767,7 @@ export async function joinRoomSession(opts: {
   RTC_CONFIG.iceTransportPolicy = policy
   policyFixed = true
   let displayName = opts.displayName
-  const id = await loadOrCreateIdentity()
+  const [id] = await Promise.all([loadOrCreateIdentity(), clockSynced()])
   const enc = new TextEncoder()
   const dec = new TextDecoder()
   const roomSalt = enc.encode(opts.roomId)

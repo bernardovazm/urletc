@@ -180,7 +180,7 @@ function openHub(code: string, relayOnly: boolean): Hub {
   hub.ready = (async () => {
     await leaving.get(code)
     const engine = await import('../p2p/session')
-    const derived = await shellRoom(code)
+    const [derived] = await Promise.all([shellRoom(code), engine.clockSynced()])
     if (closed) throw new Error(t('This room could not be joined.'))
     const room = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
     const th = room.makeAction<Th>('th')

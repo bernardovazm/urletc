@@ -73,11 +73,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { syncClock } from '../src/p2p/clock-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
 // A namespace import: on Linux none of it is called.
 import * as win from './term-win.mjs'
 
 const ORIGIN = process.env.URLETC_ORIGIN || 'https://urletc.vercel.app'
+// The site's Date header sets the clock rendezvous events are stamped and filtered with
+// (src/p2p/clock-core.mjs), so a computer whose clock is off still meets the room at once.
+const CLOCK_URL = `${ORIGIN}/llms.txt`
+const CLOCK_RESYNC_MS = 60 * 60_000
 // A test build's namespace (VITE_RENDEZVOUS_NS in src/p2p/session.ts).
 const APP_ID = process.env.URLETC_NS ? `urletc-${process.env.URLETC_NS}` : 'urletc'
 // The commit the single-file build was made from; empty when running from a checkout.
@@ -1225,7 +1230,8 @@ async function agent(o) {
   const audit = auditLog()
   const OS = WIN ? 'windows' : 'linux'
   const account = os.userInfo().username
-  const [{ joinRoom, getRelaySockets }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
+  const [{ joinRoom, getRelaySockets }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift'), syncClock(fetch, CLOCK_URL)])
+  setInterval(() => void syncClock(fetch, CLOCK_URL), CLOCK_RESYNC_MS).unref()
   await watchRoute()
   const PC = peerConnection(RTCPeerConnection, cfg.lan, true)
   /** @type {Map<string, any>} connections by Trystero peer id */
@@ -2781,7 +2787,7 @@ const knownFile = () => statePath('known.json')
  * the same device key.
  */
 export async function reachAgent(t, { lan = true, key = null, password = async () => null } = {}) {
-  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift'), watchRoute()])
+  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift'), watchRoute(), syncClock(fetch, CLOCK_URL)])
   const derived = await core.deriveShellRoom(t.code)
   const dev = key ?? (await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']))
   const devPub = new Uint8Array(await crypto.subtle.exportKey('raw', dev.publicKey))

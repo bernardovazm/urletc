@@ -534,6 +534,23 @@ time the other side led. The tracked `RTCPeerConnection` class passed as `rtcPol
 replaces the pending one in `have-local-offer` and gathers again. Trystero 0.26.0 makes the
 same change upstream (dmotz/trystero#204).
 
+Trystero stamps each Nostr event with the device's clock and subscribes with `since` set to
+the device's "now", so a device with a skewed clock is late to meet its room. Its relays drop
+the others' answers until their clocks reach its `since` when it runs ahead, and the others
+drop its events until it catches up with theirs when it runs behind (strfry relays also refuse
+ephemeral events over 60 s old). A Windows PC whose clock was 5.8 s ahead took 8.4 to 8.8 s to
+see a peer in a room it switched to, against 1 s for a synced one; in two tabs on one host a
+clock 8 s ahead took 9.4 to 9.8 s and one 8 s behind 6.1 to 6.5 s. `src/p2p/clock-core.mjs`
+reads the site's time from the `Date` header of one HEAD request, applied when the offset is
+2 s or more, and `scripts/trystero-clock.mjs` points `@trystero-p2p/nostr`'s clock at it in
+both the page build and the program's bundle, with `since` 2 s early for what the header's
+one-second resolution leaves. Joins wait for that request for up to 1.5 s, since a
+subscription keeps the `since` it was sent with. With the fix the same skewed tabs connect in
+1.5 to 2.4 s. The window stays narrow because purplerelay.com and bucket.coracle.social keep
+ephemeral events (up to 91 s and 13 s) and replay them to a new subscription, and a wider
+`since` would hand Trystero announces from peers that already left. The program run from a
+checkout imports Trystero unpatched and keeps the device's clock.
+
 SDP-encryption nuance: Trystero encrypts SDP with a key derived from app ID plus room ID by
 default, which a relay operator can reverse-engineer from the public room and app IDs. Hiding
 SDP from relays requires passing a custom per-room password `[v]`. The app always supplies
@@ -581,6 +598,12 @@ infrastructure acceptable here.
    username or password (401), or no answer from this network. Without any relay, peers
    behind symmetric or carrier-grade NAT cannot connect, the failure report says so, and
    relay only (Settings, section 6) joins no room at all rather than pretend otherwise.
+   The status chip's "failed" counts only those connections that were never built, the
+   ones a relay can fix. A connection that worked and then broke is said once in the feed
+   ("Lost the connection to …") and not counted: a device that goes without the leave
+   Trystero sends on unload (a closed laptop, a phone that dropped the tab, a killed
+   browser) breaks its connection exactly as a network fault does, and a room read
+   "6 failed" for six visitors that had gone.
 3. Self-hosted coturn on Oracle Always Free ARM remains the planned fallback, not built.
    One box, and an operated dependency, flagged in sections 10 and 13.
 
@@ -1246,7 +1269,10 @@ key, the handshake transcripts and the frame format.
   (`src/term/shells.ts`), which fans frames, hellos and leaves out to each user and hands a new
   user the latest hello of each peer already connected. One join per connection is the agent's
   rule, so a terminal that goes away without a goodbye closes its agent's connection, and the
-  fresh connection Trystero then makes brings a fresh hello.
+  fresh connection Trystero then makes brings a fresh hello. xterm sits in an unpadded box
+  inside the padded `.term-screen`: FitAddon sizes the terminal to its parent's computed
+  height and width, which under `border-box` include the parent's padding, so a padded parent
+  got a terminal one row and one column too large and two scrollbars beside xterm's own.
 - **For agents and other readers without JavaScript.** Everything after `#` stays on the device,
   so fetching a terminal link returns the page's shell alone. `index.html` carries a hidden
   paragraph in `#app`, replaced as the app starts, and a `noscript`, both pointing to

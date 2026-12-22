@@ -15,6 +15,9 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   All run on the device except disposable email, link shortener, Markets and Weather, which
   call outside services; model weights and blocklist feeds download from their sources and
   never carry what you typed.
+- Ask AI: hand a card, a room's messages or a question to ChatGPT, Claude, Gemini or another
+  assistant you use, by a link that opens it filled in; no keys or backend. Chrome on a
+  desktop can answer on the device instead.
 - Discovery: same network, a join code for anyone anywhere, or permanent pairing of your
   own devices; the online presence list is opt-in.
 - End-to-end encryption: text and files use a per-session ratchet (forward secrecy);
@@ -96,6 +99,7 @@ validation, the relay check and the `relay` roster badge.
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md): prerequisites, pre-pull-request checks,
   conventions.
 - [`SECURITY.md`](./SECURITY.md): private vulnerability reporting.
+- [GitHub Sponsors](https://github.com/sponsors/bernardovazm): funding for the project.
 
 ## License
 

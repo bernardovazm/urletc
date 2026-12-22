@@ -295,8 +295,11 @@ therefore progressive enhancement rather than one-tap-only:
 - All paths funnel into one `clipboardRouter(items)`. Route by `ClipboardItem.types` first;
   text heuristics apply only to `text/plain`, ordered `new URL()`, then `JSON.parse()`, then
   an HTML-tag regex, capped at the first 10 KB.
-- Each action is toggleable and on by default. Continuous "watch clipboard" mode (re-read on
-  `focus` or poll) stays off by default and is disclosed.
+- Each action is toggleable and on by default. Where `clipboard-read` is already granted (a
+  permission the person gave on purpose), returning to the tab re-reads the clipboard and opens
+  the Clipboard card for new content; the card's "Re-scan the clipboard when this tab regains
+  focus" box, on until unticked, turns that off for the open card and the reopening alike. No
+  polling.
 - The Clipboard tool keeps what it reads, newest first, in the encrypted local store
   (`src/tools/clipboard/history.ts`): at most 100 entries, text up to 100 000 characters and
   `text/html` stripped to its text, images as data URLs under keys of their own, at most 20 and
@@ -506,6 +509,43 @@ automatically when nothing has to be downloaded first (default), only on a click
   Translations) models are 3 to 5 times smaller at similar quality, but the published
   engine has had no release since 2022 and its models are served from Firefox's own
   settings CDN.
+
+### 4.6 Asking an AI about a text
+A text, with an optional question, is handed to a chat assistant the person already uses
+(`src/shell/ask-ai.ts`): the Ask AI tool, a control beside Copy on each feed card (not on
+status lines), and Ask an AI next to Copy as text in a persistent room and on a read link.
+urletc holds no API key, calls no model API and adds no backend; the text goes from the page
+to the service in the person's browser or app, under that service's terms, which the panel
+says. Room, pairing and terminal links are replaced by a note first (`maskKeyLinks`), as Copy
+as text does.
+
+- **Links.** Each service is an `<a target=_blank rel="noopener noreferrer">`, so a tap on a
+  phone reaches its app through universal links / App Links (chatgpt.com, claude.ai/new,
+  perplexity.ai/search and grok.com are claimed in their AASA files; gemini.google.com/app?q=
+  is not). The prompt goes in `?q=`. Measured signed out on 2026-12-22, by encoded URL length:
+  ChatGPT (`chatgpt.com/?q=`) took 64,024 characters and refused 96,024, and sends on open;
+  Le Chat (`chat.mistral.ai/chat?q=`) 12,032, sends; Duck.ai (`duck.ai/?q=`) 10,020, fills in
+  only; Grok (`grok.com/?q=`) 7,021, asks before sending; Copilot through
+  `bing.com/copilotsearch?q=` 4,038, sends (`copilot.microsoft.com/?q=` drops the prompt when
+  signed out). Claude (`claude.ai/new?q=`) fills in only and keeps the prompt through its
+  sign-in redirect; its desktop link documents about 14,000. Perplexity (`/search?q=`) sends
+  and was not measured. The caps used are 60,000, 12,000, 10,000, 7,000, 4,000, 12,000 and
+  7,000. Gemini fills in nothing from a link (neither `?q=` nor `?prompt=`). A prompt over a
+  service's cap, and every prompt for Gemini, is written to the clipboard inside the click
+  (Safari's rule) while the link opens the service's home page, and a toast says to paste.
+  Each link's title says whether it sends at once or waits for Send. None of these
+  parameters is documented, so a service may stop taking them; the link still opens it.
+- **Share and Copy.** Where `navigator.share` exists, Share… sends the prompt to the OS share
+  sheet, which reaches assistant apps that take shared text (Gemini's included); a cancel is
+  silent. Copy is there for any other assistant.
+- **On the device.** Where `'LanguageModel' in self` (Chrome's Prompt API, stable for pages
+  since Chrome 148, desktop only) and `availability()` for the page's language is not
+  `unavailable`, Answer on this device streams an answer into the panel with nothing sent.
+  The model takes en, es, ja, de and fr, so a Portuguese page does not offer it. A first use
+  that needs the model asks before `create()` starts its download (a few GB, with 22 GB free
+  and a GPU over 4 GB or 16 GB of RAM required by Chrome) and shows its progress; Stop aborts.
+  Summarizer, Writer and Rewriter are not used: the first adds nothing a prompt cannot, and
+  the other two are being removed from Chrome 161.
 
 ---
 
@@ -827,8 +867,9 @@ Phase 1 carries chat records only.
   over the authenticated chat as a message with a Join button (never an automatic join),
   moves this device into the new room, and shows both links with the warnings above. A
   message carrying a member, read or pairing link, or a link with a persistent room's live
-  code, is never replayed to later joiners of the old room, and the link shortener refuses
-  those links. `src/core/key-links.ts` also finds them percent-encoded, as mail link
+  code, is never replayed to later joiners of the old room, is not saved to the room log (its
+  line reads "not saved: holds a room or pairing link", since a read link would otherwise hand
+  out the member link it holds), and the link shortener refuses those links. `src/core/key-links.ts` also finds them percent-encoded, as mail link
   rewriters carry them. The
   chip reads "saved room" only while the last read or write reached 3 relays, and "room, not
   saving" otherwise. P2P history replay stays as the fallback; a message that reaches a
@@ -978,7 +1019,19 @@ key, the handshake transcripts and the frame format.
   node.exe's icon with the app's (`scripts/urletc.ico`, `public/icon.svg` drawn by Chromium at six
   sizes) and its version strings with urletc's, so Explorer, Task Manager and the firewall's
   prompt, which names a program by its FileDescription, say "urletc" rather than "Node.js
-  JavaScript Runtime"; the fixed version numbers stay Node's.
+  JavaScript Runtime"; the fixed version numbers stay Node's. The manifest also gains
+  `consoleAllocationPolicy` `detached` (Windows 11 24H2 and Server 2025 onward): opened from
+  Explorer or the Run key the exe gets no console window, where Windows used to give it one (on
+  Windows 11 a Windows Terminal window) that stayed blank for the whole start, about 2 s for a
+  second open and 10 s or more for a first start or a sign-in on a slow computer; in a terminal it
+  still writes there and the shell still waits for it, which a GUI-subsystem exe would not. Earlier
+  Windows ignore the element, so there a double click and the Run key's `start --hidden` (`detachedStart`)
+  start a copy of themselves with no console and end, and the window lasts about a second. A start
+  with no console (all three standard streams on NUL, which Node opens for streams Windows gave none)
+  shows why it failed in a message box titled urletc, since standard error goes nowhere. CI's
+  windows job opens the exe through ShellExecute and checks for no console window and the box; the
+  windows-2022 job runs it on build 20348, which does not know the element, and the release waits for
+  both. `status` and the tray's Details window show the version, the commit's first 7 digits.
 - **Commands.** `start`, the default, saves its options (`--room`, `--name`, `--no-lan`/`--lan`,
   `--allow-root`) to agent.json; `--hidden` (Windows) starts the agent without a window, which is
   how sign-in starts it. Its room, first that applies: `--room` (a link or code); the saved code; on
@@ -987,7 +1040,10 @@ key, the handshake transcripts and the frame format.
   sharing never puts a fresh install in a room; else the Join window (Windows) or the `Room link or
   code: ` prompt on a Linux terminal. With no room elsewhere it exits 2 with `No room: <run>
   --room <code>`. When an agent already answers, `start` stops one whose status answer has no
-  `v: 3` (an earlier version holding the control pipe) and waits for it to exit; otherwise a
+  `v: 3` (an earlier version holding the control pipe) and waits for it to exit, and does the
+  same, unless started with `--hidden` or from a checkout, when the answer's `build` is missing or
+  names another commit: opening a fresh download while the previous one runs is how the update
+  applies, and the devices connected to it reconnect to the new agent; otherwise a
   different `--room` sends op `room`, then op `show` gives a balloon with room, name and access
   state (Windows) or prints the status (Linux), and it exits 0. A running agent keeps its settings
   until it starts again. Otherwise it settles a root-equivalent account first (below), spawns
@@ -1138,10 +1194,14 @@ key, the handshake transcripts and the frame format.
   System integrity in `whoami /groups`), an administrator whom UAC elevates without asking (every
   Windows Sandbox and GitHub runner account), or groups that cannot be read. An administrator who
   gets a consent prompt passes, as sudo with a password does: the prompt shows on the secure
-  desktop, which a shell cannot answer. Without `allowRoot` saved, `start` asks before it spawns
+  desktop, which a shell cannot answer. At the default UAC level, Windows binaries that
+  auto-elevate can still be hijacked from a medium-integrity shell without a prompt (Microsoft
+  does not treat UAC as a security boundary); the gate does not count that, since it would put
+  the question in front of nearly every home account, and Ask before each connection and a
+  password are the controls for such a computer. Without `allowRoot` saved, `start` asks before it spawns
   the agent and `access on` asks before going on, so the 20 s wait never runs during the question:
   on Windows, at sign-in too, a dialog titled urletc with a warning icon, the reason, "…could take
-  over this whole computer, not just this account." and "Start anyway?", Yes (the default) and No;
+  over this whole computer, not just this account." and "Start anyway?", Yes and No (the default, as on Linux);
   on Linux, on a terminal, the same text and "Start anyway? [y/N]". Yes saves `allowRoot` to
   agent.json, so later starts and Start with Windows go on without asking; No exits 4, apart from
   1 for a failure. The dialog is one Windows PowerShell call (`-STA`, `[Windows.Forms.MessageBox]`,
@@ -1369,7 +1429,9 @@ key, the handshake transcripts and the frame format.
   turned off after <n> unused.`, `Several wrong passwords for this computer.`, and errors. Every
   tray string, the Join, Rename and approval windows, the balloons and the root Yes/No question
   are localized en/pt/es by `CultureInfo.CurrentUICulture.TwoLetterISOLanguageName` (pt covers
-  pt-BR), with English fallback; CLI output stays English. The tray's process starts hidden and
+  pt-BR), with English fallback, the changed points included (registry paths and file names stay
+  as they are); the detail of an error balloon is the agent's English text, and CLI output stays
+  English. The tray's process starts hidden and
   Windows applies that to the first window it shows, so the windows call ShowWindow again while
   hidden, and message boxes are drawn by the system on the active desktop (DefaultDesktopOnly).
   The process sets the AppUserModelID `urletc.terminal` before any window, so the taskbar groups
@@ -2108,7 +2170,8 @@ self-hosted coturn; Double-Ratchet upgrade if the threat model escalates.
   since tab focus satisfies the focus requirement. This was measured in production, so
   returning users get "open and it reads." A first visit needs one gesture to surface the
   grant prompt. Firefox and Safari have no persistent grant and fall back to the paste
-  listener plus scan button. Continuous "watch clipboard" stays default-off.
+  listener plus scan button. Nothing polls; with the grant, a return to the tab re-reads
+  until the Clipboard card's re-scan box is unticked.
 - **No-backend signaling is real from your side; no-backend reliable connectivity is not**,
   and even signaling leans on third parties. STUN covers ~70-90% residential `[~]`; the
   ~10-30% symmetric-NAT and CGNAT tail `[~]` needs TURN. Free TURN is best-effort and

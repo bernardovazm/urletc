@@ -23,6 +23,9 @@ import { getCloseGuard, releaseCloseGuard, setCloseGuard } from './close-guard'
 // another card's window listener.
 const cleanups = new WeakMap<HTMLElement, () => void>()
 
+const SOURCE = 'https://github.com/bernardovazm/urletc'
+const SPONSOR = 'https://github.com/sponsors/bernardovazm'
+
 const tool: ToolModule = {
   async activate(container: HTMLElement) {
     const render = async () => {
@@ -368,6 +371,16 @@ const tool: ToolModule = {
           ),
         }),
         el('div', { class: 'row' }, [wipeBtn]),
+      )
+      // Where the code lives and how to support it: one line at the end of a card people open on
+      // purpose, never a prompt anywhere else.
+      container.append(
+        el('p', { class: 'muted small settings-about' }, [
+          `${t('urletc is open source.')} `,
+          el('a', { href: SOURCE, target: '_blank', rel: 'noopener noreferrer', text: t('Source code') }),
+          ' · ',
+          el('a', { href: SPONSOR, target: '_blank', rel: 'noopener noreferrer', text: t('Sponsor') }),
+        ]),
       )
     }
     await render()

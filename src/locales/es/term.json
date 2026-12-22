@@ -100,5 +100,10 @@
   "Join a room first. Computers running urletc in it show here.": "Únete primero a una sala. Las computadoras que ejecuten urletc en ella se mostrarán aquí.",
   "Rooms are off on this device. Turn them on in Connect and join a room to see its computers.": "Las salas están desactivadas en este dispositivo. Actívalas en Conectar y únete a una sala para ver sus computadoras.",
   "Open {name} in a new tab": "Abrir {name} en una pestaña nueva",
-  "This device shows there as {mark}.": "Este dispositivo aparece allí como {mark}."
+  "This device shows there as {mark}.": "Este dispositivo aparece allí como {mark}.",
+  "Left": "Flecha izquierda",
+  "Down": "Flecha abajo",
+  "Up": "Flecha arriba",
+  "Right": "Flecha derecha",
+  "Ctrl+] moves here from the terminal": "Ctrl+] trae el foco del terminal aquí"
 }

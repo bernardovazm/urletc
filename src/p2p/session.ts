@@ -22,6 +22,7 @@
 import { getRelaySockets, joinRoom, pauseRelayReconnection, resumeRelayReconnection, selfId, type Room } from 'trystero/nostr'
 import { aesKeyFromBytes, b64ToBytes, bytesToB64, deriveSharedSecret, randomBytes, safetyNumber, sha256, signEd25519, toHex, verifyEd25519 } from '../core/crypto'
 import { loadOrCreateIdentity } from '../core/identity'
+import { t } from '../core/i18n'
 import { holdUpdateWhile } from '../core/update-hold'
 import { syncClock } from './clock-core.mjs'
 import { ManifestSchema, verifyManifest, type Manifest } from '../workshop/manifest'
@@ -280,8 +281,8 @@ function reportRelayHealth(ev: SessionEvents): void {
     if (up === urls.length) return
     ev.onSystem?.(
       up
-        ? `Rendezvous is running on ${up} of ${urls.length} relays, so devices still find each other.`
-        : 'No rendezvous relay answered, so other devices cannot be found. Local tools still work.',
+        ? t('Rendezvous is running on {up} of {total} relays, so devices still find each other.', { up, total: urls.length })
+        : t('No rendezvous relay answered, so other devices cannot be found. Local tools still work.'),
     )
   }, RELAY_HEALTH_DELAY)
 }
@@ -685,6 +686,7 @@ interface Incoming {
   received: number
   timer: ReturnType<typeof setTimeout> | null
   repairs: number
+  failed?: boolean // a chunk did not decrypt; said once per file
 }
 /** Chunks that arrived before their offer opened, held until it does or FILE_STALL_MS passes. */
 interface PendingFile {
@@ -1140,7 +1142,7 @@ export async function joinRoomSession(opts: {
     // onPeerLeave so the app can drop its own per-peer state afterwards.
     if (st?.info.ready && broke) ev.onPeerTransport?.(transportEvent(peerId, 'failed', st))
     ev.onPeerLeave?.(peerId)
-    if (!broke && st?.info.ready) ev.onSystem?.(`${st.info.name} left.`)
+    if (!broke && st?.info.ready) ev.onSystem?.(t('{name} left.', { name: st.info.name }))
   }
 
   hs.onMessage = async (data, ctx) => {
@@ -1153,18 +1155,21 @@ export async function joinRoomSession(opts: {
     st.hsTaken = true
 
     // A peer that left or was replaced while this hs waited is not a rejection.
+    // Said once per connection: the peer's next hs is ignored until it leaves, so a peer that
+    // keeps sending them can neither flood the feed nor make this side keygen and sign again.
     const reject = (why: string) => {
       if (peers.get(peerId) !== st) return
       ev.onSystem?.(why, WARN)
+      droppedPeers.add(peerId)
       peers.delete(peerId)
       emitRoster()
     }
-    if (data.v !== HS_VERSION) return reject('Rejected a peer running an older version of the app. Reloading the app on that device fixes it.')
+    if (data.v !== HS_VERSION) return reject(t('Rejected a peer running an older version of the app. Reloading the app on that device fixes it.'))
     const fps = dtlsFingerprints(peerId)
     if (!fps) return
     const theirEph = b64ToBytes(data.eph)
     const theirIdPub = b64ToBytes(data.idPub)
-    if (!(await verifyEd25519(theirIdPub, b64ToBytes(data.sig), hsTranscript(theirEph, fps[1], fps[0])))) return reject('Rejected a peer with an invalid signature.')
+    if (!(await verifyEd25519(theirIdPub, b64ToBytes(data.sig), hsTranscript(theirEph, fps[1], fps[0])))) return reject(t('Rejected a peer with an invalid signature.'))
 
     const shared = await deriveSharedSecret(st.eph.privateKey, theirEph)
     const initiator = st.ephPubB64 < data.eph
@@ -1190,7 +1195,7 @@ export async function joinRoomSession(opts: {
       safety: await safetyNumber(id.publicKeyHex, theirPubHex),
     }
     emitRoster()
-    ev.onSystem?.(`Secure channel established with ${st.info.name}.`, { secureWith: theirPubHex })
+    ev.onSystem?.(t('Secure channel established with {name}.', { name: st.info.name }), { secureWith: theirPubHex })
     // Offer active local media only now that the peer is authenticated (also avoids
     // the join-time race where a stream lands before the handshake completes).
     for (const [stream, meta] of activeStreams) void offerMedia(peerId, stream, meta)
@@ -1222,7 +1227,7 @@ export async function joinRoomSession(opts: {
     if (inc.timer) clearTimeout(inc.timer)
     incoming.delete(fileId)
     closeFile(pendKey(inc.peerId, fileId))
-    ev.onSystem?.(`"${inc.name}" did not finish (${inc.received} of ${inc.total} pieces). Ask for it again.`, WARN)
+    ev.onSystem?.(t('"{name}" did not finish ({received} of {total} pieces). Ask for it again.', { name: inc.name, received: inc.received, total: inc.total }), WARN)
   }
 
   /** (Re)arm the silence watchdog for one incoming file. */
@@ -1269,7 +1274,8 @@ export async function joinRoomSession(opts: {
         ev.onFileReceived?.({ id: inc.id, name: inc.name, ftype: inc.ftype, url, size: inc.size, from: inc.from })
       }
     } catch {
-      ev.onSystem?.('Failed to decrypt a file chunk.', WARN)
+      if (!inc.failed) ev.onSystem?.(t('Failed to decrypt a file chunk.'), WARN)
+      inc.failed = true
     }
   }
 
@@ -1287,7 +1293,7 @@ export async function joinRoomSession(opts: {
         droppedPeers.add(peerId)
         forgetPeer(peerId)
         ev.onPeerLeave?.(peerId) // the app drops its media and per-peer state as on a leave
-        ev.onSystem?.(`Stopped listening to ${st.info.name}: its messages keep failing to decrypt.`, WARN)
+        ev.onSystem?.(t('Stopped listening to {name}: its messages keep failing to decrypt.', { name: st.info.name }), WARN)
       }
       return 'fail'
     }
@@ -1299,7 +1305,7 @@ export async function joinRoomSession(opts: {
     if (opened === 'none') return
     if (opened === 'fail') {
       // Once per peer: every failure used to add a card, which a peer could repeat at will.
-      if (peers.get(ctx.peerId)?.openFailures === 1) ev.onSystem?.('Failed to decrypt a message (out of order or tampered).', WARN)
+      if (peers.get(ctx.peerId)?.openFailures === 1) ev.onSystem?.(t('Failed to decrypt a message (out of order or tampered).'), WARN)
       return
     }
     const { st } = opened
@@ -1340,7 +1346,7 @@ export async function joinRoomSession(opts: {
       if (!HISTORY_ID_RE.test(String(env.fileId ?? ''))) return
       if (!Number.isInteger(env.total) || env.total < 1 || env.total > MAX_FILE_CHUNKS) {
         closeFile(pendKey(ctx.peerId, env.fileId))
-        ev.onSystem?.('Rejected an oversized or malformed file offer.', WARN)
+        ev.onSystem?.(t('Rejected an oversized or malformed file offer.'), WARN)
         return
       }
       // Imported before the caps below, so they and incoming.set run with no await between
@@ -1351,14 +1357,14 @@ export async function joinRoomSession(opts: {
       // which is a different map and does not bound this one.
       if (incoming.size >= MAX_INCOMING_FILES) {
         closeFile(pendKey(ctx.peerId, env.fileId))
-        ev.onSystem?.('Too many files in flight from peers. Rejected one.', WARN)
+        ev.onSystem?.(t('Too many files in flight from peers. Rejected one.'), WARN)
         return
       }
       let held = env.total * CHUNK
       for (const other of incoming.values()) held += other.total * CHUNK
       if (held > MAX_INCOMING_BYTES) {
         closeFile(pendKey(ctx.peerId, env.fileId))
-        ev.onSystem?.('Too much file data in flight from peers. Rejected one; it can be sent again once the others finish.', WARN)
+        ev.onSystem?.(t('Too much file data in flight from peers. Rejected one; it can be sent again once the others finish.'), WARN)
         return
       }
       // A second offer reusing a fileId already in flight is dropped rather than allowed to
@@ -1389,7 +1395,7 @@ export async function joinRoomSession(opts: {
         timer: null,
         repairs: 0,
       })
-      ev.onSystem?.(`Incoming file "${fname}" (${Math.round(fsize / 1024)} KB)...`)
+      ev.onSystem?.(t('Incoming file "{name}" ({kb} KB)...', { name: fname, kb: Math.round(fsize / 1024) }))
       watchIncoming(env.fileId)
       const pend = pendingChunks.get(pendKey(ctx.peerId, env.fileId))
       if (pend) {
@@ -1480,14 +1486,14 @@ export async function joinRoomSession(opts: {
       const m = ManifestSchema.parse(data)
       const v = await verifyManifest(m)
       if (!v.ok) {
-        ev.onSystem?.(`Rejected a shared tool (${v.reason}).`, WARN)
+        ev.onSystem?.(t('Rejected a shared tool ({reason}).', { reason: v.reason ?? '' }), WARN)
         return
       }
       const st = peers.get(ctx.peerId)
-      ev.onSystem?.(`${st?.info.name ?? 'A peer'} shared a tool: "${m.name}".`)
+      ev.onSystem?.(t('{name} shared a tool: "{tool}".', { name: st?.info.name ?? t('A peer'), tool: m.name }))
       toolHandler?.(m, st?.info.name ?? 'peer')
     } catch {
-      ev.onSystem?.('Rejected a malformed shared tool.', WARN)
+      ev.onSystem?.(t('Rejected a malformed shared tool.'), WARN)
     }
   }
 

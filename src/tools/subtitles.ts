@@ -346,7 +346,7 @@ const tool: ToolModule = {
       const spoken = cues.reduce((s, c) => s + Math.max(0, c.end - c.start), 0)
       const src = parsed.format === 'vtt' ? 'WebVTT' : parsed.format === 'srt' ? 'SubRip' : t('unrecognised')
       report.textContent = cues.length
-        ? tp(cues.length, '{n} cues read as {format}. Ends at {end}, {duration} of cue time.', '{n} cues read as {format}. Ends at {end}, {duration} of cue time.', {
+        ? tp(cues.length, '{n} cue read as {format}. Ends at {end}, {duration} of cue time.', '{n} cues read as {format}. Ends at {end}, {duration} of cue time.', {
             format: src,
             end: formatTimestamp(last, '.'),
             duration: humanDuration(spoken),

@@ -3,6 +3,7 @@
 
 import {
   Binary,
+  BotMessageSquare,
   Braces,
   Captions,
   ChartLine,
@@ -50,6 +51,22 @@ export function registerBuiltins(): void {
     // storage facade is the denied one and the choice cannot survive a reload.
     permissions: ['clipboard-read', 'clipboard-write', 'storage'],
     load: () => import('./clipboard'),
+  })
+
+  registry.register({
+    id: 'ask-ai',
+    get name() {
+      return t('Ask AI')
+    },
+    get description() {
+      return t('Open ChatGPT, Claude, Gemini or another assistant with your question, or answer on this device where the browser has a model')
+    },
+    category: 'util',
+    version: '0.1.0',
+    icon: BotMessageSquare,
+    source: 'builtin',
+    permissions: [],
+    load: () => import('./ask-ai'),
   })
 
   registry.register({

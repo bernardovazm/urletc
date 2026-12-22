@@ -33,10 +33,10 @@ const tool: ToolModule = {
     const showStats = () => {
       const s = textStats(input.value)
       stats.textContent = new Intl.ListFormat(locale(), { type: 'unit' }).format([
-        tp(s.words, '{n} words', '{n} words'),
-        t('{chars} ({n} without spaces)', { chars: tp(s.chars, '{n} chars', '{n} chars'), n: s.charsNoSpaces }),
-        tp(s.lines, '{n} lines', '{n} lines'),
-        tp(s.sentences, '{n} sentences', '{n} sentences'),
+        tp(s.words, '{n} word', '{n} words'),
+        t('{chars} ({n} without spaces)', { chars: tp(s.chars, '{n} char', '{n} chars'), n: s.charsNoSpaces }),
+        tp(s.lines, '{n} line', '{n} lines'),
+        tp(s.sentences, '{n} sentence', '{n} sentences'),
       ])
     }
     input.addEventListener('input', showStats)

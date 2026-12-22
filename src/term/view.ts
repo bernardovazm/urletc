@@ -27,6 +27,7 @@ import { holdUpdateWhile } from '../core/update-hold'
 import * as core from '../p2p/term-core.mjs'
 import type { TermChannel } from '../p2p/term-core.mjs'
 import { icon } from '../shell/icons'
+import { trackKeyboardInset } from '../shell/kb-inset'
 import { button, el, setLabel, waitingText, type Label } from '../shell/ui'
 import { AGENT_ID, mountShellList, pin, pinnedId, readHello, useShellRoom, type Hello } from './shells'
 
@@ -106,7 +107,16 @@ const pagePlace = (code: string): Place => ({ remember: store, back: () => backT
  *  2 minutes the shell there waits. `done` removes it once left. The returned function ends it
  *  without a goodbye, as closing a tab does, for a card that goes away. */
 export function openTerminal(host: HTMLElement, agent: { code: string; id: string; name: string }, done: () => void): () => void {
-  const place: Place = { remember: () => {}, back: done, backLabel: () => t('Close') }
+  // Leaving disposes too: the Terminal holds window listeners for the page's life, and a leave
+  // pressed before the room was ready has to stop the connect still on its way.
+  const place: Place = {
+    remember: () => {},
+    back: () => {
+      place.dispose?.()
+      done()
+    },
+    backLabel: () => t('Close'),
+  }
   void connect(host, { ...agent, password: '' }, place)
   return () => place.dispose?.()
 }
@@ -234,6 +244,9 @@ async function network(f: Frame, where: 'list' | 'terminal'): Promise<boolean | 
 
 export async function mountTerm(app: HTMLElement): Promise<void> {
   takeShellLink()
+  // The page is 100dvh with the touch key row at its foot, which the keyboard would cover
+  // whenever it is up, the only time the row is needed.
+  trackKeyboardInset()
   document.title = t('Terminal · urletc')
   const target = storedTarget()
   if (target === 'old' || !target) showField(app, target === 'old')
@@ -635,14 +648,15 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   term.onBinary((d) => input(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)))
   if (matchMedia('(pointer: coarse)').matches) {
     const arrow = (k: string) => () => input(new TextEncoder().encode(`\x1b${term.modes.applicationCursorKeysMode ? 'O' : '['}${k}`))
-    // i18n-ignore: keyboard keys
     const keys: Array<[Label, () => void, string]> = [
+      // i18n-ignore: key names
       ['Esc', () => input(Uint8Array.of(0x1b)), 'Escape'],
+      // i18n-ignore: key names
       ['Tab', () => input(Uint8Array.of(0x09)), 'Tab'],
-      [icon(ArrowLeft), arrow('D'), 'Left'],
-      [icon(ArrowDown), arrow('B'), 'Down'],
-      [icon(ArrowUp), arrow('A'), 'Up'],
-      [icon(ArrowRight), arrow('C'), 'Right'],
+      [icon(ArrowLeft), arrow('D'), t('Left')],
+      [icon(ArrowDown), arrow('B'), t('Down')],
+      [icon(ArrowUp), arrow('A'), t('Up')],
+      [icon(ArrowRight), arrow('C'), t('Right')],
     ]
     const row = el('div', { class: 'term-keys' }, [ctrlKey, ...keys.map(([label, fn, title]) => button(label, fn, 'ghost small term-key', title))])
     // Keep focus in the terminal, so the on-screen keyboard stays up between keys.
@@ -662,13 +676,24 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     const sel = term.getSelection()
     if (sel) void navigator.clipboard.writeText(sel).catch(() => {})
   }
+  // xterm takes Tab and Shift+Tab as input, so the keyboard alone could not leave the screen:
+  // Ctrl+] moves focus to Leave, the key urletc connect leaves a shell with.
   term.attachCustomKeyEventHandler((e) => {
     if (e.type === 'keydown' && e.ctrlKey && e.shiftKey && e.code === 'KeyC') {
       copySelection()
       return false
     }
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key === ']') {
+      if (e.type === 'keydown') {
+        e.preventDefault()
+        leaveButton.focus()
+      }
+      return false
+    }
     return true
   })
+  term.textarea?.setAttribute('aria-keyshortcuts', 'Control+BracketRight')
+  leaveButton.title = t('Ctrl+] moves here from the terminal')
 
   // Leaving ends the shell there and returns to the room's list; closing or reloading the tab
   // does not, so a reload reattaches. The room is left a moment after the BYE is handed over,

@@ -374,6 +374,8 @@ export interface ListOptions {
   openTab?(agent: ShellAgent): void
   /** The clipboard write Copy link uses: a tool passes its ctx.clipboard.write. */
   write(text: string): Promise<void>
+  /** In the console, whose router opens #/t/download in place; elsewhere it opens a tab. */
+  inConsole?: boolean
 }
 
 /** Fills `host` with the computers in `code`'s shell room, each with Open and Copy link, until
@@ -381,7 +383,9 @@ export interface ListOptions {
 export function mountShellList(host: HTMLElement, code: string, relayOnly: boolean, o: ListOptions): () => Promise<void> {
   const status = el('p', { class: 'small shell-status muted', role: 'status' }, waitingText(looking()))
   const rows = el('div', { class: 'shell-list' })
-  host.append(status, rows)
+  // The way to put a computer here, from the start rather than after the wait.
+  const get = el('p', { class: 'small shell-get' }, [el('a', { href: '/#/t/download', ...(o.inConsole ? {} : { target: '_blank', rel: 'noopener' }) }, [t('Download App')])])
+  host.append(status, get, rows)
   let list: ShellAgent[] = []
   let error = ''
   let waited = false
@@ -432,6 +436,7 @@ export function mountShellList(host: HTMLElement, code: string, relayOnly: boole
     )
     if (stopped || mine !== seq) return
     rows.replaceChildren(...list.map((a, i) => row(a, changed[i])))
+    get.classList.toggle('hidden', list.length > 0)
     status.classList.toggle('muted', !error)
     status.classList.toggle('term-error', !!error)
     status.replaceChildren(...waitingText(error || (list.length ? '' : waited ? empty() : looking())))

@@ -33,6 +33,7 @@ import {
   Link as LinkIcon,
   Lock,
   Maximize,
+  MessageCircleQuestionMark,
   Mic,
   MicOff,
   Minimize,
@@ -87,6 +88,7 @@ import { mountTickers } from './tickers'
 import { countView } from '../core/metrics'
 import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
+import { trackKeyboardInset } from './kb-inset'
 import { icon, namedIcon, type IconNode } from './icons'
 
 type Tier = 'personal' | 'nearby' | 'code' | 'presence'
@@ -100,8 +102,10 @@ const TIER_ORDER: Tier[] = ['personal', 'nearby', 'code', 'presence']
 const LISTING_ORDER: Tier[] = ['personal', 'code', 'nearby', 'presence']
 /** Tiers that carry composer traffic (chat + files). `presence` answers "who is online"
  *  and nothing else, so it is excluded here as well as from MEDIA_TIERS; the session it
- *  opens is additionally `presenceOnly`, which enforces the same thing one layer down. */
-const BROADCAST_TIERS: Tier[] = ['personal', 'nearby', 'code']
+ *  opens is additionally `presenceOnly`, which enforces the same thing one layer down.
+ *  A device on two tiers gets a send once, over the first: the roster's order, so the
+ *  message's tier label matches where the roster lists the device. */
+const BROADCAST_TIERS: Tier[] = ['personal', 'code', 'nearby']
 /** Tiers allowed to receive local camera/mic/screen, and the only tiers whose inbound
  *  streams are rendered. An allow-list on purpose: written as a deny-list
  *  (`t !== 'nearby'`), every tier added later would be opted in to publishing the local
@@ -150,22 +154,25 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // any other code leaves the persistent room.
   let memberRoom: { secret: string; code: string } | null = null
   // Tools that declare 'room' (Shells, Download App) follow the code room through RoomCaps.
-  // Every change of codeLabel goes through setCodeLabel, so a subscriber never misses one; a
-  // persistent room's live code counts, being the code its live room is joined with.
+  // Every change of codeLabel goes through setCodeLabel, so a subscriber never misses one. A
+  // persistent room's live code is not handed to them: it is derived from the member secret
+  // and joins the live room, so it is never shown or sent (ARCHITECTURE 5.6), and an agent
+  // given it would show it in its tray.
   const roomSubs = new Set<(code: string | null) => void>()
+  const toolCode = () => (codeLabel && !(memberRoom && codeLabel === memberRoom.code) ? codeLabel : null)
   const setCodeLabel = (code: string) => {
     if (code === codeLabel) return
     codeLabel = code
     for (const fn of [...roomSubs]) {
       try {
-        fn(code || null)
+        fn(toolCode())
       } catch {
         // one tool's failure leaves the room change and the other tools alone
       }
     }
   }
   const roomCaps: RoomCaps = {
-    code: () => codeLabel || null,
+    code: toolCode,
     subscribe: (fn) => {
       roomSubs.add(fn)
       return () => void roomSubs.delete(fn)
@@ -228,7 +235,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   } catch {
     /* an unreadable store starts empty rather than refusing to boot */
   }
-  const seenIds = new Set<string>(transcript.map((r) => r.id))
   // Messages on screen this page, from any source (the room log, live chat or a replayed
   // history card), keyed by author and id: "d:<deviceId>|<id>". A writer picks its record id,
   // so an id alone does not name a message, and another member reusing one must neither
@@ -236,6 +242,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // peer's replay) shows once.
   const shownIds = new Set<string>()
   const msgKey = (deviceId: string, id: string) => `d:${deviceId}|${id}`
+  // Stored history, keyed the same way: a replayer naming another author for a known id must
+  // not keep the real message out of the store by arriving first.
+  const seenIds = new Set<string>(transcript.map((r) => msgKey(r.deviceId, r.id)))
   // Sending and receiving are separate decisions with separate defaults. Paired devices
   // are your own machines, so sending defaults on there. A code room defaults off: a code
   // travels, and whoever it was forwarded to would otherwise get everything
@@ -373,10 +382,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     )
 
   /** The identity keys reached, so a sender can be told who got it. */
-  async function sendChatAll(text: string, id: string): Promise<string[]> {
+  async function sendChatAll(text: string, id: string, tiers: Tier[] = BROADCAST_TIERS): Promise<string[]> {
     const skipped = droppedKeys()
     const sent = new Set(skipped)
-    for (const tier of BROADCAST_TIERS) {
+    for (const tier of tiers) {
       const s = sessions.get(tier)
       if (s) for (const k of await s.sendChat(text, sent, id)) sent.add(k)
     }
@@ -430,13 +439,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // queued after a switch went to the first peer of room B, a stranger's room included.
   const outbox: Array<{ text: string; id: string; code: string; line?: HTMLElement }> = []
   let flushingOutbox = false
+  // A queued message waits for this person's devices or the code room it was typed in, never
+  // for nearby: the first device to appear there is whoever shares the public IP, a stranger on
+  // a carrier or office network, and the composer reads "Message your devices".
+  const QUEUE_TIERS: Tier[] = ['personal', 'code']
+  const queueReachable = () => mergedPeers().some((x) => x.peer.ready && QUEUE_TIERS.includes(x.tier))
   async function flushOutbox() {
-    if (flushingOutbox || !outbox.length || reachableCount() === 0) return
+    if (flushingOutbox || !outbox.length || !queueReachable()) return
     flushingOutbox = true
     let delivered = 0
     try {
-      while (outbox.length && reachableCount() > 0) {
-        const keys = await sendChatAll(outbox[0].text, outbox[0].id)
+      while (outbox.length && queueReachable()) {
+        const keys = await sendChatAll(outbox[0].text, outbox[0].id, QUEUE_TIERS)
         if (!keys.length) break
         const done = outbox.shift()
         if (done?.line) setDelivery(done.line, keys)
@@ -762,7 +776,22 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     })
     // Beside the delete control and revealed with it: one press copies what the card shows.
     const copy = button(icon(Copy), () => copyCard(node), 'icon sm copy', tr('Copy this card'))
-    wrap.append(node, copy, del)
+    // And one hands what it shows to a chat assistant (ask-ai.ts), loaded on first use. Status
+    // lines have no words worth asking about.
+    const ask = node.classList.contains('sys')
+      ? []
+      : [
+          button(
+            icon(MessageCircleQuestionMark),
+            () => {
+              const text = cardText(node)
+              void import('./ask-ai').then((m) => m.openAskDialog(text))
+            },
+            'icon sm ask',
+            tr('Ask an AI about this card'),
+          ),
+        ]
+    wrap.append(node, ...ask, copy, del)
     // Replayed history goes to the top: every entry in it is older than everything the
     // feed already holds, and appending it under live messages would misdate the room.
     if (place === 'top') {
@@ -853,27 +882,46 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** Debounced, because a burst of backfill chunks must not re-encrypt the whole store
    *  once per chunk. Failures are swallowed: a message that reached the feed is not lost
    *  work worth interrupting the user over. */
+  // Every tab of the device holds its own copy of the store. A save first takes in what other
+  // tabs stored since, so one tab's write does not drop the other's messages, and a delete is
+  // announced so other tabs drop their copy instead of writing it back or replaying it.
+  const historyChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('wt-history') : null
   const saveHistory = () => {
     window.clearTimeout(historySaveTimer)
     historySaveTimer = window.setTimeout(() => {
-      pruneHistory()
-      void setItem(HISTORY_KEY, transcript).catch(() => {})
+      void (async () => {
+        const stored = await getItem<StoredRecord[]>(HISTORY_KEY).catch(() => null)
+        for (const r of Array.isArray(stored) ? stored : []) {
+          if (!r || typeof r.id !== 'string' || typeof r.ts !== 'number' || typeof r.text !== 'string') continue
+          const k = msgKey(r.deviceId, r.id)
+          if (seenIds.has(k)) continue
+          seenIds.add(k)
+          transcript.push(r)
+        }
+        pruneHistory()
+        await setItem(HISTORY_KEY, transcript)
+      })().catch(() => {})
     }, 600)
   }
-  /** Keep one entry. Dedupe is by the sender's id, which is what lets a peer with two
-   *  history sources hold one copy instead of two. Returns whether it was new. */
+  /** Keep one entry. Dedupe is by author and the author's id, which is what lets a peer with
+   *  two history sources hold one copy instead of two. Returns whether it was new. */
   const remember = (rec: StoredRecord): boolean => {
-    if (!rec.text || seenIds.has(rec.id)) return false
-    seenIds.add(rec.id)
+    const k = msgKey(rec.deviceId, rec.id)
+    // One typed here before any room gave this device its id is stored with none.
+    if (!rec.text || seenIds.has(k) || seenIds.has(msgKey('', rec.id))) return false
+    seenIds.add(k)
     transcript.push(rec)
     saveHistory()
     return true
   }
-  const forgetHistory = async () => {
+  const forgetHistory = async (here = true) => {
     window.clearTimeout(historySaveTimer)
     transcript = []
     seenIds.clear()
-    await removeItem(HISTORY_KEY).catch(() => {})
+    if (here) {
+      await removeItem(HISTORY_KEY).catch(() => {})
+      historyChannel?.postMessage({ forget: true })
+    }
     applyHistory() // providers immediately answer with nothing
     // A rendered dump of the store outlives the store itself, and a card still listing
     // messages that no longer exist reads as a failed delete. Torn down the same way
@@ -891,6 +939,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     syncJumpLatest()
   }
+  historyChannel?.addEventListener('message', (e: MessageEvent) => {
+    if ((e.data as { forget?: unknown } | null)?.forget === true) void forgetHistory(false)
+  })
 
   /** The history room a tier is in right now, if it may carry history. */
   const roomOf = (tier: Tier): string | null => (tier === 'personal' ? 'personal' : tier === 'code' && codeLabel ? `code:${codeLabel}` : null)
@@ -1225,7 +1276,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const TIER_LABELS: Record<Tier, () => string> = {
     personal: () => tr('My devices'),
     nearby: () => tr('Nearby'),
-    code: () => (codeLabel ? tr('Code {code}', { code: codeLabel.toUpperCase() }) : tr('By code')),
+    code: () => (memberRoom && codeLabel === memberRoom.code ? tr('Persistent room') : codeLabel ? tr('Code {code}', { code: codeLabel.toUpperCase() }) : tr('By code')),
     presence: () => tr('Online now'),
   }
   const TIER_EMPTY: Record<Tier, string> = {
@@ -1526,7 +1577,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** Take every message its own author deleted off the feed and out of the local history, so
    *  P2P replay cannot hand it back. Only that author's copies: a signed message goes by its
    *  device, an unsigned log record by its outer key, and a different author's message with
-   *  the same id stays. Its id stays in seenIds, so a replay of it is not stored again. */
+   *  the same id stays. Its key stays in seenIds, so a replay of it is not stored again. */
   const applyLogDeletes = () => {
     if (!roomLog) return
     const { deletions } = roomLog.visible()
@@ -1553,7 +1604,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     announce(`${rec.from.name}: ${rec.text}`)
     insertLogCard(logChatNode(rec))
   }
+  // Bumped by every stop and start: a start whose awaits finish after a later stop or start
+  // (two member links opened in a row, rooms turned off meanwhile) closes what it opened.
+  let logGeneration = 0
   function stopLog(): void {
+    logGeneration++
     logSaving = false
     stopLogLive?.()
     stopLogLive = null
@@ -1567,6 +1622,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    */
   async function startLog(link: Link): Promise<boolean> {
     stopLog()
+    const generation = logGeneration
     if (offline) {
       sys(tr('Rooms are off, so this room history was not read. Turn rooms on in Connect, then open the link again.'))
       return false
@@ -1579,8 +1635,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (!myDeviceId && p2pReady && link.kind === 'member') myDeviceId = (await loadOrCreateIdentity()).deviceId
       log = await mod.openRoomLog(link, () => displayName)
     } catch (e) {
+      if (generation !== logGeneration) return false
       logOpening = false
       sys(tr("Could not open this room's history: {error}", { error: (e as Error).message }))
+      return false
+    }
+    if (generation !== logGeneration || offline) {
+      if (generation === logGeneration) logOpening = false
+      log.close()
       return false
     }
     logOpening = false
@@ -1686,12 +1748,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   const COPY_TEXT_TITLE = tr('Copy the messages as plain text, without the room link')
   const PAGE_LINK_TITLE = tr('Make a plain web page of the messages that anyone with its link can open')
+  /** The room's messages, as Copy as text gives them, handed to a chat assistant (ask-ai.ts). */
+  const askAboutRoom = (before?: () => void) => {
+    const messages = roomMessages()
+    if (!messages || !logMod) return
+    if (!messages.length) return void toast(tr('No messages to copy yet'))
+    const text = logMod.plainTranscript(messages)
+    before?.()
+    void import('./ask-ai').then((m) => m.openAskDialog(text))
+  }
+  const ASK_ROOM_TITLE = tr('Ask ChatGPT, Claude, Gemini or another assistant about these messages')
   const roomTextRow = (before?: () => void) =>
     el('div', { class: 'stack log-share' }, [
       el('div', { class: 'muted small', text: tr('Share the messages without the room key: as text, or as a page anyone can open in any browser or app.') }),
       el('div', { class: 'row' }, [
         button(tr('Copy as text'), copyAsText, 'ghost', COPY_TEXT_TITLE),
         button(tr('Page link'), () => openPageLink(before), 'ghost', PAGE_LINK_TITLE),
+        button(tr('Ask an AI'), () => askAboutRoom(before), 'ghost', ASK_ROOM_TITLE),
       ]),
     ])
 
@@ -2614,10 +2687,49 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     })
   }
 
+  // A device reachable on two media tiers publishes to both, and each room has a connection of
+  // its own (session.ts), so the same stream arrives once per tier. One copy is shown; the
+  // others wait here, keyed like the tile, and the next live one takes over when the shown
+  // copy ends or its room is left while the device is still in the other.
+  const streamTier = new WeakMap<MediaStream, Tier>()
+  const spareStreams = new Map<string, Array<{ stream: MediaStream; meta?: unknown }>>()
+  const liveStream = (s: MediaStream) => s.getTracks().some((t) => t.readyState === 'live')
+  function promoteSpare(peerId: string, id: string) {
+    const spares = (spareStreams.get(id) ?? []).filter((x) => liveStream(x.stream) && (!streamTier.has(x.stream) || sessions.has(streamTier.get(x.stream)!)))
+    const next = spares.shift()
+    if (spares.length) spareStreams.set(id, spares)
+    else spareStreams.delete(id)
+    if (next && !stageTiles.some((t) => t.id === id)) attachPeerStream(peerId, next.stream, next.meta)
+  }
+  /** Take a left tier's copies off the stage, and put a copy from a tier still joined back. */
+  function dropTierMedia(tier: Tier) {
+    for (const [id, spares] of [...spareStreams]) {
+      const kept = spares.filter((x) => streamTier.get(x.stream) !== tier)
+      if (kept.length) spareStreams.set(id, kept)
+      else spareStreams.delete(id)
+    }
+    for (const tile of stageTiles.filter((t) => t.peerId && streamTier.get(t.stream) === tier)) {
+      removeStageTile(tile)
+      const arr = peerMedia.get(tile.peerId!)
+      if (arr)
+        peerMedia.set(
+          tile.peerId!,
+          arr.filter((m) => m !== tile.media),
+        )
+      promoteSpare(tile.peerId!, tile.id)
+    }
+  }
   function attachPeerStream(peerId: string, stream: MediaStream, meta?: unknown) {
-    // A device reachable on two media tiers publishes to both, and Trystero hands the one
-    // shared peer connection's stream to every room, so it arrives once per tier.
-    if (stageTiles.some((t) => t.id === `${peerId}:${stream.id}`)) return
+    const id = `${peerId}:${stream.id}`
+    const shown = stageTiles.find((t) => t.id === id)
+    if (shown) {
+      if (shown.stream !== stream) {
+        const spares = spareStreams.get(id) ?? []
+        if (!spares.some((x) => x.stream === stream)) spares.push({ stream, meta })
+        spareStreams.set(id, spares)
+      }
+      return
+    }
     const m = asMeta(meta)
     const kind: SourceKind = m?.kind ?? (stream.getVideoTracks().length ? 'cam' : 'mic')
     const tile = addStageTile({ peerId, kind, label: sourceLabel(peerId, kind), stream })
@@ -2636,7 +2748,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // its last frame.
     const gone = () => {
       if (stream.getTracks().some((t) => t.readyState === 'live' && !t.muted)) return
-      if (stageTiles.includes(tile)) removeStageTile(tile)
+      if (!stageTiles.includes(tile)) return
+      removeStageTile(tile)
+      promoteSpare(peerId, tile.id)
     }
     const watchTrack = (t: MediaStreamTrack) => {
       t.addEventListener('ended', gone)
@@ -2671,6 +2785,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
   }
   function dropPeerMedia(peerId: string) {
+    for (const id of [...spareStreams.keys()]) if (id.startsWith(`${peerId}:`)) spareStreams.delete(id)
     for (const t of stageTiles.filter((t) => t.peerId === peerId)) removeStageTile(t)
     peerMedia.delete(peerId)
     pendingStreams.delete(peerId)
@@ -3156,9 +3271,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       pin.setAttribute('aria-pressed', String(pinned))
       return pin
     }
+    // The English names stay as aliases beside the visible, translated ones, so "/conectar"
+    // and "/connect" both find Connect.
+    const hit = (...names: string[]) => names.some((n) => n.toLowerCase().includes(filter.toLowerCase()))
     const renderItems = () => {
       menu.replaceChildren()
-      if (screenCapture && 'share screen'.includes(filter.toLowerCase())) {
+      if (screenCapture && hit('share screen', tr('Share screen'), tr('Stop sharing'), screenTitle())) {
         const b = button(
           screenLabel(),
           () => {
@@ -3185,7 +3303,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           menu.append(el('div', { class: 'tool-item' }, [add]))
         }
       }
-      if (p2pReady && ['go offline', 'reconnect', 'offline', 'rooms off'].some((w) => w.includes(filter.toLowerCase()))) {
+      if (p2pReady && hit('go offline', 'reconnect', 'offline', 'rooms off', tr('Go offline'), offlineLabel())) {
         const b = button(
           [icon(Power), offlineLabel()],
           () => {
@@ -3199,7 +3317,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         b.dataset.tool = OFFLINE_ENTRY
         menu.append(el('div', { class: 'tool-item' }, [b, pinToggle(OFFLINE_ENTRY, tr('Go offline'))]))
       }
-      if ('connect'.includes(filter.toLowerCase())) {
+      if (hit('connect', tr('Connect'))) {
         const b = button(
           [icon(RadioTower), tr('Connect')],
           () => {
@@ -3213,7 +3331,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         b.dataset.tool = CONNECT_ENTRY
         menu.append(el('div', { class: 'tool-item' }, [b, pinToggle(CONNECT_ENTRY, tr('Connect'))]))
       }
-      const list = orderedTools().filter((m) => m.name.toLowerCase().includes(filter.toLowerCase()))
+      const list = orderedTools().filter((m) => hit(m.name, m.id))
       for (const m of list) {
         const b = button(
           [icon(m.icon ?? Wrench), m.name],
@@ -3255,8 +3373,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (!menu.children.length) menu.append(el('div', { class: 'muted small', text: tr('No tool matches.') }))
     }
     renderItems()
-    menu.addEventListener('mouseenter', () => window.clearTimeout(launcherCloseTimer))
-    menu.addEventListener('mouseleave', scheduleLauncherClose)
+    menu.addEventListener('pointerenter', (e) => e.pointerType === 'mouse' && window.clearTimeout(launcherCloseTimer))
+    menu.addEventListener('pointerleave', (e) => e.pointerType === 'mouse' && scheduleLauncherClose())
     document.body.append(menu)
     placeMenu(menu, (anchor ?? topbar).getBoundingClientRect())
     launcher = menu
@@ -3276,11 +3394,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       anchor.focus()
     })
   }
-  /** Give a button hover-open behavior for the launcher. */
+  /** Give a button hover-open behavior for the launcher, for a mouse only: a tap on a touch
+   *  screen also fires mouseenter and then a mouseleave at (0, 0), which closed the launcher
+   *  its own click had just opened. A tap opens it with the click and leaves it open. */
   const hoverTools = (b: HTMLElement) => {
     b.setAttribute('aria-expanded', 'false')
-    b.addEventListener('mouseenter', () => openTools('', b))
-    b.addEventListener('mouseleave', scheduleLauncherClose)
+    b.addEventListener('pointerenter', (e) => e.pointerType === 'mouse' && openTools('', b))
+    b.addEventListener('pointerleave', (e) => e.pointerType === 'mouse' && scheduleLauncherClose())
     return b
   }
 
@@ -3314,7 +3434,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const tool = 'default' in loaded ? loaded.default : loaded
       await tool.activate(container, createContext(m, roomCaps))
       if (removed) tool.deactivate?.(container)
-      else mod = tool
+      else {
+        mod = tool
+        // addCard scrolled to the card while it held only its title; the body filled in after,
+        // which left a new card below the fold with its title alone showing.
+        if (focus && card.isConnected) card.scrollIntoView({ block: card.offsetHeight > feed.clientHeight ? 'start' : 'nearest' })
+      }
     } catch (e) {
       // A chunk gone after a deploy reloads into the tool (null) or says why in the card.
       const stale = isStaleChunk(e) ? staleToolNotice(m) : undefined
@@ -3415,9 +3540,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const text = ta.value.trim()
     if (!text) return
     if (text.startsWith('/')) {
-      openTools(text.slice(1).trim(), slashBtn)
+      // One match opens at once; several open the filtered launcher with focus in it, so the
+      // keyboard can pick one (focus left in the emptied field reached nothing).
+      openTools(text.slice(1).trim(), slashBtn, true)
+      const entries = launcher?.querySelectorAll<HTMLElement>('.tool-item > button.tool-open') ?? []
       ta.value = ''
       autosize()
+      if (entries.length === 1) entries[0].click()
       return
     }
     // The placeholder invites typing a join code right here: a generated-shape code
@@ -3429,10 +3558,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     remember({ id, deviceId: selfDeviceId(), name: displayName, text, ts, kind: 'chat', tier: 'me', rooms: openRooms() })
     shownIds.add(msgKey(ownDeviceId(), id))
     // In a persistent room every message also goes to the log, whoever is connected, except
-    // one holding a terminal share link: the log keeps it for 90 days with no way to take it
-    // back, and the shell it opens is live for as long as the host's session runs.
+    // one holding a terminal, room or pairing link (key-links.ts): the log keeps it for 90 days
+    // with no way to take it back, and serves it to every read-link holder.
     const logged = !!roomLog?.canWrite && !!memberRoom && codeLabel === memberRoom.code
-    if (logged && carriesTermLink(text)) node.append(el('div', { class: 'log-meta' }, [el('span', { class: 'log-saved', text: tr('not saved: holds a terminal link') })]))
+    const unsaved = !logged ? '' : carriesTermLink(text) ? tr('not saved: holds a terminal link') : carriesKeyLink(text) ? tr('not saved: holds a room or pairing link') : ''
+    if (unsaved) node.append(el('div', { class: 'log-meta' }, [el('span', { class: 'log-saved', text: unsaved })]))
     else if (logged) void appendToLog(node, id, text)
     const found = p2pReady ? chatCodeCandidate(text) : null
     const c = found && found.code !== codeLabel ? found : null
@@ -3468,7 +3598,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       void sendChatAll(text, id).then((keys) => setDelivery(line, keys))
     } else if (queued && line) {
       outbox.push({ text, id, code: codeLabel, line })
-      toast(logged ? tr('Saving to the room history. No device is connected right now.') : tr('No one connected. Message queued; sends when a device joins'))
+      // Once per queue: the line under each message says it already, and a toast per message
+      // stacked over the composer on a phone.
+      if (outbox.length === 1)
+        toast(logged ? tr('Saving to the room history. No device is connected right now.') : tr('No one connected. Message queued; sends when a device joins'))
     }
     ta.value = ''
     autosize()
@@ -3664,8 +3797,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       button(icon(Paperclip), () => fileInput.click(), 'icon', tr('Attach a file')),
       button(icon(ImageIcon), () => imgInput.click(), 'icon', tr('Attach an image')),
       button(icon(Mic), () => void startMedia('audio'), 'icon', tr('Share your microphone (paired/code devices only; can live-caption you on-device)')),
-      button(icon(Video), () => void startMedia('video'), 'icon', tr('Share your camera (paired/code devices only)')),
-      button(icon(ScreenShare), () => void startMedia('screen'), 'icon', tr('Share your screen (paired/code devices only)')),
+      button(icon(Video), () => void startMedia('video'), 'icon', tr('Share your camera and microphone (paired/code devices only)')),
+      // Not where the browser cannot capture a screen (phones), as in the top bar: the press
+      // ended in a toast that read as a refused permission.
+      ...(screenCapture ? [button(icon(ScreenShare), () => void startMedia('screen'), 'icon', tr('Share your screen (paired/code devices only)'))] : []),
       micToggle,
       camToggle,
       button(icon(CircleStop), stopMedia, 'icon', tr('Stop sharing cam/mic/screen')),
@@ -3829,7 +3964,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // publishes into nearby, so a stream arriving there is a modified client behind the
     // same public IP, and a 'screen' one would take over the stage.
     onPeerStream: (peerId, stream, meta) => {
-      if (MEDIA_TIERS.includes(tier)) maybeAttachStream(peerId, stream, meta)
+      if (!MEDIA_TIERS.includes(tier)) return
+      streamTier.set(stream, tier)
+      maybeAttachStream(peerId, stream, meta)
     },
     onPeerTransport: (t) => {
       if (!sessions.has(tier)) return
@@ -3894,8 +4031,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // went off and on again was joined a second time by the on, and the two sessions shared
   // one Trystero room, the first left registered and never left.
   const joining = new Map<Tier, { roomId: string; run: Promise<RoomSession | null> }>()
+  // The room each tier should be in. A join that resolves for another room (the pairing link
+  // was reset, or the tier left, while it was still connecting) leaves again rather than
+  // taking the tier's place unseen by leaveTier.
+  const wanted = new Map<Tier, string>()
   function joinTier(tier: Tier, room: { roomId: string; password: string }): Promise<RoomSession | null> {
     if (offline) return Promise.resolve(null)
+    wanted.set(tier, room.roomId)
     const existing = sessions.get(tier)
     if (existing) return Promise.resolve(existing)
     const pending = joining.get(tier)
@@ -3928,6 +4070,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         if (offline) mod.disconnectAll()
         return null
       }
+      if (wanted.get(tier) !== room.roomId || sessions.has(tier)) {
+        await s.leave()
+        return null
+      }
       sessions.set(tier, s)
       rosters.set(tier, [])
       applyHistory() // before any handshake completes, so the first peer is already governed
@@ -3940,13 +4086,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       sys(
         e instanceof CryptoUnsupportedError
           ? tr('P2P unavailable on this browser. Local tools still work.')
-          : tr('Could not connect ({tier}): {error}', { tier, error: (e as Error).message }),
+          : tr('Could not connect ({tier}): {error}', { tier: TIER_LABELS[tier](), error: (e as Error).message }),
       )
       return null
     }
   }
 
   async function leaveTier(tier: Tier) {
+    wanted.delete(tier)
     const s = sessions.get(tier)
     if (!s) return
     const held = (rosters.get(tier) ?? []).map((p) => p.peerId)
@@ -3962,6 +4109,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // have no signalling path left to arrive on, so media from a peer no other media tier
     // reaches would stay on the stage on its last frame.
     for (const id of held) if (!onMediaTier(id)) dropPeerMedia(id)
+    if (MEDIA_TIERS.includes(tier)) dropTierMedia(tier)
     renderRoster()
     updateStatus()
     await s.leave()
@@ -4095,16 +4243,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // An invite to the room being left would send its invitee into a room nobody is in.
     void withdrawInvites((pend) => pend.code !== code)
     await leaveTier('code')
-    const stale = outbox.filter((m) => m.code && m.code !== code)
-    if (stale.length) {
-      for (const m of stale) outbox.splice(outbox.indexOf(m), 1)
+    // One typed with no code room open was meant for this person's own devices: joining a
+    // code room would hand it to whoever is there, so it is dropped too.
+    const stale = outbox.filter((m) => (m.code || code) && m.code !== (code ?? ''))
+    for (const m of stale) outbox.splice(outbox.indexOf(m), 1)
+    const forRoom = stale.filter((m) => m.code)
+    if (forRoom.length)
       sys(
-        trp(stale.length, 'Dropped {n} queued message typed for {code}.', 'Dropped {n} queued messages typed for {code}.', {
-          n: stale.length,
-          code: stale[0].code.toUpperCase(),
+        trp(forRoom.length, 'Dropped {n} queued message typed for {code}.', 'Dropped {n} queued messages typed for {code}.', {
+          n: forRoom.length,
+          code: forRoom[0].code.toUpperCase(),
         }),
       )
-    }
+    const outside = stale.length - forRoom.length
+    if (outside) sys(trp(outside, 'Dropped {n} queued message typed outside a code room.', 'Dropped {n} queued messages typed outside a code room.'))
     if (code) {
       setCodeLabel(code)
       if (!(await joinTier('code', await codeRoom(code)))) {
@@ -4961,8 +5113,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
             return
           }
         }
-        await copyText(inviteLink(code))
-        toast(tr('Room link copied'))
+        // In a persistent room the link is the member link, which carries write access and the
+        // whole history: said as the code chip says it.
+        const persistent = inPersistentRoom()
+        if (await copyText(inviteLink(code))) toast(persistent ? tr('Member link copied. Anyone with it can read the whole history.') : tr('Room link copied'))
       })()
     },
     'icon room-link',
@@ -5050,44 +5204,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   if (stageView) document.documentElement.classList.add('stage-view') // chromeless: CSS shows only the stage
 
   // ---------- on-screen keyboard ----------
-  // Opening the keyboard leaves the layout viewport alone and shrinks the visual one, and
-  // .app-shell is a fixed grid that clips its overflow, so the page cannot scroll the field
-  // into view the way an ordinary document would: the composer simply ends up underneath the
-  // keyboard. Publish the occluded height and let the sheet inset the shell by it, which
-  // keeps the feed on screen too instead of trading one for the other. visualViewport is
-  // the signal read here; window.innerHeight moves on some browsers and not others. Where
-  // visualViewport is absent (older Safari, any non-browser host) this whole block is a
-  // no-op and the layout is unchanged.
-  const vviewport = window.visualViewport
-  if (vviewport) {
-    const root = document.documentElement
-    let written = 0
-    const applyKeyboardInset = () => {
-      // Pinch zoom shrinks the visual viewport as well, and insetting for that would shrink
-      // the page underneath the user's own zoom, so only an unzoomed viewport is occlusion.
-      const occluded = vviewport.scale > 1.01 ? 0 : Math.max(0, Math.round(window.innerHeight - vviewport.height - vviewport.offsetTop))
-      if (occluded === written) return // resize and scroll both fire per frame while a keyboard animates
-      written = occluded
-      // Per-property CSSOM, never a style attribute: `style-src 'self'` blocks the attribute
-      // and permits this.
-      root.style.setProperty('--kb-inset', `${occluded}px`)
-    }
-    vviewport.addEventListener('resize', applyKeyboardInset)
-    vviewport.addEventListener('scroll', applyKeyboardInset)
-    applyKeyboardInset()
-    // The console mounts once for the life of the page, so unload is its teardown: the
-    // listeners and the property come off with it rather than outliving the shell they inset
-    // (a bfcache restore re-runs mount and would otherwise stack a second pair).
-    window.addEventListener(
-      'pagehide',
-      () => {
-        vviewport.removeEventListener('resize', applyKeyboardInset)
-        vviewport.removeEventListener('scroll', applyKeyboardInset)
-        root.style.removeProperty('--kb-inset')
-      },
-      { once: true },
-    )
-  }
+  // .app-shell is a fixed grid that clips its overflow; the sheet insets it by the keyboard,
+  // which keeps the feed on screen too instead of trading one for the other.
+  trackKeyboardInset()
   // What this device already holds, restored on load, so closing the tab is not the same
   // as losing the thread. Collapsed and at the top, exactly like a peer's backfill.
   // A read link shows one room's log, not what this device holds from other rooms.
@@ -5175,7 +5294,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       rec.start()
       notifyStage()
     },
-    stageLink: () => (codeLabel ? `${location.origin}${location.pathname}#/stage/${codeLabel}` : null),
+    // None in a persistent room: #/stage/<code> would carry its live code.
+    stageLink: () => (codeLabel && !inPersistentRoom() ? `${location.origin}${location.pathname}#/stage/${codeLabel}` : null),
     onChange(cb) {
       stageSubs.add(cb)
       return () => stageSubs.delete(cb)
@@ -5228,14 +5348,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // is still rewritten from this device's own state, as a join would.
       if (code === codeLabel && sessions.has('code')) syncCodeUrl()
       else if (code.length >= 4) {
-        void setCode(code).then((ok) => {
-          if (ok)
+        void (async () => {
+          // A reload or a language switch lands on the #/join/ address this device wrote for
+          // its own room, which is not an invite from anyone.
+          const own = (await getItem<string>('join-code').catch(() => undefined)) === code
+          if ((await setCode(code)) && !own)
             sys(
               tr("Joined code {code} from your invite link. You're in the same room as whoever sent it.", {
                 code: code.toUpperCase(),
               }),
             )
-        })
+        })()
       }
     }
   }).start()
@@ -5330,6 +5453,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         el('span', { role: 'status', text: tr('Read-only link: you can read this room, not post in it.') }),
         button(tr('Copy as text'), copyAsText, 'ghost small', COPY_TEXT_TITLE),
         button(tr('Page link'), () => openPageLink(), 'ghost small', PAGE_LINK_TITLE),
+        button(tr('Ask an AI'), () => askAboutRoom(), 'ghost small', ASK_ROOM_TITLE),
       ]),
     )
     // Rooms off holds for the device: this tab follows a change made in another tab, and one
@@ -5384,8 +5508,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  re-scan-on-focus switch, on by default), and this owns whether there is a card at all.
    *  Split any other way, a tab collects a fresh card on every focus while an older card
    *  updates itself underneath it. */
+  /** The app's own link (a room invite, Download App's link, a page link) just copied from
+   *  here: opening the Clipboard card for it ran a phishing check on urletc's own address. */
+  const ownLink = (items: Detected[]) => {
+    const text = items.length === 1 ? items[0].text?.trim() : undefined
+    if (!text || /\s/.test(text)) return false
+    try {
+      return new URL(text).origin === location.origin
+    } catch {
+      return false
+    }
+  }
   const openClipboardTool = async (items: Detected[]) => {
     lastClipboardSig = clipboardSignature(items)
+    if (ownLink(items)) return
     if (!clipboardTool || feedInner.querySelector('details.card[data-tool="clipboard"]')) return
     await launchTool(clipboardTool)
   }
@@ -5395,8 +5531,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // not lost to a one-shot boot read, which never surfaced an image copied later.
   // Deduplicated against the last content seen, so refocusing an unchanged clipboard
   // appends nothing.
+  // The Clipboard card's "Re-scan ... when this tab regains focus" box (on unless unticked)
+  // governs this too: unticked, a closed card must not come back with what was copied meanwhile.
   window.addEventListener('focus', () => {
     void (async () => {
+      if ((await getItem<boolean>('tool:clipboard:watch-on-focus').catch(() => false)) === false) return
       const items = await readClipboardIfGranted()
       if (!items.length) return
       if (clipboardSignature(items) === lastClipboardSig) return

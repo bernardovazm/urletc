@@ -12,6 +12,7 @@
 // field a record carries is type- and length-checked before anyone renders it.
 
 import { schnorr, utils } from '@noble/secp256k1'
+import { nostrNow } from './clock-core.mjs'
 
 export const LOG_KIND = 7421
 export const DELETE_KIND = 5
@@ -304,7 +305,10 @@ export const newRecordId = () => toB64u(crypto.getRandomValues(new Uint8Array(16
 
 export const newOuterKey = () => toHex(utils.randomSecretKey())
 export const outerPub = (skHex) => toHex(schnorr.getPublicKey(fromHex(skHex)))
-const nowS = () => Math.floor(Date.now() / 1000)
+// The site's clock (clock-core.mjs), as the rendezvous uses: a member whose clock runs
+// minutes behind would otherwise stamp events older than the others' live `since`, and they
+// would see its messages only after a reload.
+const nowS = nostrNow
 
 export async function signEvent(skHex, { kind, tags, content, created_at = nowS() }) {
   const pubkey = outerPub(skHex)

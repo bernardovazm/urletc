@@ -335,7 +335,8 @@ const tool: ToolModule = {
       recognition = r
       r.continuous = true
       r.interimResults = true
-      r.lang = (LANGS.find((l) => l.v === langSel.value) ?? LANGS[0]).bcp
+      // Web Speech does not detect the language: Auto-detect asks for the browser's own.
+      r.lang = langSel.value ? (LANGS.find((l) => l.v === langSel.value) ?? LANGS[0]).bcp : navigator.language || locale()
       let finalText = out.textContent ?? ''
       r.onresult = (ev) => {
         let interim = ''

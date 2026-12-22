@@ -1061,7 +1061,7 @@ export function ageText(ts: number): string {
   const m = Math.round(s / 60)
   if (m < 90) return tp(m, '{n} min old', '{n} min old')
   const h = Math.round(m / 60)
-  return h < 48 ? tp(h, '{n}h old', '{n}h old') : tp(Math.round(h / 24), '{n} days old', '{n} days old')
+  return h < 48 ? tp(h, '{n}h old', '{n}h old') : tp(Math.round(h / 24), '{n} day old', '{n} days old')
 }
 
 export function sizeText(bytes: number): string {

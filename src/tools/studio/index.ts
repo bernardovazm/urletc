@@ -98,7 +98,7 @@ const tool: ToolModule = {
       list.replaceChildren(
         ...sources.map((s) => {
           const ctlRow = el('div', { class: 'row' }, [
-            el('span', { class: 'badge', text: s.kind }),
+            el('span', { class: 'badge', text: s.kind === 'cam' ? t('Camera') : s.kind === 'screen' ? t('Screen') : t('Mic') }),
             el('span', { class: 'src-name', text: s.local ? t('{name} (you)', { name: s.label }) : s.label }),
             el('span', { class: 'spacer' }),
           ])

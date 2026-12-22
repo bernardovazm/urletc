@@ -52,8 +52,8 @@ export interface ClipboardCaps {
   writeImage(png: Blob): Promise<void>
 }
 
-/** The join code of the code room this device is in, a persistent room's live code included;
- *  null when it is in none. Gated by 'room'. */
+/** The join code of the code room this device is in; null when it is in none, or in a
+ *  persistent room, whose live code is never handed out. Gated by 'room'. */
 export interface RoomCaps {
   code(): string | null
   /** Called with the new code (or null) each time the device changes room; returns the

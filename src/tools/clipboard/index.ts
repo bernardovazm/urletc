@@ -423,9 +423,9 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
         el('div', {
           class: 'muted',
           text: new Intl.ListFormat(locale(), { type: 'unit' }).format([
-            tp(s.words, '{n} words', '{n} words'),
-            tp(s.chars, '{n} chars', '{n} chars'),
-            tp(s.lines, '{n} lines', '{n} lines'),
+            tp(s.words, '{n} word', '{n} words'),
+            tp(s.chars, '{n} char', '{n} chars'),
+            tp(s.lines, '{n} line', '{n} lines'),
           ]),
         }),
         el('div', { class: 'row' }, [copyButton(() => d.text ?? '', ctx.clipboard.write)]),

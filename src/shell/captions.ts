@@ -7,6 +7,8 @@
 // instead of lagging or queueing unboundedly. The worker and decode AudioContext are torn
 // down by disposeCaptions() when captioning ends.
 
+import { t } from '../core/i18n'
+
 const MODEL = 'Xenova/whisper-tiny' // smallest model; realtime latency matters more than accuracy
 
 let worker: Worker | null = null
@@ -75,10 +77,14 @@ function transcribe(audio: Float32Array, language: string, onStatus: (s: string)
     const onMsg = (e: MessageEvent) => {
       const m = e.data
       if (m.id !== id) return
-      if (m.type === 'status') onStatus(m.text)
-      else if (m.type === 'progress') {
+      // Only the model load is said: the per-take detect and transcribe steps would replace
+      // the caption lines on screen every few seconds. The worker names the step; the text is
+      // worded here, as the STT tool does.
+      if (m.type === 'status') {
+        if (m.step === 'load') onStatus(t('Loading model. First run downloads and caches it...'))
+      } else if (m.type === 'progress') {
         if (m.data?.status === 'progress' && typeof m.data.progress === 'number') {
-          onStatus(`Downloading caption model... ${Math.round(m.data.progress)}%`)
+          onStatus(t('Downloading caption model... {pct}%', { pct: Math.round(m.data.progress) }))
         }
       } else if (m.type === 'result') {
         w.removeEventListener('message', onMsg)
@@ -102,7 +108,7 @@ function keepLine(text: string): boolean {
 export function startCaptions(stream: MediaStream, onLine: (text: string) => void, onStatus: (s: string) => void): CaptionsHandle {
   const track = stream.getAudioTracks()[0]
   if (!track) {
-    onStatus('No microphone track to caption.')
+    onStatus(t('No microphone track to caption.'))
     return { stop() {}, setEnabled() {} }
   }
   // Clone so stopping captions never touches the live share. The reverse holds too:

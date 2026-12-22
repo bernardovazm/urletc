@@ -73,6 +73,7 @@ const tool: ToolModule = {
         open: (a) => void openHere(code, a),
         openTab: (a) => window.open(`/#/shell/${code}/${a.id}`, '_blank', 'noopener'),
         write: ctx.clipboard.write,
+        inConsole: true,
       })
     }
     void show(ctx.room.code())

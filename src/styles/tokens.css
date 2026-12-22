@@ -290,6 +290,13 @@ select {
   border-radius: var(--radius-sm);
   padding: 0.5rem 0.65rem;
 }
+/* A select is as wide as its longest option, which in Portuguese passed a phone's width and
+   let the card be dragged sideways; capped, the closed control truncates and the list still
+   shows each option whole. */
+select {
+  max-width: 100%;
+  min-width: 0;
+}
 input:focus,
 textarea:focus,
 select:focus {
@@ -531,7 +538,8 @@ label.row > span {
   overflow-wrap: anywhere;
 }
 .feed-item > .del,
-.feed-item > .copy {
+.feed-item > .copy,
+.feed-item > .ask {
   position: absolute;
   top: -0.35rem;
   right: -0.35rem;
@@ -546,6 +554,9 @@ label.row > span {
 .feed-item > .copy {
   right: 1.9rem;
 }
+.feed-item > .ask {
+  right: 4.15rem;
+}
 /* A status line that asks something (an invite, a history request) keeps its answers clear
    of the corner controls: it has no copy control, since its words are not worth copying,
    and its content stays out from under delete, which otherwise sat over an answer that
@@ -559,14 +570,17 @@ label.row > span {
 .feed-item:hover > .del,
 .feed-item:focus-within > .del,
 .feed-item:hover > .copy,
-.feed-item:focus-within > .copy {
+.feed-item:focus-within > .copy,
+.feed-item:hover > .ask,
+.feed-item:focus-within > .ask {
   opacity: 1;
 }
 /* The touch counterpart of :hover, and deliberately not a media query: it is set from the
    pointerdown/up pair in addCard, so a tap sets it and a mouse on the same hybrid device
    still gets hover. Exactly one item carries it at a time. */
 .feed-item.revealed > .del,
-.feed-item.revealed > .copy {
+.feed-item.revealed > .copy,
+.feed-item.revealed > .ask {
   opacity: 1;
 }
 /* Hidden is also untappable by touch: on a phone the controls sit inside the card, and a
@@ -575,12 +589,14 @@ label.row > span {
    hover; the media query covers the first tap on a touch-only screen. A sticky :hover after
    a tap shows the controls, so it leaves them tappable too. */
 :root.touch-input .feed-item:not(.revealed):not(:focus-within):not(:hover) > .del:not(.armed),
-:root.touch-input .feed-item:not(.revealed):not(:focus-within):not(:hover) > .copy {
+:root.touch-input .feed-item:not(.revealed):not(:focus-within):not(:hover) > .copy,
+:root.touch-input .feed-item:not(.revealed):not(:focus-within):not(:hover) > .ask {
   pointer-events: none;
 }
 @media (hover: none) {
   .feed-item:not(.revealed):not(:focus-within):not(:hover) > .del:not(.armed),
-  .feed-item:not(.revealed):not(:focus-within):not(:hover) > .copy {
+  .feed-item:not(.revealed):not(:focus-within):not(:hover) > .copy,
+  .feed-item:not(.revealed):not(:focus-within):not(:hover) > .ask {
     pointer-events: none;
   }
 }
@@ -969,12 +985,13 @@ button.refresh-rooms.busy > .ico {
   font-size: 0.78rem;
   flex: none;
 }
+/* Generated names (three hyphenated parts) tell devices apart only whole, so a name wraps
+   at a hyphen instead of ellipsing two devices down to the same first word. */
 .peer .name {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
 }
 /* presence rows lead with the unspoofable key fingerprint; the self-asserted name is
    demoted so a stranger cannot dress up as one of your paired devices */
@@ -988,8 +1005,8 @@ button.refresh-rooms.busy > .ico {
   font-size: 0.82rem;
 }
 /* The row is a no-wrap flex line and .badge has no flex-basis, so in a narrow sidebar the
-   state chip would clip or wrap its own text instead of letting .peer .name (which has
-   ellipsis) absorb the squeeze. */
+   state chip would clip or wrap its own text instead of letting .peer .name (which wraps)
+   absorb the squeeze. */
 .peer .peer-state,
 .peer .peer-relay {
   flex: none;
@@ -1757,7 +1774,22 @@ video.tile {
 .tile-cover-text span {
   opacity: 0.8;
 }
-/* the tile's own controls (spotlight, full screen, remove) stay usable over the cover */
+/* the tile's own controls (spotlight, full screen, remove) stay usable over the cover, in a
+   strip of their own under it: a phone's thumbnail (113x71 px at 390 px wide) put them over
+   Show, and clipped the cover's text. A covered tile is tall enough for its cover, and the
+   cover scrolls if a narrow column still cannot hold it. */
+.stage-tile.covered {
+  min-height: 15rem;
+}
+.stage-tile.covered video.tile {
+  height: 100%;
+  min-height: 15rem;
+}
+.stage-tile.covered .tile-cover {
+  bottom: 2.75rem;
+  overflow: auto;
+  justify-content: safe center;
+}
 .stage-tile.covered .tile-foot {
   z-index: 1;
 }
@@ -2191,10 +2223,13 @@ pre {
     grid-template-columns: repeat(2, 1fr);
   }
   /* The icon is wider than the text-presentation glyphs it replaced; at 390px the
-     narrower padding gives that width back, so "Share screen", "Speech to Text" and "Link
-     Shortener" fit without an ellipsis. */
+     narrower padding gives that width back. Translated names run longer (pt-BR cut 9 of 30
+     at 390px on one line), so a name wraps instead of ellipsing. */
   .menu.tool-grid .tool-item > button.tool-open {
     padding-inline: 0.5rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
   }
 }
 details > summary {
@@ -3259,12 +3294,16 @@ input.log-link-input {
      it moves inside. At this width it is usually also a touch screen, where it is revealed
      by tapping the card rather than by a hover that cannot happen. */
   .feed-item > .del,
-  .feed-item > .copy {
+  .feed-item > .copy,
+  .feed-item > .ask {
     top: 0.15rem;
     right: 0.15rem;
   }
   .feed-item > .copy {
     right: 2.4rem;
+  }
+  .feed-item > .ask {
+    right: 4.65rem;
   }
   .composer-wrap {
     padding: 0.4rem 0.7rem 0.7rem;
@@ -3325,7 +3364,7 @@ input.log-link-input {
 .term-view {
   display: flex;
   flex-direction: column;
-  height: 100dvh;
+  height: calc(100dvh - var(--kb-inset));
   background: var(--bg);
 }
 .term-bar {
@@ -3384,6 +3423,13 @@ input.log-link-input {
   max-width: 24rem;
   margin: 0 auto;
   padding: 1.1rem;
+}
+/* The field and a room's list scroll inside the page's fixed height: a list longer than a
+   phone's screen would otherwise be cut off. */
+.term-view > .term-form {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
 .term-form p {
   margin: 0;
@@ -3516,4 +3562,46 @@ input.log-link-input {
 .shell-changed {
   flex-basis: 100%;
   color: var(--warn);
+}
+
+/* Ask an AI (src/shell/ask-ai.ts). Each service is a link rather than a button, so a tap on a
+   phone hands it to that service's app. */
+.ask-providers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.ask-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  text-decoration: none;
+}
+.ask-link:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+.ask-text,
+.ask-answer {
+  max-height: 12rem;
+  margin: 0.4rem 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.ask-answer:empty {
+  display: none;
+}
+
+/* The mute and blank toggles carry the same glyphs as the start buttons beside them; colour
+   tells them apart: green while the track runs, red while it is muted or blanked. */
+.composer .bar .live-toggle[aria-pressed='false'] {
+  color: var(--ok);
+  border-color: color-mix(in oklab, var(--ok) 55%, transparent);
+}
+.composer .bar .live-toggle[aria-pressed='true'] {
+  color: var(--danger);
+  border-color: color-mix(in oklab, var(--danger) 55%, transparent);
 }

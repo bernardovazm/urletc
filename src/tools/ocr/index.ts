@@ -233,7 +233,8 @@ const tool: ToolModule = {
     window.clearTimeout(idleTimer)
     const file = el('input', { type: 'file', accept: 'image/*' }) as HTMLInputElement
     const status = el('div', { class: 'muted' })
-    const preview = el('img', { class: 'preview', alt: t('OCR input preview') }) as HTMLImageElement
+    // Hidden until it has an image: an img with no src draws the broken-image icon.
+    const preview = el('img', { class: 'preview hidden', alt: t('OCR input preview') }) as HTMLImageElement
     const out = el('pre', { class: 'muted', text: t('extracted text') })
     let previewUrl = ''
 
@@ -242,6 +243,7 @@ const tool: ToolModule = {
       const url = URL.createObjectURL(src)
       previewUrl = url
       preview.src = url
+      preview.classList.remove('hidden')
       preview.onload = () => URL.revokeObjectURL(url)
       preview.onerror = () => URL.revokeObjectURL(url) // decode failure would otherwise leak the URL
       status.textContent = t('Loading the OCR engine and language. The first run downloads the model.')

@@ -8638,9 +8638,13 @@ with sync_playwright() as p:
     gpg.on('pageerror', lambda e: gerrs.append(str(e)))
     gpg.on('dialog', lambda d: (gdialogs.append(d.type), d.dismiss()))
     gpg.add_init_script(COUNT_READS)
+    # The clipboard is the browser's, so it still holds whatever an earlier check copied. The
+    # probe goes on it from a page of the same origin that is not the app, so the app's first
+    # read, and the first entry of its clipboard history, is the probe.
+    gpg.goto(f'{BASE}/llms.txt')
+    gpg.evaluate('t => navigator.clipboard.writeText(t)', CLIP_TEXT)
     gpg.goto(BASE)
     gpg.wait_for_selector('.composer', timeout=30000)
-    gpg.evaluate('t => navigator.clipboard.writeText(t)', CLIP_TEXT)
     check('clipboard: the probe text really is on the clipboard',
           gpg.evaluate('navigator.clipboard.readText()') == CLIP_TEXT)
     gpg.reload()

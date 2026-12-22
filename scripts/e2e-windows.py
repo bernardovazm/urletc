@@ -1274,8 +1274,13 @@ def explorer_suite():
     check('explorer: opened from Explorer, the exe makes no console window', not consoles, str(consoles))
     check('explorer: a start that fails there says why in a box titled urletc', any(t.startswith('That is not a room link or code') for t in texts), str(texts)[-300:])
     if boxes:
-        user32.PostMessageW(boxes[0][0], 0x0111, 1, 0)  # WM_COMMAND IDOK
+        # An OK-only message box gives its one button the id IDCANCEL, and ignores IDOK.
+        user32.PostMessageW(boxes[0][0], 0x0111, 2, 0)  # WM_COMMAND IDCANCEL
         check('explorer: and OK closes it', bool(wait_for(lambda: not user32.IsWindowVisible(boxes[0][0]), 15)))
+    # A box left open would count as a second dialog in every later question.
+    for w in visible_windows():
+        if w[2] == '#32770' and w[3] == 'urletc' and w[0] not in before:
+            user32.PostMessageW(w[0], 0x0111, 2, 0)
 
 
 def policy(name):

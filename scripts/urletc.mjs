@@ -58,6 +58,7 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -87,7 +88,28 @@ const CLOCK_RESYNC_MS = 60 * 60_000
 const APP_ID = process.env.URLETC_NS ? `urletc-${process.env.URLETC_NS}` : 'urletc'
 // The commit the single-file build was made from; empty when running from a checkout.
 const BUILD = typeof __URLETC_BUILD__ === 'string' ? __URLETC_BUILD__ : ''
+// What status and the tray's Details show as the version: the commit, short.
+const VERSION = /^[0-9a-f]{40}$/.test(BUILD) ? BUILD.slice(0, 7) : BUILD || 'checkout'
 const WIN = process.platform === 'win32'
+
+// Windows gives a console program it starts from Explorer or the Run key a console window of its
+// own (on Windows 11, a Windows Terminal window), and start used to keep it on screen, blank, for
+// as long as it waited for the agent and the tray: seconds on a slow computer, at every sign-in.
+// urletc.exe's manifest asks Windows 11 24H2 and later for no console in that case
+// (consoleAllocationPolicy, scripts/term-exe.mjs), while a terminal still lends it its own; on
+// an earlier Windows, start runs again as a copy without one (detachedStart). Either way a
+// failed start says why in a message box (main).
+
+/** Whether this run has no console: Node opens the NUL device for each standard stream Windows
+ *  gave it none for, which fstat names by its device type (FILE_DEVICE_NULL). */
+function noConsole() {
+  if (!WIN) return false
+  try {
+    return [0, 1, 2].every((fd) => fstatSync(fd).rdev === 0x15 << 16)
+  } catch {
+    return false
+  }
+}
 /** How a person runs this program again, for the usage line and the hints: the exe by the name
  *  it was saved under (a second download is "urletc (1).exe"), else node and the file. */
 export function runCommand({ sea, win, execPath, build }) {
@@ -288,12 +310,14 @@ export function parseArgs(argv) {
 }
 
 /** The room in a clipboard that Windows start reads when nothing is saved: only a whole
- *  `<origin>/#/shell/<code>…` link, which is what Download App copies, so an ordinary invite
- *  link copied for sharing never puts a fresh install in a room. */
+ *  `<origin>/#/shell/<code>` link, which is what Download App copies, so neither an invite nor
+ *  a computer's link (…/#/shell/<code>/<computer>, copied to open someone else's terminal)
+ *  ever puts a fresh install in a room. */
 export function clipboardRoom(text, origin = ORIGIN) {
   const t = String(text ?? '').trim()
   if (!t.startsWith(`${origin.replace(/\/+$/, '')}/#/shell/`)) return null
-  return core.parseShellLink(t)?.code ?? null
+  const link = core.parseShellLink(t)
+  return link && !link.id && !link.name ? link.code : null
 }
 
 /** The shell's environment: what a login shell needs, and nothing that reaches other
@@ -516,7 +540,9 @@ function saveConfig(c) {
  */
 async function loadConfig() {
   const c = readJson(statePath('agent.json'))
-  const machine = machineId()
+  // An id that could not be read (reg.exe slow at sign-in, or refused) says nothing about the
+  // computer: the file's own id stands, so its key, room and settings stay.
+  const machine = machineId() || (typeof c?.machine === 'string' ? c.machine : '')
   const known = (c?.v === 1 || c?.v === CONFIG_VERSION) && c.machine === machine && typeof c.key === 'string'
   let key = known ? c.key : ''
   try {
@@ -639,15 +665,23 @@ const EVAL_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 
  *  script(1), in a session of its own. */
 async function linuxPty({ cols, rows, marker }) {
   const shell = loginShell()
-  const child = spawn('script', ['-qfec', `stty rows ${rows} cols ${cols} 2>/dev/null; exec ${shq(shell)} -l`, '/dev/null'], {
-    env: cleanEnv(process.env, shell, marker),
+  // script(1) runs its -c string with $SHELL -c, so it gets /bin/sh: a nushell or pwsh login
+  // shell cannot read the POSIX line. The login shell gets its own SHELL back through exec.
+  const line = `stty rows ${rows} cols ${cols} 2>/dev/null; SHELL=${shq(shell)} exec ${shq(shell)} -l`
+  const child = spawn('script', ['-qfec', line, '/dev/null'], {
+    env: cleanEnv(process.env, '/bin/sh', marker),
     stdio: ['pipe', 'pipe', 'pipe'],
     cwd: os.homedir(),
     detached: true,
   })
+  // A failed fork (EAGAIN at the account's process limit) arrives as 'error'; unheard, it
+  // would end the agent and every other session.
+  let failed = null
+  child.on('error', (e) => (failed = e))
   let shellPid = 0
   let slave = ''
-  for (let i = 0; i < 100 && !slave; i++) {
+  // Until the child has moved the pty onto fd 0, fd 0 is still the agent's pipe.
+  for (let i = 0; i < 100 && !failed && !slave.startsWith('/dev/pts/'); i++) {
     await sleep(20)
     try {
       shellPid = Number(readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, 'utf8').trim().split(/\s+/)[0]) || 0
@@ -656,8 +690,8 @@ async function linuxPty({ cols, rows, marker }) {
       /* not forked yet */
     }
   }
-  if (!slave.startsWith('/dev/pts/')) {
-    child.kill('SIGKILL')
+  if (failed || !slave.startsWith('/dev/pts/')) {
+    if (!failed) child.kill('SIGKILL')
     throw new Error('Could not start a terminal for the shell.')
   }
   const shellSid = procStat(shellPid)?.sid ?? shellPid
@@ -753,12 +787,13 @@ const windowsRun = ({ command, marker }) => win.winExec({ dir: stateDir(), comma
 async function persistenceSnapshot() {
   const home = os.homedir()
   const snap = new Map()
-  const file = (p, label = p) => {
+  // meta: size and time instead of the content, for trees too big to read before each shell.
+  const file = (p, label = p, meta = false) => {
     try {
       const st = statSync(p)
       if (st.isDirectory()) {
-        for (const n of readdirSync(p).sort()) file(path.join(p, n), path.join(label, n))
-      } else snap.set(label, sha(readFileSync(p)))
+        for (const n of readdirSync(p).sort()) file(path.join(p, n), path.join(label, n), meta)
+      } else snap.set(label, meta ? `${st.size}:${st.mtimeMs}` : sha(readFileSync(p)))
     } catch {
       snap.set(label, 'absent')
     }
@@ -1289,6 +1324,7 @@ async function agent(o) {
     os: OS,
     devices: devices(),
     autostart,
+    build: VERSION,
   })
   // Tray lines carry message keys and values; the tray words them in its own language.
   const showState = () =>
@@ -1326,6 +1362,7 @@ async function agent(o) {
       String(NET.failed),
       NET.lastFailed ? hhmm(NET.lastFailed) : '',
       [...questions.values()].map((q) => q.code.toUpperCase()).join(','),
+      VERSION,
     ])
   }
   /** What the person at a Linux computer is told: the agent's output, and a desktop
@@ -1401,7 +1438,7 @@ async function agent(o) {
     const codes = [...w.devices]
     audit('changed', { items, devices: codes })
     process.stdout.write(`Changed while ${codes.join(', ')} ${codes.length > 1 ? 'were' : 'was'} connected: ${items.join(', ')}\n`)
-    tray?.send(['notify', 'changed', codes.join(', '), items.join(', ')])
+    tray?.send(['notify', 'changed', codes.join(', '), items.join('\u001f')])
   }
 
   // ----- idle: access turns off after cfg.idle minutes with no shell, command or question -----
@@ -2261,6 +2298,7 @@ async function agent(o) {
   })
   // The control channel first: on Windows its pipe is what keeps a second agent from starting.
   let trayReady = null
+  let trayFailed = ''
   const trayUp = new Promise((resolve) => (trayReady = resolve))
   try {
     stopControl = await serveControl(async (op, req) => {
@@ -2277,7 +2315,7 @@ async function agent(o) {
           else if (req.details === true) sendDetails(true)
           else tray.send(['show'])
         }
-        return { ok: true }
+        return trayFailed ? { error: trayFailed } : { ok: true }
       }
       if (op === 'access') {
         if (typeof req.on !== 'boolean') return { error: 'access takes on: true or false' }
@@ -2372,9 +2410,10 @@ async function agent(o) {
         },
       })
     } catch (e) {
+      trayFailed = String(e?.message ?? e)
       stopControl()
       audit.close()
-      return fail(String(e?.message ?? e), 1)
+      return fail(trayFailed, 1)
     } finally {
       trayReady()
     }
@@ -2461,6 +2500,7 @@ function printInfo(i, extra = []) {
       `Idle turn-off    ${idleLabel(i.idle)}`,
       ...(i.link ? [`Link             ${i.link}`] : []),
       `Agent id         ${i.agent}`,
+      ...(i.build ? [`Version          ${i.build}`] : []),
       `Devices          ${now || 'none connected'}`,
       ...(waiting ? [`Waiting          ${waiting}: kept 2 minutes for the device to come back`] : []),
       ...(asking.length ? [`Asking about     ${asking.join(', ')}: \`${RUN} allow <device>\` lets one in, \`${RUN} deny <device>\` refuses it`] : []),
@@ -2559,8 +2599,12 @@ async function start(o) {
   }
   let running = await control('status')
   // An agent of the version before shell rooms (the exe downloaded before) holds the control
-  // pipe this one needs: it is stopped, and this start takes its place.
-  if (running && !current3(running)) {
+  // pipe this one needs: it is stopped, and this start takes its place. So is one of another
+  // build when this file was opened by hand: a download opened while the previous one runs is
+  // the update, and its agent then takes over Start with Windows. Sign-in (--hidden) and a run
+  // from a checkout leave the running agent alone; so does an agent run from a checkout.
+  const otherBuild = (i) => /^[0-9a-f]{7}$/.test(VERSION) && !o.hidden && (i.build === undefined || (/^[0-9a-f]{7}$/.test(i.build) && i.build !== VERSION))
+  if (running && (!current3(running) || otherBuild(running))) {
     if (!(await stopRunning(running))) {
       process.stderr.write(`urletc could not stop the earlier version running (pid ${running.pid}).\n`)
       await holdWindow()
@@ -2621,21 +2665,31 @@ async function start(o) {
     info = await control('status', 2000)
   }
   info ??= await control('status', 2000) // another start's agent may have won the race
+  const logTail = () => {
+    try {
+      return readFileSync(log, 'utf8').trimEnd().split('\n').slice(-20).join('\n')
+    } catch {
+      return ''
+    }
+  }
   if (!info) {
     if (!exited) child.kill()
-    let tail = ''
-    try {
-      tail = readFileSync(log, 'utf8').trimEnd().split('\n').slice(-20).join('\n')
-    } catch {
-      /* nothing written */
-    }
-    process.stderr.write(`urletc did not start${exited ? '' : ` within ${START_WAIT_MS / 1000} s`}.\n${tail}\n`)
+    process.stderr.write(`urletc did not start${exited ? '' : ` within ${START_WAIT_MS / 1000} s`}.\n${logTail()}\n`)
     await holdWindow()
     return 1
   }
-  // Windows says nothing at sign-in (--hidden) unless there is no room to be in.
-  if (WIN && (!o.hidden || !info.code)) await control('show', TRAY_WAIT_MS)
-  else if (!WIN) printInfo(info, [SHELLS_HINT])
+  // Windows says nothing at sign-in (--hidden) unless there is no room to be in. The icon is
+  // compiled after the control channel answers: an agent that could not make it (Constrained
+  // Language Mode, a refused compile) exits, and its reason is shown here rather than only
+  // in agent.log. A show that timed out while the compile is still running is not a failure.
+  if (WIN && (!o.hidden || !info.code)) {
+    const shown = await control('show', TRAY_WAIT_MS)
+    if (!shown?.ok && !(await control('status', 2000))) {
+      process.stderr.write(`urletc stopped: ${shown?.error ?? 'its icon could not start.'}\n${shown?.error ? '' : `${logTail()}\n`}`)
+      await holdWindow()
+      return 1
+    }
+  } else if (!WIN) printInfo(info, [SHELLS_HINT])
   return 0
 }
 
@@ -3005,6 +3059,10 @@ async function client(o) {
   if (Number(process.versions.node.split('.')[0]) < 22) return fail(`urletc needs Node 22 or newer; this is ${process.version}.`, 255)
   const t = await clientTarget(o)
   if (t.error) return fail(t.error, t.exit)
+  // EXEC travels as one frame: a longer command would be refused by the channel unsent.
+  const exec = o.cmd === 'run' ? core.encodeJson({ cmd: o.command.join(' ') }) : null
+  if (exec && exec.length > core.MAX_PAYLOAD)
+    return fail(`The command is too long (${exec.length} bytes encoded, at most ${core.MAX_PAYLOAD}). Send a script file in parts, or fetch it there, and run that.`, 2)
   const given = process.env.URLETC_TERM_PASSWORD
   if (given && !core.normPassword(given)) return fail(`URLETC_TERM_PASSWORD: ${NOT_A_PASSWORD}`, 2)
   // The password of a computer whose hello says pw: from the environment, else asked once on
@@ -3107,7 +3165,7 @@ async function client(o) {
       if (typeof st.name === 'string' && core.normName(st.name) === st.name) label = st.name
       device = typeof st.device === 'string' ? st.device : '?'
       clearTimeout(timer)
-      s.send(core.F.EXEC, core.encodeJson({ cmd: o.command.join(' ') }))
+      s.send(core.F.EXEC, exec)
     }
     s.onFrame = (f) => {
       if (f.type === core.F.WAIT) return waitApproval()
@@ -3125,7 +3183,14 @@ async function client(o) {
       } else if (f.type === core.F.BYE) bye(f.payload)
     }
     s.onDrop = () => void finish(255, 'The connection was lost before the command finished.')
-    process.on('SIGINT', () => void s.bye('interrupted').then(() => finish(130)))
+    // A harness that times the command out (SIGTERM) or a closed terminal (SIGHUP) stops the
+    // command there too, rather than leaving it to run until the connection times out.
+    for (const [sig, n] of [
+      ['SIGINT', 2],
+      ['SIGTERM', 15],
+      ['SIGHUP', 1],
+    ])
+      process.on(sig, () => void s.bye('interrupted').then(() => finish(128 + n)))
     return new Promise(() => {})
   }
 
@@ -3183,6 +3248,20 @@ async function client(o) {
 
 // ---------- main ----------
 
+/**
+ * On a Windows before 11 24H2, which ignores the manifest's console policy, the two starts that
+ * come with a console window of their own, a double click (no arguments) and the Run key's
+ * `start --hidden`, run again as a copy with no console, and this run ends: the window goes
+ * after about a second instead of staying for the whole start. Typed in a terminal, those two
+ * show nothing there on Windows either way; the tray speaks for them.
+ */
+function detachedStart(argv) {
+  if (!WIN || !process.stdin.isTTY || Number(os.release().split('.')[2]) >= 26100) return false
+  if (!(argv.length === 0 || (argv.length === 2 && argv[0] === 'start' && argv[1] === '--hidden'))) return false
+  spawn(process.execPath, [...SELF_ARGV, ...argv], { detached: true, windowsHide: true, stdio: 'ignore' }).unref()
+  return true
+}
+
 function fail(msg, code = 2) {
   process.stderr.write(`${msg}\n`)
   return code
@@ -3199,6 +3278,7 @@ export async function main(argv) {
   }
   const o = parseArgs(argv)
   if (o.error) return fail(o.brief ? o.error : `${o.error}\n${USAGE}`)
+  if (o.cmd === 'start' && detachedStart(argv)) return 0
   if (o.cmd === 'start') return start(o)
   if (o.cmd === 'agent') return agent(o)
   if (o.cmd === 'status') return status()
@@ -3215,14 +3295,30 @@ export async function main(argv) {
 
 // Inside urletc.exe this file is the entry point, whatever path form started the exe.
 if (SEA || import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  main(process.argv.slice(2)).then(
+  // A start with no console shows why it failed in a message box: what it wrote to standard
+  // error, which nobody would see.
+  let unseen = ''
+  const argv = process.argv.slice(2)
+  const quietStart = noConsole() && (!argv.length || argv[0] === 'start' || argv[0].startsWith('-'))
+  if (quietStart) {
+    const write = process.stderr.write.bind(process.stderr)
+    process.stderr.write = (chunk, ...rest) => {
+      unseen += String(chunk)
+      return write(chunk, ...rest)
+    }
+  }
+  const told = async (code) => {
+    if (quietStart && code && code !== DECLINED && unseen.trim()) await win.tell(unseen.trim().split('\n').slice(-24).join('\n'))
+  }
+  main(argv).then(
     async (code) => {
       if (code === undefined) return
-      await Promise.all([flushed(process.stdout), flushed(process.stderr)])
+      await Promise.all([flushed(process.stdout), flushed(process.stderr), told(code)])
       process.exit(code)
     },
-    (e) => {
+    async (e) => {
       process.stderr.write(`urletc: ${e?.message ?? e}\n`)
+      await told(1)
       process.exit(1)
     },
   )

@@ -12,7 +12,7 @@
 //         <ask forced by a short room code 0|1>
 //   details <open 0|1> <agent id> <relays open> <relays> <local IPv4> <public address seen 0|1>
 //           <local addresses shared 0|1> <connections tried> <connected> <failed>
-//           <last failure HH:MM, or empty> <devices waiting for an answer>
+//           <last failure HH:MM, or empty> <devices waiting for an answer> <version>
 //   notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw
 //          | error <access|setting|autostart|room> <detail>
 //   ask <DEVICE> <account> | unask <DEVICE> | join [bad | failed <detail>]
@@ -64,7 +64,7 @@ public static class UrletcTray
     static readonly Dictionary<string, AskForm> asks = new Dictionary<string, AskForm>();
     static readonly Text L = ChooseText();
     static string iconPath = "", code = "", name = "", link = "", password = "", devices = "";
-    static string agentId = "", relaysOpen = "", relaysAll = "", localAddress = "", lastFailed = "", waiting = "";
+    static string agentId = "", relaysOpen = "", relaysAll = "", localAddress = "", lastFailed = "", waiting = "", version = "";
     static int idle, tried, connected, failed;
     static bool access, ask, askForced, haveState, haveDetails, showPending, asking, exiting, publicSeen, lanShared;
 
@@ -115,7 +115,8 @@ public static class UrletcTray
         public string Minute, Minutes, Hour, Hours;
         public string Details, DetailsTitle, AskForcedItem, AskForced, On, Off, None, PasswordOn, PasswordOff;
         public string LabelRoom, LabelName, LabelAgent, LabelDevices, LabelWaiting;
-        public string LabelRelays, LabelLocal, LabelPublic, LabelConnections;
+        public string LabelRelays, LabelLocal, LabelPublic, LabelConnections, LabelVersion;
+        public string PointStartup, PointProfiles, PointTasks, PointProgram;
         public string RelaysValue, LocalShared, LocalKept, NoAddress, PublicFound, PublicMissing;
         public string ConnectionsValue, LastFailure, HintNoRelays, HintAccessOff, HintFailed;
     }
@@ -204,6 +205,11 @@ public static class UrletcTray
             LabelLocal = "Local address",
             LabelPublic = "Public address",
             LabelConnections = "Connections",
+            LabelVersion = "Version",
+            PointStartup = "Startup folder",
+            PointProfiles = "PowerShell profiles",
+            PointTasks = "scheduled tasks",
+            PointProgram = "this program",
             RelaysValue = "{0} of {1} connected",
             LocalShared = "{0}, shared with devices",
             LocalKept = "{0}, kept back",
@@ -294,6 +300,11 @@ public static class UrletcTray
             LabelLocal = "Endere\u00e7o local",
             LabelPublic = "Endere\u00e7o p\u00fablico",
             LabelConnections = "Conex\u00f5es",
+            LabelVersion = "Vers\u00e3o",
+            PointStartup = "Pasta Inicializar",
+            PointProfiles = "perfis do PowerShell",
+            PointTasks = "tarefas agendadas",
+            PointProgram = "este programa",
             RelaysValue = "{0} de {1} conectados",
             LocalShared = "{0}, compartilhado com os dispositivos",
             LocalKept = "{0}, n\u00e3o compartilhado",
@@ -384,6 +395,11 @@ public static class UrletcTray
             LabelLocal = "Direcci\u00f3n local",
             LabelPublic = "Direcci\u00f3n p\u00fablica",
             LabelConnections = "Conexiones",
+            LabelVersion = "Versi\u00f3n",
+            PointStartup = "carpeta Inicio",
+            PointProfiles = "perfiles de PowerShell",
+            PointTasks = "tareas programadas",
+            PointProgram = "este programa",
             RelaysValue = "{0} de {1} conectados",
             LocalShared = "{0}, compartida con los dispositivos",
             LocalKept = "{0}, sin compartir",
@@ -645,7 +661,7 @@ public static class UrletcTray
     {
         string text;
         if (f[1] == "opened" && f.Length >= 3) text = string.Format(L.NotifyOpened, f[2]);
-        else if (f[1] == "changed" && f.Length >= 4) text = string.Format(L.NotifyChanged, f[2], f[3]);
+        else if (f[1] == "changed" && f.Length >= 4) text = string.Format(L.NotifyChanged, f[2], Points(f[3]));
         else if (f[1] == "idle" && f.Length >= 3)
         {
             int minutes;
@@ -657,6 +673,24 @@ public static class UrletcTray
         else if (f[1] == "error" && f.Length >= 4) text = string.Format(L.NotifyError, ErrorWhat(f[2]), f[3]);
         else return;
         Balloon(L.Title, text);
+    }
+
+    // The persistence points that changed, separated by U+001F, worded in the tray's language:
+    // the agent's labels are English, apart from registry paths and file names.
+    static string Points(string items)
+    {
+        string[] parts = items.Split('\u001f');
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string p = parts[i];
+            if (p.EndsWith(" (Start with Windows)", StringComparison.Ordinal)) p = L.StartWithWindows;
+            else if (p == "scheduled tasks") p = L.PointTasks;
+            else if (p == "this program") p = L.PointProgram;
+            else if (p.StartsWith("Startup folder", StringComparison.Ordinal)) p = L.PointStartup + p.Substring("Startup folder".Length);
+            else if (p.StartsWith("PowerShell profiles", StringComparison.Ordinal)) p = L.PointProfiles + p.Substring("PowerShell profiles".Length);
+            parts[i] = p;
+        }
+        return string.Join(", ", parts);
     }
 
     static string ErrorWhat(string key)
@@ -997,6 +1031,7 @@ public static class UrletcTray
         failed = Count(f[10]);
         lastFailed = f[11];
         waiting = f[12];
+        version = f.Length > 13 ? f[13] : "";
         haveDetails = true;
         if (f[1] == "1") OpenDetails();
         else FillDetails();
@@ -1041,6 +1076,7 @@ public static class UrletcTray
             !haveDetails ? pending : localAddress.Length == 0 ? L.NoAddress : string.Format(lanShared ? L.LocalShared : L.LocalKept, localAddress),
             !haveDetails ? pending : publicSeen ? L.PublicFound : L.PublicMissing,
             !haveDetails ? pending : string.Format(L.ConnectionsValue, tried, connected, failed) + (lastFailed.Length > 0 ? string.Format(L.LastFailure, lastFailed) : ""),
+            !haveDetails ? pending : version.Length > 0 ? version : L.None,
         };
         for (int i = 0; i < values.Length; i++) detailValues[i].Text = values[i];
         string hint = "";
@@ -1285,7 +1321,7 @@ public static class UrletcTray
         table.ColumnCount = 2;
         string[] labels = new string[] {
             L.LabelRoom, L.LabelName, L.LabelAgent, L.TerminalAccess, L.AskBefore, L.Password, L.TurnOffIdle,
-            L.LabelDevices, L.LabelWaiting, L.LabelRelays, L.LabelLocal, L.LabelPublic, L.LabelConnections,
+            L.LabelDevices, L.LabelWaiting, L.LabelRelays, L.LabelLocal, L.LabelPublic, L.LabelConnections, L.LabelVersion,
         };
         detailValues = new Label[labels.Length];
         Font bold = new Font(detailsWindow.Font, FontStyle.Bold);

@@ -23,7 +23,10 @@
 // Its icon (urletc.ico, public/icon.svg drawn by Chromium at six sizes, PNG entries) and
 // version strings are set before the build, so Explorer, Task Manager and Windows' own
 // prompts (the firewall's names a program by its FileDescription) show urletc rather than
-// "Node.js JavaScript Runtime".
+// "Node.js JavaScript Runtime". Its manifest gains consoleAllocationPolicy detached: opened from
+// Explorer or the Run key on Windows 11 24H2 and later it gets no console window, and run in a
+// terminal it still writes there and the shell still waits for it, which a GUI-subsystem exe
+// would not. Earlier Windows ignore the element (urletc.mjs, detachedStart, covers them).
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -144,10 +147,24 @@ export function peChecksum(b) {
   return (sum + b.length) >>> 0
 }
 
-/** The unsigned node.exe with the app's icon in place of Node's and version strings that name
- *  it. Only the string table changes: the fixed version numbers stay Node's, which is what
- *  the file is. */
-export function brandedPe(b, icon) {
+const CONSOLE_POLICY =
+  '<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>' +
+  '<consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>' +
+  '</windowsSettings></application>'
+
+/** node.exe's manifest with the console policy added before its end. A malformed manifest
+ *  keeps Windows from starting the exe at all, so anything but the one closing tag is refused. */
+export function detachedManifest(xml) {
+  if (xml.includes('consoleAllocationPolicy') || /<(\w+:)?windowsSettings/.test(xml)) throw new Error('node.exe already has windowsSettings in its manifest')
+  const end = xml.lastIndexOf('</assembly>')
+  if (end < 0 || xml.slice(end + '</assembly>'.length).trim()) throw new Error('node.exe has no manifest to extend')
+  return `${xml.slice(0, end)}  ${CONSOLE_POLICY}\n${xml.slice(end)}`
+}
+
+/** The unsigned node.exe with the app's icon in place of Node's, version strings that name it
+ *  and the console policy. Only the string table changes in the version: the fixed version
+ *  numbers stay Node's, which is what the file is. */
+export function brandedPe(b, icon, { detached = true } = {}) {
   const exe = ResEdit.NtExecutable.from(b)
   const res = ResEdit.NtExecutableResource.from(exe)
   const [group] = ResEdit.Resource.IconGroupEntry.fromEntries(res.entries)
@@ -166,6 +183,11 @@ export function brandedPe(b, icon) {
       LegalCopyright: 'urletc contributors and Node.js contributors. MIT license.',
     })
   info.outputToResourceEntries(res.entries)
+  if (detached) {
+    const manifest = res.entries.find((e) => e.type === 24 && e.id === 1)
+    if (!manifest) throw new Error('node.exe has no manifest')
+    manifest.bin = new TextEncoder().encode(detachedManifest(new TextDecoder().decode(manifest.bin))).buffer
+  }
   res.outputResource(exe)
   return Buffer.from(exe.generate())
 }
@@ -180,6 +202,7 @@ export function peFacts(b) {
     checksumOk: b.readUInt32LE(h.checksum) === peChecksum(b),
     injected: b.includes(`${SEA_FUSE}:1`) && !b.includes(`${SEA_FUSE}:0`),
     named: b.includes(Buffer.from(FILE_DESCRIPTION, 'utf16le')) && !b.includes(Buffer.from('Node.js JavaScript Runtime', 'utf16le')),
+    detached: b.includes(Buffer.from('<consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached<')),
   }
 }
 
@@ -207,7 +230,7 @@ export async function buildTermExe(commit = buildCommit()) {
     const exe = readFileSync(path.join(dir, 'urletc.exe'))
     exe.writeUInt32LE(peChecksum(exe), peHeaders(exe).checksum)
     const facts = peFacts(exe)
-    if (facts.signed || !facts.checksumOk || !facts.injected || !facts.named) throw new Error(`the built exe is not as expected: ${JSON.stringify(facts)}`)
+    if (facts.signed || !facts.checksumOk || !facts.injected || !facts.named || !facts.detached) throw new Error(`the built exe is not as expected: ${JSON.stringify(facts)}`)
     return { exe, sha256: sha256(exe), commit }
   } finally {
     rmSync(dir, { recursive: true, force: true })

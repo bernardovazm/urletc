@@ -14,7 +14,7 @@
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -110,7 +110,9 @@ export function cleanWinEnv(env, marker) {
  * window running elevated, or an administrator account whose UAC settings elevate without
  * asking. An administrator who gets a consent prompt is let through, as sudo with a password
  * is on Linux: the prompt shows on the host's secure desktop, which neither a shell nor input
- * injection can answer.
+ * injection can answer. Auto-elevating Windows binaries at the default UAC level are a known
+ * way around that prompt; counting them would ask nearly every home account, so ask and the
+ * password are the controls there (ARCHITECTURE.md 5.8).
  */
 export function windowsRootEquivalence({ groupsCsv, consentPrompt, luaEnabled }) {
   const lines = String(groupsCsv ?? '').split(/\r?\n/)
@@ -154,7 +156,7 @@ const QUESTION = [
   "$first = New-Object Windows.Forms.Form -Property @{ Opacity = 0; ShowInTaskbar = $false; FormBorderStyle = 'None' }",
   '$first.Show(); $first.Close()',
   '$options = [Enum]::ToObject([Windows.Forms.MessageBoxOptions], 0x50000)',
-  "$answer = [Windows.Forms.MessageBox]::Show($text, 'urletc', 'YesNo', 'Warning', 'Button1', $options)",
+  "$answer = [Windows.Forms.MessageBox]::Show($text, 'urletc', 'YesNo', 'Warning', 'Button2', $options)",
   "if ($answer -eq 'Yes') { exit 6 }",
   'exit 7',
 ].join('; ')
@@ -213,6 +215,32 @@ export function ask(texts) {
     const child = spawn(powershell(), questionArgs(), { stdio: 'ignore', windowsHide: true, env })
     child.on('error', () => resolve('unavailable'))
     child.on('exit', (code) => resolve(questionAnswer(code)))
+  })
+}
+
+// What a start with no console to write to has to say (urletc.mjs, noConsole), as an OK box
+// shown the same way as the question above. The text is the program's own English output.
+const TELL = [
+  "$ErrorActionPreference = 'Stop'",
+  'if (-not [Environment]::UserInteractive) { exit 3 }',
+  'Add-Type -AssemblyName System.Windows.Forms',
+  '[Windows.Forms.Application]::EnableVisualStyles()',
+  "$first = New-Object Windows.Forms.Form -Property @{ Opacity = 0; ShowInTaskbar = $false; FormBorderStyle = 'None' }",
+  '$first.Show(); $first.Close()',
+  '$options = [Enum]::ToObject([Windows.Forms.MessageBoxOptions], 0x50000)',
+  "[void][Windows.Forms.MessageBox]::Show($env:URLETC_MESSAGE, 'urletc', 'OK', 'Error', 'Button1', $options)",
+].join('; ')
+
+/** Shows `text` in a message box; resolves when it is closed or could not be shown. */
+export function tell(text) {
+  return new Promise((resolve) => {
+    const child = spawn(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', TELL], {
+      stdio: 'ignore',
+      windowsHide: true,
+      env: { ...process.env, URLETC_MESSAGE: text },
+    })
+    child.on('error', () => resolve())
+    child.on('exit', () => resolve())
   })
 }
 
@@ -276,7 +304,20 @@ export async function windowsPersistence(snap, file, sha) {
   const appdata = process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
   file(path.join(appdata, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'), 'Startup folder')
   for (const docs of [path.join(home, 'Documents'), path.join(home, 'OneDrive', 'Documents')])
-    for (const d of ['WindowsPowerShell', 'PowerShell']) file(path.join(docs, d), `PowerShell profiles (${path.relative(home, path.join(docs, d))})`)
+    for (const d of ['WindowsPowerShell', 'PowerShell']) {
+      const dir = path.join(docs, d)
+      const label = `PowerShell profiles (${path.relative(home, dir)})`
+      let names
+      try {
+        names = readdirSync(dir).sort()
+      } catch {
+        file(dir, label)
+        continue
+      }
+      // Modules (Install-Module -Scope CurrentUser) can be hundreds of MB, which every shell
+      // and command would wait to read: names, sizes and times only.
+      for (const n of names) file(path.join(dir, n), path.join(label, n), n.toLowerCase() === 'modules')
+    }
   file(path.join(home, '.ssh', 'authorized_keys'), '~/.ssh/authorized_keys')
   file(path.join(home, '.ssh', 'config'), '~/.ssh/config')
   const keys = [RUN_KEY, 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce', 'HKCU\\Software\\Microsoft\\Command Processor', 'HKCU\\Environment']

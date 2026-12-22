@@ -834,6 +834,11 @@ try:
             both == [('alpha-pc', f'Linux · {id_a[:8]}', {'asks'}), ('bravo-pc', f'Linux · {id_b[:8]}', {'asks'})] and f'Computers in {CODE.upper()}' in shells.inner_text(),
             f'{both} | {safe(lambda: shells.inner_text())[:300]}',
         )
+        check(
+            'shells: the Download App link sits in the card, hidden while computers are listed',
+            shells.locator('.shell-get a[href="/#/t/download"]').count() == 1 and not shells.locator('.shell-get').is_visible(),
+            safe(lambda: shells.locator('.shell-get').get_attribute('class')),
+        )
         shells.get_by_role('button', name='Copy link to bravo-pc').click()
         check("shells: Copy link copies that computer's link by agent id", bool(wait_for(lambda: link(CODE, id_b) in d1.evaluate('window.__copied'), 10)), str(d1.evaluate('window.__copied')))
         t1 = open_from(shells, id_a, d1.context)

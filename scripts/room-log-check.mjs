@@ -113,6 +113,27 @@ if (process.argv[2] === 'forge') {
   process.exit(0)
 }
 
+// ---------- say mode ----------
+// A chat record by another member, written as a client from before the key-link gate
+// (console.ts, the room log's `unsaved`) would: the browser suite injects it to check that a
+// key link a room shows is still masked on the way out (Copy as text, Page link).
+//   node scripts/room-log-check.mjs say <member-secret> <dump> <text>
+// Prints {events}.
+
+if (process.argv[2] === 'say') {
+  const [, , , secret, dumpPath, text] = process.argv
+  const room = await deriveMember(secret)
+  const dump = JSON.parse(readFileSync(dumpPath, 'utf8'))
+  const net = fakeNet(Object.keys(dump))
+  for (const [u, evs] of Object.entries(dump)) net.relays.get(u).events = evs
+  const writer = new RoomLog(room, { WebSocket: net.WebSocket, relays: Object.keys(dump), outerSk: newOuterKey(), signer: await device('older'), timeoutMs: 500 })
+  await writer.fetch()
+  const ev = await writer.build({ t: 'chat', id: 'olderkey01', ts: Date.now(), text })
+  writer.close()
+  process.stdout.write(JSON.stringify({ events: [ev] }))
+  process.exit(0)
+}
+
 // ---------- checks ----------
 
 const passed = []

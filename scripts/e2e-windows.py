@@ -39,7 +39,8 @@ dialog titled urletc, from the exe and from Node: No ends it with exit 4, nothin
 agent, Yes saves allowRoot and starts the agent, and a later start does not ask; the exe's
 `agent` with its tray asks the same, and its Yes saves allowRoot but not the run's --room;
 `agent --no-tray`, with nobody to ask, still refuses, and without a room exits 2.
-Also the name Windows shows for the exe.
+Also the name Windows shows for the exe, and the exe opened as Explorer opens it: no console
+window, and a start that fails gives its reason in a box titled urletc.
 """
 import ctypes
 import hashlib
@@ -399,6 +400,7 @@ def info(text):
         'ask': field('Ask first', 'on|off'),
         'link': field('Link'),
         'agent': field('Agent id', '[0-9a-f]{16}'),
+        'version': field('Version'),
     }
 
 
@@ -794,8 +796,9 @@ def suite(label, argv, own, own_label):
     print(f'  [{label}] agent up in {time.time() - t0:.1f} s', flush=True)
     st, v, text = status(env)
     check(
-        f'{label}: status prints the room, name, terminal access, ask first (off by default), link and agent id',
-        st == 0 and v['room'] == code.upper() and bool(v['name']) and v['access'] == 'on' and v['ask'] == 'off' and v['link'] == link_of(code, v['agent']),
+        f'{label}: status prints the room, name, terminal access, ask first (off by default), link, agent id and version',
+        st == 0 and v['room'] == code.upper() and bool(v['name']) and v['access'] == 'on' and v['ask'] == 'off' and v['link'] == link_of(code, v['agent'])
+        and re.fullmatch(r'[0-9a-f]{7}', v['version']) is not None,
         text[-500:],
     )
     saved = saved_config(env)
@@ -971,8 +974,9 @@ def tray_suite():
     det = wait_for(lambda: [w for w in shown(pid) if w[2] == 'urletc \u00b7 details'], 15) or []
     names = [n for n in join_window(pid)['names'] if n] if det else []
     check(
-        'tray: start on the running agent with nothing to change opens the Details window, with its agent id and relays',
-        rc == 0 and len(det) == 1 and 'Relays' in names and s['agent'] in names and any(re.fullmatch(r'\d of \d connected', n) for n in names),
+        'tray: start on the running agent with nothing to change opens the Details window, with its agent id, relays and version',
+        rc == 0 and len(det) == 1 and 'Relays' in names and s['agent'] in names and any(re.fullmatch(r'\d of \d connected', n) for n in names)
+        and 'Version' in names and any(re.fullmatch(r'[0-9a-f]{7}', n) for n in names),
         f'{rc} {det} {out[-200:]!r} | {names[:40]}',
     )
     if det:
@@ -1218,6 +1222,62 @@ def upgrade_suite():
 GROUPS = subprocess.run([os.path.join(SYS32, 'whoami.exe'), '/groups', '/fo', 'csv', '/nh'], capture_output=True, text=True).stdout
 
 
+CONSOLE_CLASSES = ('ConsoleWindowClass', 'CASCADIA_HOSTING_WINDOW_CLASS', 'PseudoConsoleWindow')
+
+
+def visible_windows():
+    """Every visible top-level window: (hwnd, pid, class, title)."""
+    found = []
+
+    def each(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            cls, title = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, cls, 256)
+            user32.GetWindowTextW(hwnd, title, 256)
+            found.append((hwnd, owner.value, cls.value, title.value))
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(each), 0)
+    return found
+
+
+def explorer_suite():
+    """The exe opened the way Explorer opens it (ShellExecute, no console to inherit): Windows
+    gives it no console window, as its manifest asks, and a start that fails says why in a box."""
+    raw = open(EXE, 'rb').read()
+    check('explorer: the manifest asks Windows for no console when Explorer opens it',
+          b'<consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>' in raw)
+    before = {w[0] for w in visible_windows()}
+    consoles, boxes = [], []
+    saved = os.environ.get('URLETC_TERM_HOME')
+    os.environ['URLETC_TERM_HOME'] = os.path.join(WORK, 'explorer')
+    try:
+        os.startfile(EXE, 'open', '--room !!!', WORK)
+    finally:
+        if saved is None:
+            os.environ.pop('URLETC_TERM_HOME', None)
+        else:
+            os.environ['URLETC_TERM_HOME'] = saved
+    deadline = time.time() + 60
+    while time.time() < deadline and not boxes:
+        for w in visible_windows():
+            if w[0] in before:
+                continue
+            if w[2] in CONSOLE_CLASSES and w not in consoles:
+                consoles.append(w)
+            if w[2] == '#32770' and w[3] == 'urletc':
+                boxes.append(w)
+        time.sleep(0.1)
+    texts = [t for _, t in child_texts(boxes[0][0])] if boxes else []
+    check('explorer: opened from Explorer, the exe makes no console window', not consoles, str(consoles))
+    check('explorer: a start that fails there says why in a box titled urletc', any(t.startswith('That is not a room link or code') for t in texts), str(texts)[-300:])
+    if boxes:
+        user32.PostMessageW(boxes[0][0], 0x0111, 1, 0)  # WM_COMMAND IDOK
+        check('explorer: and OK closes it', bool(wait_for(lambda: not user32.IsWindowVisible(boxes[0][0]), 15)))
+
+
 def policy(name):
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System') as k:
@@ -1248,6 +1308,7 @@ try:
                             env={**os.environ, 'E2E_EXE_PATH': EXE}, capture_output=True, text=True, timeout=60)
         check('exe: Windows names it urletc, not Node.js', vi.stdout.strip() == 'urletc|urletc', (vi.stdout + vi.stderr)[-200:])
         suite('exe', [EXE], own_run([EXE]), own_label)
+        explorer_suite()
         tray_suite()
         clipboard_suite()
         join_suite()

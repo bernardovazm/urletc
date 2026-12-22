@@ -1135,6 +1135,55 @@ with sync_playwright() as p:
     check('copy control: the image\'s text alternative is the OCR result',
           'urletc' in _calt.lower() and 'Run OCR' not in _calt, repr(_calt[:120]))
 
+    # --- 13g2. Ask an AI: a card's text goes into links to the assistants, or on the clipboard ---
+    # A document listener cancels the navigation after each link's own handler has set its
+    # address, so the checks read the address and nothing leaves the test.
+    page.evaluate("""document.addEventListener('click', (e) => {
+        if (e.target.closest && e.target.closest('a.ask-link')) e.preventDefault() })""")
+    last_card.hover()
+    last_card.locator('button.ask').click()
+    page.wait_for_selector('.modal .ask-panel', timeout=5000)
+    amodal = page.locator('.modal').last
+    _anames = amodal.locator('.ask-link').all_inner_texts()
+    check('ask ai: a card opens one link per assistant',
+          _anames == ['ChatGPT', 'Claude', 'Gemini', 'Copilot', 'Perplexity', 'Duck.ai', 'Grok', 'Le Chat'], str(_anames))
+    check('ask ai: the dialog shows the text it is about',
+          'urletc' in (amodal.locator('.ask-text').text_content() or '').lower(), (amodal.locator('.ask-text').text_content() or '')[:80])
+    amodal.locator('textarea').fill('What does it say?')
+    _gpt = amodal.locator('.ask-link', has_text='ChatGPT')
+    _gpt.click()
+    _ghref = _gpt.get_attribute('href') or ''
+    check('ask ai: the ChatGPT link carries the question, then the card text',
+          _ghref.startswith('https://chatgpt.com/?q=What%20does%20it%20say%3F%0A%0A---%0A') and 'urletc' in _ghref.lower(), _ghref[:120])
+    _gem = amodal.locator('.ask-link', has_text='Gemini')
+    _gem.click()
+    check('ask ai: Gemini, which takes nothing from a link, opens its app and gets the prompt on the clipboard',
+          _gem.get_attribute('href') == 'https://gemini.google.com/app'
+          and poll_page(page, lambda: page.locator('.toast', has_text='Paste it into Gemini').count() > 0, 3)
+          and page.evaluate('navigator.clipboard.readText()').startswith('What does it say?'),
+          str(_gem.get_attribute('href')))
+    amodal.locator('textarea').fill('x' * 5000)
+    _cop = amodal.locator('.ask-link', has_text='Copilot')
+    check('ask ai: a prompt too long for a link falls back to the home page and says so',
+          _cop.get_attribute('href') == 'https://copilot.microsoft.com/' and 'Too long' in (_cop.get_attribute('title') or '')
+          and (_gpt.get_attribute('href') or '').startswith('https://chatgpt.com/?q=xxxx'),
+          f"{_cop.get_attribute('href')} {_cop.get_attribute('title')}")
+    amodal.locator('button', has_text='Close').click()
+
+    # The tool: with no card the question field is the whole prompt.
+    page.evaluate("location.hash = '#/t/ask-ai'")
+    page.wait_for_selector('details.card .ask-panel', timeout=5000)
+    tpanel = page.locator('details.card .ask-panel').last
+    tpanel.locator('.ask-link', has_text='Claude').click()
+    check('ask ai tool: an empty question opens nothing and asks for one',
+          poll_page(page, lambda: page.locator('.toast', has_text='Write something to ask first').count() > 0, 3)
+          and (tpanel.locator('.ask-link', has_text='Claude').get_attribute('href') or '') == 'https://claude.ai/new')
+    tpanel.locator('textarea').fill('hello')
+    _chref = tpanel.locator('.ask-link', has_text='Claude').get_attribute('href')
+    check('ask ai tool: the Claude link is filled in, not sent', _chref == 'https://claude.ai/new?q=hello'
+          and 'you press Send' in (tpanel.locator('.ask-link', has_text='Claude').get_attribute('title') or ''), str(_chref))
+    tpanel.locator('xpath=ancestor::details[1]/summary').click()
+
     # --- 13h. locale drives the default generator region, pt-BR gives Brazil ---
     ctx2 = browser.new_context(locale='pt-BR')
     pg2 = ctx2.new_page()
@@ -1484,6 +1533,14 @@ with sync_playwright() as p:
     page.wait_for_timeout(800)
     st2 = page.locator('details.card').last
     check('settings: OCR mode persists', st2.locator('select.ocr-select').input_value() == 'off')
+    about = st2.locator('p.settings-about')
+    about_links = about.locator('a').evaluate_all("as => as.map(a => [a.textContent, a.href, a.target, a.rel])") if about.count() == 1 else []
+    check('settings: the card ends with the source and sponsor links, opening in a new tab',
+          about.count() == 1 and about_links == [
+              ['Source code', 'https://github.com/bernardovazm/urletc', '_blank', 'noopener noreferrer'],
+              ['Sponsor', 'https://github.com/sponsors/bernardovazm', '_blank', 'noopener noreferrer'],
+          ] and about.evaluate('p => p === p.parentElement.lastElementChild'),
+          str(about_links))
     st2.locator('select.ocr-select').select_option('copy')  # restore the default for reruns
     page.wait_for_timeout(200)
 
@@ -2953,12 +3010,20 @@ with sync_playwright() as p:
     tm_errs = [l for l in logs[tm_before:] if l.startswith('pageerror:')]
     check('tempmail raises no page error on either path', not tm_errs, ' | '.join(tm_errs)[:160])
 
-    # --- 14. slash filter opens launcher ---
+    # --- 14. slash command: one match opens that tool, several open the filtered launcher ---
     page.locator('.composer textarea').fill('/json')
+    page.locator('.composer textarea').press('Enter')
+    poll_page(page, lambda: page.locator('details.card[open] summary', has_text='JSON Formatter').count() > 0, 3)
+    check('slash command with one match opens that tool',
+          page.locator('details.card[open] summary', has_text='JSON Formatter').count() >= 1 and page.locator('.menu.tool-grid').count() == 0)
+    page.locator('.composer textarea').fill('/text')
     page.locator('.composer textarea').press('Enter')
     page.wait_for_selector('.menu.tool-grid', timeout=3000)
     names = page.eval_on_selector_all('.menu.tool-grid button.tool-open', 'els => els.map(e => e.textContent)')
-    check('slash filter narrows tools', len(names) >= 1 and all('JSON' in n for n in names), str(names))
+    check('slash filter narrows tools', len(names) >= 2 and all('text' in n.lower() for n in names), str(names))
+    check('slash launcher takes the keyboard focus',
+          page.evaluate("!!document.activeElement?.closest('.menu.tool-grid')"))
+    page.keyboard.press('Escape')
     page.mouse.click(400, 300)
 
     # --- 15. tool deep-link (#/t/<id>) opens the tool ---
@@ -6991,7 +7056,18 @@ with sync_playwright() as p:
     lg_masked = ('see [urletc room link removed: it holds the room key] and [urletc room link removed: it holds the room key] and '
                  '[urletc pairing link removed: it holds the key shared by paired devices] and [urletc room link removed: it holds the room key] ok')
     lg_say(pa, lg_keymsg)
-    poll_page(pa, lambda: lg_saved(pa, lg_keymsg) == 'saved 5/5', 10)
+    lg_unsaved = poll_page(pa, lambda: lg_saved(pa, lg_keymsg) == 'not saved: holds a room or pairing link', 10)
+    pc.wait_for_timeout(1000)
+    check('room log: a message holding a member, read or pairing link stays out of the log, and says so',
+          bool(lg_unsaved) and lg_keymsg not in lg_texts(pc), f'{lg_saved(pa, lg_keymsg)!r} {lg_texts(pc)}')
+    # A client from before that gate still writes such a record; what a tab shows is masked
+    # on the way out all the same.
+    with open(lg_dump, 'w') as fh:
+        json.dump(lg.dump(), fh)
+    lg_older = json.loads(subprocess.run(['node', 'scripts/room-log-check.mjs', 'say', lg_S, lg_dump, lg_keymsg],
+                                         cwd=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'),
+                                         capture_output=True, text=True, timeout=60).stdout or '{}')
+    lg.publish(lg_older.get('events', []))
     poll_page(pc, lambda: lg_keymsg in lg_texts(pc), 15)
 
     def lg_bodies(t):

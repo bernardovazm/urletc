@@ -14,7 +14,7 @@ import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-l
 import * as core from '../src/p2p/term-core.mjs'
 import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
 import { cleanWinEnv, OWN_RUN_LABEL, questionAnswer, questionArgs, splitOwnRun, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
-import { FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
+import { detachedManifest, FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
 import {
   ACCESS_DEFAULT,
   BAD_ROOM,
@@ -176,9 +176,11 @@ check(
   core.parseRoomInput('8B69S9') === '8b69s9' && core.parseRoomInput(`${ORIGIN}/#/join/8b69s9`) === '8b69s9' && core.parseRoomInput(`${ORIGIN}/#/shell/8b69s9`) === '8b69s9',
 )
 check(
-  'clipboard: Windows start takes only a whole <origin>/#/shell/<code> link, what Download App copies',
+  "clipboard: Windows start takes only a whole <origin>/#/shell/<code> link, what Download App copies, not a computer's link",
   clipboardRoom(`${roomOnly}\r\n`, ORIGIN) === CODE &&
-    clipboardRoom(byName, `${ORIGIN}/`) === CODE &&
+    clipboardRoom(`${roomOnly}/`, `${ORIGIN}/`) === CODE &&
+    clipboardRoom(byName, ORIGIN) === null &&
+    clipboardRoom(byId, ORIGIN) === null &&
     clipboardRoom(`${ORIGIN}/#/join/${CODE}`, ORIGIN) === null &&
     clipboardRoom(`https://example.com/#/shell/${CODE}`, ORIGIN) === null &&
     clipboardRoom(`see ${roomOnly}`, ORIGIN) === null &&
@@ -670,9 +672,9 @@ check(
   const args = questionArgs()
   const script = args.at(-1)
   check(
-    'root: the dialog is one Windows PowerShell call, STA, without profile or prompts, titled urletc, Yes and No with Yes the default and a warning icon',
+    'root: the dialog is one Windows PowerShell call, STA, without profile or prompts, titled urletc, Yes and No with No the default and a warning icon',
     ['-NoProfile', '-NonInteractive', '-STA', '-Command'].every((a) => args.includes(a)) &&
-      script.includes("'urletc', 'YesNo', 'Warning', 'Button1'") &&
+      script.includes("'urletc', 'YesNo', 'Warning', 'Button2'") &&
       script.includes('$env:URLETC_QUESTION') &&
       script.includes('[Environment]::UserInteractive') &&
       !script.includes('"'),
@@ -968,6 +970,25 @@ try {
   missing = true
 }
 check('exe: the builder is read out of the Node archive by its path', tarEntry(tar, 'a/bin/node').toString() === 'hello' && missing)
+// node.exe's manifest as it ships, and what the console policy makes of it.
+const nodeManifest =
+  '<?xml version="1.0" encoding="UTF-8"?>\n<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">\n  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">\n    <application>\n      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>\n    </application>\n  </compatibility>\n</assembly>\n'
+const withPolicy = detachedManifest(nodeManifest)
+const refuses = (xml) => {
+  try {
+    detachedManifest(xml)
+    return false
+  } catch {
+    return true
+  }
+}
+check(
+  'exe: the manifest gains consoleAllocationPolicy detached inside asm.v3 windowsSettings, before its one closing tag',
+  /<application xmlns="urn:schemas-microsoft-com:asm\.v3"><windowsSettings><consoleAllocationPolicy xmlns="http:\/\/schemas\.microsoft\.com\/SMI\/2024\/WindowsSettings">detached<\/consoleAllocationPolicy><\/windowsSettings><\/application>\n<\/assembly>\n$/.test(
+    withPolicy,
+  ) && withPolicy.startsWith(nodeManifest.slice(0, nodeManifest.lastIndexOf('</assembly>'))),
+)
+check('exe: a manifest that already has windowsSettings, or none to extend, is refused', refuses(withPolicy) && refuses('<assembly/>') && refuses(`${nodeManifest}<!-- -->`))
 
 console.log(`\n=== term: ${pass} passed, ${fail} failed ===`)
 process.exit(fail ? 1 : 0)

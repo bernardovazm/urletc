@@ -172,6 +172,27 @@ jobs:
           E2E_EXE: dist-exe/urletc.exe
         run: python scripts/e2e-windows.py
 
+  # urletc.exe on a Windows from before 11 24H2 (Server 2022 is build 20348), which does not
+  # know the manifest's console policy: the exe still starts and speaks on a console's streams.
+  windows-2022:
+    needs: exe
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: urletc-exe
+          path: dist-exe
+
+      - name: urletc.exe starts on Windows Server 2022
+        shell: pwsh
+        run: |
+          $env:URLETC_TERM_HOME = Join-Path $env:RUNNER_TEMP 'urletc-2022'
+          $help = & .\dist-exe\urletc.exe --help 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or $help -notmatch 'urletc\.exe \[start\]') { Write-Output "::error title=windows-2022::--help exited $LASTEXITCODE"; exit 1 }
+          $status = & .\dist-exe\urletc.exe status 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 3 -or $status -notmatch 'not running') { Write-Output "::error title=windows-2022::status exited $LASTEXITCODE"; exit 1 }
+          Write-Output 'urletc.exe runs on build 20348.'
+
   # Releases from before the rename carry the exe only as urletc-term.exe, and Vercel serves a
   # push to main long before the release job has run, so until a urletc-* release is latest the
   # card's releases/latest/download/urletc.exe would answer 404. This attaches the latest
@@ -209,7 +230,7 @@ jobs:
   # that this workflow built the file from this repository. The same file goes up as
   # urletc-term.exe too, the name before the rename, so links saved with it keep working.
   release:
-    needs: [verify, windows, exe]
+    needs: [verify, windows, windows-2022, exe]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

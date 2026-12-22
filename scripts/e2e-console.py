@@ -1195,6 +1195,8 @@ with sync_playwright() as p:
           _arun_label)
 
     # Copy and paste: the turn goes on the clipboard and the reply pasted back joins the chat.
+    # Enter while an answer streams sends nothing, so the first answer has to be done.
+    poll_page(page, lambda: page.locator('.ai-panel.ai-busy').count() == 0, 10)
     page.locator('.ai-panel .ai-provider').click()
     page.wait_for_selector('.ai-setup:not(.hidden)', timeout=5000)
     page.locator('.ai-setup input[name=ai-provider][value=paste]').check()

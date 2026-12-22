@@ -336,6 +336,12 @@ def watch(pg):
     return pg
 
 
+def app_errors(pg):
+    """The page's errors without a public relay refusing its socket (a rate limit, say): the
+    app runs on the relays that answer, and one the CSP refused shows in window.__csp."""
+    return [e for e in pg.errors if not e.startswith("WebSocket connection to 'wss://")]
+
+
 # Every clipboard write a page makes, kept for the checks; the write itself goes on.
 COPIES = "window.__copied=[];(()=>{const c=navigator.clipboard;if(!c)return;const w=c.writeText.bind(c);c.writeText=t=>{window.__copied.push(String(t));return w(t)}})()"
 CSP = "window.__csp=[];document.addEventListener('securitypolicyviolation',e=>window.__csp.push(e.violatedDirective))"
@@ -657,7 +663,7 @@ try:
             text[:600],
         )
         check('card: on Linux it asks for nothing else and offers no Windows program', not card.locator('.term-elsewhere').count() and not card.locator('a.term-exe').count())
-        check('card: it renders under the production CSP with no error', not pg.evaluate('window.__csp') and not pg.errors, str(pg.evaluate('window.__csp'))[:120] + ' ' + str(pg.errors[:2])[:200])
+        check('card: it renders under the production CSP with no error', not pg.evaluate('window.__csp') and not app_errors(pg), str(pg.evaluate('window.__csp'))[:120] + ' ' + str(app_errors(pg)[:2])[:200])
         pg.context.close()
         if path and got == served:
             AGENT = path
@@ -860,8 +866,8 @@ try:
         check('browser: the shell starts at home, with no ssh-agent, display or token variables', bool(wait_for(lambda: f"[|||xterm-256color|{ENV_A['HOME']}]" in screen(t1), 10)), screen(t1)[-300:])
         check(
             'browser: xterm renders under the production CSP with no violation or error',
-            t1.evaluate('window.__csp.length') == 0 and not t1.errors and 'monospace' in t1.evaluate("getComputedStyle(document.querySelector('.xterm-rows')).fontFamily"),
-            f'{t1.evaluate("window.__csp")} {t1.errors[:3]}',
+            t1.evaluate('window.__csp.length') == 0 and not app_errors(t1) and 'monospace' in t1.evaluate("getComputedStyle(document.querySelector('.xterm-rows')).fontFamily"),
+            f'{t1.evaluate("window.__csp")} {app_errors(t1)[:3]}',
         )
         pid_a = shell_pid(t1, 'PIDA')
         t1.reload()
@@ -1129,6 +1135,11 @@ try:
             is in progress, so each poll makes one."""
             ap.evaluate('1')
             return len(ai_bodies) >= n
+
+        def ai_answered(n):
+            """The n-th answer is in and the panel is idle again: the body is recorded before
+            the route answers, and Enter while an answer streams sends nothing."""
+            return ai_requests(n) and ap.locator('.ai-assistant').count() >= n and ap.locator('.ai-panel.ai-busy').count() == 0
         actx = new_context(browser)
         actx.route('https://generativelanguage.googleapis.com/**', ai_route)
         ap = watch(actx.new_page())
@@ -1171,10 +1182,10 @@ try:
         r = cli('password', 'on', env=ENV_B)
         pw_ai = (SHOWN_PASSWORD.search(r.stdout) or [''])[0]
         secrets += [pw_ai, pw_ai.replace('-', '')] if pw_ai else []
-        wait_for(lambda: ai_requests(3), 20)
+        wait_for(lambda: ai_answered(3), 30)
         ap.fill('.ai-input', 'Once more')
         ap.press('.ai-input', 'Enter')
-        wait_for(lambda: run_btn.count() == 3, 15)
+        wait_for(lambda: run_btn.count() == 3, 30)
         run_btn.nth(2).click()
         pw_field = ap.locator('.ai-pw input')
         asked = wait_for(lambda: pw_field.count() == 1, CONNECT_TIMEOUT)
@@ -1183,7 +1194,7 @@ try:
             pw_field.fill(pw_ai)
             ap.locator('.ai-pw button[type=submit]').click()
         check('ai: with the password the command runs', bool(wait_for(lambda: 'AI-PW-OK' in safe(lambda: res.last.locator('pre').inner_text(), ''), 60)), safe(lambda: res.last.inner_text(), ''))
-        wait_for(lambda: ai_requests(5), 20)
+        wait_for(lambda: ai_answered(5), 30)
         raw_ai = json.dumps(ai_bodies).lower()
         check(
             'ai: the room code, the key and the password never reach the model',
@@ -1192,7 +1203,7 @@ try:
         )
         # Stop closes the connection rather than sending BYE, and Chromium reports that close
         # to Trystero as an OperationError, which it logs.
-        ai_errors = [e for e in ap.errors if not e.startswith('Trystero peer error: OperationError')]
+        ai_errors = [e for e in app_errors(ap) if not e.startswith('Trystero peer error: OperationError')]
         check('ai: no page error and nothing the CSP refused', not ai_errors and not ap.evaluate('window.__csp'), f"{ai_errors[:2]} {ap.evaluate('window.__csp')}")
         actx.close()
         r = cli('password', 'off', env=ENV_B)

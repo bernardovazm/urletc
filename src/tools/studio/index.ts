@@ -159,7 +159,9 @@ const tool: ToolModule = {
     const unsubscribe = studio.onChange(render)
     // Joining or leaving a code room changes the link without a stage change, and the
     // console signals neither, so the link is re-read each second while the card is open.
-    const linkTimer = setInterval(renderLink, 1000)
+    const linkTimer = setInterval(() => {
+      if (!document.hidden) renderLink()
+    }, 1000)
     subs.set(container, () => {
       unsubscribe()
       clearInterval(linkTimer)

@@ -333,13 +333,23 @@ export function mountTickers(o: Options): TickerBar {
   // activation; a failed load fills it with the error, so empty means still loading.
   const cardLoading = (toolId: string) => !!document.querySelector(`.feed details.card[data-tool="${toolId}"][open] > .card-body > div:empty`)
   const sourceHost: SourceHost = { changed: render, openCard, cardLoading }
+  // The show path runs after the first frame: the moment a tab comes back is when the
+  // renderer pages memory back in, and a repaint, fit() and every source resuming in the
+  // visibilitychange task itself produced multi-second long tasks under memory pressure.
+  let showTimer = 0
   document.addEventListener('visibilitychange', () => {
+    window.clearTimeout(showTimer)
     if (document.hidden) {
       for (const s of o.sources) s.pause()
       return
     }
-    render() // flip anything that aged into stale while hidden
-    for (const s of o.sources) s.resume(false)
+    requestAnimationFrame(() => {
+      showTimer = window.setTimeout(() => {
+        if (document.hidden) return
+        render() // flip anything that aged into stale while hidden
+        for (const s of o.sources) s.resume(false)
+      }, 0)
+    })
   })
   window.addEventListener('offline', () => {
     for (const s of o.sources) s.pause()

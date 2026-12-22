@@ -458,18 +458,16 @@ export const GEN_PIN = 'gen:'
 export const PINS_EVENT = 'wt:pins'
 export const TOGGLE_PIN_EVENT = 'wt:toggle-pin'
 let pinned = new Set<string>()
-const pinButtons = new Map<HTMLElement, string>()
 const paintPin = (b: HTMLElement, id: string, label: string) => {
   const on = pinned.has(id)
   b.replaceChildren(icon(Pin, on ? 'filled' : ''))
   b.setAttribute('aria-pressed', String(on))
   b.title = on ? t('Take {label} off the top bar', { label }) : t('Put {label} on the top bar: one press copies a new one', { label })
 }
+// Buttons are found in the document, not kept in a module-level list: a list held every
+// button ever built, and through each one its whole closed card.
 const repaintPins = () => {
-  for (const [b, id] of [...pinButtons]) {
-    if (!b.isConnected) pinButtons.delete(b)
-    else paintPin(b, id, b.dataset.label ?? '')
-  }
+  for (const b of document.querySelectorAll<HTMLElement>('button.gen-pin[data-pin-id]')) paintPin(b, b.dataset.pinId ?? '', b.dataset.label ?? '')
 }
 void getItem<string[]>('tool-pins').then((ids) => {
   if (Array.isArray(ids)) pinned = new Set(ids)
@@ -484,9 +482,9 @@ function pinButton(g: Generator): HTMLElement {
   const id = GEN_PIN + g.id
   const b = button(icon(Pin), () => window.dispatchEvent(new CustomEvent(TOGGLE_PIN_EVENT, { detail: id })), 'icon sm gen-pin')
   b.dataset.label = g.label
+  b.dataset.pinId = id
   b.setAttribute('aria-label', t('Pin {label}', { label: g.label }))
   paintPin(b, id, g.label)
-  pinButtons.set(b, id)
   return b
 }
 

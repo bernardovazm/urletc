@@ -39,6 +39,7 @@ const tool: ToolModule = {
     // Recomputed every tick rather than incremented, so a throttled or skipped interval in a
     // background tab cannot make the total drift.
     const tick = () => {
+      if (document.hidden) return
       openFor.value.textContent = formatUptime(Date.now() - performance.timeOrigin)
     }
     tick()

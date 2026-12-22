@@ -22,8 +22,8 @@ export function offerTranslation(out: HTMLElement, text: string, confidence: num
 // The Tesseract worker is a shared singleton, since loading its WASM core twice is
 // wasteful, and is reached from this tool's cards and from the clipboard tool's inline OCR.
 // `inFlight` guards teardown so closing one consumer cannot terminate a recognition another
-// is running, and `liveCards` refcounts this tool's cards so the heap is freed only when
-// the last one closes.
+// is running, and `liveCards` refcounts this tool's cards so closing the last one frees the
+// heap at once. An open card does not keep it past the idle timeout.
 let workerPromise: ReturnType<typeof createWorker> | null = null
 let progressCb: ((p: number) => void) | null = null
 let inFlight = 0
@@ -36,7 +36,7 @@ let idleTimer = 0
 function disposeWhenIdle(): void {
   window.clearTimeout(idleTimer)
   idleTimer = window.setTimeout(() => {
-    if (inFlight === 0 && liveCards === 0) void disposeOcr()
+    if (inFlight === 0) void disposeOcr()
   }, IDLE_DISPOSE_MS)
 }
 
@@ -212,7 +212,7 @@ export async function recognizeImage(image: Blob | string, onProgress?: (p: numb
     }
     return { text: best.text, confidence: best.confidence }
   } finally {
-    if (--inFlight === 0 && liveCards === 0) disposeWhenIdle()
+    if (--inFlight === 0) disposeWhenIdle()
   }
 }
 

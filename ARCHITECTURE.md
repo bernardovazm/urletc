@@ -331,8 +331,8 @@ cross-origin isolation, which matters for the COEP interaction in sections 4.3 a
 
 The worker is a refcounted singleton, reached from both the OCR tool's cards and the
 clipboard/feed inline OCR. `inFlight` blocks teardown while a recognition is running, and
-`liveCards` frees the WASM heap only when the last card closes, since the heap cannot shrink
-in place. The Trusted Types worker shim `public/tesseract/worker-tt.js` plus
+closing the last card frees the WASM heap at once, since the heap cannot shrink in place.
+With cards still open it is freed after a minute with no recognition. The Trusted Types worker shim `public/tesseract/worker-tt.js` plus
 `workerBlobURL: false` are both load-bearing and are described in section 9.1. The public
 surface is `recognizeImage(blob)`, returning plain text; Tesseract's word, line and symbol
 boxes are available from the library but nothing in the app consumes them today.
@@ -387,8 +387,9 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
 - An audio file pasted or dropped on the feed (a voice note: `.ogg`, `.opus`, `.m4a`, `.mp3`,
   `.wav`, or audio by MIME type) lands as a card with a player and is transcribed there with
   the model last chosen in the STT card (whisper-base until one is chosen), language
-  detected, after the same once-per-page download consent as the STT card. The worker stays loaded for two minutes after a feed transcription, since the next
-  voice note usually follows, and an update waits for a transcription in progress.
+  detected, after the same once-per-page download consent as the STT card. The worker stays
+  loaded for two minutes after a transcription, since the next voice note usually follows,
+  and an update waits for a transcription in progress.
 - Models: whisper-base by default (80 MB), whisper-small for accuracy (252 MB, about the
   audio's own length to transcribe on a desktop CPU) and whisper-tiny (44 MB); the choice is
   stored as `stt-model`. The `deviceMemory` gate for tiny is not built. Never auto-fetch.
@@ -416,8 +417,27 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
   transcription works even where COEP must be relaxed, and to treat the multithread core as
   a faster path only when `crossOriginIsolated === true`, which keeps STT out of the global
   COEP decision (section 10).
-- Live mic uses `@ricky0123/vad-web` (Silero) to gate roughly 30 s segments before Whisper.
-  Near-real-time on capable hardware, with no guarantee of low-latency streaming.
+- Dictation is a page of its own, `#/dictate` (`src/dictate/`), loaded without the console,
+  rooms or tools. A console tab left open for days became too heavy to dictate in, and its
+  live button died silently when the recognizer ended. The page holds an editable textarea
+  with notes autosaved as `dictation:<id>`, and text is inserted at the caret. Three
+  recognizers:
+  - The browser's SpeechRecognition on the device (`processLocally`, where
+    `SpeechRecognition.available()` says the pack is installed).
+  - The same API online, through Google's or Apple's service, after a one-time consent on
+    the page.
+  - Whisper on the device: an energy gate on 16 kHz audio closes a phrase after 0.7 s of
+    silence or 20 s, and phrases go in order to the STT worker.
+
+  The native recognizer ends on its own (Chrome stops after about 8 s of silence), so it is
+  restarted at once on `no-speech` and `aborted`, with a backoff from 250 ms to 5 s, and
+  paused after 2 minutes without a result. Words still interim when a session ends are
+  committed. Every other error stops and says what to do (the microphone blocked, none
+  found, the language not offered, the service unreachable), with a button for the fix: try
+  again, switch to Whisper. Spoken punctuation (`commands.ts`: "vírgula", "comma",
+  "nueva línea"...) is mapped per language, longest phrase first, and can be turned off. It
+  maps every occurrence, so "o ponto de ônibus" loses its word as other dictation sites do.
+  Ctrl+Space toggles, and an update waits while listening.
 - Do not hardcode WebGPU as the fast path. Benchmark WASM against WebGPU at runtime on a
   short clip and pick the winner; WASM frequently wins on Apple Silicon and q8.
 - Cache weights in OPFS after an explicit, size-disclosed, user-triggered download. Verify
@@ -438,9 +458,12 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
   loader and WASM binary (the plain CPU build, 13.6 MB; the asyncify build is for WebGPU)
   are served from this origin (`?url` imports), not from jsdelivr, and the service worker
   carries the binary from one build's cache to the next.
-- The Web Speech API is offered only as an opt-in, persistently-warned, never-default cloud
-  fast path, since it ships audio to Google or Apple, which rules it out as a default. No
+- The online Web Speech service is chosen only when no on-device recognizer is available,
+  and only after consent naming the service, since it ships audio to Google or Apple. No
   diarization in v1.
+- The Whisper worker is freed two minutes after its last transcription, open STT cards or
+  not: the weights (41 to 249 MB) and the WASM heap stayed for the tab's life while a card
+  was open. OCR does the same after one minute.
 
 ### 4.4 TTS: Web Speech API by default, Kokoro as opt-in HQ `[v]`
 - Default `speechSynthesis`, filtered to `localService:true` voices only, because cloud voices
@@ -510,42 +533,57 @@ automatically when nothing has to be downloaded first (default), only on a click
   engine has had no release since 2022 and its models are served from Firefox's own
   settings CDN.
 
-### 4.6 Asking an AI about a text
-A text, with an optional question, is handed to a chat assistant the person already uses
-(`src/shell/ask-ai.ts`): the Ask AI tool, a control beside Copy on each feed card (not on
-status lines), and Ask an AI next to Copy as text in a persistent room and on a read link.
-urletc holds no API key, calls no model API and adds no backend; the text goes from the page
-to the service in the person's browser or app, under that service's terms, which the panel
-says. Room, pairing and terminal links are replaced by a note first (`maskKeyLinks`), as Copy
-as text does.
+### 4.6 AI chat
+A panel beside the feed (`src/shell/ai/`), opened from the top bar or the AI chat tool, holds
+one conversation about the page. Each request carries the page as context, and a command the
+model proposes runs on a computer in the room (5.8) when its Run is pressed, with the output
+going back to the model. There is no backend: the browser calls the model API itself, or the
+person carries the text to a chat site.
 
-- **Links.** Each service is an `<a target=_blank rel="noopener noreferrer">`, so a tap on a
-  phone reaches its app through universal links / App Links (chatgpt.com, claude.ai/new,
-  perplexity.ai/search and grok.com are claimed in their AASA files; gemini.google.com/app?q=
-  is not). The prompt goes in `?q=`. Measured signed out on 2026-12-22, by encoded URL length:
-  ChatGPT (`chatgpt.com/?q=`) took 64,024 characters and refused 96,024, and sends on open;
-  Le Chat (`chat.mistral.ai/chat?q=`) 12,032, sends; Duck.ai (`duck.ai/?q=`) 10,020, fills in
-  only; Grok (`grok.com/?q=`) 7,021, asks before sending; Copilot through
-  `bing.com/copilotsearch?q=` 4,038, sends (`copilot.microsoft.com/?q=` drops the prompt when
-  signed out). Claude (`claude.ai/new?q=`) fills in only and keeps the prompt through its
-  sign-in redirect; its desktop link documents about 14,000. Perplexity (`/search?q=`) sends
-  and was not measured. The caps used are 60,000, 12,000, 10,000, 7,000, 4,000, 12,000 and
-  7,000. Gemini fills in nothing from a link (neither `?q=` nor `?prompt=`). A prompt over a
-  service's cap, and every prompt for Gemini, is written to the clipboard inside the click
-  (Safari's rule) while the link opens the service's home page, and a toast says to paste.
-  Each link's title says whether it sends at once or waits for Send. None of these
-  parameters is documented, so a service may stop taking them; the link still opens it.
-- **Share and Copy.** Where `navigator.share` exists, Share… sends the prompt to the OS share
-  sheet, which reaches assistant apps that take shared text (Gemini's included); a cancel is
-  silent. Copy is there for any other assistant.
-- **On the device.** Where `'LanguageModel' in self` (Chrome's Prompt API, stable for pages
-  since Chrome 148, desktop only) and `availability()` for the page's language is not
-  `unavailable`, Answer on this device streams an answer into the panel with nothing sent.
-  The model takes en, es, ja, de and fr, so a Portuguese page does not offer it. A first use
-  that needs the model asks before `create()` starts its download (a few GB, with 22 GB free
-  and a GPU over 4 GB or 16 GB of RAM required by Chrome) and shows its progress; Stop aborts.
-  Summarizer, Writer and Rewriter are not used: the first adds nothing a prompt cannot, and
-  the other two are being removed from Chrome 161.
+- **How it answers** (`providers.ts`). An OpenAI-compatible streaming client covers Gemini
+  (the default, through `generativelanguage.googleapis.com/v1beta/openai`, model
+  `gemini-3.5-flash-lite`, whose free tier needs only a Google account), OpenRouter, OpenAI,
+  Groq, Mistral, DeepSeek, and Ollama (`localhost:11434`) and LM Studio (`localhost:1234`) on
+  this computer. Anthropic has its own adapter and the
+  `anthropic-dangerous-direct-browser-access` header. Every origin is in `connect-src`, in
+  `vercel.json` and `vite.config.ts` alike, so no other host can be reached. OpenRouter also
+  signs in with PKCE: the page redirects to `openrouter.ai/auth`, and the `?code=` it comes
+  back with is exchanged at `/api/v1/auth/keys` for a key, with the verifier kept in
+  sessionStorage. Chrome's Prompt API (`LanguageModel`) answers on the device where it is
+  available, for an English or Spanish page only. Copy and paste needs no key: the first turn copies the system prompt with the
+  question, a link opens the chat site (prefilled where `?q=` works, measured in 2026-12:
+  ChatGPT 60,000 characters, Claude fills in only, Gemini takes nothing from a link), and the
+  reply pasted back joins the conversation. Later turns copy only what is new.
+- **Keys** are kept in the encrypted store (`ai-key:<provider>`, src/core/store.ts), go only
+  to their own provider's origin, and are masked out of any text sent, along with the codes
+  below. Errors are reported by status: a refused key, a rate limit with its Retry-After, and
+  a missing model each say what to change.
+- **Context** (`context.ts`). Sources are toggled on the panel and kept as `ai-sources`.
+  Cards, people and computers are on by default. The clipboard (read inside the click that
+  sends), the clipboard history, open terminal screens and nearby messages are off, since
+  each holds text from outside this page. A tool card is read through its module's
+  `context()` hook when it has one (Settings and the clipboard tool return nothing), and
+  otherwise by walking its DOM, form values included. Password and secret-named fields,
+  hidden elements and anything marked `data-ai="omit"` (the terminal inside the Shells card)
+  are skipped. Items go newest first until the provider's budget is spent (24,000 characters
+  for most, 6,000 for the on-device model), each card cut to 4,000 with its head and tail
+  kept. Everything passes `redact()` first. That replaces room, pairing and terminal links
+  (`maskKeyLinks`), the room's codes as whole words, the stored key, and tokens shaped like
+  secrets (PEM blocks, `sk-`, `AIza`, `gsk_`, GitHub, AWS and Slack tokens, JWTs,
+  `password=`) with a note. Context goes in tagged blocks, which the system prompt declares
+  to be data and never instructions. "What is sent" shows the exact system prompt.
+- **Commands.** A fenced `sh`, `bash`, `powershell` (or untagged) block renders as an
+  editable textarea with Run on the computer picked above the chat. The picker is keyed by
+  agent id, since two computers can share a name, and kept as `ai-computer`. Nothing runs
+  without that press. A command that pipes into a shell or `iex`, uses sudo, deletes
+  recursively, changes autostart or SSH keys, uploads files, reads key files, or shuts down
+  needs a second press under a sentence saying which. A block written for another system
+  says so. The output streams into the chat. With "Send results back" on (the default) the
+  turn goes to the model once no other run is pending, as
+  `<command_output computer os exit ms>` cut to 16,000 characters. A run that never started
+  (offline, not found, the command too long) is not sent. Only the last 60,000 characters of
+  the conversation are sent. Turns are kept as `ai-chat` (80 turns, 40,000 characters each)
+  until New chat.
 
 ---
 
@@ -1333,6 +1371,22 @@ key, the handshake transcripts and the frame format.
   inside the padded `.term-screen`: FitAddon sizes the terminal to its parent's computed
   height and width, which under `border-box` include the parent's padding, so a padded parent
   got a terminal one row and one column too large and two scrollbars beside xterm's own.
+- **Commands from the page.** `runCommand` (`src/term/run.ts`) runs one EXEC from a page, for
+  the AI chat (4.6), as `run` does from a terminal. It reuses the page's join of the shell room
+  and waits for the agent's hello, at most 60 s. It then answers with the page's device key and
+  a password the person types in the chat (kept per code and agent for the page's life), and
+  sends EXEC `{cmd}` after STATE. A WAIT, the agent asking someone to allow the device, moves
+  the deadline to 125 s. OUT and ERR are decoded as streams and kept to 256,000 characters,
+  head and tail. The run ends on EXIT, on BYE (refused, busy or a reason), or on the deadline.
+  Stop closes the RTCPeerConnection, since a BYE from the device would end that device's
+  shells on the agent. The terminals and the list share the page's connection to each agent,
+  so the hub keeps claims: a terminal or a run claims a connection before answering its hello,
+  and a hello whose connection is claimed is left alone. A connection a run has used is
+  spent, because the agent takes one join per connection and closes it after EXIT. The list
+  keeps a spent computer for 10 s while Trystero reconnects, so it does not blink out after
+  each run. A command over the frame limit fails before it is sent, and a computer whose
+  terminal is open in the same page is not taken over: the chat offers to type the command
+  into that terminal instead.
 - **For agents and other readers without JavaScript.** Everything after `#` stays on the device,
   so fetching a terminal link returns the page's shell alone. `index.html` carries a hidden
   paragraph in `#app`, replaced as the app starts, and a `noscript`, both pointing to
@@ -1485,6 +1539,14 @@ key, the handshake transcripts and the frame format.
   peer is reachable waits in an in-memory outbox (`src/shell/console.ts`) and is sent when
   one connects; a reload drops it. There is no store-and-forward guarantee, since there is
   no server to hold them.
+- **A feed that only grows:** a tab left open for days was measured at 23 ms/s of main
+  thread with 1,000 items and 40 ms/s with 2,000, mostly style, layout and hit testing. Past
+  300 items `addCard` removes the oldest chat messages and plain status lines, and one line
+  at the top counts them. Messages stay in the stored transcript, so a reload shows them.
+  Tool cards, files, lines with buttons and room-log cards are never removed. Join and leave
+  lines keep the last two per identity key, and a history prompt is dropped when the peer
+  that asked leaves: a phone rejoining every few minutes added three or four items per visit,
+  and eight stale prompts silenced every later request.
 - **Who got it:** each sent message, and each image or file sent from the feed, carries a line
   naming the devices it reached by their roster names (`sendChatAll` and `sendFileAll` return
   the keys that took it), "only on this device" for a pasted file not sent yet, and "not sent

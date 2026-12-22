@@ -1103,6 +1103,101 @@ try:
         r = cli('run', '-', '--lan', '--', 'echo', 'BACK', stdin=link(CODE, id_b) + '\n')
         check('access on: a command runs there again', r.returncode == 0 and r.stdout.strip() == 'BACK', f'{r.returncode} {r.stdout} {r.stderr[-300:]}')
 
+        # ---------- the AI chat runs what it proposes ----------
+        # The model endpoint is answered here on its real origin, so requests pass the served
+        # CSP like real ones; each request body is kept for the checks.
+        ai_bodies = []
+        ai_sleep = f'sleep {TAG}8'
+        ai_answers = [
+            'Check it:\n\n```sh\necho "AI-$HOME-"; exit 4\n```\n',
+            f'It exited with 4.\n\n```sh\n{ai_sleep}; echo late\n```\n',
+            'Stopped.',
+            'With the password:\n\n```sh\necho AI-PW-OK\n```\n',
+            'Done.',
+        ]
+
+        def ai_sse(text):
+            return ''.join('data: ' + json.dumps({'choices': [{'delta': {'content': text[i:i + 16]}}]}) + '\n\n' for i in range(0, len(text), 16)) + 'data: [DONE]\n\n'
+
+        def ai_route(route):
+            if route.request.method != 'POST':
+                return route.fulfill(status=204, headers={'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, GET'})
+            ai_bodies.append(json.loads(route.request.post_data or '{}'))
+            route.fulfill(status=200, headers={'content-type': 'text/event-stream', 'access-control-allow-origin': '*'}, body=ai_sse(ai_answers[min(len(ai_bodies), len(ai_answers)) - 1]))
+        def ai_requests(n):
+            """At least n model requests seen. A route handler runs only while a Playwright call
+            is in progress, so each poll makes one."""
+            ap.evaluate('1')
+            return len(ai_bodies) >= n
+        actx = new_context(browser)
+        actx.route('https://generativelanguage.googleapis.com/**', ai_route)
+        ap = watch(actx.new_page())
+        ap.goto(JOIN)
+        ap.wait_for_selector('.composer', timeout=30000)
+        ap.locator('.topbar .ai-toggle').click()
+        ap.wait_for_selector('.ai-setup:not(.hidden)', timeout=10000)
+        ap.fill('.ai-setup input[type=password]', 'AIzaSyE2EKEY-0123456789abcdefghijklmn')
+        ap.locator('.ai-setup button.primary', has_text='Use it').click()
+        listed_ai = wait_for(lambda: ap.locator(f'.ai-computer option[value="{id_b}"]').count() == 1 and ap.locator('.ai-computer option').count() == 4, CONNECT_TIMEOUT)
+        opts = ap.locator('.ai-computer option').all_inner_texts()
+        check('ai: the chat lists every computer in the room, with the id beside a shared name', bool(listed_ai) and sum(o.startswith('alpha-pc · ') for o in opts) == 2, str(opts))
+        ap.select_option('.ai-computer', id_b)
+        ap.fill('.ai-input', 'What is my home?')
+        ap.press('.ai-input', 'Enter')
+        run_btn = ap.locator('.ai-assistant button.ai-run')
+        wait_for(lambda: run_btn.count() == 1, 15)
+        check('ai: a proposed command offers to run on the computer picked', run_btn.count() == 1 and run_btn.inner_text().strip() == 'Run on bravo-pc', run_btn.inner_text() if run_btn.count() else '')
+        sys0 = str((ai_bodies[0]['messages'][0] if ai_bodies else {}).get('content', ''))
+        check('ai: the model is told which computers are in the room and which one is picked', 'bravo-pc (Linux) [selected]' in sys0 and 'alpha-pc · ' in sys0, sys0[:600])
+        run_btn.click()
+        sent = wait_for(lambda: ai_requests(2), 60)
+        res = ap.locator('.ai-result')
+        head = safe(lambda: res.first.locator('.ai-result-head').inner_text(), '')
+        out_b = safe(lambda: res.first.locator('pre').inner_text(), '')
+        check('ai: Run runs it there and shows the output and the exit code', f"AI-{ENV_B['HOME']}-" in out_b and 'exit 4' in head, f'{head} | {out_b[:200]}')
+        back_msg = str(ai_bodies[1]['messages'][-1].get('content', '')) if sent else ''
+        check(
+            'ai: the result goes back to the model on its own, tagged with the computer and the exit code',
+            bool(sent) and '<command_output' in back_msg and 'computer="bravo-pc"' in back_msg and 'exit="4"' in back_msg and f"AI-{ENV_B['HOME']}-" in back_msg,
+            back_msg[:300],
+        )
+        # Stop closes the connection, and the agent ends what the command started.
+        wait_for(lambda: run_btn.count() == 2, 15)
+        run_btn.nth(1).click()
+        started = wait_for(lambda: pids(ai_sleep), CONNECT_TIMEOUT)
+        res.last.locator('button', has_text='Stop').click()
+        check('ai: Stop ends the command on the computer', bool(started) and gone(ai_sleep, 20), str(pids(ai_sleep)))
+        check('ai: and the chat says it was stopped', bool(wait_for(lambda: 'stopped' in safe(lambda: res.last.locator('.ai-result-head').inner_text(), '').lower(), 10)), safe(lambda: res.last.inner_text(), ''))
+        r = cli('password', 'on', env=ENV_B)
+        pw_ai = (SHOWN_PASSWORD.search(r.stdout) or [''])[0]
+        secrets += [pw_ai, pw_ai.replace('-', '')] if pw_ai else []
+        wait_for(lambda: ai_requests(3), 20)
+        ap.fill('.ai-input', 'Once more')
+        ap.press('.ai-input', 'Enter')
+        wait_for(lambda: run_btn.count() == 3, 15)
+        run_btn.nth(2).click()
+        pw_field = ap.locator('.ai-pw input')
+        asked = wait_for(lambda: pw_field.count() == 1, CONNECT_TIMEOUT)
+        check('ai: a computer with a password asks for it inside the chat', bool(asked) and 'bravo-pc' in safe(lambda: ap.locator('.ai-pw').inner_text(), ''), safe(lambda: res.last.inner_text(), ''))
+        if asked:
+            pw_field.fill(pw_ai)
+            ap.locator('.ai-pw button[type=submit]').click()
+        check('ai: with the password the command runs', bool(wait_for(lambda: 'AI-PW-OK' in safe(lambda: res.last.locator('pre').inner_text(), ''), 60)), safe(lambda: res.last.inner_text(), ''))
+        wait_for(lambda: ai_requests(5), 20)
+        raw_ai = json.dumps(ai_bodies).lower()
+        check(
+            'ai: the room code, the key and the password never reach the model',
+            bool(pw_ai) and all(x.lower() not in raw_ai for x in (CODE, pw_ai, pw_ai.replace('-', ''))) and 'aizasye2ekey' not in raw_ai,
+            str(len(ai_bodies)),
+        )
+        # Stop closes the connection rather than sending BYE, and Chromium reports that close
+        # to Trystero as an OperationError, which it logs.
+        ai_errors = [e for e in ap.errors if not e.startswith('Trystero peer error: OperationError')]
+        check('ai: no page error and nothing the CSP refused', not ai_errors and not ap.evaluate('window.__csp'), f"{ai_errors[:2]} {ap.evaluate('window.__csp')}")
+        actx.close()
+        r = cli('password', 'off', env=ENV_B)
+        check('ai: the password goes off again', r.returncode == 0 and control_status(ENV_B).get('password') is None, r.stdout + r.stderr)
+
         # ---------- a password ----------
         r = cli('password', 'on', env=ENV_B)
         pw = (SHOWN_PASSWORD.search(r.stdout) or [''])[0]

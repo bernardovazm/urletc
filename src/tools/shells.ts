@@ -42,7 +42,8 @@ const tool: ToolModule = {
         have.panel.querySelector('textarea')?.focus()
         return
       }
-      const panel = el('div', { class: 'term-embed' })
+      // A terminal's screen reaches the AI chat only through its Terminal screens switch.
+      const panel = el('div', { class: 'term-embed', 'data-ai': 'omit' })
       const entry = { panel, close: () => {} }
       open.set(key, entry)
       terms.append(panel)

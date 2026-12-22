@@ -59,6 +59,9 @@ export async function readClipboardIfGranted(read: () => Promise<ClipboardItem[]
 }
 
 const tool: ToolModule = {
+  // The clipboard and its history reach the AI chat only through its own Clipboard switches,
+  // which are off until turned on.
+  context: () => null,
   async activate(container: HTMLElement, ctx: ToolContext) {
     const local: Array<() => void> = []
     cleanups.set(container, local)

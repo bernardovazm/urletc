@@ -1,12 +1,15 @@
-import { askPanel } from '../shell/ask-ai'
+import { t } from '../core/i18n'
+import { el } from '../shell/ui'
 import type { ToolModule } from '../shell/registry'
 
-// The Ask AI card: a question, or a text to ask about, handed to the chat assistant picked
-// (src/shell/ask-ai.ts). Feed cards and persistent rooms open the same panel with their text.
+// The AI chat is a panel of the console (src/shell/ai/panel.ts): launching this id opens it
+// there instead of a card (console.ts, launchTool). This card is what a page without the
+// console would show.
 const tool: ToolModule = {
   activate(container: HTMLElement) {
-    container.append(askPanel(''))
+    container.append(el('p', { class: 'muted', text: t('The AI chat opens in its own panel, beside the feed.') }))
   },
+  context: () => null,
 }
 
 export default tool

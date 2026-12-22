@@ -32,6 +32,10 @@ export interface ToolModule {
   // that owns per-card resources must key them by `container` rather than module scope, so
   // this tears down the exact instance being removed. Older no-arg impls stay valid.
   deactivate?(container: HTMLElement): void
+  /** What this card holds, as text for the AI chat (src/shell/ai). null: nothing that may be
+   *  sent. Absent: the chat reads the card's DOM (readCard), fields included, password fields
+   *  and parts marked data-ai="omit" left out. */
+  context?(container: HTMLElement): string | null | Promise<string | null>
 }
 
 export interface ToolStorage {

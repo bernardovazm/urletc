@@ -131,7 +131,5 @@
   "Erases stored messages, cached blocklists, this device identity and its pairing, and every saved preference. Paired devices stop recognising this one until you pair again. The app reloads as if it had never been opened here.": "Apaga mensagens armazenadas, listas de bloqueio em cache, a identidade e o pareamento deste dispositivo e todas as preferências salvas. Os dispositivos pareados deixam de reconhecer este até você parear de novo. O app recarrega como se nunca tivesse sido aberto aqui.",
   "urletc is open source.": "O urletc tem código aberto.",
   "Source code": "Código-fonte",
-  "Sponsor": "Patrocinar",
-  "Ask AI": "Perguntar à IA",
-  "Open ChatGPT, Claude, Gemini or another assistant with your question, or answer on this device where the browser has a model": "Abre o ChatGPT, Claude, Gemini ou outro assistente com sua pergunta, ou responde neste dispositivo quando o navegador tem um modelo"
+  "Sponsor": "Patrocinar"
 }

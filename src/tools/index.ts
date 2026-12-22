@@ -56,10 +56,10 @@ export function registerBuiltins(): void {
   registry.register({
     id: 'ask-ai',
     get name() {
-      return t('Ask AI')
+      return t('AI chat')
     },
     get description() {
-      return t('Open ChatGPT, Claude, Gemini or another assistant with your question, or answer on this device where the browser has a model')
+      return t('Ask about the page, with its cards and computers read in, and run the commands it proposes on your computers')
     },
     category: 'util',
     version: '0.1.0',

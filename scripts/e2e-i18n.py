@@ -120,6 +120,27 @@ def survey(pg, lang, label):
         left = english_left(pg, english)
         check(f'{label}: the {tool} card shows no English the catalog translates', not left, str(left[:20]))
 
+    pg.locator('.topbar .ai-toggle').click()
+    pg.wait_for_selector('.ai-panel .ai-setup:not(.hidden)', timeout=10000)
+    left = english_left(pg, english)
+    check(f'{label}: the AI chat setup shows no English the catalog translates', not left, str(left[:20]))
+    pg.locator('.ai-setup input[name=ai-provider][value=paste]').check()
+    pg.locator('.ai-setup button.primary').click()
+    pg.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=10000)
+    left = english_left(pg, english)
+    check(f'{label}: the AI chat shows no English the catalog translates', not left, str(left[:20]))
+    pg.locator('.topbar .ai-toggle').click()
+
+    # Playwright's headless shell (Chromium 159) crashes the renderer on
+    # SpeechRecognition.available({processLocally: true}); Chrome and full Chromium answer it.
+    pg.add_init_script("""for (const SR of [window.SpeechRecognition, window.webkitSpeechRecognition])
+        if (SR) SR.available = async ({ processLocally }) => (processLocally ? 'unavailable' : 'available')""")
+    pg.goto(f'{BASE}/#/dictate')
+    pg.wait_for_selector('.dict-text', timeout=20000)
+    pg.locator('details.dict-help > summary').click()
+    left = english_left(pg, english)
+    check(f'{label}: the dictation page shows no English the catalog translates', not left, str(left[:20]))
+
 
 with sync_playwright() as p:
     browser = p.chromium.launch()

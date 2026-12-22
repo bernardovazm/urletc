@@ -27,6 +27,8 @@ const SOURCE = 'https://github.com/bernardovazm/urletc'
 const SPONSOR = 'https://github.com/sponsors/bernardovazm'
 
 const tool: ToolModule = {
+  // Passphrase fields and relay credentials: nothing here goes to the AI chat.
+  context: () => null,
   async activate(container: HTMLElement) {
     const render = async () => {
       container.replaceChildren()

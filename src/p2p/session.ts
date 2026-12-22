@@ -501,6 +501,8 @@ export interface PeerTransport {
 /** What a feed line is about, beside its text. */
 export interface SystemAbout {
   secureWith?: string
+  /** The identity key of a peer that left, so the line can replace that peer's last one. */
+  leftWith?: string
   warn?: boolean
 }
 const WARN: SystemAbout = { warn: true }
@@ -1142,7 +1144,7 @@ export async function joinRoomSession(opts: {
     // onPeerLeave so the app can drop its own per-peer state afterwards.
     if (st?.info.ready && broke) ev.onPeerTransport?.(transportEvent(peerId, 'failed', st))
     ev.onPeerLeave?.(peerId)
-    if (!broke && st?.info.ready) ev.onSystem?.(t('{name} left.', { name: st.info.name }))
+    if (!broke && st?.info.ready) ev.onSystem?.(t('{name} left.', { name: st.info.name }), { leftWith: st.info.pubKeyHex })
   }
 
   hs.onMessage = async (data, ctx) => {

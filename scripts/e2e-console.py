@@ -1135,54 +1135,165 @@ with sync_playwright() as p:
     check('copy control: the image\'s text alternative is the OCR result',
           'urletc' in _calt.lower() and 'Run OCR' not in _calt, repr(_calt[:120]))
 
-    # --- 13g2. Ask an AI: a card's text goes into links to the assistants, or on the clipboard ---
-    # A document listener cancels the navigation after each link's own handler has set its
-    # address, so the checks read the address and nothing leaves the test.
-    page.evaluate("""document.addEventListener('click', (e) => {
-        if (e.target.closest && e.target.closest('a.ask-link')) e.preventDefault() })""")
-    last_card.hover()
-    last_card.locator('button.ask').click()
-    page.wait_for_selector('.modal .ask-panel', timeout=5000)
-    amodal = page.locator('.modal').last
-    _anames = amodal.locator('.ask-link').all_inner_texts()
-    check('ask ai: a card opens one link per assistant',
-          _anames == ['ChatGPT', 'Claude', 'Gemini', 'Copilot', 'Perplexity', 'Duck.ai', 'Grok', 'Le Chat'], str(_anames))
-    check('ask ai: the dialog shows the text it is about',
-          'urletc' in (amodal.locator('.ask-text').text_content() or '').lower(), (amodal.locator('.ask-text').text_content() or '')[:80])
-    amodal.locator('textarea').fill('What does it say?')
-    _gpt = amodal.locator('.ask-link', has_text='ChatGPT')
-    _gpt.click()
-    _ghref = _gpt.get_attribute('href') or ''
-    check('ask ai: the ChatGPT link carries the question, then the card text',
-          _ghref.startswith('https://chatgpt.com/?q=What%20does%20it%20say%3F%0A%0A---%0A') and 'urletc' in _ghref.lower(), _ghref[:120])
-    _gem = amodal.locator('.ask-link', has_text='Gemini')
-    _gem.click()
-    check('ask ai: Gemini, which takes nothing from a link, opens its app and gets the prompt on the clipboard',
-          _gem.get_attribute('href') == 'https://gemini.google.com/app'
-          and poll_page(page, lambda: page.locator('.toast', has_text='Paste it into Gemini').count() > 0, 3)
-          and page.evaluate('navigator.clipboard.readText()').startswith('What does it say?'),
-          str(_gem.get_attribute('href')))
-    amodal.locator('textarea').fill('x' * 5000)
-    _cop = amodal.locator('.ask-link', has_text='Copilot')
-    check('ask ai: a prompt too long for a link falls back to the home page and says so',
-          _cop.get_attribute('href') == 'https://copilot.microsoft.com/' and 'Too long' in (_cop.get_attribute('title') or '')
-          and (_gpt.get_attribute('href') or '').startswith('https://chatgpt.com/?q=xxxx'),
-          f"{_cop.get_attribute('href')} {_cop.get_attribute('title')}")
-    amodal.locator('button', has_text='Close').click()
+    # --- 13g2. AI chat panel: the page goes in as context, the room code and the key never do ---
+    # The model endpoint is answered on its real origin, so the request passes the served
+    # CSP like a real one, and nothing leaves the test.
+    _ai_bodies = []
+    _AI_ANSWER = 'It holds a JSON object.\n\n```sh\necho ok\n```\n'
 
-    # The tool: with no card the question field is the whole prompt.
+    def _ai_sse(text):
+        return ''.join('data: ' + json.dumps({'choices': [{'delta': {'content': text[i:i + 10]}}]}) + '\n\n'
+                       for i in range(0, len(text), 10)) + 'data: [DONE]\n\n'
+
+    def _ai_route(route):
+        if route.request.method == 'POST':
+            _ai_bodies.append(route.request.post_data or '')
+            route.fulfill(status=200, headers={'content-type': 'text/event-stream', 'access-control-allow-origin': '*'},
+                          body=_ai_sse(_AI_ANSWER))
+        else:
+            route.fulfill(status=204, headers={'access-control-allow-origin': '*', 'access-control-allow-headers': '*',
+                                               'access-control-allow-methods': 'POST, GET'})
+    ctx.route('https://generativelanguage.googleapis.com/**', _ai_route)
+    check('ai: feed cards carry no per-card ask control', page.locator('.feed-item button.ask').count() == 0)
+    page.evaluate("location.hash = '#/t/json-format'")
+    _jf = page.locator('details.card[data-tool="json-format"] textarea').last
+    _jf.wait_for(timeout=5000)
+    _jf.fill('{"probe":"ai-ctx-7731"}')
+    page.locator('.topbar .ai-toggle').click()
+    page.wait_for_selector('.ai-panel:not(.hidden) .ai-setup:not(.hidden)', timeout=5000)
+    _presets = page.locator('.ai-setup input[name=ai-provider]').evaluate_all('(xs) => xs.map((x) => x.value)')
+    check('ai: setup offers Gemini first and copy-and-paste second', _presets[:2] == ['gemini', 'paste'], str(_presets))
+    _AI_KEY = 'AIzaSyE2EKEY-0123456789abcdefghijklmn'
+    page.fill('.ai-setup input[type=password]', _AI_KEY)
+    page.locator('.ai-setup button.primary', has_text='Use it').click()
+    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=5000)
+    _src = page.locator('.ai-sources button[data-source]').evaluate_all(
+        "(bs) => Object.fromEntries(bs.map((b) => [b.dataset.source, b.getAttribute('aria-pressed')]))")
+    check('ai: cards, people and computers are read in by default; clipboard, history, terminals and nearby are not',
+          _src.get('cards') == 'true' and _src.get('people') == 'true' and _src.get('computers') == 'true'
+          and all(_src.get(k) in ('false', None) for k in ('clipboard', 'history', 'terminals', 'nearby')), str(_src))
+    page.fill('.ai-input', 'What is on this page?')
+    page.press('.ai-input', 'Enter')
+    poll_page(page, lambda: page.locator('.ai-assistant .ai-cmd textarea').count() > 0, 10)
+    _abody = json.loads(_ai_bodies[-1]) if _ai_bodies else {}
+    _amsgs = _abody.get('messages') or [{}]
+    _asys = str(_amsgs[0].get('content', ''))
+    check('ai: one request to the default model, with the open card in the system message',
+          len(_ai_bodies) == 1 and _abody.get('model') == 'gemini-3.5-flash-lite' and 'ai-ctx-7731' in _asys
+          and _amsgs[-1].get('content') == 'What is on this page?', f"{len(_ai_bodies)} {_abody.get('model')} {_asys[:160]!r}")
+    _araw = json.dumps(_abody)
+    check('ai: the room code and the key never reach the model',
+          OWN_CODE not in _araw.lower() and _AI_KEY not in _araw, _asys[:200])
+    check('ai: the answer streams in and a proposed command is an editable block',
+          'JSON object' in page.locator('.ai-assistant').last.inner_text()
+          and page.locator('.ai-assistant .ai-cmd textarea').last.input_value().strip() == 'echo ok')
+    _arun = page.locator('.ai-assistant button.ai-run').last
+    _arun_label = _arun.inner_text().strip()
+    _arun.click()
+    check('ai: with no computer in the room, Run asks for one instead of running',
+          _arun_label == 'Run' and poll_page(page, lambda: page.locator('.toast', has_text='Pick the computer').count() > 0, 3),
+          _arun_label)
+
+    # Copy and paste: the turn goes on the clipboard and the reply pasted back joins the chat.
+    page.locator('.ai-panel .ai-provider').click()
+    page.wait_for_selector('.ai-setup:not(.hidden)', timeout=5000)
+    page.locator('.ai-setup input[name=ai-provider][value=paste]').check()
+    page.locator('.ai-setup button.primary', has_text='Use it').click()
+    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=5000)
+    page.fill('.ai-input', 'And now?')
+    page.press('.ai-input', 'Enter')
+    page.wait_for_selector('.ai-paste textarea', timeout=5000)
+    check('ai paste: a later turn copies only the new question',
+          (page.evaluate('navigator.clipboard.readText()') or '').strip() == 'And now?',
+          repr((page.evaluate('navigator.clipboard.readText()') or '')[:80]))
+    page.fill('.ai-paste textarea', 'Pasted answer 4412')
+    page.locator('.ai-paste button', has_text='Add the reply').click()
+    check('ai paste: the pasted reply joins the chat',
+          poll_page(page, lambda: 'Pasted answer 4412' in page.locator('.ai-assistant').last.inner_text(), 3))
+    check('ai: only the first turn called the model', len(_ai_bodies) == 1, str(len(_ai_bodies)))
+    page.locator('.ai-panel button[aria-label="New chat"]').click()  # the page's dialog handler accepts the confirm
+    check('ai: New chat empties the conversation', poll_page(page, lambda: page.locator('.ai-turn').count() == 0, 3))
+    page.locator('.topbar .ai-toggle').click()
+    check('ai: the top-bar control closes the panel', poll_page(page, lambda: not page.locator('.ai-panel').is_visible(), 3))
     page.evaluate("location.hash = '#/t/ask-ai'")
-    page.wait_for_selector('details.card .ask-panel', timeout=5000)
-    tpanel = page.locator('details.card .ask-panel').last
-    tpanel.locator('.ask-link', has_text='Claude').click()
-    check('ask ai tool: an empty question opens nothing and asks for one',
-          poll_page(page, lambda: page.locator('.toast', has_text='Write something to ask first').count() > 0, 3)
-          and (tpanel.locator('.ask-link', has_text='Claude').get_attribute('href') or '') == 'https://claude.ai/new')
-    tpanel.locator('textarea').fill('hello')
-    _chref = tpanel.locator('.ask-link', has_text='Claude').get_attribute('href')
-    check('ask ai tool: the Claude link is filled in, not sent', _chref == 'https://claude.ai/new?q=hello'
-          and 'you press Send' in (tpanel.locator('.ask-link', has_text='Claude').get_attribute('title') or ''), str(_chref))
-    tpanel.locator('xpath=ancestor::details[1]/summary').click()
+    check('ai: the AI chat tool opens the panel', poll_page(page, lambda: page.locator('.ai-panel').is_visible(), 5))
+    page.locator('.topbar .ai-toggle').click()
+    poll_page(page, lambda: not page.locator('.ai-panel').is_visible(), 3)
+    ctx.unroute('https://generativelanguage.googleapis.com/**')
+    page.locator('details.card[data-tool="json-format"] > summary').last.click()
+
+    # --- 13g3. dictation page: a recognizer that keeps going, spoken punctuation, errors that say what to do ---
+    # SpeechRecognition is replaced by a stand-in the test drives: results, errors and the
+    # end of a session arrive when the test says, as the browser's service would send them.
+    # It also keeps the real available({processLocally: true}) away from Playwright's headless
+    # shell, whose renderer crashes on it (Chrome and full Chromium answer it).
+    page.evaluate("location.hash = '#/t/stt'")
+    _stt = page.locator('details.card[data-tool="stt"]').last
+    _stt.locator('button', has_text='Dictate').wait_for(timeout=15000)
+    check('stt: the card offers Dictate and no longer a Live button',
+          _stt.locator('button', has_text='Dictate').count() == 1 and _stt.locator('button', has_text='Live').count() == 0)
+    with ctx.expect_page() as _dnew:
+        _stt.locator('button', has_text='Dictate').click()
+    _dp = _dnew.value
+    check('stt: Dictate opens the dictation page in a tab of its own', bool(poll_page(_dp, lambda: _dp.url.endswith('/#/dictate'), 5)), _dp.url)
+    _dp.close()
+    _stt.locator(':scope > summary').click()
+    FAKE_SR = """
+      window.__sr = []
+      class FakeSR {
+        constructor() { this.continuous = false; this.interimResults = false; this.lang = ''; window.__sr.push(this) }
+        start() { this.started = true }
+        stop() { setTimeout(() => this.onend && this.onend(), 0) }
+        abort() { setTimeout(() => this.onend && this.onend(), 0) }
+      }
+      FakeSR.available = async ({ processLocally }) => (processLocally ? 'unavailable' : 'available')
+      window.SpeechRecognition = FakeSR
+      window.webkitSpeechRecognition = FakeSR
+      window.__emit = (i, results, resultIndex) =>
+        window.__sr[i].onresult({ resultIndex, results: results.map(([t, fin]) => Object.assign([{ transcript: t }], { isFinal: fin })) })
+      window.__err = (i, error) => window.__sr[i].onerror({ error, message: '' })
+      window.__end = (i) => window.__sr[i].onend()
+    """
+    dctx = browser.new_context(locale='pt-BR', viewport={'width': 1000, 'height': 760})
+    dctx.add_init_script(FAKE_SR)
+    dpg = dctx.new_page()
+    _derrs = []
+    dpg.on('pageerror', lambda e: _derrs.append(str(e)))
+    dpg.goto(f'{BASE}/#/dictate')
+    dpg.wait_for_selector('.dict-text', timeout=20000)
+    _dengines = dpg.locator('select.dict-engine option').evaluate_all('(os) => os.map((o) => o.value)')
+    check('dictate: with no on-device pack the online service comes first, Whisper is offered too', _dengines == ['cloud', 'whisper'], str(_dengines))
+    dpg.locator('.dict-mic').click()
+    check('dictate: the online service asks once, on the page, before listening',
+          poll_page(dpg, lambda: dpg.locator('.dict-fixes button.primary').count() == 1, 3) and dpg.evaluate('window.__sr.length') == 0)
+    dpg.locator('.dict-fixes button.primary').click()
+    _dstart = poll_page(dpg, lambda: dpg.evaluate('window.__sr.length === 1 && window.__sr[0].started'), 5)
+    check('dictate: it listens continuously in the language of the page',
+          bool(_dstart) and dpg.evaluate('[window.__sr[0].lang, window.__sr[0].continuous, window.__sr[0].interimResults]') == ['pt-BR', True, True],
+          str(dpg.evaluate('window.__sr.map((r) => [r.lang, r.continuous, r.interimResults])')))
+    dpg.evaluate("__emit(0, [['olá', false]], 0)")
+    check('dictate: words still being recognized show apart from the text', dpg.locator('.dict-interim').inner_text().strip() == 'olá' and dpg.input_value('.dict-text') == '')
+    dpg.evaluate("__emit(0, [['olá mundo vírgula tudo bem ponto de interrogação', true]], 0)")
+    check('dictate: a final phrase lands in the text, with spoken punctuation and a capital',
+          dpg.input_value('.dict-text') == 'Olá mundo, tudo bem?', repr(dpg.input_value('.dict-text')))
+    dpg.evaluate("__err(0, 'no-speech'); __end(0)")
+    check('dictate: a silence that ends the session starts another without a word', bool(poll_page(dpg, lambda: dpg.evaluate('window.__sr.length') == 2, 5)))
+    dpg.evaluate("__emit(1, [['nova linha sim', false]], 0)")
+    dpg.evaluate('__end(1)')
+    check('dictate: words in progress when a session ends are kept',
+          poll_page(dpg, lambda: dpg.input_value('.dict-text') == 'Olá mundo, tudo bem?\nSim', 3), repr(dpg.input_value('.dict-text')))
+    poll_page(dpg, lambda: dpg.evaluate('window.__sr.length') == 3, 5)
+    dpg.evaluate("__err(2, 'not-allowed'); __end(2)")
+    _dstatus = dpg.locator('.dict-status').inner_text()
+    check('dictate: a blocked microphone stops, says where to allow it and offers to try again',
+          poll_page(dpg, lambda: 'microfone' in dpg.locator('.dict-status').inner_text().lower(), 3)
+          and dpg.locator('.dict-fixes button').count() >= 1 and poll_page(dpg, lambda: dpg.evaluate('window.__sr.length') == 3, 1), _dstatus)
+    dpg.wait_for_timeout(800)
+    dpg.reload()
+    dpg.wait_for_selector('.dict-text', timeout=20000)
+    check('dictate: the text survives a reload', poll_page(dpg, lambda: dpg.input_value('.dict-text') == 'Olá mundo, tudo bem?\nSim', 3), repr(dpg.input_value('.dict-text')))
+    check('dictate: no page error', not _derrs, str(_derrs[:3]))
+    dctx.close()
 
     # --- 13h. locale drives the default generator region, pt-BR gives Brazil ---
     ctx2 = browser.new_context(locale='pt-BR')
@@ -3090,7 +3201,13 @@ with sync_playwright() as p:
             # cards accumulate in the feed, so mounting is "one more card", not "any card"
             page.evaluate(f"location.hash = '#/t/{tid}'")
             page.wait_for_timeout(1200)
-            if page.locator('details.card').count() <= cards_before:
+            if tid == 'ask-ai':
+                # The AI chat is a panel beside the feed, not a card.
+                if not page.locator('.ai-panel').is_visible():
+                    mount_failures.append(f'{tid}: the panel did not open')
+                else:
+                    page.locator('.topbar .ai-toggle').click()
+            elif page.locator('details.card').count() <= cards_before:
                 mount_failures.append(f'{tid}: card did not render')
                 continue
         except Exception as e:
@@ -9474,6 +9591,11 @@ with sync_playwright() as p:
     # silently drops that relay from every read and write on the deploy.
     _log_missing = [u for u in log_relay_urls() if u not in _connect]
     check('csp: every room log relay is in connect-src', not _log_missing, 'missing: ' + ', '.join(_log_missing))
+    # Each AI preset's API origin, Anthropic's included, or that provider fails with a CSP error.
+    _ai_src = repo_text('src', 'shell', 'ai', 'providers.ts')
+    _ai_origins = sorted({re.match(r'https?://[^/]+', u).group(0) for u in re.findall(r"base: '(https?://[^']+)'", _ai_src)} | {'https://api.anthropic.com'})
+    check('csp: every AI provider origin is in connect-src', len(_ai_origins) >= 9 and all(o in _connect for o in _ai_origins),
+          'missing: ' + ', '.join(o for o in _ai_origins if o not in _connect) + f' ({len(_ai_origins)} found)')
 
     # --- factory reset ("Delete everything on this device") ---
     # Last in the suite and in its own context on purpose: the main page auto-accepts every

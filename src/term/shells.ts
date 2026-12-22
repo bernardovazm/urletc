@@ -142,6 +142,16 @@ export interface ShellRoomUse {
   onHello: ((data: unknown, peerId: string) => void) | null
   onFrame: ((data: unknown, peerId: string) => void) | null
   onLeave: ((peerId: string) => void) | null
+  /** Takes connection `peerId` for a join of this user's. The agent takes one join per
+   *  connection, and a frame from it reaches every user, so a terminal and a command must
+   *  never answer the same hello: false when another user of the page holds it. */
+  claim(peerId: string): boolean
+  unclaim(peerId: string): void
+  /** Marks connection `peerId` as spent: a command's join used it, and the agent takes one
+   *  join per connection and closes it once the command ends. Its next connection's hello
+   *  follows within seconds, so lists keep the computer meanwhile. */
+  spend(peerId: string): void
+  spent(peerId: string): boolean
   /** Stops this user. The room is left once no list or terminal of the page uses it; the
    *  promise resolves once it is. */
   release(): Promise<void>
@@ -156,6 +166,8 @@ interface Joined {
 interface Hub {
   users: Set<ShellRoomUse>
   hellos: Map<string, unknown>
+  claims: Map<string, ShellRoomUse>
+  spent: Set<string>
   joined: Joined | null
   ready: Promise<Joined>
   close(): Promise<void>
@@ -169,6 +181,8 @@ function openHub(code: string, relayOnly: boolean): Hub {
   const hub: Hub = {
     users: new Set(),
     hellos: new Map(),
+    claims: new Map(),
+    spent: new Set(),
     joined: null,
     ready: Promise.resolve(null as unknown as Joined),
     async close() {
@@ -194,7 +208,9 @@ function openHub(code: string, relayOnly: boolean): Hub {
     }
     room.onPeerLeave = (peerId) => {
       hub.hellos.delete(peerId)
+      hub.claims.delete(peerId)
       for (const u of [...hub.users]) u.onLeave?.(peerId)
+      hub.spent.delete(peerId)
     }
     return (hub.joined = { room, derived, th, tf })
   })()
@@ -232,9 +248,23 @@ export function useShellRoom(code: string, relayOnly: boolean): ShellRoomUse {
     },
     onFrame: null,
     onLeave: null,
+    claim(peerId) {
+      const holder = h.claims.get(peerId)
+      if (released || (holder && holder !== use)) return false
+      h.claims.set(peerId, use)
+      return true
+    },
+    unclaim(peerId) {
+      if (h.claims.get(peerId) === use) h.claims.delete(peerId)
+    },
+    spend(peerId) {
+      h.spent.add(peerId)
+    },
+    spent: (peerId) => h.spent.has(peerId),
     async release() {
       if (released) return
       released = true
+      for (const [peerId, holder] of [...h.claims]) if (holder === use) h.claims.delete(peerId)
       onHello = null
       use.onFrame = null
       use.onLeave = null
@@ -262,6 +292,9 @@ interface Watch {
   error: string
   close(): Promise<void>
 }
+
+// How long a list keeps a computer whose connection a finished command closed.
+const REJOIN_MS = 10_000
 
 // Every list of one code in this page shares a watch.
 const watches = new Map<string, Watch>()
@@ -318,7 +351,12 @@ function openWatch(code: string, relayOnly: boolean): Watch {
       use.onHello = (data, peerId) => void hear(data, peerId, derived.roomId).catch(() => {})
       use.onLeave = (peerId) => {
         inbox.delete(peerId)
-        if (byPeer.delete(peerId)) update()
+        // A connection a command ended comes back within seconds, under a new peer id.
+        if (use.spent(peerId))
+          setTimeout(() => {
+            if (!closed && byPeer.delete(peerId)) update()
+          }, REJOIN_MS)
+        else if (byPeer.delete(peerId)) update()
       }
     },
     (e: unknown) => {

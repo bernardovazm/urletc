@@ -40,6 +40,8 @@
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Inter, sans-serif;
   --maxw: 760px;
   --sidebar-w: 300px;
+  /* The AI chat's column, beside the feed. */
+  --ai-w: clamp(320px, 30vw, 440px);
   --topbar-h: 52px;
   /* Height of the pinned-price rail under the top bar: 0 unless a phone-width layout is
      showing pins (Markets section below). The drawer is offset by it. */
@@ -456,9 +458,29 @@ label.row > span {
 .body.side-collapsed {
   grid-template-columns: minmax(0, 1fr);
 }
+.body.ai-on {
+  grid-template-columns: minmax(0, 1fr) var(--ai-w) var(--sidebar-w);
+}
+.body.ai-on.side-collapsed {
+  grid-template-columns: minmax(0, 1fr) var(--ai-w);
+}
 @media (max-width: 820px) {
   .body {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .body.ai-on,
+  .body.ai-on.side-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* The AI chat covers the feed, under the bar, down to the keyboard's edge. */
+  .ai-panel {
+    position: fixed;
+    top: calc(var(--topbar-h) + var(--rail-h));
+    left: 0;
+    right: 0;
+    bottom: var(--kb-inset);
+    z-index: var(--z-drawer);
+    border-left: none;
   }
   /* Small screens: the open sidebar floats as a drawer instead of squeezing content. */
   .sidebar {
@@ -538,8 +560,7 @@ label.row > span {
   overflow-wrap: anywhere;
 }
 .feed-item > .del,
-.feed-item > .copy,
-.feed-item > .ask {
+.feed-item > .copy {
   position: absolute;
   top: -0.35rem;
   right: -0.35rem;
@@ -554,9 +575,6 @@ label.row > span {
 .feed-item > .copy {
   right: 1.9rem;
 }
-.feed-item > .ask {
-  right: 4.15rem;
-}
 /* A status line that asks something (an invite, a history request) keeps its answers clear
    of the corner controls: it has no copy control, since its words are not worth copying,
    and its content stays out from under delete, which otherwise sat over an answer that
@@ -570,17 +588,14 @@ label.row > span {
 .feed-item:hover > .del,
 .feed-item:focus-within > .del,
 .feed-item:hover > .copy,
-.feed-item:focus-within > .copy,
-.feed-item:hover > .ask,
-.feed-item:focus-within > .ask {
+.feed-item:focus-within > .copy {
   opacity: 1;
 }
 /* The touch counterpart of :hover, and deliberately not a media query: it is set from the
    pointerdown/up pair in addCard, so a tap sets it and a mouse on the same hybrid device
    still gets hover. Exactly one item carries it at a time. */
 .feed-item.revealed > .del,
-.feed-item.revealed > .copy,
-.feed-item.revealed > .ask {
+.feed-item.revealed > .copy {
   opacity: 1;
 }
 /* Hidden is also untappable by touch: on a phone the controls sit inside the card, and a
@@ -589,14 +604,12 @@ label.row > span {
    hover; the media query covers the first tap on a touch-only screen. A sticky :hover after
    a tap shows the controls, so it leaves them tappable too. */
 :root.touch-input .feed-item:not(.revealed):not(:focus-within):not(:hover) > .del:not(.armed),
-:root.touch-input .feed-item:not(.revealed):not(:focus-within):not(:hover) > .copy,
-:root.touch-input .feed-item:not(.revealed):not(:focus-within):not(:hover) > .ask {
+:root.touch-input .feed-item:not(.revealed):not(:focus-within):not(:hover) > .copy {
   pointer-events: none;
 }
 @media (hover: none) {
   .feed-item:not(.revealed):not(:focus-within):not(:hover) > .del:not(.armed),
-  .feed-item:not(.revealed):not(:focus-within):not(:hover) > .copy,
-  .feed-item:not(.revealed):not(:focus-within):not(:hover) > .ask {
+  .feed-item:not(.revealed):not(:focus-within):not(:hover) > .copy {
     pointer-events: none;
   }
 }
@@ -3227,11 +3240,30 @@ input.log-link-input {
    960px and Add screen below 1100px (their text stays their accessible name), and below
    800px the brand goes (decorative). Below 470px the status chip goes (80px of text the roster drawer
    also reports), below 360px the room link goes (Connect holds the same action, and the
-   address bar holds the link). The code chip, the clear-feed button, the roster toggle,
-   Tools and the Connect pin survive every step. The theme toggle lives in Settings and is
+   address bar holds the link). Below 480px Tools and Connect show their icons alone. The
+   code chip, the clear-feed button, the AI chat toggle, the roster toggle, Tools and the
+   Connect pin survive every step. The theme toggle lives in Settings and is
    off the bar entirely. Measured with the drawer toggle and a "1 connected" chip on the
    bar, nothing overflows from 320 to 1440px, sharing or not; pinned tickers
    (src/shell/tickers.ts) only take what is left and hide whole when it runs out. */
+/* Tools and Connect carry an icon that shows only where their words no longer fit. */
+@media (min-width: 481px) {
+  .topbar button.tools-btn > .ico,
+  .topbar button.tool-pin[data-tool='connect'] > .ico {
+    display: none;
+  }
+}
+@media (max-width: 480px) {
+  .topbar button.tools-btn > .lbl,
+  .topbar button.tool-pin[data-tool='connect'] > .lbl {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
 @media (max-width: 860px) {
   .topbar button.screen-add {
     display: none;
@@ -3294,16 +3326,12 @@ input.log-link-input {
      it moves inside. At this width it is usually also a touch screen, where it is revealed
      by tapping the card rather than by a hover that cannot happen. */
   .feed-item > .del,
-  .feed-item > .copy,
-  .feed-item > .ask {
+  .feed-item > .copy {
     top: 0.15rem;
     right: 0.15rem;
   }
   .feed-item > .copy {
     right: 2.4rem;
-  }
-  .feed-item > .ask {
-    right: 4.65rem;
   }
   .composer-wrap {
     padding: 0.4rem 0.7rem 0.7rem;
@@ -3564,35 +3592,443 @@ input.log-link-input {
   color: var(--warn);
 }
 
-/* Ask an AI (src/shell/ask-ai.ts). Each service is a link rather than a button, so a tap on a
-   phone hands it to that service's app. */
-.ask-providers {
+/* The AI chat (src/shell/ai/panel.ts): a column between the feed and the people panel, a
+   sheet over the feed on a phone. Answers and command output are text in pre and p elements,
+   never parsed HTML. */
+.ai-panel {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
 }
-.ask-link {
+.ai-panel.hidden,
+.ai-chat.hidden,
+.ai-setup.hidden {
+  display: none;
+}
+.ai-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.5rem 0.45rem 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+.ai-title {
+  margin: 0;
   display: inline-flex;
   align-items: center;
+  gap: 0.4rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: var(--track);
+  color: var(--fg-mute);
+}
+.ai-provider {
+  min-width: 0;
+  max-width: 62%;
+  font-size: 0.76rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-block;
+}
+.ai-provider > .ico {
+  vertical-align: -0.15em;
+  margin-inline-end: 0.3rem;
+}
+.ai-chat {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.ai-machine {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.45rem 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+.ai-machine label {
+  display: flex;
+  width: 100%;
+  color: var(--fg-dim);
+}
+.ai-computer {
+  flex: 1;
+  padding: 0.3rem 0.5rem;
+  font-size: 0.85rem;
+}
+.ai-computer-note:empty {
+  display: none;
+}
+.ai-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.85rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+.ai-intro {
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  color: var(--fg-dim);
+  line-height: 1.5;
+}
+.ai-intro p {
+  margin: 0;
+}
+.ai-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.ai-user {
+  align-items: flex-end;
+}
+.ai-user .bubble {
+  max-width: 90%;
   padding: 0.45rem 0.7rem;
+  background: var(--primary);
+  color: var(--primary-fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ai-who {
+  font-size: 0.72rem;
+}
+.ai-prose {
+  line-height: 1.55;
+}
+.ai-prose p {
+  margin: 0 0 0.55rem;
+  word-break: break-word;
+}
+.ai-prose p:last-child {
+  margin-bottom: 0;
+}
+.ai-prose .ai-h {
+  font-weight: 600;
+  margin-top: 0.4rem;
+}
+.ai-prose code,
+.ai-result summary code {
+  font-family: var(--mono);
+  font-size: 0.86em;
+  background: var(--surface-2);
+  padding: 0 0.25em;
+}
+.ai-prose a {
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  word-break: break-all;
+}
+.ai-block {
+  position: relative;
+}
+.ai-code,
+.ai-out,
+.ai-peek-text {
+  margin: 0;
+  padding: 0.5rem 0.6rem;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  overflow: auto;
+}
+.ai-code {
+  max-height: 22rem;
+  white-space: pre;
+}
+.ai-block .ai-copy {
+  position: absolute;
+  top: 0.2rem;
+  right: 0.2rem;
+  background: var(--bg);
+}
+.ai-cmd {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+}
+.ai-cmd-text {
+  border: none;
+  background: transparent;
+  padding: 0.5rem 0.6rem;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  white-space: pre;
+  overflow-x: auto;
+  resize: vertical;
+}
+.ai-cmd-text:focus {
+  box-shadow: inset 0 0 0 1px var(--fg-mute);
+}
+.ai-cmd-bar {
+  display: flex;
+  padding: 0.35rem 0.4rem;
+  border-top: 1px solid var(--border);
+}
+.ai-warn {
+  margin: 0;
+  padding: 0.3rem 0.6rem;
+  color: var(--warn);
+}
+.ai-result {
+  padding-left: 0.6rem;
+  border-left: 2px solid var(--border-strong);
+}
+.ai-result-head {
+  display: flex;
+  color: var(--fg-dim);
+}
+.ai-result summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  color: var(--fg-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ai-out {
+  max-height: 18rem;
+  margin-top: 0.3rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.ai-out:empty {
+  display: none;
+}
+.ai-pw {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 0.35rem;
+}
+.ai-pw input {
+  flex: 1;
+  min-width: 8rem;
+  width: auto;
+}
+.ai-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--danger);
+  color: var(--danger);
+}
+.ai-paste {
+  padding: 0.6rem;
+  border: 1px dashed var(--border-strong);
+}
+.ai-paste p {
+  margin: 0;
+}
+.ai-compose {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.55rem 0.7rem 0.7rem;
+  border-top: 1px solid var(--border);
+}
+.ai-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.ai-chip {
+  padding: 0.15rem 0.5rem;
+  font-size: 0.74rem;
+  color: var(--fg-mute);
+  border-color: var(--border);
+}
+.ai-chip.on {
+  color: var(--fg);
+  border-color: var(--fg-mute);
+  background: var(--surface-2);
+}
+.ai-count {
+  color: var(--fg-mute);
+  font-variant-numeric: tabular-nums;
+}
+.ai-input {
+  min-height: 2.6rem;
+  max-height: 30vh;
+  field-sizing: content;
+}
+.ai-bar {
+  gap: 0.35rem;
+}
+.ai-bar .ai-send {
+  margin-left: auto;
+}
+.ai-foot {
+  margin: 0;
+}
+.ai-setup {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem 0.9rem;
+}
+.ai-setup h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+.ai-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  gap: 0.3rem;
+}
+.ai-preset {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.ai-preset:has(input:checked) {
+  border-color: var(--fg-mute);
+  background: var(--surface-2);
+}
+.ai-preset .stack {
+  gap: 0.1rem;
+}
+.ai-preset-detail p {
+  margin: 0;
+}
+.ai-model-row {
+  display: flex;
+  gap: 0.35rem;
+}
+.ai-model-row input {
+  flex: 1;
+  min-width: 0;
+}
+.ai-peek-text {
+  max-height: 60vh;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.modal.ai-peek {
+  width: min(52rem, 94vw);
+}
+:root.stage-view .ai-panel,
+:root.stage-view .ai-toggle {
+  display: none !important;
+}
+
+/* Dictation (src/dictate/view.ts): a page of its own, the text the whole height between a
+   bar and the controls, and words not yet confirmed in a strip under it. */
+.dict {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-width: 64rem;
+  margin: 0 auto;
+}
+.dict-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.9rem;
+  border-bottom: 1px solid var(--border);
+}
+.dict-bar .brand {
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--fg);
   text-decoration: none;
 }
-.ask-link:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-2);
+.dict-title {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 400;
+  color: var(--fg-mute);
 }
-.ask-text,
-.ask-answer {
-  max-height: 12rem;
-  margin: 0.4rem 0 0;
-  overflow: auto;
-  white-space: pre-wrap;
+.dict-notes {
+  max-width: 16rem;
+  padding: 0.3rem 0.5rem;
+  font-size: 0.85rem;
 }
-.ask-answer:empty {
-  display: none;
+.dict-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0.9rem 0.9rem 0;
+}
+.dict-text {
+  flex: 1;
+  min-height: 0;
+  padding: 1rem 1.1rem;
+  font-size: 1.15rem;
+  line-height: 1.65;
+  background: var(--surface);
+  overflow-y: auto;
+}
+.dict-interim {
+  min-height: 1.6em;
+  margin: 0;
+  padding: 0.3rem 1.1rem;
+  font-style: italic;
+  color: var(--fg-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dict-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.4rem 0.9rem calc(0.8rem + var(--kb-inset));
+}
+.dict-controls {
+  gap: 0.7rem;
+}
+.dict-mic {
+  min-width: 9rem;
+  justify-content: center;
+  padding: 0.6rem 1rem;
+}
+.dict-mic.on {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--fg);
+}
+.dict-status {
+  min-height: 1.8rem;
+  color: var(--fg-dim);
+  font-size: 0.88rem;
+}
+.dict-help ul {
+  columns: 2 12rem;
+  margin: 0.3rem 0 0;
+  padding-left: 1.1rem;
+}
+.dict-help code {
+  font-family: var(--mono);
 }
 
 /* The mute and blank toggles carry the same glyphs as the start buttons beside them; colour

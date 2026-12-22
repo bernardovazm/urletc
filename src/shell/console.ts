@@ -19,6 +19,7 @@
 // which is the only way a visible peer becomes a reachable one.
 
 import {
+  BotMessageSquare,
   CaptionsOff,
   Check,
   ChevronDown,
@@ -31,9 +32,9 @@ import {
   Eye,
   Image as ImageIcon,
   Link as LinkIcon,
+  LayoutGrid,
   Lock,
   Maximize,
-  MessageCircleQuestionMark,
   Mic,
   MicOff,
   Minimize,
@@ -43,6 +44,7 @@ import {
   Paperclip,
   PictureInPicture2,
   Pin,
+  Plug,
   Plus,
   Power,
   RadioTower,
@@ -79,6 +81,7 @@ import { markActivity } from './attention'
 import type { CaptionsHandle } from './captions'
 import { createContext } from './context'
 import { currentId, registry, type RoomCaps, type ToolManifest, type ToolModule } from './registry'
+import type { AiHost, AiPanel, FeedItem } from './ai/types'
 import { Router } from './router'
 import { setStudio, type SourceKind, type StageLayout, type StreamMeta, type StudioController, type StudioSource } from './studio'
 import { DISPLAY_MEDIA_OPTIONS, screenShareSupport } from './screen-share'
@@ -678,7 +681,46 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     else toast(tr('Nothing to copy'))
   }
 
-  const addCard = (node: HTMLElement, onRemove?: () => void, place: 'top' | 'bottom' = 'bottom') => {
+  // A tab left open for days collected thousands of items, every one styled, laid out and
+  // hit-tested on each frame. Past FEED_CAP the oldest plain lines leave the page: chat
+  // messages stay in the stored transcript (a reload shows them), status lines are transient.
+  // Tool cards, files, prompts with buttons and room-log cards are never trimmed.
+  const FEED_CAP = 300
+  let trimmed = 0
+  const trimNote = el('div', { class: 'sys feed-trim muted small' })
+  const trimmable = (wrap: Element) => {
+    const node = wrap.firstElementChild
+    if (!node) return false
+    if (node.matches('.msg')) return !node.hasAttribute('data-log-order')
+    return node.matches('.sys') && !node.querySelector('button, a, input')
+  }
+  const trimFeed = () => {
+    let over = feedInner.childElementCount - FEED_CAP
+    if (over <= 0) return
+    for (let item = feedInner.firstElementChild; item && over > 0;) {
+      const next = item.nextElementSibling
+      if (item.classList.contains('feed-item') && trimmable(item)) {
+        try {
+          removers.get(item)?.()
+        } catch {
+          /* ignore */
+        }
+        item.remove()
+        trimmed++
+        over--
+      }
+      item = next
+    }
+    if (!trimmed) return
+    trimNote.textContent = trp(
+      trimmed,
+      '{n} older line was taken off the page to keep this tab fast. Stored messages come back on reload.',
+      '{n} older lines were taken off the page to keep this tab fast. Stored messages come back on reload.',
+    )
+    if (feedInner.firstElementChild !== trimNote) feedInner.prepend(trimNote)
+  }
+
+  const addCard = (node: HTMLElement, onRemove?: () => void, place: 'top' | 'bottom' = 'bottom'): HTMLElement => {
     // System lines ("Your room is open.") arrive on every load, and removing the hint for
     // them meant nobody ever saw it.
     if (!node.classList.contains('sys')) empty.remove()
@@ -776,34 +818,32 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     })
     // Beside the delete control and revealed with it: one press copies what the card shows.
     const copy = button(icon(Copy), () => copyCard(node), 'icon sm copy', tr('Copy this card'))
-    // And one hands what it shows to a chat assistant (ask-ai.ts), loaded on first use. Status
-    // lines have no words worth asking about.
-    const ask = node.classList.contains('sys')
-      ? []
-      : [
-          button(
-            icon(MessageCircleQuestionMark),
-            () => {
-              const text = cardText(node)
-              void import('./ask-ai').then((m) => m.openAskDialog(text))
-            },
-            'icon sm ask',
-            tr('Ask an AI about this card'),
-          ),
-        ]
-    wrap.append(node, ...ask, copy, del)
+    wrap.append(node, copy, del)
     // Replayed history goes to the top: every entry in it is older than everything the
     // feed already holds, and appending it under live messages would misdate the room.
     if (place === 'top') {
-      feedInner.prepend(wrap)
+      if (feedInner.firstElementChild === trimNote) trimNote.after(wrap)
+      else feedInner.prepend(wrap)
       syncJumpLatest()
-      return
+      return wrap
     }
     feedInner.append(wrap)
+    trimFeed()
     feed.scrollTop = feed.scrollHeight
     syncJumpLatest()
+    return wrap
   }
   const sys = (t: string, ico?: IconNode) => addCard(el('div', { class: 'sys' }, ico ? [icon(ico), t] : [t]))
+  // Join and leave lines are kept to the last two per identity key: a phone or a tab
+  // rejoining a room every few minutes added two lines per visit to a tab nobody was
+  // reading. Two keep "left" beside the channel that followed it.
+  const presenceLines = new Map<string, HTMLElement[]>()
+  const presenceLine = (key: string, t: string, ico?: IconNode) => {
+    const lines = presenceLines.get(key) ?? []
+    lines.push(addCard(el('div', { class: 'sys' }, ico ? [icon(ico), t] : [t])))
+    while (lines.length > 2) lines.shift()?.remove()
+    presenceLines.set(key, lines)
+  }
 
   /** Remove every feed item, running each card's own teardown first so tool cards
    *  deactivate exactly as they would if you deleted them one at a time. */
@@ -818,6 +858,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       item.remove()
     }
+    trimNote.remove()
+    trimmed = 0
+    presenceLines.clear()
     feedInner.append(empty)
     syncJumpLatest()
     toast(trp(items.length, 'Cleared {n} item', 'Cleared {n} items'))
@@ -1026,6 +1069,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** Retire every open question for a tier. Used when the answer stops being per-person:
    *  saying "always" answers everyone still waiting, so their cards must not sit there
    *  asking something that is already decided. */
+  /** A prompt about a peer that has left asks about nobody, and eight of them silenced every
+   *  later request. */
+  const dropHistoryPrompt = (peerId: string) => {
+    const p = historyPrompts.get(peerId)
+    if (!p) return
+    historyPrompts.delete(peerId)
+    p.card.closest('.feed-item')?.remove()
+  }
   const dropHistoryPrompts = (tier: Tier) => {
     for (const [peerId, p] of [...historyPrompts]) {
       if (p.tier !== tier) continue
@@ -1121,7 +1172,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     card.classList.add(HISTORY_CARD_CLASS)
     for (const r of items) {
       body.append(
-        el('div', { class: 'msg' }, [
+        el('div', { class: 'msg', 'data-tier': (r as StoredRecord).tier ?? null }, [
           el('div', { class: 'who' }, [el('span', { text: r.name }), el('span', { class: 'muted small', text: `  ${new Date(r.ts).toLocaleString(locale())}` })]),
           el('div', { class: 'bubble', text: r.kind === 'file' ? tr('file: {name} ({size} KB)', { name: r.text, size: Math.round((r.size ?? 0) / 1024) }) : r.text }),
         ]),
@@ -1493,9 +1544,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return tr('{where}, device {id}', { where: tier === 'nearby' ? tr('nearby') : tr('code room'), id: deviceId.slice(0, 6) })
   }
 
-  const chatCard = (m: ChatMessage, via?: string) =>
+  // `tier` is where it came from, which the AI chat reads: other people's nearby messages
+  // reach it only when switched on.
+  const chatCard = (m: ChatMessage, via?: string, tier: Tier | 'me' | 'log' | '' = '') =>
     // Hovering a message reveals when it was sent (native tooltip, no extra chrome).
-    el('div', { class: `msg ${m.mine ? 'me' : ''}`, title: new Date(m.ts).toLocaleString(locale()), 'data-msg-id': m.id, 'data-device': m.deviceId }, [
+    el('div', { class: `msg ${m.mine ? 'me' : ''}`, title: new Date(m.ts).toLocaleString(locale()), 'data-msg-id': m.id, 'data-device': m.deviceId, 'data-tier': tier || null }, [
       el('div', { class: 'who', text: via ? `${m.name} · ${via}` : m.name }),
       el('div', { class: 'bubble', text: m.text }),
     ])
@@ -1551,6 +1604,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         mine,
       },
       via,
+      mine ? 'me' : 'log',
     )
     if (!rec.verified) node.dataset.logKey = rec.pubkey
     node.dataset.logOrder = JSON.stringify([rec.lc, rec.ts, rec.id])
@@ -1748,23 +1802,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   const COPY_TEXT_TITLE = tr('Copy the messages as plain text, without the room link')
   const PAGE_LINK_TITLE = tr('Make a plain web page of the messages that anyone with its link can open')
-  /** The room's messages, as Copy as text gives them, handed to a chat assistant (ask-ai.ts). */
-  const askAboutRoom = (before?: () => void) => {
-    const messages = roomMessages()
-    if (!messages || !logMod) return
-    if (!messages.length) return void toast(tr('No messages to copy yet'))
-    const text = logMod.plainTranscript(messages)
-    before?.()
-    void import('./ask-ai').then((m) => m.openAskDialog(text))
-  }
-  const ASK_ROOM_TITLE = tr('Ask ChatGPT, Claude, Gemini or another assistant about these messages')
   const roomTextRow = (before?: () => void) =>
     el('div', { class: 'stack log-share' }, [
       el('div', { class: 'muted small', text: tr('Share the messages without the room key: as text, or as a page anyone can open in any browser or app.') }),
       el('div', { class: 'row' }, [
         button(tr('Copy as text'), copyAsText, 'ghost', COPY_TEXT_TITLE),
         button(tr('Page link'), () => openPageLink(before), 'ghost', PAGE_LINK_TITLE),
-        button(tr('Ask an AI'), () => askAboutRoom(before), 'ghost', ASK_ROOM_TITLE),
       ]),
     ])
 
@@ -3092,7 +3135,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // phone opens the app for.
   const CONNECT_ENTRY = 'connect'
   const connectTitle = tr('Join a room, rejoin a recent one, pair devices, test mic & cam, device name')
-  const connectBtn = button(tr('Connect'), () => void openConnect(), 'ghost tool-pin', connectTitle)
+  // Icon and text, and a narrow bar shows the icon alone (tokens.css): the Portuguese and
+  // Spanish words pushed the drawer toggle off a phone's bar.
+  const connectBtn = button([icon(Plug), el('span', { class: 'lbl', text: tr('Connect') })], () => void openConnect(), 'ghost tool-pin', connectTitle)
   connectBtn.dataset.tool = CONNECT_ENTRY
 
   /** Mute the mic / blank the camera by flipping `track.enabled`, deliberately not by
@@ -3406,9 +3451,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   /** Open a tool's card. `focus` puts keyboard focus on it, for a launch from the launcher,
    *  whose entry goes away with the launcher and would otherwise drop focus to the body. */
+  // Each live tool card's module and container, for the AI chat to call its context hook.
+  const toolCards = new WeakMap<HTMLElement, { mod: ToolModule; container: HTMLElement }>()
   async function launchTool(m: ToolManifest, focus = false) {
     // Built-in tools only: a Workshop tool's id is whatever its author typed.
     if (m.source === 'builtin') countView(m.id)
+    // The AI chat is a panel, not a card: its links, pins and launcher entry open that.
+    if (m.id === 'ask-ai' && m.source === 'builtin') return setAiOpen(true)
     let mod: ToolModule | null = null
     const container = el('div')
     // No copy-link button: on a phone it landed on top of the card's delete control, and
@@ -3436,6 +3485,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (removed) tool.deactivate?.(container)
       else {
         mod = tool
+        toolCards.set(card, { mod: tool, container })
         // addCard scrolled to the card while it held only its title; the body filled in after,
         // which left a new card below the fold with its title alone showing.
         if (focus && card.isConnected) card.scrollIntoView({ block: card.offsetHeight > feed.clientHeight ? 'start' : 'nearest' })
@@ -3554,7 +3604,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // a digit-less one of that shape, gets a Join button (could be a word).
     const id = crypto.randomUUID()
     const ts = Date.now()
-    const node = chatCard({ id, peerId: 'self', deviceId: ownDeviceId(), name: tr('{name} (you)', { name: displayName }), text, ts, mine: true })
+    const node = chatCard({ id, peerId: 'self', deviceId: ownDeviceId(), name: tr('{name} (you)', { name: displayName }), text, ts, mine: true }, undefined, 'me')
     remember({ id, deviceId: selfDeviceId(), name: displayName, text, ts, kind: 'chat', tier: 'me', rooms: openRooms() })
     shownIds.add(msgKey(ownDeviceId(), id))
     // In a persistent room every message also goes to the log, whoever is connected, except
@@ -3898,7 +3948,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (shownIds.has(msgKey(m.deviceId, m.id)) || roomLog?.isDeleted(m.id, m.deviceId)) return
       shownIds.add(msgKey(m.deviceId, m.id))
       if (!m.mine) announce(`${m.name}: ${m.text}`)
-      const node = chatCard(m, provenance(tier, m.deviceId))
+      const node = chatCard(m, provenance(tier, m.deviceId), tier)
       // A persistent-room link in a message gets a Join button and never moves anyone on its
       // own, like a code: switching rooms is the user's decision.
       const roomLink = m.mine || logView ? null : /#\/r\/([A-Za-z0-9_-]{22})(?![A-Za-z0-9_-])/.exec(m.text)
@@ -3945,7 +3995,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const key = about?.secureWith
       const elsewhere = (other: Tier, list: RosterPeer[]) => other !== tier && BROADCAST_TIERS.includes(other) && list.some((p) => p.ready && p.pubKeyHex === key)
       if (key && [...rosters].some(([other, list]) => elsewhere(other, list))) return
-      sys(t, about?.warn ? TriangleExclamationPoint : about?.secureWith ? Lock : undefined)
+      const who = key ?? about?.leftWith
+      if (who) presenceLine(who, t, key ? Lock : undefined)
+      else sys(t, about?.warn ? TriangleExclamationPoint : undefined)
     },
     onFileReceived: (f) => {
       if (dropped.has(f.from)) return
@@ -3983,6 +4035,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     },
     onPeerLeave: (peerId) => {
       transports.delete(transportKey(tier, peerId)) // the session reports a broken transport ahead of this
+      dropHistoryPrompt(peerId)
       if (!isPresent(peerId)) dropPeerMedia(peerId)
       renderRoster()
       updateStatus()
@@ -5122,7 +5175,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     'icon room-link',
     tr('Copy the room link to share'),
   )
-  const toolsBtn = hoverTools(button(tr('Tools'), () => openTools('', toolsBtn, true), 'ghost tools-btn', tr('All tools. Hover to open, drag to reorder')))
+  const toolsBtn = hoverTools(
+    button(
+      [icon(LayoutGrid), el('span', { class: 'lbl', text: tr('Tools') })],
+      () => openTools('', toolsBtn, true),
+      'ghost tools-btn',
+      tr('All tools. Hover to open, drag to reorder'),
+    ),
+  )
 
   // Above the roster: the name it shows for you, and the one switch that empties it. The
   // online list is opted into in Connect or Settings, or from an invitation; a second switch
@@ -5131,6 +5191,97 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     nameField(),
     ...(p2pReady ? [el('label', { class: 'row small', title: tr('Connect to no one and use the tools alone') }, [sideOffline, el('span', { text: tr('Go offline') })])] : []),
   ])
+
+  // ---------- AI chat (src/shell/ai, ARCHITECTURE 4.6) ----------
+  // A panel beside the feed, loaded on first open. It reads the page through this host when a
+  // message is sent: the feed in order, the room without its code, and the codes to hide.
+  const msgItem = (m: HTMLElement): FeedItem => ({
+    kind: 'message',
+    from: m.querySelector('.who')?.textContent?.trim() ?? '',
+    tier: m.dataset.tier ?? '',
+    text: m.querySelector('.bubble')?.textContent ?? '',
+  })
+  const AI_TIER: Record<Tier, string> = { personal: 'Your paired devices', code: 'In the code room', nearby: 'Nearby, on the same network', presence: 'On the online list' }
+  const aiHost: AiHost = {
+    feed: () => {
+      const out: FeedItem[] = []
+      for (const item of feedInner.querySelectorAll<HTMLElement>(':scope > .feed-item')) {
+        const node = item.firstElementChild as HTMLElement | null
+        if (!node) continue
+        if (node.classList.contains('sys')) {
+          const text = node.textContent?.trim()
+          if (text) out.push({ kind: 'line', text })
+        } else if (node.classList.contains('msg')) out.push(msgItem(node))
+        else if (node.dataset.tool) {
+          const live = toolCards.get(node)
+          const hook = live?.mod.context
+          out.push({
+            kind: 'card',
+            title: node.querySelector('summary strong')?.textContent?.trim() || node.dataset.tool,
+            tool: node.dataset.tool,
+            body: live?.container,
+            read: live && hook ? () => hook.call(live.mod, live.container) : undefined,
+            text: '',
+          })
+        } else {
+          const msgs = node.querySelectorAll<HTMLElement>('.msg')
+          if (msgs.length) for (const m of msgs) out.push(msgItem(m))
+          else out.push({ kind: 'card', title: node.querySelector('summary strong, summary')?.textContent?.trim() ?? '', text: cardText(node) })
+        }
+      }
+      return out
+    },
+    // In English: it goes to the model, whose wire text is English (ARCHITECTURE 2.1).
+    people: () => {
+      const where = memberRoom ? 'a persistent room (members only, with a saved log)' : codeLabel ? 'a code room' : 'no code room'
+      const lines = [`This device is named "${displayName}" and is in ${where}. Nearby discovery: ${nearbyState}.`]
+      for (const [tier, list] of rosters)
+        if (list.length) lines.push(`${AI_TIER[tier]}: ${list.map((p) => `${p.name}${verified.has(p.pubKeyHex) ? ' (verified)' : ''}`).join(', ')}`)
+      return lines.join('\n')
+    },
+    codes: () => [codeLabel, memberRoom?.code ?? '', pendingCode].filter(Boolean),
+    room: roomCaps,
+    relayOnly,
+    offline: () => offline,
+    watchFeed: (fn) => {
+      const mo = new MutationObserver(fn)
+      mo.observe(feedInner, { childList: true })
+      return () => mo.disconnect()
+    },
+    close: () => setAiOpen(false),
+  }
+  const aiAside = el('aside', { class: 'ai-panel hidden', 'aria-label': tr('AI chat') })
+  let aiPanel: Promise<AiPanel> | null = null
+  let aiOpen = false
+  const loadAi = () =>
+    (aiPanel ??= import('./ai/panel')
+      .then((m) => m.mountAiPanel(aiAside, aiHost))
+      .catch((e: unknown) => {
+        aiPanel = null
+        throw e
+      }))
+  function setAiOpen(v: boolean) {
+    const had = aiAside.contains(document.activeElement)
+    aiOpen = v
+    aiAside.classList.toggle('hidden', !v)
+    bodyEl.classList.toggle('ai-on', v)
+    aiBtn.setAttribute('aria-expanded', String(v))
+    void setItem('ai-open', v)
+    if (!v) {
+      if (had) aiBtn.focus()
+      return
+    }
+    // A phone has room for one drawer.
+    if (matchMedia('(max-width: 820px)').matches && sidebarOpen) setSidebarOpen(false)
+    void loadAi().then(
+      (p) => p.open(),
+      (e: unknown) => {
+        if (isStaleChunk(e)) location.reload()
+        else toast(tr('Failed: {error}', { error: (e as Error).message }))
+      },
+    )
+  }
+  const aiBtn = button(icon(BotMessageSquare), () => setAiOpen(!aiOpen), 'icon ai-toggle', tr('AI chat'))
 
   // Sidebar is collapsible (and an overlay drawer on small screens). Auto-share stays in
   // the Connect modal because it only concerns paired devices; the sidebar carries the
@@ -5141,6 +5292,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     sidebarOpen = v
     void setItem('sidebar-open', v)
     applySidebar()
+    if (v && aiOpen && matchMedia('(max-width: 820px)').matches) setAiOpen(false)
   }
   statusChip.addEventListener('click', () => {
     setSidebarOpen(true)
@@ -5159,7 +5311,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   ])
   // Landmarks: the bar is the banner, the stage, feed and composer the main region, the
   // roster a complementary one, so a screen reader can jump between them.
-  const bodyEl = el('div', { class: 'body' }, [el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap]), sidebar])
+  const bodyEl = el('div', { class: 'body' }, [el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap]), aiAside, sidebar])
   const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen), 'icon roster-toggle', tr('Show / hide devices & people'))
   const applySidebar = () => {
     sidebar.classList.toggle('open', sidebarOpen)
@@ -5178,6 +5330,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     toolsBtn,
     shareBtn,
     clearBtn,
+    aiBtn,
     peersBtn,
   ])
 
@@ -5311,6 +5464,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const reopen = toolToReopen()
   const reopenMan = reopen ? registry.get(reopen) : undefined
   if (reopenMan) void launchTool(reopenMan)
+  // Back from an OpenRouter sign-in this tab started (ai/providers.ts): its code leaves the
+  // address bar at once and buys the chat a key. Otherwise the chat reopens if it was open.
+  const signInCode = new URLSearchParams(location.search).get('code')
+  if (signInCode && sessionStorage.getItem('urletc-ai-pkce')) {
+    history.replaceState(history.state, '', `${location.pathname}${location.hash}`)
+    setAiOpen(true)
+    void loadAi().then((p) => p.signedIn(signInCode))
+  } else if (!stageView && (await getItem<boolean>('ai-open'))) setAiOpen(true)
   new Router((path) => {
     const m = /^\/t\/([A-Za-z0-9_-]+)$/.exec(path)
     if (m) {
@@ -5453,7 +5614,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         el('span', { role: 'status', text: tr('Read-only link: you can read this room, not post in it.') }),
         button(tr('Copy as text'), copyAsText, 'ghost small', COPY_TEXT_TITLE),
         button(tr('Page link'), () => openPageLink(), 'ghost small', PAGE_LINK_TITLE),
-        button(tr('Ask an AI'), () => askAboutRoom(), 'ghost small', ASK_ROOM_TITLE),
       ]),
     )
     // Rooms off holds for the device: this tab follows a change made in another tab, and one

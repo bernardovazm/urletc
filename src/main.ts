@@ -23,12 +23,16 @@ initAttention() // listeners for the return, before anything can mark the tab
 startMetrics() // after the Trusted Types policy, which its script URL goes through
 
 const SHELL_ROUTE = /^#\/shell(?:\/|$)/
+const DICTATE_ROUTE = /^#\/dictate(?:\/|$)/
+// Which page this tab mounted: moving between the console and a page that opens alone reloads.
+const dictating = DICTATE_ROUTE.test(location.hash)
 
 // A terminal link opened or pasted in a tab already showing urletc changes only the fragment,
 // so boot() does not run again: the link's room and computer are taken here, which also
 // replaces its history entry with #/shell, and the reload mounts the terminal alone (boot()
 // takes them if the chunk fails to load). The view's own replaceState fires no hashchange.
 window.addEventListener('hashchange', () => {
+  if (DICTATE_ROUTE.test(location.hash) !== dictating) return location.reload()
   if (!SHELL_ROUTE.test(location.hash)) return
   void import('./term/view')
     .then(
@@ -67,6 +71,8 @@ async function afterUnlock(app: HTMLElement, caps: CryptoCaps): Promise<void> {
   // The terminal (ARCHITECTURE 5.8) opens alone: no console, no rooms of this device's own,
   // so the agent is the only peer this tab connects to.
   if (SHELL_ROUTE.test(location.hash)) await (await import('./term/view')).mountTerm(app)
+  // Dictation (ARCHITECTURE 4.3) opens alone too, so a tab dictating for hours carries no feed.
+  else if (dictating) await (await import('./dictate/view')).mountDictate(app)
   else await mountConsole(app, caps)
   registerSW({ immediate: true, onNeedReload: () => void bundleIsCurrent().then((current) => current || updateWhenIdle()) })
 }

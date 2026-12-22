@@ -1,4 +1,4 @@
-import { Circle, CircleStop } from 'lucide'
+import { Circle, CircleStop, Mic } from 'lucide'
 import { locale, t } from '../../core/i18n'
 import { getItem, setItem } from '../../core/store'
 import { holdUpdateWhile } from '../../core/update-hold'
@@ -10,8 +10,7 @@ import { button, consent, el, setLabel, toast } from '../../shell/ui'
 // Speech-to-text (ARCHITECTURE section 4.3). Files and mic recordings transcribe
 // on-device via Whisper, running transformers.js in a worker. Audio is decoded and
 // resampled to 16 kHz mono with the Web Audio API. There is no ffmpeg yet, so video may
-// fail until that add-on lands. The live path uses the browser SpeechRecognition service
-// and is opt-in and warned, because it sends audio to a third party.
+// fail until that add-on lands. Live dictation is the #/dictate page (src/dictate).
 
 // Download sizes are the pinned files' total (stt-assets.ts FILES).
 const MODELS = [
@@ -53,7 +52,7 @@ export function languageName(code: string | null): string {
   return displayName(named ? named.bcp.split('-')[0] : code)
 }
 
-// Whisper's name for each language, and the tag the live (cloud) path asks the browser for.
+// Whisper's name for each language, and its BCP 47 tag, which names a detected language.
 // `label` is the name as a list shows it, read when rendered so it is in the page's language.
 export const LANGS: Array<{ v: string; label: string; bcp: string }> = [
   {
@@ -125,19 +124,44 @@ async function askConsent(): Promise<boolean> {
 
 // Audio pasted or dropped on the feed (a voice note) is transcribed here too, with no STT
 // card open. The worker then outlives the run for a while, since the next voice note
-// usually follows and loading the model again costs seconds, and is freed once idle.
+// usually follows and loading the model again costs seconds, and is freed once idle. An
+// open card does not hold it either: Whisper weights run 41 to 249 MB plus the WASM heap,
+// and a card left open after one run kept them for the tab's life.
 const IDLE_DISPOSE_MS = 120_000
 let feedRuns = 0
+let running = 0
 let idleTimer = 0
 let releaseFeedHold: (() => void) | null = null
 
 function disposeWhenIdle(): void {
   window.clearTimeout(idleTimer)
   idleTimer = window.setTimeout(() => {
-    if (feedRuns > 0 || liveInstances > 0) return
+    if (feedRuns > 0 || running > 0) return
     worker?.terminate()
     worker = null
   }, IDLE_DISPOSE_MS)
+}
+
+/** Asks once per page for the Whisper download (the dictation page asks before listening). */
+export const speechModelConsent = (): Promise<boolean> => askConsent()
+
+/** Transcribes 16 kHz mono PCM, one dictated phrase, on the shared worker. Resolves null when
+ *  the model download is declined. */
+export async function transcribePcm(audio: Float32Array, onStatus: (s: string) => void, opts: { model?: string; language?: string } = {}): Promise<Transcript | null> {
+  if (!(await askConsent())) return null
+  feedRuns++
+  releaseFeedHold ??= holdUpdateWhile(() => feedRuns > 0)
+  try {
+    const model = opts.model && MODELS.some((m) => m.id === opts.model) ? opts.model : await chosenModel()
+    const res = await transcribe(audio, model, opts.language ?? '', onStatus)
+    return { ...res, text: res.text.trim() }
+  } finally {
+    if (--feedRuns === 0) {
+      releaseFeedHold?.()
+      releaseFeedHold = null
+      disposeWhenIdle()
+    }
+  }
 }
 
 /** Transcribe an audio file from the feed. Resolves null when the model download is
@@ -162,7 +186,7 @@ export async function transcribeFile(blob: Blob, onStatus: (s: string) => void, 
     if (--feedRuns === 0) {
       releaseFeedHold?.()
       releaseFeedHold = null
-      if (liveInstances === 0) disposeWhenIdle()
+      disposeWhenIdle()
     }
   }
 }
@@ -195,7 +219,8 @@ const STEPS: Record<string, () => string> = {
 
 function transcribe(audio: Float32Array, model: string, language: string, onStatus: (s: string) => void): Promise<Transcript> {
   const id = ++reqSeq
-  return new Promise((resolve, reject) => {
+  running++
+  return new Promise<Transcript>((resolve, reject) => {
     const w = getWorker()
     const onMsg = (e: MessageEvent) => {
       const m = e.data
@@ -216,6 +241,8 @@ function transcribe(audio: Float32Array, model: string, language: string, onStat
     }
     w.addEventListener('message', onMsg)
     w.postMessage({ id, audio, model, language })
+  }).finally(() => {
+    if (--running === 0) disposeWhenIdle()
   })
 }
 
@@ -316,45 +343,13 @@ const tool: ToolModule = {
       }
     }
 
-    // --- Opt-in live cloud transcription via Web Speech ---
-    const SR = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }
-    const SpeechRec = (SR.SpeechRecognition ?? SR.webkitSpeechRecognition) as (new () => SpeechRecognitionLike) | undefined
-    let recognition: SpeechRecognitionLike | null = null
-    const liveBtn = button(t('Live (cloud)'), toggleLive, 'ghost', t('Real-time via the browser speech service, which sends audio to a third party'))
-    function toggleLive() {
-      if (recognition) {
-        recognition.stop()
-        return
-      }
-      if (!SpeechRec) {
-        toast(t('Live recognition not supported here'))
-        return
-      }
-      if (!confirm(t('Live transcription uses your browser speech service, which sends audio to a third party such as Google on Chrome. Continue?'))) return
-      const r = new SpeechRec()
-      recognition = r
-      r.continuous = true
-      r.interimResults = true
-      // Web Speech does not detect the language: Auto-detect asks for the browser's own.
-      r.lang = langSel.value ? (LANGS.find((l) => l.v === langSel.value) ?? LANGS[0]).bcp : navigator.language || locale()
-      let finalText = out.textContent ?? ''
-      r.onresult = (ev) => {
-        let interim = ''
-        for (let i = ev.resultIndex; i < ev.results.length; i++) {
-          const res = ev.results[i]
-          if (res.isFinal) finalText += res[0].transcript
-          else interim += res[0].transcript
-        }
-        out.textContent = finalText + interim
-      }
-      r.onend = () => {
-        recognition = null
-        liveBtn.textContent = t('Live (cloud)')
-      }
-      r.onerror = () => toast(t('Live recognition error'))
-      r.start()
-      setLabel(liveBtn, [icon(CircleStop), t('Stop live')])
-    }
+    // Live dictation has a page of its own (src/dictate), which a long session keeps light.
+    const dictateBtn = button(
+      [icon(Mic), t('Dictate')],
+      () => window.open('/#/dictate', '_blank', 'noopener'),
+      'ghost',
+      t('Open dictation in a tab of its own: text appears as you speak'),
+    )
 
     const copy = async () => {
       try {
@@ -371,10 +366,10 @@ const tool: ToolModule = {
         el('label', { class: 'row' }, [el('span', { text: t('Language') }), langSel]),
       ]),
       el('div', { class: 'row gap' }, [fileInput, button(t('Transcribe file'), runFile, 'primary', t('Transcribe the chosen file on-device'))]),
-      el('div', { class: 'row gap' }, [recBtn, liveBtn, button(t('Copy'), copy, 'ghost', t('Copy the transcript'))]),
+      el('div', { class: 'row gap' }, [recBtn, dictateBtn, button(t('Copy'), copy, 'ghost', t('Copy the transcript'))]),
       el('p', {
         class: 'muted',
-        text: t('Files and recordings transcribe privately on your device with Whisper. Live (cloud) uses the browser speech service and sends audio to a third party.'),
+        text: t('Files and recordings transcribe privately on your device with Whisper. Dictate opens a page where text appears as you speak.'),
       }),
       status,
       out,
@@ -382,15 +377,10 @@ const tool: ToolModule = {
 
     // A dictation being recorded, heard or transcribed is lost to a reload, so an update
     // waits for it. Transcribing after Stop can take minutes on a first model download.
-    const releaseUpdate = holdUpdateWhile(() => recorder?.state === 'recording' || recognition !== null || transcribing > 0)
+    const releaseUpdate = holdUpdateWhile(() => recorder?.state === 'recording' || transcribing > 0)
     cleanups.set(container, () => {
       releaseUpdate()
       torn = true
-      try {
-        recognition?.stop()
-      } catch {
-        /* ignore */
-      }
       try {
         if (recorder?.state === 'recording') recorder.stop()
       } catch {
@@ -411,18 +401,6 @@ const tool: ToolModule = {
       worker = null
     }
   },
-}
-
-// Minimal structural type for the Web Speech API, which lib.dom does not type across engines.
-interface SpeechRecognitionLike {
-  continuous: boolean
-  interimResults: boolean
-  lang: string
-  onresult: ((ev: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null
-  onend: (() => void) | null
-  onerror: (() => void) | null
-  start(): void
-  stop(): void
 }
 
 export default tool

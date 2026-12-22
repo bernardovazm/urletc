@@ -19,7 +19,6 @@ import '@xterm/xterm/css/xterm.css'
 import './xterm-style'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
-import { createStore, del, entries, get, set } from 'idb-keyval'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide'
 import { t, tp } from '../core/i18n'
 import { getItem, setItem } from '../core/store'
@@ -29,11 +28,12 @@ import type { TermChannel } from '../p2p/term-core.mjs'
 import { icon } from '../shell/icons'
 import { trackKeyboardInset } from '../shell/kb-inset'
 import { button, el, setLabel, waitingText, type Label } from '../shell/ui'
+import { deviceKey, touch } from './device'
+import { openScreens, type OpenScreen } from './screens'
 import { AGENT_ID, mountShellList, pin, pinnedId, readHello, useShellRoom, type Hello } from './shells'
 
-// These keys keep their first names, so a tab's device key still counts.
+// This key keeps its first name, so a stored target still counts.
 const TARGET_KEY = 'urletc-term-shell'
-const DEV_KEY = 'urletc-term-device'
 const HINT_MS = 30_000
 const MAX_SHELLS = 3 // the agent's limit, named in its busy message
 const oldLink = () =>
@@ -121,88 +121,14 @@ export function openTerminal(host: HTMLElement, agent: { code: string; id: strin
   return () => place.dispose?.()
 }
 
-/** This tab's device key, which the agent keeps a shell under: a reload is the same device,
- *  another tab is not. Non-extractable, in IndexedDB under a random id that only this tab's
- *  sessionStorage holds. A key is marked in use as it loads, as a STATE opens and every hour
- *  while its page is open; one unmarked for a day and claimed by no open page is deleted as
- *  a terminal tab opens. */
-const keyStore = createStore('wt-term', 'keys')
-const KEY_LIFE = 24 * 3_600_000
-type Held = { pair: CryptoKeyPair; pub: Uint8Array<ArrayBuffer>; ts: number }
-type Device = { id: string; privateKey: CryptoKey; pub: Uint8Array<ArrayBuffer> }
-
-// Duplicate tab copies sessionStorage, device id included, and the agent hands a device's
-// shell to its newest connection, so two pages on one id would take it from each other every
-// few seconds. Each page holds a Web Lock on its id for its whole life; a reloaded page waits
-// a moment for the lock the old document releases as it unloads.
-const DEV_LOCK = 'urletc-term-dev:'
-const CLAIM_WAIT = 1_500
-const lockManager = () => (navigator as { locks?: LockManager }).locks
-
-/** Holds the lock on device id `id` until this page goes away; false if another open page
- *  holds it. Without Web Locks every claim succeeds, as before them. */
-async function claim(id: string): Promise<boolean> {
-  const locks = lockManager()
-  if (!locks) return true
-  const stop = new AbortController()
-  const timer = setTimeout(() => stop.abort(), CLAIM_WAIT)
-  try {
-    await new Promise<void>((granted, refused) => {
-      locks
-        .request(DEV_LOCK + id, { signal: stop.signal }, () => {
-          granted()
-          return new Promise<never>(() => {})
-        })
-        .catch(refused)
-    })
-    return true
-  } catch {
-    return !stop.signal.aborted
-  } finally {
-    clearTimeout(timer)
-  }
+/** The terminal's last lines up to the cursor, scrollback included, as plain text. */
+function screenText(term: Terminal, max = 120): string {
+  const b = term.buffer.active
+  const end = b.baseY + b.cursorY + 1
+  const lines: string[] = []
+  for (let i = Math.max(0, end - max); i < end; i++) lines.push(b.getLine(i)?.translateToString(true) ?? '')
+  return lines.join('\n').replace(/\s+$/, '')
 }
-
-/** Device ids an open page holds or is waiting for. */
-async function claimedIds(): Promise<Set<string>> {
-  const snap = await lockManager()
-    ?.query()
-    .catch(() => undefined)
-  return new Set([...(snap?.held ?? []), ...(snap?.pending ?? [])].flatMap((l) => (l.name?.startsWith(DEV_LOCK) ? [l.name.slice(DEV_LOCK.length)] : [])))
-}
-
-async function touch(id: string): Promise<void> {
-  const held = await get<Held>(id, keyStore)
-  if (held) await set(id, { ...held, ts: Date.now() } satisfies Held, keyStore)
-}
-
-async function loadDevice(): Promise<Device> {
-  let id = sessionStorage.getItem(DEV_KEY)
-  if (id && !(await claim(id))) id = null
-  const claimed = await claimedIds()
-  for (const [k, v] of await entries<string, Held>(keyStore)) if (k !== id && !claimed.has(k) && !(Date.now() - (v?.ts ?? 0) < KEY_LIFE)) await del(k, keyStore)
-  let held = id ? await get<Held>(id, keyStore) : undefined
-  if (held && id) await set(id, (held = { ...held, ts: Date.now() }), keyStore)
-  else {
-    const pair = (await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify'])) as CryptoKeyPair
-    held = { pair, pub: new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)), ts: Date.now() }
-    id = crypto.randomUUID()
-    await claim(id)
-    await set(id, held, keyStore)
-    sessionStorage.setItem(DEV_KEY, id)
-  }
-  const mine = id
-  setInterval(() => void touch(mine).catch(() => {}), 3_600_000)
-  return { id, privateKey: held.pair.privateKey, pub: held.pub }
-}
-
-// Once per page: a second claim would wait on this page's own lock and take a new id.
-let device: Promise<Device> | undefined
-const deviceKey = (): Promise<Device> =>
-  (device ??= loadDevice().catch((e: unknown) => {
-    device = undefined
-    throw e
-  }))
 
 type Frame = { bar: HTMLElement; note: HTMLElement; say: (text: string, hint?: string, title?: string) => void }
 
@@ -423,6 +349,12 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   let left: Promise<void> = Promise.resolve()
   let sendQ: Promise<unknown> = Promise.resolve()
   holdUpdateWhile(() => !!agentPeer && !ended)
+  // Listed for the AI chat once the shell is connected, until it ends.
+  let shown: OpenScreen | null = null
+  const unlist = () => {
+    if (shown) openScreens.delete(shown)
+    shown = null
+  }
 
   const send = (type: number, payload?: Uint8Array) => {
     const target = agentPeer
@@ -432,11 +364,13 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   }
   const close = (id: string) => {
     peers.delete(id)
+    room.unclaim(id)
     room.peers()[id]?.close()
   }
   const end = (text: string, hint = '') => {
     if (ended) return
     ended = true
+    unlist()
     say(text, hint)
     term.options.disableStdin = true
     setLabel(leaveButton, place.backLabel())
@@ -480,7 +414,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     })
   }
   const answerHello = async (data: unknown, id: string) => {
-    if (ended || agentPeer || peers.has(id) || answering.has(id)) return
+    if (ended || agentPeer || peers.has(id) || answering.has(id) || room.spent(id)) return
     const h = await readHello(data, room.peers()[id], derived.roomId)
     if (!h || ended || agentPeer || peers.has(id) || answering.has(id)) return
     if (target.id ? h.id !== target.id : h.name !== target.name) return
@@ -512,7 +446,10 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     return psk
   }
   const answer = async (h: Hello, id: string, pw: string) => {
+    // A command of this page's (run.ts) holds that connection: the next one is answered.
+    if (!room.claim(id)) return
     answering.add(id)
+    let joined = false
     try {
       const mine = await core.newEphemeral()
       const mineRaw = await core.rawPublic(mine)
@@ -521,9 +458,11 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
       const channel = await core.openTermChannel({ ephPair: mine, theirEph: h.eph, psk: await pskFor(h, pw), hello: h.transcript, join, agent: false })
       if (ended || agentPeer || peers.has(id) || !room.peers()[id]) return
       peers.set(id, { channel, id: h.id, name: h.name, opened: false, pw })
+      joined = true
       await room.sendTh({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(dev.pub), sig: core.toB64u(joinSig) }, id).catch(() => {})
     } finally {
       answering.delete(id)
+      if (!joined) room.unclaim(id)
     }
   }
 
@@ -588,6 +527,9 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
       // enough on the bar and the code is on hover.
       connectedAs = [p.name, '', t('This device shows there as {mark}.', { mark })]
       say(...connectedAs)
+      unlist()
+      shown = { code: target.code, id: p.id, name: p.name, read: () => screenText(term), type: (text) => input(new TextEncoder().encode(text)) }
+      openScreens.add(shown)
       // The first frame asks for a shell; the agent replays its output on a reattach.
       sendSize()
       term.focus()
@@ -711,6 +653,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   }
   leaveButton.before(button(t('Copy selection'), copySelection, 'ghost small'))
   place.dispose = () => {
+    unlist()
     if (!ended) {
       // No goodbye: the shell there waits for this device, as for a closed tab. This page may
       // stay in the room for its list, so the agent's connection is closed for it to see the

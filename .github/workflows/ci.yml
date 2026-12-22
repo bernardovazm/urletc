@@ -185,13 +185,32 @@ jobs:
 
       - name: urletc.exe starts on Windows Server 2022
         shell: pwsh
+        # Each call is caught and reported with its output, so a program Windows refuses to load
+        # names why. The function writes to the console, not the pipeline, which would make its
+        # output part of what it returns; the last line's exit 0 keeps status's expected 3 from
+        # becoming the step's exit code.
         run: |
+          $ErrorActionPreference = 'Continue'
           $env:URLETC_TERM_HOME = Join-Path $env:RUNNER_TEMP 'urletc-2022'
-          $help = & .\dist-exe\urletc.exe --help 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0 -or $help -notmatch 'urletc\.exe \[start\]') { Write-Output "::error title=windows-2022::--help exited $LASTEXITCODE"; exit 1 }
-          $status = & .\dist-exe\urletc.exe status 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 3 -or $status -notmatch 'not running') { Write-Output "::error title=windows-2022::status exited $LASTEXITCODE"; exit 1 }
+          Write-Output "Windows $([Environment]::OSVersion.Version)"
+          function Expect($argList, $code, $want) {
+            try { $out = & .\dist-exe\urletc.exe @argList 2>&1 | Out-String; $rc = $LASTEXITCODE } catch { $out = $_.Exception.Message; $rc = 'none' }
+            [Console]::WriteLine("urletc.exe $argList exited $rc")
+            [Console]::WriteLine($out)
+            if ("$rc" -eq "$code" -and $out -match $want) { return $true }
+            $first = (($out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 2) -join ' / '
+            [Console]::WriteLine("::error title=windows-2022::urletc.exe $argList exited $rc`: $first")
+            return $false
+          }
+          $ok = Expect @('--help') 0 'urletc\.exe \[start\]'
+          $ok = (Expect @('status') 3 'not running') -and $ok
+          if (-not $ok) {
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'SideBySide' } -MaxEvents 5 -ErrorAction SilentlyContinue |
+              ForEach-Object { Write-Output "::error title=windows-2022 SideBySide::$($_.Message -replace '\r?\n', ' ')" }
+            exit 1
+          }
           Write-Output 'urletc.exe runs on build 20348.'
+          exit 0
 
   # Releases from before the rename carry the exe only as urletc-term.exe, and Vercel serves a
   # push to main long before the release job has run, so until a urletc-* release is latest the

@@ -18,6 +18,12 @@ Run button on each command.
   shows that tab. The extension presses nothing there for you.
 - Each site's own terms apply to what is asked there. Some restrict automated use.
 
+## On Windows, with urletc.exe
+
+Open AI chat, in the menu of its icon by the clock, opens a Chrome or Edge window of its own
+with this extension in it, in the computer's room, signed in nowhere. Nothing is added to your own
+browser. `node urletc.mjs ai` does the same on Linux.
+
 ## Install from source
 
 Chrome, Edge or another Chromium browser, 116 or later: open `chrome://extensions`, turn on

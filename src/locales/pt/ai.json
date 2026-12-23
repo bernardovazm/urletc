@@ -165,5 +165,6 @@
   "Without it, ChatGPT opens a temporary chat, which stays out of your history. To use no account at all, on any site, allow the extension in private windows.": "Sem ela, o ChatGPT abre um chat temporário, que fica fora do seu histórico. Para não usar conta nenhuma, em qualquer site, permita a extensão em janelas anônimas.",
   "Allow private windows": "Permitir janelas anônimas",
   "Opens the extension's page in the browser, where the switch is": "Abre a página da extensão no navegador, onde fica a opção",
-  "Back to the chat": "Voltar ao chat"
+  "Back to the chat": "Voltar ao chat",
+  "To have ChatGPT answer here with nothing to paste, use the urletc app: Open AI chat, in the menu of its icon by the clock.": "Para o ChatGPT responder aqui sem você colar nada, use o app do urletc: Abrir chat de IA, no menu do ícone dele perto do relógio."
 }

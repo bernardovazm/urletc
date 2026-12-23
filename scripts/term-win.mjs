@@ -704,10 +704,10 @@ export async function winExec({ dir, command, cwd, env }) {
  *   agent -> tray  state <code> <name> <access 0|1> <link> <autostart 0|1> <devices, comma list>
  *                        <ask 0|1> <password as shown, or empty> <idle minutes, 0 never>
  *                  notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw
- *                         | error <access|autostart|setting> <detail>
+ *                         | error <access|autostart|setting|ai> <detail>
  *                  join [bad | failed <detail>] (the Join window)  |  rename [bad] (the Rename window)
  *                  show (a balloon with the state)  |  ask <DEVICE> <account>  |  unask <DEVICE>
- *   tray -> agent  ready  |  access <0|1>  |  room <code>  |  autostart <0|1>  |  quit
+ *   tray -> agent  ready  |  access <0|1>  |  room <code>  |  autostart <0|1>  |  ai  |  quit
  *                  ask <0|1>  |  password <on|off|new>  |  idle <minutes>  |  name <name>
  *                  allow <DEVICE> <0|1>
  * The tray hides the Join window as it sends `room`; `join bad` or `join failed` answers a room

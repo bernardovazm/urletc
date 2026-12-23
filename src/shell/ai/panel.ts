@@ -140,9 +140,23 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
   ])
 
   const log = el('div', { class: 'ai-log', role: 'log', 'aria-label': t('Conversation') })
+  // On Windows urletc.exe opens this chat in a browser window with the extension in it
+  // (scripts/term-ai.mjs), which no program can add to the person's own browser.
+  const appHint = (): HTMLElement[] =>
+    extension || !/Windows/.test(navigator.userAgent)
+      ? []
+      : [
+          el('p', { class: 'muted small' }, [
+            t('To have ChatGPT answer here with nothing to paste, use the urletc app: Open AI chat, in the menu of its icon by the clock.'),
+            ' ',
+            el('a', { href: '#/t/download', text: t('Download App') }),
+          ]),
+        ]
+  const introHint = el('div')
   const intro = el('div', { class: 'ai-intro' }, [
     el('p', { text: t('Ask about anything on this page. The cards, the room and its computers go with each message, so there is nothing to copy.') }),
     el('p', { class: 'muted small', text: t('Pick a computer above to let it propose commands: each one runs only when you press Run, and its output comes back to it.') }),
+    introHint,
   ])
 
   const sources = el('div', { class: 'ai-sources', role: 'group', 'aria-label': t('What it reads') })
@@ -1054,7 +1068,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
                     ]),
                   ]),
             ]
-          : [el('p', { class: 'muted small', text: t('Each question is copied for you to paste there, and you paste the reply back here.') })]),
+          : [el('p', { class: 'muted small', text: t('Each question is copied for you to paste there, and you paste the reply back here.') }), ...appHint()]),
         ...(!extension && EXTENSION_URL
           ? [
               el('p', { class: 'small', text: t('With the urletc extension, Gemini and ChatGPT answer here, with nothing to copy or paste.') }),
@@ -1123,6 +1137,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     }
     if (pid && PRESETS.some((p) => p.id === pid)) await choose(pid)
     refreshHead()
+    introHint.replaceChildren(...appHint())
     renderAll()
   }
 

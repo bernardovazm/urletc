@@ -136,12 +136,12 @@ const MAX_HISTORY_PROMPTS = 8 // simultaneous "they asked for earlier messages" 
 const MAX_PENDING_STREAMS = 16
 const INVITE_TIMEOUT = 90_000 // an invite nobody answers stops claiming to be pending
 const MAX_INBOUND_INVITES = 8 // prompts on screen at once, so a peer cannot paper the feed
-// A #/join/<code> route, with the flags it may carry after "?" ("p=1", "private"). A second
+// A #/join/<code> route, with the flags it may carry after "?" ("p=1", "private", "ai"). A second
 // "?" counts as "&": "?private" typed onto a link that already ends in "?p=1" still reads.
 const JOIN_PATH = /^\/join\/([A-Za-z0-9-]{2,64})(?:\?([A-Za-z0-9=&?]{0,40}))?$/
 const joinFlags = (query = '') => {
   const q = new URLSearchParams(query.replace(/\?/g, '&'))
-  return { presence: q.get('p') === '1', private: q.has('private') }
+  return { presence: q.get('p') === '1', private: q.has('private'), ai: q.has('ai') }
 }
 
 export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<void> {
@@ -5497,6 +5497,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (j && p2pReady) {
       const code = normalizeJoinCode(j[1])
       const wasPrivate = privateCode
+      // "ai" opens the AI chat too: `urletc ai` starts here (scripts/term-ai.mjs).
+      if (joinFlags(j[2]).ai) setAiOpen(true)
       if (joinFlags(j[2]).private) privateCode = code
       else if (privateCode === code) privateCode = ''
       if (privateCode !== wasPrivate) {

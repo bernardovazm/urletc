@@ -1069,6 +1069,49 @@ def tray_suite():
     drop_run_value()
 
 
+def ai_suite():
+    """`ai`: Chrome, then Edge, opened with a profile of its own and the extension in it."""
+    env = home_env('ai')
+    edge = r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+    for name, exe, extra in (('chrome', 'chrome.exe', {}), ('edge', 'msedge.exe', {'URLETC_BROWSER': edge})):
+        e = {**env, 'URLETC_TERM_HOME': os.path.join(WORK, 'ai-' + name), **extra}
+        # As the tray starts it: a process with no console whose own window state is hidden,
+        # which the browser it starts must not take over.
+        hidden = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE)
+        log = os.path.join(WORK, f'ai-{name}.txt')
+        with open(log, 'wb') as f:
+            s = subprocess.Popen([EXE, 'ai'], cwd=WORK, env=e, stdin=subprocess.DEVNULL, stdout=f, stderr=f, startupinfo=hidden, creationflags=subprocess.CREATE_NO_WINDOW)
+
+        def said():
+            return open(log, encoding='utf-8', errors='replace').read()[-300:]
+
+        def browsers():
+            """The browser's main process for this profile: the one with no --type."""
+            out = ps(
+                f"Get-CimInstance Win32_Process -Filter \"Name='{exe}'\" | Where-Object {{ $_.CommandLine -notlike '*--type=*' -and $_.CommandLine.Contains($env:E2E_HOME) }} | ForEach-Object ProcessId",
+                env={**os.environ, 'E2E_HOME': e['URLETC_TERM_HOME']},
+            )
+            return [int(x) for x in out.split()]
+
+        def window():
+            return [w for w in shown(*browsers()) if 'urletc' in w[2].lower()]
+
+        # A load that fails ends `ai` with exit 1, so still running past it means the extension is in.
+        up = wait_for(window, 90) or []
+        time.sleep(8)
+        check(f'ai: {name} opens a window on urletc with the extension loaded', bool(up) and s.poll() is None, f'{s.poll()} {up} {shown(*browsers())} {said()!r}')
+        for hwnd, _, _ in window():
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        try:
+            rc = s.wait(30)
+        except subprocess.TimeoutExpired:
+            rc = 'still running'
+            s.kill()
+        check(f'ai: closing the {name} window ends it', rc == 0, f'{rc} {said()!r}')
+        for p in browsers():
+            subprocess.run([os.path.join(SYS32, 'taskkill.exe'), '/F', '/T', '/PID', str(p)], capture_output=True, timeout=60)
+
+
 def clipboard_suite():
     """A first start with the link Download App copies on the clipboard."""
     env = home_env('clip')
@@ -1315,6 +1358,7 @@ try:
         suite('exe', [EXE], own_run([EXE]), own_label)
         explorer_suite()
         tray_suite()
+        ai_suite()
         clipboard_suite()
         join_suite()
         upgrade_suite()

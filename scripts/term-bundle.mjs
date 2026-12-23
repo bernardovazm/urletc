@@ -1,6 +1,6 @@
 // The urletc program (scripts/urletc.mjs) as one file with werift, Trystero and term-core
-// inlined, plus the Windows helper and tray sources and the tray icon. vite.config.ts serves it
-// at /urletc.mjs from the same deploy as the page that opens its links, so a computer needs
+// inlined, plus the Windows helper and tray sources, the tray icon and the browser extension.
+// vite.config.ts serves it at /urletc.mjs from the same deploy as the page that opens its links, so a computer needs
 // Node 22+ and this file, not git and npm. scripts/term-exe.mjs puts the same bytes inside
 // Node for Windows as urletc.exe. Left unminified so whoever runs it with their shell can read
 // it; it compresses to about 0.5 MB on the wire.
@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rolldown } from 'rolldown'
+import { extensionFiles } from './term-ai.mjs'
 import { trysteroClock } from './trystero-clock.mjs'
 
 export const TERM_AGENT = 'urletc.mjs'
@@ -45,6 +46,8 @@ export async function bundleTermAgent(commit = buildCommit()) {
         // so the bytes match a Linux build of the same commit.
         __URLETC_WIN_HELPER__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-win.cs'), 'utf8').replace(/\r\n/g, '\n')),
         __URLETC_WIN_TRAY__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-tray.cs'), 'utf8').replace(/\r\n/g, '\n')),
+        // The browser extension `urletc ai` loads.
+        __URLETC_EXTENSION__: JSON.stringify(extensionFiles()),
         __URLETC_ICON__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'urletc.ico')).toString('base64')),
       },
     },

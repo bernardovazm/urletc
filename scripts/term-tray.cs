@@ -103,7 +103,7 @@ public static class UrletcTray
     {
         public string Title, NoRoom, RoomHeader, TerminalAccess, AskBefore, Password;
         public string RequirePassword, ShowPassword, NewPassword, TurnOffIdle, After, Never;
-        public string Rename, CopyLink, ChangeRoom, StartWithWindows, Quit;
+        public string Rename, CopyLink, ChangeRoom, OpenAi, StartWithWindows, Quit;
         public string WordRoom, NoRoomTip, TipConnected, TipAccessOff;
         public string RoomStateOn, RoomStateOff, NoRoomState;
         public string NotifyOpened, NotifyChanged, NotifyIdle, NotifyWrongPw, NotifyError;
@@ -147,6 +147,7 @@ public static class UrletcTray
             Rename = "Rename\u2026",
             CopyLink = "Copy link",
             ChangeRoom = "Change room\u2026",
+            OpenAi = "Open AI chat",
             StartWithWindows = "Start with Windows",
             Quit = "Quit",
             WordRoom = "room",
@@ -242,6 +243,7 @@ public static class UrletcTray
             Rename = "Renomear\u2026",
             CopyLink = "Copiar link",
             ChangeRoom = "Trocar de sala\u2026",
+            OpenAi = "Abrir chat de IA",
             StartWithWindows = "Iniciar com o Windows",
             Quit = "Sair",
             WordRoom = "sala",
@@ -337,6 +339,7 @@ public static class UrletcTray
             Rename = "Cambiar nombre\u2026",
             CopyLink = "Copiar enlace",
             ChangeRoom = "Cambiar de sala\u2026",
+            OpenAi = "Abrir chat de IA",
             StartWithWindows = "Iniciar con Windows",
             Quit = "Salir",
             WordRoom = "sala",
@@ -698,6 +701,7 @@ public static class UrletcTray
         if (key == "access") return L.TerminalAccess;
         if (key == "autostart") return L.StartWithWindows;
         if (key == "room" || key == "join") return L.ErrorRoom;
+        if (key == "ai") return L.OpenAi;
         return L.ErrorSetting;
     }
 
@@ -894,9 +898,10 @@ public static class UrletcTray
         copyItem.Enabled = false;
         ToolStripMenuItem changeRoom = new ToolStripMenuItem(L.ChangeRoom, null, delegate { OpenJoin(""); });
         autostart = new ToolStripMenuItem(L.StartWithWindows, null, delegate { Say("autostart\t" + (autostart.Checked ? "0" : "1")); });
+        ToolStripMenuItem openAi = new ToolStripMenuItem(L.OpenAi, null, delegate { Say("ai"); });
         ToolStripMenuItem quit = new ToolStripMenuItem(L.Quit, null, delegate { Say("quit"); ExitTray(); });
         menu.Items.AddRange(new ToolStripItem[] {
-            header, details, new ToolStripSeparator(), accessItem, askItem, passwords, idleMenu,
+            header, details, openAi, new ToolStripSeparator(), accessItem, askItem, passwords, idleMenu,
             rename, copyItem, changeRoom, autostart, new ToolStripSeparator(), quit,
         });
         return menu;

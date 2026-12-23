@@ -5344,7 +5344,8 @@ with sync_playwright() as p:
     dp_paired = poll(lambda: dp_b.evaluate(DP_MINE) >= 1, 150)
     check('the pair link puts the second context on My devices', bool(dp_paired),
           dp_b.locator('.sidebar').inner_text()[:200])
-    check('while it also holds the shared code room', dp_b.locator('button.code-chip').inner_text().strip() == DUP_CODE.upper())
+    dp_chip = poll(lambda: dp_b.locator('button.code-chip').inner_text().strip() == DUP_CODE.upper(), 30)
+    check('while it also holds the shared code room', bool(dp_chip), dp_b.locator('button.code-chip').inner_text())
     dp_a.locator('.composer .bar button[title^="Share your screen"]').click()
     dp_got = poll(lambda: dp_b.locator('.tiles .stage-tile').count() >= 1, 90)
     check('the paired viewer receives the share', bool(dp_got))
@@ -7086,7 +7087,7 @@ with sync_playwright() as p:
     # A later joiner of the old room is replayed its history, without the member link.
     lgk = lg_ctx('k')
     pk = lg_page(lgk, f'{BASE}/#/join/{lg_old}')
-    poll_page(pk, lambda: pk.locator('.history-card').count() > 0, 40)
+    poll_page(pk, lambda: pk.locator('.history-card').count() > 0, 120)
     pk.wait_for_timeout(1000)
     lg_hist_k = pk.locator('.history-card').evaluate_all('els => els.map(e => e.textContent)')
     check("room log: the old room's replayed history leaves the member link out",

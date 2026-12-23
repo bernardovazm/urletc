@@ -12,6 +12,7 @@
 //   urletc agent [--no-tray] [options]           the agent in the foreground
 //   urletc connect [<link> | -]                   another computer's terminal, here
 //   urletc run [<link> | -] -- <command…>         one command there
+//   urletc ai                                     the app's AI chat in a browser window of its own
 //
 // `start` runs `agent` in the background. The agent sits in the shell room of an app room's
 // join code under this computer's name, and the room's Tools > Shells lists it. On Windows it
@@ -77,6 +78,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { syncClock } from '../src/p2p/clock-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
 // A namespace import: on Linux none of it is called.
+import * as ai from './term-ai.mjs'
 import * as win from './term-win.mjs'
 
 const ORIGIN = process.env.URLETC_ORIGIN || 'https://urletc.vercel.app'
@@ -195,6 +197,7 @@ const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--no-lan] 
        ${RUN} agent [--no-tray] [--room <code|link>] [--name N] [--no-lan] [--allow-root]
        ${RUN} connect [<link> | -] [--no-lan] [--timeout S]
        ${RUN} run [<link> | -] [--no-lan] [--timeout S] -- <command…>
+       ${RUN} ai
 
 start keeps this computer's terminal reachable in the background, in the room whose code or
 link --room gives, under this computer's name${WIN ? ', with an icon in the notification area' : ''}. While terminal access is on,
@@ -215,9 +218,13 @@ there and exits with its exit code, or 255 when no agent answered within --timeo
 the agent refused. Their link is …/#/shell/<code>/<computer>, the computer named by its name
 or its agent id; a computer's password comes from URLETC_TERM_PASSWORD, or is asked for on a
 terminal. A link on the command line is visible to other users of this computer and stays in
-shell history: put it in URLETC_TERM_LINK or give "-" and paste it on standard input.${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
+shell history: put it in URLETC_TERM_LINK or give "-" and paste it on standard input.
 
-const COMMANDS = ['start', 'agent', 'status', 'stop', 'access', 'room', 'ask', 'password', 'idle', 'name', 'allow', 'deny', 'connect', 'run']
+ai opens the app's AI chat in a Chrome or Edge window of its own, in this computer's room,
+with the browser extension that asks ChatGPT and brings the answer back. It is signed in
+nowhere, needs no key, and leaves your own browser as it is.${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
+
+const COMMANDS = ['start', 'agent', 'status', 'stop', 'access', 'room', 'ask', 'password', 'idle', 'name', 'allow', 'deny', 'connect', 'run', 'ai']
 /** The one-line reason a room given on the command line is refused with. */
 export const BAD_ROOM = "That is not a room link or code: give the room's link, or its code of 1 to 32 letters and digits."
 export const BAD_NAME = 'A name is 1 to 32 letters, digits and dashes.'
@@ -2394,6 +2401,15 @@ async function agent(o) {
                 () => tray?.send(['show']),
                 (e) => tray?.send(['join', 'failed', e?.message ?? String(e)]),
               )
+          } else if (f[0] === 'ai') {
+            // A process of its own, so stopping the agent leaves the chat open.
+            const child = spawn(process.execPath, [...SELF_ARGV, 'ai'], { detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
+            let why = ''
+            child.stderr.setEncoding('utf8')
+            child.stderr.on('data', (s) => (why = (why + s).slice(-500)))
+            child.on('error', (e) => tray?.send(['notify', 'error', 'ai', e.message]))
+            child.on('close', (rc) => rc && tray?.send(['notify', 'error', 'ai', why.trim().split('\n').pop() ?? '']))
+            child.unref()
           } else if (f[0] === 'autostart') {
             try {
               win.setAutostart(f[1] === '1', autostartCommand())
@@ -3247,6 +3263,22 @@ async function client(o) {
   return new Promise(() => {})
 }
 
+// ---------- the AI chat window ----------
+
+/** `urletc ai`, until its window closes. It opens in the room saved for this computer, so the
+ *  commands the chat proposes can run here. */
+async function aiWindow() {
+  const files = typeof __URLETC_EXTENSION__ === 'object' ? __URLETC_EXTENSION__ : ai.extensionFiles()
+  const code = core.normCode(readJson(statePath('agent.json'))?.code)
+  const home = `${ORIGIN}/#/t/ask-ai`
+  try {
+    await ai.openAiChat({ dir: statePath('ai'), files, home, link: code ? `${ORIGIN}/#/join/${code}?ai` : home })
+    return 0
+  } catch (e) {
+    return fail(e?.message ?? String(e), 1)
+  }
+}
+
 // ---------- main ----------
 
 /**
@@ -3291,6 +3323,7 @@ export async function main(argv) {
   if (o.cmd === 'name') return nameCommand(o)
   if (o.cmd === 'allow' || o.cmd === 'deny') return answerCommand(o)
   if (o.cmd === 'stop') return stop()
+  if (o.cmd === 'ai') return aiWindow()
   return client(o)
 }
 

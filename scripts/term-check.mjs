@@ -364,6 +364,7 @@ check(
   'args: status and stop take no options',
   ['status', 'stop'].every((c) => parseArgs([c]).cmd === c && !!parseArgs([c, '--lan']).error && !!parseArgs([c, CODE]).error),
 )
+check('args: ai takes no options', parseArgs(['ai']).cmd === 'ai' && !!parseArgs(['ai', '--hidden']).error && !!parseArgs(['ai', CODE]).error)
 check(
   'args: access takes on or off and nothing else',
   parseArgs(['access', 'on']).access === true &&

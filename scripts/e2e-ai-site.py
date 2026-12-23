@@ -9,15 +9,23 @@ extension runs those itself (extension/awake.js).
 The stand-ins are served over TLS from this process, with the two names mapped to it: a tab
 opened by an extension sends its first request before Playwright can route it, so a route
 would let the test reach the real sites.
+
+Then `urletc ai` (scripts/term-ai.mjs): the browser it starts, with a profile of its own, has the
+extension, opens the chat in the computer's room and gets an answer; a second one hands over to
+that window.
 """
 import http.server
+import json
 import os
 import ssl
 import subprocess
 import sys
 import tempfile
+import shlex
+import socket
 import threading
 import time
+import urllib.request
 from playwright.sync_api import sync_playwright
 
 BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
@@ -150,7 +158,21 @@ serve({
 
 class Sites(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        page = {'gemini.google.com': GEMINI, 'chatgpt.com': CHATGPT}.get(self.headers.get('host', '').split(':')[0])
+        host = self.headers.get('host', '').split(':')[0]
+        if host == 'urletc.vercel.app':  # the build, for the browser `urletc ai` starts
+            try:
+                r = urllib.request.urlopen(BASE + self.path)
+            except urllib.error.HTTPError as e:
+                r = e
+            body = r.read()
+            self.send_response(r.status)
+            for k, v in r.headers.items():
+                if k.lower() not in ('content-length', 'transfer-encoding', 'connection', 'date'):
+                    self.send_header(k, v)
+            self.send_header('content-length', str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
+        page = {'gemini.google.com': GEMINI, 'chatgpt.com': CHATGPT}.get(host)
         body = (page or '').encode()
         self.send_response(200 if page else 404)
         self.send_header('content-type', 'text/html; charset=utf-8')
@@ -160,6 +182,12 @@ class Sites(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionError, ssl.SSLError):
+            pass  # a tab closed while its page was on the way
 
 
 def serve_sites():
@@ -171,7 +199,9 @@ def serve_sites():
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-keyout', key, '-out', crt],
                        check=True, capture_output=True)
         tls.load_cert_chain(crt, key)
-    srv.socket = tls.wrap_socket(srv.socket, server_side=True)
+    # The handshake waits for the connection's own thread: a browser opens some ahead of need,
+    # and one left silent would hold up every other.
+    srv.socket = tls.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv.server_address[1]
 
@@ -366,6 +396,75 @@ with sync_playwright() as p:
     page.close()
     check('private: that window closes with the urletc tab', poll(lambda: all(q.is_closed() for q in priv), 5, own), str([q.url for q in ctx.pages]))
     ctx.close()
+
+    # --- urletc ai ---
+    with tempfile.TemporaryDirectory(prefix='urletc-ai-win-', ignore_cleanup_errors=True) as home, socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        cdp = s.getsockname()[1]
+        s.close()
+        # The browser it is told to start: full Chromium, headless, with the sites mapped as above
+        # and a port for this test to look through.
+        launcher = os.path.join(home, 'browser')
+        rules = ', '.join(f'MAP {h}:443 127.0.0.1:{PORT}' for h in ('gemini.google.com', 'chatgpt.com', 'urletc.vercel.app'))
+        with open(launcher, 'w') as f:
+            f.write(f'#!/bin/sh\nexec {shlex.quote(p.chromium.executable_path)} --headless=new --no-sandbox --lang=en-US --ignore-certificate-errors '
+                    f'--remote-debugging-port={cdp} --host-resolver-rules={shlex.quote(rules)} "$@"\n')
+        os.chmod(launcher, 0o755)
+        env = {**os.environ, 'URLETC_TERM_HOME': os.path.join(home, 'state'), 'URLETC_BROWSER': launcher}
+        agent = [os.environ.get('E2E_NODE', 'node'), os.path.join(REPO, 'scripts', 'urletc.mjs')]
+        # The room of this computer, as its agent saves it.
+        subprocess.run([*agent, 'access', 'on'], env=env, capture_output=True, timeout=60)
+        cfg = os.path.join(home, 'state', 'agent.json')
+        saved = json.load(open(cfg))
+        code = 'a' + os.urandom(4).hex()[:7]
+        json.dump({**saved, 'code': code}, open(cfg, 'w'))
+        win = subprocess.Popen([*agent, 'ai'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        b = None
+        end = time.time() + 60
+        while time.time() < end and not b and win.poll() is None:
+            try:
+                b = p.chromium.connect_over_cdp(f'http://127.0.0.1:{cdp}')
+            except Exception:
+                time.sleep(0.3)
+        w = b.contexts[0] if b else None
+        # Its first tab, opened before the extension was in, gives way to the one with the chat.
+        end = time.time() + 40
+        while w and time.time() < end and not any('/join/' in q.url for q in w.pages):
+            own_wait = w.pages[0] if w.pages else None
+            try:
+                own_wait.wait_for_timeout(200) if own_wait else time.sleep(0.2)
+            except Exception:
+                pass
+        page = next((q for q in w.pages if '/join/' in q.url), None) if w else None
+        up = False
+        if page:
+            page.set_default_timeout(8000)
+            up = poll(lambda: page.locator('.ai-chat:not(.hidden) .ai-foot', has_text='temporary chat').count() == 1, 40, page)
+        check('urletc ai: a window opens on the AI chat with the extension in it', up,
+              f'{win.poll()} {page.url if page else None} {page.locator("body").inner_text()[:300] if page else ""} {win.stderr.read()[-300:] if win.poll() is not None else ""}')
+        if up:
+            check("urletc ai: it is in this computer's room", bool(poll(lambda: page.locator('button.code-chip').inner_text().strip().lower() == code, 15, page)),
+                  page.locator('button.code-chip').inner_text())
+            args = subprocess.run(['ps', '-ww', '-eo', 'args'], capture_output=True, text=True).stdout
+            check('urletc ai: the room code is on no command line', code not in args.lower())
+            page.fill('.ai-input', 'What is here?')
+            page.press('.ai-input', 'Enter')
+            poll(lambda: page.locator('.ai-panel.ai-busy').count() == 0 and page.locator('.ai-assistant').count(), 25, page)
+            check('urletc ai: ChatGPT answers there, signed in nowhere',
+                  'Answer 1.' in (page.locator('.ai-assistant').last.inner_text() if page.locator('.ai-assistant').count() else ''),
+                  str(page.locator('.ai-error').all_inner_texts()))
+            again = subprocess.run([*agent, 'ai'], env=env, capture_output=True, text=True, timeout=60)
+            check('urletc ai: a second one hands over to the window already open and ends', again.returncode == 0 and win.poll() is None, f'{again.returncode} {again.stderr[-300:]}')
+        if b:
+            b.new_browser_cdp_session().send('Browser.close')
+        try:
+            rc = win.wait(20)
+        except subprocess.TimeoutExpired:
+            win.kill()
+            rc = 'still running'
+        check('urletc ai: ends when its window closes', rc == 0, f'{rc}')
+        none = subprocess.run([*agent, 'ai'], env={**env, 'URLETC_BROWSER': os.path.join(home, 'missing')}, capture_output=True, text=True, timeout=60)
+        check('urletc ai: a browser that cannot start is said in one line', none.returncode == 1 and 'did not start' in none.stderr and none.stderr.count('\n') == 1, none.stderr[-300:])
 
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 for f in failed:

@@ -574,6 +574,18 @@ Advanced.
   stores; `EXTENSION_URL` in `providers.ts` is the install link the setup shows, empty until a
   store lists it. `scripts/e2e-ai-site.py` runs it in full Chromium against stand-ins for both
   sites.
+- **A window with the extension in it** (`urletc ai`, `scripts/term-ai.mjs`; Open AI chat in the
+  Windows tray). Chrome and Edge on Windows take an extension from an installer only when their
+  store lists it, and Chrome dropped `--load-extension`, so no program can add this one to the
+  person's own browser. `ai` starts Chrome, else Edge, with a profile folder of its own
+  (`ai/profile` in the state folder) and `--remote-debugging-pipe`, sends
+  `Extensions.loadUnpacked` over the pipe, and opens `#/join/<code>?ai`, which joins this
+  computer's room and opens the panel; the address goes over the pipe too, so the code is on no
+  command line. That profile is signed in nowhere. No port is opened, and the pipe is this
+  process's alone. The extension lasts while the browser runs, so each start loads it, and the
+  browser closes when `ai` ends. A second `ai` gives the open window a new tab. Sites there read
+  `navigator.webdriver` as true, which is left as it is. The files travel in the single file as
+  `__URLETC_EXTENSION__`. On a page without the extension, the panel names this way on Windows.
 - **Advanced** (`ADVANCED` in `providers.ts`). An OpenAI-compatible streaming client covers
   Gemini (`generativelanguage.googleapis.com/v1beta/openai`, model `gemini-3.5-flash-lite`,
   whose free tier needs only a Google account), OpenRouter, OpenAI, Groq, Mistral, DeepSeek,
@@ -1039,7 +1051,7 @@ key, the handshake transcripts and the frame format.
   line still gets the file; `vite preview` reads that redirect too. `node scripts/term-bundle.mjs
   <out.mjs>` writes the file and prints its SHA-256. The C# sources of the Windows helper and tray
   travel inside it as defines (`__URLETC_WIN_HELPER__`, `__URLETC_WIN_TRAY__`), folded to LF, and
-  the tray icon as base64 (`__URLETC_ICON__`). `.gitattributes` keeps text files LF on every
+  the tray icon and the browser extension as base64 (`__URLETC_ICON__`, `__URLETC_EXTENSION__`). `.gitattributes` keeps text files LF on every
   checkout, so a Windows build of a commit has the same digest. The output depends only on the tree
   and the commit id written into it, so the digest on the card can be compared with the CI notice
   for the same commit or a local build. The console's Download App card (`src/tools/download.ts`,
@@ -1488,14 +1500,14 @@ key, the handshake transcripts and the frame format.
   interface's IPv4, whether STUN gave a public address, whether local addresses are shared,
   connections tried, connected and failed with the last failure's time, devices waiting; its
   first field opens the window), `ask <device> <account>` and `unask <device>`; the tray sends
-  `ready`, `access 0|1`, `room <code>`, `autostart 0|1`, `quit`, `ask 0|1`, `password
+  `ready`, `access 0|1`, `room <code>`, `autostart 0|1`, `ai`, `quit`, `ask 0|1`, `password
   on|off|new`, `idle <minutes>`, `name <name>`, `allow <code> 0|1` and `details`, every 2 s while
   the Details window is open. Details lists the state and those counts with a hint when no relay
   answers, access is off, or devices found the computer and none connected; a start with nothing
   to change on a running agent (a second launch of the exe) opens it, and one that changes
   something shows the balloon. The tooltip reads
   `urletc · <name> · room <CODE> · N connected` (or `no room`, or `terminal access off`). The
-  menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Details…`, `Terminal access`
+  menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Details…`, `Open AI chat` (4.6), `Terminal access`
   (checked), `Ask before each connection` (unchecked by default; checked, disabled and marked
   `(short room code)` while a short code forces it), a `Password` submenu with `Require a password`,
   `Show password…` and `New password…` behind a confirmation, a `Turn off when idle` submenu

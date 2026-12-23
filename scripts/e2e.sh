@@ -98,6 +98,9 @@ run_suite node scripts/term-check.mjs
 # 4e. Translations: every interface text has a Portuguese and a Spanish entry.
 run_suite node scripts/i18n-check.mjs
 
+# 4f. Rules that stand alone: AI answers and commands, QR symbols, names, registrable domains.
+run_suite node scripts/units-check.mjs
+
 # 5. Run the suite.
 run_suite "$PY" scripts/e2e-console.py
 

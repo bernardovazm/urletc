@@ -27,6 +27,7 @@ const INDEX_KEY = 'dictation-index'
 const CURRENT_KEY = 'dictation-current'
 const noteKey = (id: string) => `dictation:${id}`
 const MAX_NOTES = 100
+const STOP_MS = 3_000
 
 // The languages Speech to text offers, by their tag and Whisper's name.
 const LANGUAGES: Array<[string, string]> = [
@@ -61,27 +62,73 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
 
   // ---------- notes ----------
   let index: NoteRef[] = ((await getItem<NoteRef[]>(INDEX_KEY)) ?? []).filter((n) => n && typeof n.id === 'string')
-  let note: Note = { id: crypto.randomUUID(), text: '', updated: Date.now() }
+  const blank = (): Note => ({ id: crypto.randomUUID(), text: '', updated: Date.now() })
+  let note = blank()
+  const deleted = new Set<string>()
+  // The note the dictation going on is for.
+  let target: { id: string } | null = null
   const currentId = await getItem<string>(CURRENT_KEY)
   const stored = currentId ? await getItem<Note>(noteKey(currentId)) : undefined
   if (stored && typeof stored.text === 'string') note = stored
 
   const titleOf = (text: string) => text.trim().split('\n')[0].slice(0, 60) || t('Empty note')
+  // One write at a time, so a note is never written from an older copy of itself.
+  let writes: Promise<unknown> = Promise.resolve()
+  const queued = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = writes.then(fn)
+    writes = run.catch(() => {})
+    return run
+  }
+  const put = async (n: Note) => {
+    await setItem(noteKey(n.id), n)
+    index = [{ id: n.id, title: titleOf(n.text), updated: n.updated }, ...index.filter((x) => x.id !== n.id)].slice(0, MAX_NOTES)
+    await setItem(INDEX_KEY, index)
+    tabs.postMessage(n.id)
+  }
   let saveTimer = 0
+  // Only a text that changed is written: a tab left open on an old copy of the note would
+  // otherwise put that copy back when it closes.
   const saveNow = async () => {
     clearTimeout(saveTimer)
-    note.updated = Date.now()
-    note.text = editor.value
-    await setItem(noteKey(note.id), note)
-    index = [{ id: note.id, title: titleOf(note.text), updated: note.updated }, ...index.filter((n) => n.id !== note.id)].slice(0, MAX_NOTES)
-    await setItem(INDEX_KEY, index)
-    await setItem(CURRENT_KEY, note.id)
+    if (editor.value === note.text) return
+    const before = note
+    note = { ...note, text: editor.value, updated: Date.now() }
+    const mine = note
+    try {
+      await queued(async () => {
+        await put(mine)
+        await setItem(CURRENT_KEY, mine.id)
+      })
+    } catch (e) {
+      if (note === mine) note = before // not saved, so the next save still sees it as changed
+      throw e
+    }
     renderNotes()
   }
   const save = () => {
     clearTimeout(saveTimer)
     saveTimer = window.setTimeout(() => void saveNow().catch(() => {}), 500)
   }
+  // Another tab saved a note. The one open here is taken from it, unless this tab has words of
+  // its own not saved yet, which then become a note apart.
+  const tabs = new BroadcastChannel('urletc-dictation')
+  tabs.onmessage = (e: MessageEvent<string>) =>
+    void queued(async () => {
+      index = ((await getItem<NoteRef[]>(INDEX_KEY)) ?? []).filter((n) => n && typeof n.id === 'string')
+      if (e.data === note.id) {
+        const theirs = await getItem<Note>(noteKey(note.id))
+        if (editor.value !== note.text) {
+          note = blank()
+          if (target) target.id = note.id
+          save()
+        } else {
+          note = theirs ?? blank() // or deleted there
+          editor.value = note.text
+          editor.setSelectionRange(editor.value.length, editor.value.length)
+        }
+      }
+      renderNotes()
+    }).catch(() => {})
 
   // ---------- page ----------
   const editor = el('textarea', {
@@ -188,10 +235,20 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
     mic.setAttribute('aria-pressed', String(on))
   }
 
+  /** The last words of a dictation can come after another note was opened: they go to the end
+   *  of the note they were said for. */
+  const insertLate = (id: string, text: string, lang: string) =>
+    queued(async () => {
+      if (deleted.has(id)) return
+      const n = (await getItem<Note>(noteKey(id))) ?? { ...blank(), id }
+      await put({ ...n, text: n.text + fit(n.text, text, lang), updated: Date.now() })
+      renderNotes()
+    }).catch(() => {})
+
   /** Text goes in at the caret, spaced and capitalised against what comes before it. */
-  const insert = (raw: string) => {
-    const lang = langSel.value
+  const insert = (raw: string, id: string, lang: string) => {
     const text = commandsBox.checked ? applyCommands(raw, lang) : raw
+    if (id !== note.id) return void insertLate(id, text, lang)
     const s = editor.selectionStart
     const e = editor.selectionEnd
     const piece = fit(editor.value.slice(0, s), text, lang)
@@ -210,8 +267,16 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
           : button(t('Install'), () => void install(), 'ghost small'),
     )
 
-  const events = {
-    onFinal: insert,
+  // Called once the engine in use has said its last.
+  let whenIdle: Array<() => void> = []
+  const idle = () => {
+    engine = null
+    const all = whenIdle
+    whenIdle = []
+    all.forEach((fn) => fn())
+  }
+  const eventsFor = (to: { id: string }, lang: string) => ({
+    onFinal: (raw: string) => insert(raw, to.id, lang),
     onInterim: (s: string) => (interim.textContent = s),
     onState: (s: 'listening' | 'paused' | 'stopped') => {
       if (s === 'listening') {
@@ -219,21 +284,21 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
         say(t('Listening…'))
       } else if (s === 'paused') {
         setMic(false)
-        engine = null
         say(t('Paused: nothing was heard for two minutes.'), [button(t('Resume'), () => start(), 'ghost small')])
+        idle()
       } else {
         setMic(false)
-        engine = null
         say(editor.value ? t('Saved on this device.') : '')
+        idle()
       }
     },
     onError: (err: DictateError) => {
       setMic(false)
-      engine = null
       interim.textContent = ''
       say(err.message, fixButtons(err))
+      idle()
     },
-  }
+  })
 
   const choose = async (c: Choice) => {
     engineSel.value = c
@@ -276,6 +341,9 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
     const lang = langSel.value
     void (async () => {
       if (c === 'cloud' && !(await cloudOk())) return
+      if (engine) return
+      target = { id: note.id }
+      const events = eventsFor(target, lang)
       if (c === 'whisper') engine = whisperEngine({ language: LANGUAGES.find(([b]) => b === lang)?.[1] ?? '' }, events, (s) => say(s))
       else if (SR) engine = nativeEngine(SR, { lang, langName: nameOf(lang), local: c === 'device' }, events)
       else return
@@ -283,23 +351,36 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
       engine.start()
     })()
   }
-  function stop() {
-    engine?.stop()
+  /** Resolves when the last words are in, or after `STOP_MS` with an engine still at them. */
+  function stop(): Promise<void> {
+    if (!engine) return Promise.resolve()
+    const done = new Promise<void>((resolve) => {
+      whenIdle.push(resolve)
+      setTimeout(resolve, STOP_MS)
+    })
+    engine.stop()
+    return done
   }
-  const toggle = () => (listening ? stop() : start())
+  const toggle = () => void (listening ? stop() : start())
+  /** Listens again, once the engine in use is done with what was said: a long transcription
+   *  outlives the wait in stop(). */
+  const restart = () => {
+    if (engine) whenIdle.push(start)
+    else start()
+  }
 
   langSel.addEventListener('change', () => {
     void setItem('dictate-lang', langSel.value)
     renderHelp()
     const was = listening
-    stop()
-    void renderEngines().then(() => was && start())
+    void stop()
+      .then(renderEngines)
+      .then(() => was && restart())
   })
   engineSel.addEventListener('change', () => {
     void setItem('dictate-engine', engineSel.value)
     const was = listening
-    stop()
-    if (was) setTimeout(start, 300)
+    void stop().then(() => was && restart())
   })
   commandsBox.addEventListener('change', () => void setItem('dictate-commands', commandsBox.checked))
   editor.addEventListener('input', save)
@@ -307,43 +388,57 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
     if (e.ctrlKey && e.code === 'Space') {
       e.preventDefault()
       toggle()
-    } else if (e.key === 'Escape' && listening) stop()
+    } else if (e.key === 'Escape' && listening) void stop()
   })
   window.addEventListener('pagehide', () => void saveNow().catch(() => {}))
 
   // ---------- notes and export ----------
   const newNote = async () => {
-    stop()
-    if (editor.value.trim()) await saveNow()
-    note = { id: crypto.randomUUID(), text: '', updated: Date.now() }
+    void stop()
+    const left = saveNow() // its text is taken before the first wait
+    note = blank()
     editor.value = ''
     renderNotes()
     editor.focus()
+    await left
   }
   const deleteNote = async () => {
     if (editor.value.trim() && !confirm(t('Delete this note?'))) return
-    stop()
-    await removeItem(noteKey(note.id))
-    index = index.filter((n) => n.id !== note.id)
-    await setItem(INDEX_KEY, index)
-    const next = index[0] ? await getItem<Note>(noteKey(index[0].id)) : undefined
-    note = next ?? { id: crypto.randomUUID(), text: '', updated: Date.now() }
-    editor.value = note.text
-    await setItem(CURRENT_KEY, note.id)
+    void stop()
+    clearTimeout(saveTimer)
+    const gone = note.id
+    deleted.add(gone)
+    note = blank()
+    editor.value = ''
+    await queued(async () => {
+      await removeItem(noteKey(gone))
+      index = index.filter((n) => n.id !== gone)
+      await setItem(INDEX_KEY, index)
+      tabs.postMessage(gone)
+      const next = index[0] ? await getItem<Note>(noteKey(index[0].id)) : undefined
+      if (next && !editor.value) {
+        note = next
+        editor.value = note.text
+      }
+      await setItem(CURRENT_KEY, note.id)
+    })
     renderNotes()
     toast(t('Note deleted'))
   }
   noteSel.addEventListener('change', () => {
+    // Saving renders the list again, with the note being left as the chosen one.
+    const id = noteSel.value
     void (async () => {
-      stop()
+      void stop()
       await saveNow()
-      const next = await getItem<Note>(noteKey(noteSel.value))
+      const next = await getItem<Note>(noteKey(id))
       if (!next) return renderNotes()
+      await saveNow() // what was said meanwhile
       note = next
       editor.value = note.text
       editor.setSelectionRange(editor.value.length, editor.value.length)
-      await setItem(CURRENT_KEY, note.id)
       renderNotes()
+      await setItem(CURRENT_KEY, note.id)
     })()
   })
   const copy = async () => {

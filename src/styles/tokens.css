@@ -635,7 +635,8 @@ label.row > span {
 .empty {
   color: var(--fg-mute);
   text-align: center;
-  margin-top: 14vh;
+  /* In a short window the space above goes first, so the buttons stay in view. */
+  margin-top: clamp(0.25rem, 50vh - 15rem, 14vh);
 }
 .empty .big {
   font-size: 1.5rem;
@@ -990,7 +991,6 @@ button.refresh-rooms.busy > .ico {
 }
 .peer {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem 0.5rem;
   padding: 0.4rem 0.5rem;
@@ -1011,11 +1011,20 @@ button.refresh-rooms.busy > .ico {
   font-size: 0.78rem;
   flex: none;
 }
-/* Generated names (three hyphenated parts) tell devices apart only whole, so a name wraps
-   at a hyphen instead of ellipsing two devices down to the same first word. */
-.peer .name {
+/* A volume control leaves no width for the name, so there the controls take a line of their
+   own. In the other rows the name wraps before the buttons do. */
+.peer:has(input[type='range']) {
+  flex-wrap: wrap;
+}
+/* The state goes under the name: beside it, the name had 70px and broke at every hyphen. */
+.peer .who {
   flex: 1 1 7rem;
   min-width: 0;
+}
+/* Generated names (three hyphenated parts) tell devices apart only whole, so a longer one wraps
+   at a hyphen instead of ellipsing two devices down to the same first word. */
+.peer .name {
+  display: block;
   overflow-wrap: anywhere;
   line-height: 1.25;
 }
@@ -1030,15 +1039,21 @@ button.refresh-rooms.busy > .ico {
   color: var(--fg-mute);
   font-size: 0.82rem;
 }
-/* The state chip never clips or wraps its own text. With a volume control in the row there is
-   no width left for the name, so the controls take a line of their own. */
+.peer .peer-states {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.5rem;
+}
 .peer .peer-state,
 .peer .peer-relay {
-  flex: none;
+  padding: 0;
+  border: 0;
   white-space: nowrap;
 }
 .peer .ctl {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 0.05rem;
   margin-inline-start: auto;

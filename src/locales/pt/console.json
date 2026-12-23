@@ -611,5 +611,6 @@
   },
   "{name} declined \"{file}\".": "{name} recusou \"{file}\".",
   "Too much is arriving at once. Accept this one when the others finish.": "Muita coisa chegando ao mesmo tempo. Aceite este quando os outros terminarem.",
-  "files over 2 GB cannot be sent": "arquivos com mais de 2 GB não podem ser enviados"
+  "files over 2 GB cannot be sent": "arquivos com mais de 2 GB não podem ser enviados",
+  "Watch a shared screen, talk and chat with a link. No account, nothing to install.": "Veja a tela de alguém, fale e converse com um link. Sem conta, sem instalar nada."
 }

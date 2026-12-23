@@ -1651,7 +1651,9 @@ key, the handshake transcripts and the frame format.
   a count of the devices it goes to, with their names on hover. Removing a device from the
   roster takes two presses within 3 s; the refresh button at the top of the people panel
   forgets removals, leaves every room, reconnects the rendezvous sockets and joins again.
-- **Finding things:** an empty feed offers Share my screen, Join with a code and See all tools.
+- **Finding things:** an empty feed offers Share my screen, Join with a code and See all tools;
+  on a phone (`pointer: coarse`) joining comes first and sharing is left to the message box's
+  button. Status lines nobody asked for (a device coming or going) do not scroll it away.
   The message box names who receives what is typed. "/" opens the tools list as it is typed and
   narrows with each letter, by name first and by what a tool is for (`keywords` in its manifest)
   when no name matches. Files are picked or dropped several at a time, and Send with an empty box
@@ -1659,7 +1661,8 @@ key, the handshake transcripts and the frame format.
   link as a QR code drawn by `src/shell/qr.ts` (byte mode, level M, versions 1 to 10), and puts
   going offline last.
 - **VoIP and screen-share:** `getUserMedia` and `getDisplayMedia` (HTTPS is satisfied;
-  `getDisplayMedia` is unavailable on iOS Safari, so degrade gracefully). Lazy-acquire tracks
+  `getDisplayMedia` is missing in every Android browser and in iOS Safari before 27, where no
+  screen button is built). Lazy-acquire tracks
   and call `track.stop()` on call end.
 - **Studio (VDO.ninja-style, no backend):** a control-panel tool over the same media mesh.
   The console remains the single owner of streams (`src/shell/studio.ts` is the seam; the tool

@@ -44,7 +44,7 @@
   "{name} (not connected)": "{name} (no conectada)",
   "Rooms are off on this device.": "Las salas están apagadas en este dispositivo.",
   "Join the room your computer is in to run commands on it.": "Entra en la sala donde está tu computadora para ejecutar comandos en ella.",
-  "No computer with urletc in this room yet.": "Todavía no hay ninguna computadora con urletc en esta sala.",
+  "No computer in this room has urletc running with terminal access on.": "Ninguna computadora en esta sala tiene urletc ejecutándose con acceso a la terminal activado.",
   "Thinking…": "Pensando…",
   "Command": "Comando",
   "Pick the computer to run it on, above the chat.": "Elige la computadora donde ejecutarlo, encima del chat.",

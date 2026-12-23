@@ -5787,11 +5787,22 @@ with sync_playwright() as p:
         _pg.goto(f'{BASE}/#/join/{RM_CODE}')
         _pg.wait_for_selector('.composer', timeout=30000)
         _pg.locator('.topbar button[title*="devices & people"]').click()
+    # A wrap meant for the row with a volume slider once moved the buttons of every row to a
+    # line of their own. Each row as [buttons beside the name, lines the name takes].
+    RM_ROWS = ("() => [...document.querySelectorAll('.sidebar .peer')].filter(r => r.querySelector('.ctl button')).map(r => {"
+               " const n = r.querySelector('.name'), a = n.getBoundingClientRect(), c = r.querySelector('.ctl').getBoundingClientRect();"
+               " return [c.top < a.bottom && c.left >= a.right, Math.round(a.height / parseFloat(getComputedStyle(n).lineHeight))] })")
+    poll(lambda: rm_b.locator('.sidebar .peer .peer-state', has_text='connected').count() >= 1, 150)
+    rm_plain = rm_b.evaluate(RM_ROWS)
+    check('a device row keeps its buttons beside a one-line name', bool(rm_plain) and all(r == [True, 1] for r in rm_plain), str(rm_plain))
     rm_a.locator('.composer .bar button[title^="Share your microphone"]').click()
     rm_vol = rm_b.locator('.sidebar .peer input[type=range][aria-label^="Volume for"]')
     check("the viewer's roster offers the sender's volume", bool(poll(lambda: rm_vol.count() == 1, 150)),
           rm_b.locator('.sidebar').inner_text()[:200])
     if rm_vol.count() == 1:
+        rm_fit = rm_b.evaluate("() => { const r = document.querySelector('.sidebar .peer:has(input[type=range])'), n = r.querySelector('.name');"
+                               " return [r.scrollWidth <= r.clientWidth, Math.round(n.getBoundingClientRect().height / parseFloat(getComputedStyle(n).lineHeight))] }")
+        check('a row with a volume control fits, its name still on one line', rm_fit == [True, 1], str(rm_fit))
         rm_vol.fill('0.3')
         rm_b.locator('.sidebar .peer button[title^="Mute "]').click()
         rm_new = 'rn' + os.urandom(3).hex()
@@ -8848,6 +8859,13 @@ with sync_playwright() as p:
     check('scroll: an empty feed has the control mounted and hidden',
           spg.locator(JUMP).count() == 1 and not spg.locator(JUMP).is_visible(),
           f'{spg.locator(JUMP).count()} in the DOM')
+    # Android browsers cannot capture the screen, so on a phone the start screen leads with
+    # the code. This browser can, so only the pointer tells the two apart here.
+    sstart = spg.locator('.empty-start button').all_inner_texts()
+    check('start screen: a phone is offered joining first and no Share my screen',
+          [x.strip() for x in sstart] == ['Join with a code', 'See all tools']
+          and spg.locator('.empty-start button.primary').inner_text().strip() == 'Join with a code'
+          and 'Share your screen' not in spg.locator('.empty-what').inner_text(), str(sstart))
     for _i in range(26):
         spg.locator('.composer textarea').fill(f'scroll filler line {_i}')
         spg.locator('.composer textarea').press('Enter')
@@ -8876,6 +8894,18 @@ with sync_playwright() as p:
               hit: document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b} }""")
     check('scroll: the hidden control is not a transparent tap target',
           shid != 'absent' and shid['vis'] == 'hidden' and shid['hit'] is False, str(shid))
+    spg.locator('.composer textarea').fill('one\ntwo\nthree\nfour')
+    spg.wait_for_timeout(300)
+    spg.locator('.composer textarea').press_sequentially(' and on', delay=40)
+    spg.wait_for_timeout(300)
+    sgrown = spg.evaluate(FEED_DIST)
+    check('scroll: the message box taking more lines leaves the newest item in view',
+          sgrown['dist'] <= 4 and sgrown['over'] > srest['over'] + 20, f'{srest} -> {sgrown}')
+    spg.locator('.composer textarea').fill('')
+    # An expanded stage takes the feed off the page. Back on it, it is where it was left.
+    skept = spg.evaluate("""async () => { const f = document.querySelector('.feed'), wait = () => new Promise(r => setTimeout(r, 200))
+      f.scrollTop = 300; await wait(); f.style.display = 'none'; await wait(); f.style.display = ''; await wait(); return f.scrollTop }""")
+    check('scroll: a feed hidden for a while keeps the place it was read at', abs(skept - 300) <= 2, str(skept))
     spg.evaluate("() => { document.querySelector('.feed').scrollTop = 0 }")
     spg.wait_for_timeout(400)
     check('scroll: the control appears once the feed is scrolled away from the bottom',
@@ -8939,6 +8969,34 @@ with sync_playwright() as p:
           not spg.locator(JUMP).is_visible(), str(spg.evaluate(FEED_DIST)))
     check('scroll: no page error on the scroll-control path', not serrs, ' | '.join(serrs)[:200])
     sctx.close()
+
+    # Status lines land under the start screen. In a short window they scrolled its buttons
+    # away, and scrolled back, the "Jump to latest" control covered them.
+    hctx = browser.new_context(viewport={'width': 398, 'height': 360})
+    hpg = hctx.new_page()
+    hpg.add_init_script("navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('', 'NotFoundError') }")
+    hpg.goto(BASE)
+    hpg.wait_for_selector('.composer', timeout=30000)
+    poll(lambda: hpg.locator('.feed .sys').count() >= 1, 30)
+    HOME = ("() => { const f = document.querySelector('.feed'), b = document.querySelector('.empty-start button').getBoundingClientRect(), r = f.getBoundingClientRect();"
+            " return {top: f.scrollTop, below: f.scrollHeight - f.scrollTop - f.clientHeight, height: f.clientHeight, first: b.top >= r.top && b.bottom <= r.bottom,"
+            " jump: getComputedStyle(document.querySelector('.feed .jump-latest')).visibility} }")
+    hst = hpg.evaluate(HOME)
+    check('start screen: a computer leads with Share my screen, a narrow window too',
+          hpg.locator('.empty-start button.primary').inner_text().strip() == 'Share my screen')
+    check('start screen: status lines leave it in view in a short window', hst['top'] == 0 and hst['first'] and hst['below'] > 0, str(hst))
+    hpg.evaluate("() => { const d = document.createElement('div'); d.id = 'filler'; d.style.height = '600px'; document.querySelector('.feed-inner').append(d) }")
+    hpg.wait_for_timeout(300)
+    hst = hpg.evaluate(HOME)
+    check('start screen: Jump to latest never covers it', hst['below'] > hst['height'] * 0.75 and hst['jump'] == 'hidden', str(hst))
+    hpg.evaluate("() => document.getElementById('filler').remove()")
+    hpg.locator('.composer .bar button[title^="Share your microphone"]').click()
+    hnote = hpg.locator('.feed .media-note')
+    check('start screen: an answer to something pressed scrolls into view',
+          bool(poll(lambda: hnote.count() == 1, 10)) and hpg.evaluate(
+              "() => { const n = document.querySelector('.feed .media-note').getBoundingClientRect(), f = document.querySelector('.feed').getBoundingClientRect(); return n.bottom <= f.bottom + 1 }"),
+          str(hpg.evaluate(HOME)))
+    hctx.close()
 
     # --- clipboard: the app opens on the Clipboard tool, and keeps it current ---
     # Driven with real clipboard content through the real boot path rather than by mounting

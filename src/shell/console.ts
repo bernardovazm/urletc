@@ -433,12 +433,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const deliveryLine = (text: string) => el('div', { class: 'sent-to muted small', text })
   /** `keys` null: queued until a device joins. */
   const setDelivery = (line: HTMLElement, keys: readonly string[] | null) => {
-    line.textContent =
+    const text =
       keys === null
         ? tr('Not sent yet: no device is connected. It goes to your own devices, or to whoever joins this code.')
         : keys.length
           ? tr('Sent to {names}', { names: namesOf(keys) })
           : tr('Sent to no one: no device is connected.')
+    // Several names take a second line, which on a phone fell under the message box.
+    keepBottom(() => (line.textContent = text))
   }
 
   // Messages typed while no one is connected are queued and delivered as soon as a
@@ -509,14 +511,30 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const AT_BOTTOM_PX = 24
   // Shown once the feed is most of a screen away from the newest item. A few rows up, the
   // control sat on top of the tool card being read (a forecast, a price list) while the
-  // newest item was one flick away.
+  // newest item was one flick away. Never over the start screen: only status lines are below
+  // it, and in a short window the control covered its buttons.
+  const belowView = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight
+  /** Whether the newest item was in view when the feed last scrolled or its content changed. */
+  let atBottom = true
+  let seenHeight = 0
+  let seenTop = 0
   const syncJumpLatest = () => {
-    jumpDock.classList.toggle('on', feed.scrollHeight - feed.scrollTop - feed.clientHeight > Math.max(AT_BOTTOM_PX, feed.clientHeight * 0.75))
+    // No height: an expanded stage hides the feed, which keeps its place for when it is back.
+    if (!feed.clientHeight) return
+    const below = belowView()
+    // At another height than the observer below last saw, the feed shrank and the observer has
+    // yet to follow, unless this is someone scrolling up.
+    if (feed.clientHeight === seenHeight || feed.scrollTop < seenTop) atBottom = below <= AT_BOTTOM_PX
+    seenTop = feed.scrollTop
+    jumpDock.classList.toggle('on', !empty.isConnected && below > Math.max(AT_BOTTOM_PX, feed.clientHeight * 0.75))
   }
-  feed.addEventListener('scroll', syncJumpLatest, { passive: true })
-  // Content that grows after it is appended (an image decoding, an OCR result landing, a
-  // card being collapsed) changes the distance to the bottom with no scroll event of its own.
-  if ('ResizeObserver' in window) new ResizeObserver(syncJumpLatest).observe(feedInner)
+  /** Makes a change that can grow the newest item or shrink the feed, and keeps the newest
+   *  item in view if it was. */
+  const keepBottom = (change: () => void) => {
+    const follow = belowView() <= AT_BOTTOM_PX && !empty.isConnected
+    change()
+    if (follow) feed.scrollTop = feed.scrollHeight
+  }
   // A feed image is a preview capped at 300px; pressing it shows the image at full size
   // over the page. Escape, a press anywhere or the close button puts it away.
   const LIGHTBOX_MAX = 4096 // longest side of the full-size view, in canvas pixels
@@ -557,15 +575,24 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
   }).observe(feedInner, { childList: true, subtree: true })
   const screenCapture = screenShareSupport().capture
+  // A phone comes to join, not to share: no Android browser can capture the screen, and iOS
+  // only since 27. There the start screen leads with the code, and where the phone can share,
+  // the composer's button does it.
+  const sharesFirst = screenCapture && !matchMedia('(pointer: coarse)').matches
   const allTools: HTMLElement = button([icon(Wrench), tr('See all tools')], () => openTools('', allTools, true), 'ghost')
   const empty = el('div', { class: 'empty' }, [
     el('div', { class: 'big', text: 'urletc' }),
-    el('p', { class: 'empty-what', text: tr('Share your screen, talk and chat with a link. No account, nothing to install.') }),
+    el('p', {
+      class: 'empty-what',
+      text: sharesFirst
+        ? tr('Share your screen, talk and chat with a link. No account, nothing to install.')
+        : tr('Watch a shared screen, talk and chat with a link. No account, nothing to install.'),
+    }),
     ...(p2pReady && !logView
       ? [
           el('div', { class: 'row empty-start' }, [
-            ...(screenCapture ? [button([icon(ScreenShare), tr('Share my screen')], () => void startMedia('screen'), 'primary')] : []),
-            button([icon(RadioTower), tr('Join with a code')], () => void openConnect(toolsBtn), 'ghost'),
+            ...(sharesFirst ? [button([icon(ScreenShare), tr('Share my screen')], () => void startMedia('screen'), 'primary')] : []),
+            button([icon(RadioTower), tr('Join with a code')], () => void openConnect(toolsBtn), sharesFirst ? 'ghost' : 'primary'),
             allTools,
           ]),
         ]
@@ -576,6 +603,22 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }),
   ])
   feedInner.append(empty)
+  feed.addEventListener('scroll', syncJumpLatest, { passive: true })
+  // Content that grows after it is appended (an image decoding, an OCR result landing, a
+  // card being collapsed) changes the distance to the bottom with no scroll event of its own.
+  // The feed itself shrinks from below when the message box takes another line or a phone's
+  // keyboard opens, which covered the newest item for whoever was reading it. Not while a
+  // field in the feed has the focus: a tall card's field would leave the view instead.
+  if ('ResizeObserver' in window) {
+    const sizes = new ResizeObserver((changes) => {
+      if (!feed.clientHeight) return
+      seenHeight = feed.clientHeight
+      if (atBottom && !empty.isConnected && changes.some((c) => c.target === feed) && !feed.contains(document.activeElement)) feed.scrollTop = feed.scrollHeight
+      syncJumpLatest()
+    })
+    sizes.observe(feedInner)
+    sizes.observe(feed)
+  }
   // Every feed item (card, message, even system lines) can be removed with its own delete
   // button, revealed on hover where there is one and always visible where there is not;
   // `onRemove` lets tool cards deactivate cleanly first.
@@ -747,7 +790,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (feedInner.firstElementChild !== trimNote) feedInner.prepend(trimNote)
   }
 
-  const addCard = (node: HTMLElement, onRemove?: () => void, place: 'top' | 'bottom' = 'bottom'): HTMLElement => {
+  // 'quiet' is for lines nobody asked for, such as a device coming or going: they do not scroll
+  // the start screen away, whose buttons they pushed out of a short window.
+  const addCard = (node: HTMLElement, onRemove?: () => void, place: 'top' | 'bottom' | 'quiet' = 'bottom'): HTMLElement => {
     // System lines ("Your room is open.") arrive on every load, and removing the hint for
     // them meant nobody ever saw it.
     if (!node.classList.contains('sys')) empty.remove()
@@ -856,18 +901,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     feedInner.append(wrap)
     trimFeedSoon()
-    feed.scrollTop = feed.scrollHeight
+    if (place !== 'quiet' || !empty.isConnected) feed.scrollTop = feed.scrollHeight
     syncJumpLatest()
     return wrap
   }
-  const sys = (t: string, ico?: IconNode) => addCard(el('div', { class: 'sys' }, ico ? [icon(ico), t] : [t]))
+  const sys = (t: string, ico?: IconNode, place?: 'quiet') => addCard(el('div', { class: 'sys' }, ico ? [icon(ico), t] : [t]), undefined, place)
   // Join and leave lines are kept to the last two per identity key: a phone or a tab
   // rejoining a room every few minutes added two lines per visit to a tab nobody was
   // reading. Two keep "left" beside the channel that followed it.
   const presenceLines = new Map<string, HTMLElement[]>()
   const presenceLine = (key: string, t: string, ico?: IconNode) => {
     const lines = presenceLines.get(key) ?? []
-    lines.push(addCard(el('div', { class: 'sys' }, ico ? [icon(ico), t] : [t])))
+    lines.push(sys(t, ico, 'quiet'))
     while (lines.length > 2) lines.shift()?.remove()
     presenceLines.set(key, lines)
   }
@@ -889,6 +934,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     trimmed = 0
     presenceLines.clear()
     feedInner.append(empty)
+    feed.scrollTop = 0
     syncJumpLatest()
     toast(trp(items.length, 'Cleared {n} item', 'Cleared {n} items'))
     // The feed is a view; the transcript behind it is a file on this device. Clearing one
@@ -1505,11 +1551,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return el('div', { class: 'peer' }, [
       el('span', { class: `dot ${p.ready ? 'on' : ''}` }),
       el('div', { class: 'avatar', text: anon ? '?' : (p.name.trim()[0] || '?').toUpperCase() }),
-      anon
-        ? el('span', { class: 'name' }, [el('span', { class: 'fp', text: p.deviceId.slice(0, 6) }), el('span', { class: 'claimed', text: ` ${p.name.slice(0, 24)}` })])
-        : el('span', { class: 'name', text: isVerified ? tr('{name} (verified)', { name: p.name }) : p.name }),
-      state,
-      ...(relayed ? [relayed] : []),
+      el('div', { class: 'who' }, [
+        anon
+          ? el('span', { class: 'name' }, [el('span', { class: 'fp', text: p.deviceId.slice(0, 6) }), el('span', { class: 'claimed', text: ` ${p.name.slice(0, 24)}` })])
+          : el('span', { class: 'name', text: isVerified ? tr('{name} (verified)', { name: p.name }) : p.name }),
+        el('div', { class: 'peer-states' }, [state, ...(relayed ? [relayed] : [])]),
+      ]),
       ctl,
     ])
   }
@@ -3129,7 +3176,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // its button goes straight to the browser's picker, and while a screen is shared the
   // same button stops it. Listed and pinnable like a tool, and seeded onto the bar.
   // Offered only where the browser exposes screen capture at all, which leaves it off
-  // phones.
+  // Android and iOS before 27.
   const SCREEN_ENTRY = 'screen'
   // With one screen live the button stops it. With more, it asks which: stopping every
   // screen at once took the game table down along with the music tab beside it.
@@ -3711,8 +3758,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // A display:none textarea reports scrollHeight 0, so running this while collapsed
     // would leave `height: 0px` inline and expand to a box with no room to type.
     if (composerCollapsed || !ta.isConnected) return
-    ta.style.height = 'auto'
-    ta.style.height = `${Math.min(ta.scrollHeight, window.innerHeight * 0.38)}px`
+    // Measuring it collapses the box for a moment, which moves the feed.
+    keepBottom(() => {
+      ta.style.height = 'auto'
+      ta.style.height = `${Math.min(ta.scrollHeight, window.innerHeight * 0.38)}px`
+    })
   }
   // The box names who gets what is typed, people nearby above all: they connect by themselves.
   onStatus = (connected) => {
@@ -4042,7 +4092,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       micToggle,
       camStart,
       camToggle,
-      // Not where the browser cannot capture a screen (phones), as in the top bar: the press
+      // Not where the browser cannot capture a screen (most phones), as in the top bar: the press
       // ended in a toast that read as a refused permission.
       ...(screenCapture
         ? [button(icon(ScreenShare), () => void startMedia('screen'), 'icon', tr('Share your screen with your room and your paired devices, never with nearby ones'))]
@@ -4105,7 +4155,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (oldest !== undefined) seen.delete(oldest)
     }
     seen.set(key, tier)
-    if (t.authed) sys(tr('Lost the connection to {name}.', { name: t.name || TIER_ANON[tier]() }))
+    if (t.authed) sys(tr('Lost the connection to {name}.', { name: t.name || TIER_ANON[tier]() }), undefined, 'quiet')
     else {
       // Read now rather than when the engine loaded: the relay can change in Settings.
       // Until the engine is loaded nothing is claimed, so an unknown cause is never named.
@@ -4116,7 +4166,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           : relay
             ? tr(' The relay did not carry it either: Check relay in Settings tests it from this network.')
             : ''
-      sys(tr('Could not connect to {who}.{why}', { who: TIER_ANON[tier](), why }))
+      sys(tr('Could not connect to {who}.{why}', { who: TIER_ANON[tier](), why }), undefined, 'quiet')
     }
   }
 
@@ -4197,7 +4247,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       const who = key ?? about?.leftWith
       if (who) presenceLine(who, t, key ? Lock : undefined)
-      else sys(t, about?.warn ? TriangleExclamationPoint : undefined)
+      else if (about?.warn) sys(t, TriangleExclamationPoint)
+      else sys(t, undefined, 'quiet')
     },
     onFileOffer: (o) => {
       if (dropped.has(o.from)) return
@@ -6012,7 +6063,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   void (async () => {
     try {
       const room = await personalRoom(await ensurePersonalSecret())
-      if (await joinTier('personal', room)) sys(tr('Your room is open.'))
+      if (await joinTier('personal', room)) sys(tr('Your room is open.'), undefined, 'quiet')
     } catch (e) {
       sys(
         e instanceof CryptoUnsupportedError

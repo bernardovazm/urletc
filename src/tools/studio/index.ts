@@ -2,7 +2,7 @@ import { Circle, CircleStop, Mic, Pin, RefreshCw, ScreenShare, Video } from 'luc
 import { icon } from '../../shell/icons'
 import { getStudio, type DeviceOption, type StageLayout } from '../../shell/studio'
 import type { ToolContext, ToolModule } from '../../shell/registry'
-import { screenShareNote } from '../../shell/screen-share'
+import { screenShareNote, screenShareSupport } from '../../shell/screen-share'
 import { button, copyText, el, toast } from '../../shell/ui'
 import { t } from '../../core/i18n'
 
@@ -176,7 +176,7 @@ const tool: ToolModule = {
       ]),
       el('div', { class: 'row' }, [
         button([icon(Video), t('Publish camera')], () => void publish('cam'), 'primary', t('Send the selected camera to paired/code peers')),
-        button([icon(ScreenShare), t('Publish screen')], () => void publish('screen'), 'ghost', t('Share a screen/window/tab')),
+        ...(screenShareSupport().capture ? [button([icon(ScreenShare), t('Publish screen')], () => void publish('screen'), 'ghost', t('Share a screen/window/tab'))] : []),
         button([icon(Mic), t('Publish mic')], () => void publish('mic'), 'ghost', t('Send the selected microphone')),
         button([icon(CircleStop), t('Stop all')], () => studio.unpublishAll(), 'ghost', t('Stop all of your own sources')),
       ]),

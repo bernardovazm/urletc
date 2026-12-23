@@ -445,7 +445,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
       ? [t('Rooms are off on this device.')]
       : !host.room.code()
         ? [t('Join the room your computer is in to run commands on it.')]
-        : [t('No computer with urletc in this room yet.'), ' ', el('a', { href: '#/t/download', text: t('Download App') })]
+        : [t('No computer in this room has urletc running with terminal access on.'), ' ', el('a', { href: '#/t/download', text: t('Download App') })]
   // Each command block's Run names the computer, and warns when it was written for another
   // system.
   const relabels = new WeakMap<HTMLElement, () => void>()

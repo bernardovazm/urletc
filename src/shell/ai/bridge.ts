@@ -37,7 +37,11 @@ export function siteErrorText(code: string, site: string): string {
 
 type Event = { id: string; ev: string; version?: string; dropped?: boolean; sites?: string[]; ways?: Record<string, Way>; text?: string; code?: string }
 const listeners = new Map<string, (e: Event) => void>()
-let arrived: (() => void) | null = null
+let arrived: ((added: boolean) => void) | null = null
+/** It answered on this page, so a slow answer is waited for rather than taken for none. */
+let heard = false
+const PRESENT_MS = 400 // what a page without the extension waits
+const SLOW_MS = 10_000 // a busy computer, or the extension's worker starting
 let listening = false
 const post = (m: Record<string, unknown>) => window.postMessage({ ...m, urletc: 'to-extension' }, location.origin)
 
@@ -47,13 +51,18 @@ function listen(): void {
   window.addEventListener('message', (e) => {
     const m = e.data as (Event & { urletc?: string }) | null
     if (e.source !== window || e.origin !== location.origin || m?.urletc !== 'from-extension') return
-    if (m.ev === 'here') arrived?.()
-    else listeners.get(m.id)?.(m)
+    const wait = listeners.get(m.id)
+    if (wait) return wait(m)
+    // An answer to findExtension after it gave up counts as an arrival too.
+    if (m.ev !== 'here' && m.ev !== 'hello') return
+    heard = true
+    arrived?.(m.ev === 'here')
   })
 }
 
-/** Calls `fn` when the extension is added or updated while this page is open. */
-export function onExtension(fn: () => void): void {
+/** Calls `fn` when the extension is found after findExtension gave up: `added` when it was put in
+ *  or updated while this page is open, false when it was only slow to answer. */
+export function onExtension(fn: (added: boolean) => void): void {
   listen()
   arrived = fn
 }
@@ -76,8 +85,17 @@ export function findExtension(): Promise<Extension | null> {
       clearTimeout(timer)
       resolve(x)
     }
-    const id = open((e) => done(e.ev === 'hello' ? { version: String(e.version ?? ''), dropped: e.dropped === true, sites: Array.isArray(e.sites) ? e.sites : [] } : null))
-    const timer = setTimeout(() => done(null), 400)
+    const id = open((e) => {
+      heard = e.ev === 'hello'
+      done(heard ? { version: String(e.version ?? ''), dropped: e.dropped === true, sites: Array.isArray(e.sites) ? e.sites : [] } : null)
+    })
+    const timer = setTimeout(
+      () => {
+        heard = false
+        done(null)
+      },
+      heard ? SLOW_MS : PRESENT_MS,
+    )
     post({ id, op: 'hello' })
   })
 }
@@ -91,7 +109,7 @@ export function findWays(): Promise<Record<string, Way>> {
       resolve(ways)
     }
     const id = open((e) => done(e.ways ?? {}))
-    const timer = setTimeout(() => done({}), 3000)
+    const timer = setTimeout(() => done({}), SLOW_MS)
     post({ id, op: 'ways' })
   })
 }
@@ -117,11 +135,13 @@ export async function* askSite(o: { site: string; prompt: string; fresh: boolean
   o.signal.addEventListener('abort', stop)
   try {
     post({ id, op: 'ask', site: o.site, prompt: o.prompt, fresh: o.fresh, own: o.own })
-    // The content script answers at once, so silence means it is gone.
+    // The first answer comes once its tab is open, which takes a busy computer several seconds.
+    // A copy of the content script cut off by an update says so itself; silence this long means
+    // the extension is gone.
     let quiet: number | undefined = window.setTimeout(() => {
       queue.push({ id, ev: 'error', code: 'reload' })
       wake()
-    }, 5000)
+    }, 3 * SLOW_MS)
     for (;;) {
       if (!queue.length) await new Promise<void>((r) => (wake = r))
       const e = queue.shift()

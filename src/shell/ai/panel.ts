@@ -1233,13 +1233,13 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     )
 
   const load = async () => {
-    onExtension(() => {
+    onExtension((added) => {
       const had = extension
       void meet().then(() => {
         refreshHead()
         showHint()
         if (had || !extension) return
-        toast(t('The extension is in: Gemini and ChatGPT answer here now.'))
+        if (added) toast(t('The extension is in: Gemini and ChatGPT answer here now.'))
         if (!setup.classList.contains('hidden')) hideSetup()
       })
     })

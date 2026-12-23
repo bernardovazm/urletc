@@ -330,6 +330,23 @@ with sync_playwright() as p:
     check('first open: the chat is there at once, answered by ChatGPT, outside any history',
           not page.locator('.ai-setup').is_visible() and page.locator('.ai-provider').inner_text().strip() == 'ChatGPT'
           and 'temporary chat that stays out of your history' in page.locator('.ai-foot').inner_text(), page.locator('.ai-foot').inner_text())
+    # A busy computer: the page is held past the time findExtension waits, so the answer is late.
+    slow = ctx.new_page()
+    slow.add_init_script("""if (location.hostname === 'urletc.vercel.app') {
+      const post = window.postMessage.bind(window)
+      window.postMessage = (m, ...a) => {
+        post(m, ...a)
+        if (m?.op !== 'hello' || window.held) return
+        window.held = true
+        for (const t = Date.now() + 900; Date.now() < t; );
+      }
+    }""")
+    slow.goto(f'{APP}/#/t/ask-ai')
+    slow.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=30000)
+    check('first open: an extension slow to answer is found all the same',
+          poll(lambda: 'temporary chat' in slow.locator('.ai-foot').inner_text(), 10, slow) and slow.evaluate('window.held') is True
+          and slow.locator('.ai-have').count() == 0, slow.locator('.ai-foot').inner_text())
+    slow.close()
     page.locator('.ai-provider').click()
     page.wait_for_selector('.ai-setup:not(.hidden) .ai-site', timeout=5000)
     check('setup: the account is not used unless asked for', not page.locator('.ai-own').is_checked())
@@ -595,20 +612,20 @@ with sync_playwright() as p:
                 time.sleep(0.3)
         w = b.contexts[0] if b else None
         # Its first tab, opened before the extension was in, gives way to the one with the chat.
+        # Playwright hears of a new tab only during a call, and for a moment there may be no page
+        # to call, so it is the browser that is asked.
+        root = b.new_browser_cdp_session() if b else None
         end = time.time() + 40
         while w and time.time() < end and not any('/join/' in q.url for q in w.pages):
-            own_wait = w.pages[0] if w.pages else None
-            try:
-                own_wait.wait_for_timeout(200) if own_wait else time.sleep(0.2)
-            except Exception:
-                pass
+            root.send('Browser.getVersion')
+            time.sleep(0.2)
         page = next((q for q in w.pages if '/join/' in q.url), None) if w else None
         up = False
         if page:
             page.set_default_timeout(8000)
             up = poll(lambda: page.locator('.ai-chat:not(.hidden) .ai-foot', has_text='temporary chat').count() == 1, 40, page)
         check('urletc ai: a window opens on the AI chat with the extension in it', up,
-              f'{win.poll()} {page.url if page else None} {page.locator("body").inner_text()[:300] if page else ""} {win.stderr.read()[-300:] if win.poll() is not None else ""}')
+              f'{win.poll()} {page.url if page else None} {page.locator("body").inner_text()[:300] if page else [t["url"][:60] for t in root.send("Target.getTargets")["targetInfos"]] if root else ""} {win.stderr.read()[-300:] if win.poll() is not None else ""}')
         if up:
             check("urletc ai: it is in the running agent's room", bool(poll(lambda: page.locator('button.code-chip').inner_text().strip().lower() == code, 15, page)),
                   page.locator('button.code-chip').inner_text())
@@ -623,7 +640,7 @@ with sync_playwright() as p:
             again = subprocess.run([*agent, 'ai'], env=env, capture_output=True, text=True, timeout=60)
             check('urletc ai: a second one hands over to the window already open and ends', again.returncode == 0 and win.poll() is None, f'{again.returncode} {again.stderr[-300:]}')
         if b:
-            b.new_browser_cdp_session().send('Browser.close')
+            root.send('Browser.close')
         try:
             rc = win.wait(20)
         except subprocess.TimeoutExpired:

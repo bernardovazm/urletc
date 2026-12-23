@@ -19,10 +19,11 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   and runs the commands it proposes on a computer with urletc when you press Run, sending the
   output back. ChatGPT answers unless you pick another site, with no key: by copy and paste, or
   on its own with the [browser extension](extension/README.md) (ChatGPT and Gemini), which
-  leaves your account and its history out unless you say otherwise. On Windows, Open AI chat in
-  the menu of urletc.exe opens it in a browser window with the extension already in. API keys (Gemini, OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek) and
-  local models (Ollama, LM Studio) are under Advanced. Room codes, links and keys are masked
-  first.
+  leaves your account and its history out unless you say otherwise. The chat gives the extension
+  as a zip to drop on `chrome://extensions`. On Windows, Open AI chat in the menu of urletc.exe
+  opens a browser window with it already in. API keys (Gemini, OpenRouter, OpenAI, Anthropic,
+  Groq, Mistral, DeepSeek) and local models (Ollama, LM Studio) are under Advanced. Room codes,
+  links and keys are masked first.
 - Dictation (`#/dictate`): a page of its own that keeps listening through pauses, takes
   spoken punctuation and autosaves notes; the browser's recognizer or Whisper on the device.
 - Discovery: same network, a join code for anyone anywhere, or permanent pairing of your
@@ -46,8 +47,10 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   turned on.
 - Workshop tools: Ed25519-signed, verified, and run in a null-origin sandbox behind two
   approvals.
-- Installable PWA: local tools work offline. Local data is encrypted in IndexedDB under a
-  non-extractable device key or a passphrase.
+- Files: any size up to 2 GiB, straight between devices; one from a nearby device you have not
+  verified waits for Accept.
+- Installable PWA: local tools work offline; image text and speech once used online. Local
+  data is encrypted in IndexedDB under a non-extractable device key or a passphrase.
 - Clipboard history: what the Clipboard tool reads, text and images, stays on the device,
   encrypted; it can be turned off, and entries deleted one by one or all at once.
 - Interface: English, Brazilian Portuguese and Spanish.

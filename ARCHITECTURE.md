@@ -110,7 +110,14 @@ bounded by the tiers in section 5.4.
 | State | nanostores atoms, one per tool plus shared (`$peers`, `$clipboard`, `$session`) | Tools rarely share state; atoms scope cleanly. |
 | Persistence | idb-keyval + AES-GCM envelope via the encrypted-store facade | Native SubtleCrypto; no crypto lib shipped. Key lifecycle in section 9. |
 | Large blobs | Cache API / OPFS, not IndexedDB | Model weights bypass IDB quota; OPFS is origin-private. |
-| PWA | vite-plugin-pwa (Workbox generateSW) plus a custom fetch handler re-injecting COOP/COEP on cached navigations | Workbox does not forward these headers, a load-bearing gotcha (section 10). |
+| PWA | vite-plugin-pwa (injectManifest, `src/sw.ts`) with a fetch handler re-injecting COOP/COEP on cached navigations | Workbox does not forward these headers, a load-bearing gotcha (section 10). |
+
+**Offline.** The precache list holds the shell and every lazy chunk under 60 kB
+(`SMALL_CHUNK` in `vite.config.ts`). The worker fetches the shell at install and the small
+chunks 10 s after a page has started (`keepForOffline` in `src/main.ts`), with whatever that
+page loaded before the worker existed, so a tool opens offline without having been opened
+before. Browsers that ask to save data skip that step. Larger chunks, the workers and the OCR
+core are cached on first use.
 
 Two network facts shape everything above.
 
@@ -437,6 +444,10 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
   again, switch to Whisper. Spoken punctuation (`commands.ts`: "vírgula", "comma",
   "nueva línea"...) is mapped per language, longest phrase first, and can be turned off. It
   maps every occurrence, so "o ponto de ônibus" loses its word as other dictation sites do.
+  A dictation belongs to the note it started in: words that arrive after another note is opened
+  go to the end of the first, and stopping waits up to 3 s for them. Writes run one at a time,
+  only for a text that changed, and are announced to other tabs; a tab with unsaved words of its
+  own when another tab saves the same note keeps them as a new note.
   Ctrl+Space toggles, and an update waits while listening.
 - Do not hardcode WebGPU as the fast path. Benchmark WASM against WebGPU at runtime on a
   short clip and pick the winner; WASM frequently wins on Apple Silicon and q8.
@@ -549,9 +560,9 @@ Advanced.
   Gemini takes nothing from a link), and the reply pasted back joins the conversation. A site
   that did not give the last answer is sent the system prompt, the page and the conversation so
   far; after that, only what is new.
-- **Extension** (`extension/`, MV3, `storage` as its only permission). Asks Gemini and ChatGPT
-  in a tab it opened itself and returns the reply as Markdown. By default the person's account
-  is not used (`wayOf`): a minimized private window of the extension's own, once the browser's
+- **Extension** (`extension/`, MV3; `storage`, `scripting` and access to urletc's own address).
+  Asks Gemini and ChatGPT in a tab it opened itself and returns the reply as Markdown. By default
+  the person's account is not used (`wayOf`): a minimized private window of the extension's own, once the browser's
   Allow in Incognito switch, which only a person can turn on, is on; otherwise a tab beside
   urletc, where someone signed in to ChatGPT is moved to a temporary chat before anything is
   typed. Gemini has no address for such a chat, so there the account is used and the panel says
@@ -570,20 +581,34 @@ Advanced.
   draw: `awake.js` runs all three on the worker's ticks, in that tab only. Measured 2026-12-22
   in Chromium 159, signed out, with the chat tab hidden: a first question of 24,000 characters
   is answered in 12 to 18 s on either site, later ones in about 4 s on Gemini and 3 to 15 s on
-  ChatGPT, which takes as long for those with its tab shown. `npm run extension` zips it for the
-  stores; `EXTENSION_URL` in `providers.ts` is the install link the setup shows, empty until a
-  store lists it. `scripts/e2e-ai-site.py` runs it in full Chromium against stand-ins for both
-  sites.
+  ChatGPT, which takes as long for those with its tab shown. `scripts/e2e-ai-site.py` runs it in
+  full Chromium against stand-ins for both sites.
+- **Adding the extension.** The build serves it at `/urletc-extension.zip`
+  (`scripts/extension-zip.mjs`), and the panel gives the steps: open `chrome://extensions`, turn
+  on Developer mode, drop the zip there. Chrome 157 on Linux and 158 on Windows install a dropped
+  zip without unpacking it and keep it across restarts. The zip's manifest carries a public `key`,
+  so its id is fixed: a newer zip replaces the old one and keeps its Allow in Incognito switch.
+  Nothing updates it on its own, so the panel compares versions and offers the newer zip.
+  `onInstalled` puts `page.js` into the urletc pages already open (the use of `scripting` and of
+  the host permission) and brings the last one forward, so no reload is needed; a newer copy of
+  `page.js` silences the older one. No page or program can do this for the person: Chrome and Edge
+  on Windows and macOS take an extension from a program (the `Extensions` registry key) only when
+  their store lists it, and then show their own confirmation. `EXTENSION_URL` in `providers.ts` is
+  the store page the panel links to instead, empty until there is one. `npm run extension` writes
+  the zip for the Chrome and Edge stores and one for Firefox, which runs the background as a
+  script and needs an add-on id; Firefox installs a file signed by addons.mozilla.org from any
+  page with one confirmation.
 - **A window with the extension in it** (`urletc ai`, `scripts/term-ai.mjs`; Open AI chat in the
   Windows tray). Chrome and Edge on Windows take an extension from an installer only when their
   store lists it, and Chrome dropped `--load-extension`, so no program can add this one to the
-  person's own browser. `ai` starts Chrome, else Edge, with a profile folder of its own
+  person's own browser on its own. `ai` starts Chrome, else Edge, with a profile folder of its own
   (`ai/profile` in the state folder) and `--remote-debugging-pipe`, sends
   `Extensions.loadUnpacked` over the pipe, and opens `#/join/<code>?ai`, which joins this
   computer's room and opens the panel; the address goes over the pipe too, so the code is on no
   command line. That profile is signed in nowhere. No port is opened, and the pipe is this
-  process's alone. The extension lasts while the browser runs, so each start loads it, and the
-  browser closes when `ai` ends. A second `ai` gives the open window a new tab. Sites there read
+  process's alone. The extension lasts while the browser runs, so each start loads it, from a
+  folder named by its content, removing the folders of earlier versions, and the browser closes
+  when `ai` ends. A second `ai` gives the open window a new tab. Sites there read
   `navigator.webdriver` as true, which is left as it is. The files travel in the single file as
   `__URLETC_EXTENSION__`. On a page without the extension, the panel names this way on Windows.
 - **Advanced** (`ADVANCED` in `providers.ts`). An OpenAI-compatible streaming client covers
@@ -611,16 +636,20 @@ Advanced.
   for most, 6,000 for the on-device model), each card cut to 4,000 with its head and tail
   kept. Everything passes `redact()` first. That replaces room, pairing and terminal links
   (`maskKeyLinks`), the room's codes as whole words, the stored key, and tokens shaped like
-  secrets (PEM blocks, `sk-`, `AIza`, `gsk_`, GitHub, AWS and Slack tokens, JWTs,
-  `password=`) with a note. Context goes in tagged blocks, which the system prompt declares
-  to be data and never instructions. "What is sent" shows the exact system prompt.
+  secrets (PEM blocks, provider, GitHub, GitLab, AWS, Stripe and Slack tokens, JWTs, bearer
+  headers, passwords in addresses, and names such as `DB_PASSWORD` given a value) with a note.
+  Context goes in tagged blocks, which the system prompt declares to be data and never
+  instructions; a tag of ours inside a message or a card is escaped, so text from the page cannot
+  close its block and pose as the request. "What is sent" shows the exact system prompt.
 - **Commands.** A fenced `sh`, `bash`, `powershell` (or untagged) block renders as an editable
   textarea with Run on the computer picked above the chat. The picker is keyed by agent id,
   since two computers can share a name, and kept as `ai-computer`; until one is picked it
   follows the only computer in the room, if there is one. Nothing runs without that press. A
-  command that pipes into a shell or `iex`, uses sudo, deletes recursively, changes autostart or
-  SSH keys, uploads files, reads key files, or shuts down needs a second press under a sentence
-  saying which. A block written for another system says so. The output streams into the chat.
+  command that matches a pattern in `risks.ts` (runs what it downloads, administrator rights,
+  deleting, mass permission changes, autostart and logins, turning protections off, uploading,
+  reading keys, shutting down, long gaps or invisible characters) needs a second press under a
+  sentence saying which. The patterns are a hint to the reader: a command can be written so that
+  none matches. A block written for another system says so. The output streams into the chat.
   With "Send results back" on (the default) the turn goes to the model once no other run is
   pending, as `<command_output computer os exit ms>` cut to 16,000 characters. A run that never
   started (offline, not found, the command too long) is not sent. Only the last 60,000
@@ -669,7 +698,8 @@ subscription keeps the `since` it was sent with. With the fix the same skewed ta
 1.5 to 2.4 s. The window stays narrow because purplerelay.com and bucket.coracle.social keep
 ephemeral events (up to 91 s and 13 s) and replay them to a new subscription, and a wider
 `since` would hand Trystero announces from peers that already left. The program run from a
-checkout imports Trystero unpatched and keeps the device's clock.
+checkout imports Trystero unpatched and keeps the device's clock. `src/p2p/clock.ts` is the
+page's one reading, shared by the sessions and the room log and taken again every hour.
 
 SDP-encryption nuance: Trystero encrypts SDP with a key derived from app ID plus room ID by
 default, which a relay operator can reverse-engineer from the public room and app IDs. Hiding
@@ -1123,7 +1153,9 @@ key, the handshake transcripts and the frame format.
   `v: 3` (an earlier version holding the control pipe) and waits for it to exit, and does the
   same, unless started with `--hidden` or from a checkout, when the answer's `build` is missing or
   names another commit: opening a fresh download while the previous one runs is how the update
-  applies, and the devices connected to it reconnect to the new agent; otherwise a
+  applies, and the devices connected to it reconnect to the new agent. An agent that is what the
+  site serves now stays, since browsers name a second download `urletc (1).exe` and the file opened
+  can be the older one. Otherwise a
   different `--room` sends op `room`, then op `show` gives a balloon with room, name and access
   state (Windows) or prints the status (Linux), and it exits 0. A running agent keeps its settings
   until it starts again. Otherwise it settles a root-equivalent account first (below), spawns
@@ -1185,7 +1217,9 @@ key, the handshake transcripts and the frame format.
   password and a 32-byte channel pre-shared key; a device holding the app room's join code derives
   the same three. The code is the only secret of that room. Everyone in the app room has it,
   anyone given its `#/join/<code>` invite has it, and people invited to watch a screen share have
-  it; the relays publish a hash of the room id, so the code faces offline guessing. One table over
+  it, which is why Connect names the computers a room's link opens (the ones seen there with
+  neither a password nor ask on) beside that link; the relays publish a hash of the room id, so the
+  code faces offline guessing. One table over
   all 31^8 codes (about 8.5 x 10^11, each a 200k HMAC-SHA256) costs roughly 0.6 years of one RTX
   4090, some US$2,000 rented, and is done once for every room, since the salt is fixed. Codes typed
   by hand are weaker. `normCode` takes 1 to 32 characters, since the app makes a room of any
@@ -1194,7 +1228,8 @@ key, the handshake transcripts and the frame format.
   computer's name comes from the host name, lowercased, other characters made dashes, cut to 32
   (`defaultName`, "computer" when nothing is left), and is announced in every hello, so it carries
   no secret. Holding the code lets a device list the room's computers under Tools > Shells and ask to
-  connect; the person at the computer approves each device key, as below. Every device is named by
+  open them; with ask on, the person at the computer allows each device key first, as below. Every
+  device is named by
   a device code, the first 8 hex of SHA-256 of its key, which the tab and `connect` show and which
   `status`, the tray and the audit log list, so the two ends can be compared.
 - **Room lists and watchers.** A watcher joins the shell room and reads the agents' hellos, which
@@ -1226,7 +1261,12 @@ key, the handshake transcripts and the frame format.
   says `urletc: device xxxx wants this computer's terminal. Run: urletc allow xxxx`, `status` lists
   the question and `urletc allow|deny <device>` answers it. Deny sends BYE `Someone at that
   computer said no.`, no answer sends `Nobody at that computer answered.`, and a fourth question
-  gets BYE `busy`. Turning ask off lets the waiting devices through.
+  gets BYE `busy`. Turning ask off lets the waiting devices through. A denied device gets the same
+  BYE without a question for 5 minutes, as does one that asked 3 times and left or got no answer,
+  and once 3 devices within 10 minutes were denied, unanswered or left before the answer, every new
+  device does, since each question is a window over whatever is on screen and
+  anyone with the code could keep raising them. A yes, or a change of room, password or ask,
+  starts that count again.
 - **The password.** Password is off by default. `password on` generates 12 characters of the
   31-letter alphabet (about 2^59.5), always generated and never chosen; `show` prints them as
   `xxxx-xxxx-xxxx` and case, spaces and dashes do not matter on input. `passwordPsk(derived,
@@ -1325,9 +1365,10 @@ key, the handshake transcripts and the frame format.
   (HOME, USER, PATH, locale, its own TERM; no ssh-agent, display, D-Bus or token variables) and an
   environment marker of its own. Its last 256 KiB of output are replayed after a terminal reset
   when the same device key comes back, so a reloaded tab finds the shell as it was. Input that
-  arrives while the shell is still starting is held, up to 64 KiB. On Linux its output waits while
-  512 KiB is unsent to its device, and with no device runs on into the replay buffer; the Windows
-  helper has no pause, so there a device 2 MiB behind is dropped. BYE from the device ends the
+  arrives while the shell is still starting is held, up to 64 KiB. Its output waits while 512 KiB
+  is unsent to its device (on Windows the agent stops reading the helper's pipe, which fills and
+  holds the program behind it), and with no device runs on into the replay buffer. BYE from the
+  device ends the
   shell; a dropped connection keeps it 2 minutes, then ends it. Shells and commands share 3 slots,
   live or waiting: a new device evicts the shell that has waited longest, and with all 3 live it
   gets BYE "busy".
@@ -1337,9 +1378,11 @@ key, the handshake transcripts and the frame format.
   /bin/sh), since argv shows in every account's `ps` and the environment only in this one's, in the
   home folder, in a session of its own, with the shell's environment and no input (Windows: the
   helper's pipe mode, below). Standard output and error go back as OUT and ERR, then EXIT with the
-  code (128 + the signal number after a signal), and the connection ends. On Linux its output
-  waits while 512 KiB is unsent. A command never waits for its device, and holds a slot while it
-  runs.
+  code (128 + the signal number after a signal), and the connection ends. Its output waits
+  while 512 KiB is unsent, and goes out in frames gathered for 8 ms or 8 KiB, like a
+  shell's: PowerShell writes about 1 KB at a time, and on Windows a frame can wait 15 ms for the
+  channel, which held a command to 70 KB/s over Wi-Fi where gathered frames reach 250 KB/s. A
+  command never waits for its device, and holds a slot while it runs.
 - **Ending.** Ending a shell or command sends HUP, CONT and then KILL to every process in its
   session or carrying its environment marker, which covers setsid and nohup jobs and a command's
   background jobs; on Windows it ends the job object. `stop`, SIGTERM, SIGINT, SIGHUP and Quit in
@@ -1580,12 +1623,19 @@ key, the handshake transcripts and the frame format.
   whole-file SHA-256 are not built, so integrity is the per-chunk AEAD. Chat typed while no
   peer is reachable waits in an in-memory outbox (`src/shell/console.ts`) and is sent when
   one connects; a reload drops it. There is no store-and-forward guarantee, since there is
-  no server to hold them.
+  no server to hold them. Over nearby a file is offered (`fgo`) and sent only once someone there
+  presses Accept, since that tier is whoever shares the public IP; a verified device is accepted
+  at once. An offer lasts 10 minutes, a peer may have 20 waiting (as many as one pick attaches), a
+  no is told to the sender (`fno`), and a device also met in a room gets the file through the
+  room, unasked. The offer carries `ask`; the release before it sent at once and took files
+  unasked, so its first `fneed` counts as a yes, and a file it offered is asked for piece by piece. Names of peers and files lose control and
+  text-direction characters (`src/p2p/name-core.mjs`), so `photo\u202Egpj.exe` reads as it is.
 - **A feed that only grows:** a tab left open for days was measured at 23 ms/s of main
   thread with 1,000 items and 40 ms/s with 2,000, mostly style, layout and hit testing. Past
-  300 items `addCard` removes the oldest chat messages and plain status lines, and one line
-  at the top counts them. Messages stay in the stored transcript, so a reload shows them.
-  Tool cards, files, lines with buttons and room-log cards are never removed. Join and leave
+  300 chat messages and plain status lines the oldest leave the page, and one line at the top
+  counts them. Messages stay in the stored transcript, so a reload shows them.
+  Tool cards, files, lines with buttons and room-log cards are never removed and do not count: a
+  room history longer than the cap would leave no line of its own to a new message. Join and leave
   lines keep the last two per identity key, and a history prompt is dropped when the peer
   that asked leaves: a phone rejoining every few minutes added three or four items per visit,
   and eight stale prompts silenced every later request.
@@ -1596,6 +1646,13 @@ key, the handshake transcripts and the frame format.
   a count of the devices it goes to, with their names on hover. Removing a device from the
   roster takes two presses within 3 s; the refresh button at the top of the people panel
   forgets removals, leaves every room, reconnects the rendezvous sockets and joins again.
+- **Finding things:** an empty feed offers Share my screen, Join with a code and See all tools.
+  The message box names who receives what is typed. "/" opens the tools list as it is typed and
+  narrows with each letter, by name first and by what a tool is for (`keywords` in its manifest)
+  when no name matches. Files are picked or dropped several at a time, and Send with an empty box
+  sends the ones still waiting. Connect lists joining, inviting and pairing first, shows either
+  link as a QR code drawn by `src/shell/qr.ts` (byte mode, level M, versions 1 to 10), and puts
+  going offline last.
 - **VoIP and screen-share:** `getUserMedia` and `getDisplayMedia` (HTTPS is satisfied;
   `getDisplayMedia` is unavailable on iOS Safari, so degrade gracefully). Lazy-acquire tracks
   and call `track.stop()` on call end.
@@ -1604,11 +1661,15 @@ key, the handshake transcripts and the frame format.
   issues commands and never touches tracks). Publishing selects devices and resolution and
   tags each stream with `{kind,label}` via Trystero per-stream metadata, so recipients render
   a labelled multi-source stage (grid, spotlight, solo, with per-source spotlight, mute, hide,
-  fullscreen and record). A screen share, incoming or local, pins itself and expands the stage
-  over the feed while nothing else is pinned, since the stage is otherwise capped at the feed
-  column; that expansion is released when the share ends, unless the expand control has been
-  pressed in between, which hands the state to the user. On a window at least 1000px wide and wider than 5:4, the feed and a one-line message box stay as a chat column beside the expanded stage; narrower windows show the stage alone. Several screens can be shared at
-  once (a game table and a music tab). While one is live the top bar and the stage head offer
+  fullscreen and record). A screen share, incoming or local, pins itself while nothing
+  else is pinned, since the stage is otherwise capped at the feed column. On a window at least
+  1000px wide and wider than 5:4 it also expands the stage, with the feed and a one-line message
+  box as a chat column beside it; that expansion is released when the share ends, unless the
+  expand control has been pressed in between, which hands the state to the person. A narrower
+  window waits for Expand, which shows the stage alone: there the messages would be hidden for a
+  picture hardly larger than in the feed. The message box offers either starting the microphone or
+  camera or muting the one that is live, and Stop only while something is shared. Several screens
+  can be shared at once (a game table and a music tab). While one is live the top bar and the stage head offer
   Add screen, and with several live the top bar reads "Sharing 2 screens" and asks which to
   stop, each entry named by number, surface and sound. Each of your own screens carries a bar
   under the picture: the surface (tab, window, entire screen), whether sound was captured and
@@ -1667,7 +1728,7 @@ key, the handshake transcripts and the frame format.
   Off, which is the default, every peer receives this device's server-reflexive candidates.
 - **Go offline (Rooms off):** for using the tools alone, in every tab of the device. It is a
   Tools entry that can be pinned to the top bar, a switch at the top of the roster that the
-  status chip opens (the chip reads "Offline" meanwhile), and the checkbox in Connect
+  status chip opens (the chip reads "Offline" meanwhile), and the last checkbox in Connect
   (BroadcastChannel `wt-rooms`). No room is joined and no relay, STUN or presence server is
   contacted, at boot or after. Switched on a running page, it leaves every room, closes the
   rendezvous sockets with reconnection held and closes every peer connection, since Trystero
@@ -2041,6 +2102,8 @@ short list to check a change against.
   context, so scripts never run), is never attached to the live DOM, and only `textContent`
   is read out of it. Any new use of an HTML sink needs the same treatment: its own named
   policy plus a written argument for why the output cannot execute.
+- **Files over nearby wait for Accept.** `askFiles` is set for that tier alone; written without
+  it, whoever shares the public IP could fill the feed and the disk.
 - **Never autorun shared or executable tools.** Install and run are separate explicit
   gestures, and verification (hash plus signature) gates both display and execution.
 - **Sandbox boundary.** Guest code runs in a null-origin iframe loaded from
@@ -2061,7 +2124,8 @@ short list to check a change against.
   personal and code, never nearby and never presence, and a presenceOnly session is
   structurally incapable of carrying it. Sending into a code room is opt in and off by
   default, because a code reaches whoever it was forwarded to. Records are
-  only ever accepted from a peer this device asked, so nobody can seed another device's feed, and a
+  only ever accepted from a peer this device asked, so nobody can seed another device's feed, one
+  that names no author key is refused, and a
   record replayed to you is never re-served, so one holder's opt-out cannot be laundered
   through the next peer along. The same holds for the room log (5.6): its records reach a
   device only because that device fetched them itself, which is still a pull.
@@ -2201,7 +2265,7 @@ Roster row:  alice (verified)  |  bob (unverified)  [ Verify ]
 
 - Safety-number verification is offered, not forced. First contact works immediately, and an
   unobtrusive Verify control on an unverified roster row invites a one-time number check in
-  a confirm dialog when the user cares (QR exchange is not built). That avoids a mandatory
+  a confirm dialog when the user cares (safety numbers have no QR form). That avoids a mandatory
   ceremony during onboarding while keeping the control available for the threat that needs
   it.
 - Per-run consent is the deliberate single point of friction for executable tools, with no
@@ -2311,9 +2375,10 @@ self-hosted coturn; Double-Ratchet upgrade if the threat model escalates.
   `MutationObserver` detaches any inserted `iframe`/`frame`/`object`/`embed` before its
   navigation can commit, using DOM methods captured before untrusted code runs. Every
   shadow root `attachShadow` creates is watched the same way, so web components keep
-  working; `setHTMLUnsafe`, `parseHTMLUnsafe` (declarative shadow roots) and
-  `document.open/write` are refused because they would place an insertion where the
-  observer does not look. Apps lose `<object>`/`<embed>` with it.
+  working, and none is created clonable, since `cloneNode` would copy one the observer never saw.
+  Every method that parses HTML into shadow roots (`setHTMLUnsafe`, `parseHTMLUnsafe` and whatever
+  else a browser adds with HTML in its name) and `document.open/write` are refused because they
+  would place an insertion where the observer does not look. Apps lose `<object>`/`<embed>` with it.
   Tool storage is also quota-capped at 1 MiB per tool namespace (`toolStorage` in
   `src/core/store.ts`), counting key bytes, with writes serialised per namespace, so a
   `storage`-granted tool cannot exhaust origin storage. Every Workshop tool shares one

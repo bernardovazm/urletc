@@ -12,7 +12,8 @@ window.addEventListener('message', (e) => {
   if (m.op === 'stop') return void ports.get(m.id)?.postMessage({ op: 'stop' })
   // An update of the extension cuts off the copy of this script in pages already open.
   if (!chrome.runtime?.id) return toPage({ id: m.id, ev: 'error', code: 'reload' })
-  if (m.op === 'show') return void chrome.runtime.sendMessage({ op: 'show', site: String(m.site) })
+  if (m.op === 'show' || m.op === 'settings') return void chrome.runtime.sendMessage({ op: m.op, site: String(m.site) })
+  if (m.op === 'ways') return void chrome.runtime.sendMessage({ op: 'ways' }).then((ways) => toPage({ id: m.id, ev: 'ways', ways }))
   if (m.op !== 'ask' || typeof m.prompt !== 'string' || ports.has(m.id)) return
   const port = chrome.runtime.connect({ name: 'page' })
   ports.set(m.id, port)
@@ -29,5 +30,5 @@ window.addEventListener('message', (e) => {
     ports.delete(m.id)
     if (!ended) toPage({ id: m.id, ev: 'error', code: 'closed' })
   })
-  port.postMessage({ op: 'ask', site: String(m.site), prompt: m.prompt, fresh: m.fresh === true })
+  port.postMessage({ op: 'ask', site: String(m.site), prompt: m.prompt, fresh: m.fresh === true, own: m.own === true })
 })

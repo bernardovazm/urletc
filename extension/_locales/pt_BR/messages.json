@@ -3,7 +3,7 @@
     "message": "urletc: seu chat de IA no urletc"
   },
   "description": {
-    "message": "Pergunte ao Gemini ou ao ChatGPT pelo urletc, com a sua própria sessão e sem chave. A resposta volta para o urletc."
+    "message": "Pergunte ao ChatGPT ou ao Gemini pelo urletc, sem chave. A resposta volta para o urletc."
   },
   "open": {
     "message": "Abrir o chat de IA no urletc"

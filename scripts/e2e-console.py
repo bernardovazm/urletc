@@ -1161,10 +1161,15 @@ with sync_playwright() as p:
     _jf.fill('{"probe":"ai-ctx-7731"}')
     check('ai: no AI control on the top bar until one is pinned', page.locator('.topbar [data-tool="ask-ai"], .topbar .ai-toggle').count() == 0)
     page.evaluate("location.hash = '#/t/ask-ai'")
-    page.wait_for_selector('.ai-panel:not(.hidden) .ai-setup:not(.hidden)', timeout=5000)
+    page.wait_for_selector('.ai-panel:not(.hidden) .ai-chat:not(.hidden) .ai-input', timeout=5000)
+    check('ai: it opens on the chat, answered by ChatGPT, and asks nothing first',
+          poll_page(page, lambda: page.locator('.ai-provider').inner_text().strip() == 'ChatGPT', 3) and not page.locator('.ai-setup').is_visible(),
+          page.locator('.ai-panel').inner_text()[:200])
+    page.locator('.ai-panel .ai-provider').click()
+    page.wait_for_selector('.ai-setup:not(.hidden)', timeout=5000)
     _sites = page.locator('.ai-setup .ai-site').evaluate_all('(xs) => xs.map((x) => x.dataset.site)')
     check('ai: setup offers the chat sites, and nothing about keys is in sight',
-          _sites[:2] == ['Gemini', 'ChatGPT'] and not page.locator('.ai-setup input').first.is_visible(), str(_sites))
+          _sites[:2] == ['ChatGPT', 'Gemini'] and not page.locator('.ai-setup input').first.is_visible(), str(_sites))
     page.locator('.ai-advanced > summary').click()
     page.locator('.ai-setup input[name=ai-provider][value=gemini]').check()
     _AI_KEY = 'AIzaSyE2EKEY-0123456789abcdefghijklmn'

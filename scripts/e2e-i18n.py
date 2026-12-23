@@ -121,6 +121,8 @@ def survey(pg, lang, label):
         check(f'{label}: the {tool} card shows no English the catalog translates', not left, str(left[:20]))
 
     pg.evaluate("location.hash = '#/t/ask-ai'")
+    pg.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=10000)
+    pg.locator('.ai-panel .ai-provider').click()
     pg.wait_for_selector('.ai-panel .ai-setup:not(.hidden)', timeout=10000)
     pg.locator('.ai-advanced > summary').click()
     left = english_left(pg, english)

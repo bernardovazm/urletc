@@ -1,8 +1,14 @@
 # urletc browser extension
 
-Lets the AI chat in [urletc](https://urletc.vercel.app) ask Gemini or ChatGPT with your own
-session there and no API key. The question goes to a tab the extension opens beside urletc,
-and the reply comes back into the chat, with a Run button on each command.
+Lets the AI chat in [urletc](https://urletc.vercel.app) ask ChatGPT or Gemini with no API key.
+The question goes to a tab the extension opens, and the reply comes back into the chat, with a
+Run button on each command.
+
+- Your account is left out by default. With Allow in Incognito on (the extension's Details page
+  in the browser), each question goes to a private window. With it off, ChatGPT is asked in a
+  temporary chat if you are signed in, which your history does not keep; Gemini has none to
+  open, so it is asked as you are there. "Use my account there" in the chat's settings changes
+  that.
 
 - It works only on `urletc.vercel.app`, `gemini.google.com` and `chatgpt.com`, and only in chat
   tabs it opened itself. Chats you have open are neither read nor typed into.

@@ -1149,6 +1149,8 @@ try:
         ap.goto(JOIN)
         ap.wait_for_selector('.composer', timeout=30000)
         ap.evaluate("location.hash = '#/t/ask-ai'")
+        ap.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=10000)
+        ap.locator('.ai-panel .ai-provider').click()
         ap.wait_for_selector('.ai-setup:not(.hidden)', timeout=10000)
         ap.locator('.ai-advanced > summary').click()
         ap.locator('.ai-setup input[name=ai-provider][value=gemini]').check()

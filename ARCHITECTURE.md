@@ -537,35 +537,43 @@ automatically when nothing has to be downloaded first (default), only on a click
 A panel beside the feed (`src/shell/ai/`), opened by the AI chat tool and on the top bar only
 once pinned from Tools, holds one conversation about the page. Each request carries the page
 as context, and a command the model proposes runs on a computer in the room (5.8) when its
-Run is pressed, with the output going back to the model. There is no backend. The way in is a
-chat site the person already uses, with no key: the browser extension asks it, or the person
-copies and pastes. API keys and local models sit behind Advanced in the setup.
+Run is pressed, with the output going back to the model. There is no backend. It opens on the
+chat, answered by ChatGPT with no key: the browser extension asks it, or the person copies and
+pastes. The button in its head changes the site, and holds API keys and local models under
+Advanced.
 
-- **Chat sites.** The setup lists them (`SITES`). Without the extension, a question goes on the
-  clipboard, a link opens the site (prefilled where `?q=` works, measured in 2026-12: ChatGPT
-  60,000 characters, Claude fills in only, Gemini takes nothing from a link), and the reply
-  pasted back joins the conversation. A site that did not give the last answer is sent the
-  system prompt, the page and the conversation so far; after that, only what is new.
+- **Chat sites.** The setup lists them (`SITES`), the default first: signed out, ChatGPT keeps
+  answering where Gemini wants a sign-in after two questions, and its link takes the whole page.
+  Without the extension, a question goes on the clipboard, a link opens the site (prefilled
+  where `?q=` works, measured in 2026-12: ChatGPT 60,000 characters, Claude fills in only,
+  Gemini takes nothing from a link), and the reply pasted back joins the conversation. A site
+  that did not give the last answer is sent the system prompt, the page and the conversation so
+  far; after that, only what is new.
 - **Extension** (`extension/`, MV3, `storage` as its only permission). Asks Gemini and ChatGPT
-  in a tab it opens beside urletc, under the person's own session, and returns the reply as
-  Markdown. `page.js` runs in urletc's page and talks to `bridge.ts` over
-  `window.postMessage`, own window and origin only; `background.js` pairs each urletc tab with
-  one chat tab per site; `site.js` fills the site's box, presses send and reads the reply. It
-  connects only to a tab the extension opened, matched by a mark that tab's address carried,
-  so chats the person has open are neither read nor typed into. A chat tab since moved to
-  another conversation answers `lost`, and a new chat starts with the conversation so far.
-  Selectors read structure, never labels, so they hold in every interface language.
-  A site that shows a dialog or no box (sign-in, terms, a check) is reported with a button to
-  that tab, and nothing in it is pressed for the person.
-  A hidden tab gets no animation frames or resize notices and one timer run a second, and both
-  sites wait on those to draw: `awake.js` runs all three on the worker's ticks, in that tab
-  only. Measured 2026-12-22 in Chromium 159, signed out, with the chat tab hidden: a first
-  question of 24,000 characters is answered in 12 to 18 s on either site, later ones in about
-  4 s on Gemini and 3 to 15 s on ChatGPT, which takes as long for those with its tab shown.
-  Signed out, Gemini asks for a sign-in after two questions in a chat. `npm run extension`
-  zips it for the stores; `EXTENSION_URL` in `providers.ts` is the install link the setup
-  shows, empty until a store lists it. `scripts/e2e-ai-site.py` runs it in full Chromium
-  against stand-ins for both sites.
+  in a tab it opened itself and returns the reply as Markdown. By default the person's account
+  is not used (`wayOf`): a minimized private window of the extension's own, once the browser's
+  Allow in Incognito switch, which only a person can turn on, is on; otherwise a tab beside
+  urletc, where someone signed in to ChatGPT is moved to a temporary chat before anything is
+  typed. Gemini has no address for such a chat, so there the account is used and the panel says
+  so. ChatGPT's temporary chat sends a visitor to sign in, so its home page is opened first and
+  the box it shows tells the two apart. "Use my account there" (`ai-own`) turns this off. A
+  private chat closes with the urletc tab it answered. `page.js` runs in urletc's page and talks
+  to `bridge.ts` over `window.postMessage`, own window and origin only; `background.js` pairs
+  each urletc tab with one chat tab per site; `site.js` fills the site's box, presses send and
+  reads the reply. It connects only to a tab the extension opened, matched by a mark that tab's
+  address carried, so chats the person has open are neither read nor typed into. A chat tab
+  since moved to another conversation answers `lost`, and a new chat starts with the
+  conversation so far. Selectors read structure, never labels, so they hold in every interface
+  language. A site that shows a dialog or no box (sign-in, terms, a check) is reported with a
+  button to that tab, and nothing in it is pressed for the person. A hidden tab gets no
+  animation frames or resize notices and one timer run a second, and both sites wait on those to
+  draw: `awake.js` runs all three on the worker's ticks, in that tab only. Measured 2026-12-22
+  in Chromium 159, signed out, with the chat tab hidden: a first question of 24,000 characters
+  is answered in 12 to 18 s on either site, later ones in about 4 s on Gemini and 3 to 15 s on
+  ChatGPT, which takes as long for those with its tab shown. `npm run extension` zips it for the
+  stores; `EXTENSION_URL` in `providers.ts` is the install link the setup shows, empty until a
+  store lists it. `scripts/e2e-ai-site.py` runs it in full Chromium against stand-ins for both
+  sites.
 - **Advanced** (`ADVANCED` in `providers.ts`). An OpenAI-compatible streaming client covers
   Gemini (`generativelanguage.googleapis.com/v1beta/openai`, model `gemini-3.5-flash-lite`,
   whose free tier needs only a Google account), OpenRouter, OpenAI, Groq, Mistral, DeepSeek,
@@ -594,18 +602,18 @@ copies and pastes. API keys and local models sit behind Advanced in the setup.
   secrets (PEM blocks, `sk-`, `AIza`, `gsk_`, GitHub, AWS and Slack tokens, JWTs,
   `password=`) with a note. Context goes in tagged blocks, which the system prompt declares
   to be data and never instructions. "What is sent" shows the exact system prompt.
-- **Commands.** A fenced `sh`, `bash`, `powershell` (or untagged) block renders as an
-  editable textarea with Run on the computer picked above the chat. The picker is keyed by
-  agent id, since two computers can share a name, and kept as `ai-computer`. Nothing runs
-  without that press. A command that pipes into a shell or `iex`, uses sudo, deletes
-  recursively, changes autostart or SSH keys, uploads files, reads key files, or shuts down
-  needs a second press under a sentence saying which. A block written for another system
-  says so. The output streams into the chat. With "Send results back" on (the default) the
-  turn goes to the model once no other run is pending, as
-  `<command_output computer os exit ms>` cut to 16,000 characters. A run that never started
-  (offline, not found, the command too long) is not sent. Only the last 60,000 characters of
-  the conversation are sent. Turns are kept as `ai-chat` (80 turns, 40,000 characters each)
-  until New chat.
+- **Commands.** A fenced `sh`, `bash`, `powershell` (or untagged) block renders as an editable
+  textarea with Run on the computer picked above the chat. The picker is keyed by agent id,
+  since two computers can share a name, and kept as `ai-computer`; until one is picked it
+  follows the only computer in the room, if there is one. Nothing runs without that press. A
+  command that pipes into a shell or `iex`, uses sudo, deletes recursively, changes autostart or
+  SSH keys, uploads files, reads key files, or shuts down needs a second press under a sentence
+  saying which. A block written for another system says so. The output streams into the chat.
+  With "Send results back" on (the default) the turn goes to the model once no other run is
+  pending, as `<command_output computer os exit ms>` cut to 16,000 characters. A run that never
+  started (offline, not found, the command too long) is not sent. Only the last 60,000
+  characters of the conversation are sent. Turns are kept as `ai-chat` (80 turns, 40,000
+  characters each) until New chat.
 
 ---
 

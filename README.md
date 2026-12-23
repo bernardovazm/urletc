@@ -17,9 +17,9 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   never carry what you typed.
 - AI chat: a panel that reads the open cards, the room and its computers into the question,
   and runs the commands it proposes on a computer with urletc when you press Run, sending the
-  output back. It answers through the chat site you already use, with no key: by copy and
-  paste, or on its own with the [browser extension](extension/README.md) for Gemini and
-  ChatGPT. API keys (Gemini, OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek) and
+  output back. ChatGPT answers unless you pick another site, with no key: by copy and paste, or
+  on its own with the [browser extension](extension/README.md) (ChatGPT and Gemini), which
+  leaves your account and its history out unless you say otherwise. API keys (Gemini, OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek) and
   local models (Ollama, LM Studio) are under Advanced. Room codes, links and keys are masked
   first.
 - Dictation (`#/dictate`): a page of its own that keeps listening through pauses, takes

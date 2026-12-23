@@ -15,7 +15,7 @@ import { openScreens, screenOf } from '../../term/screens'
 import { watchShells, type ShellAgent } from '../../term/shells'
 import { icon } from '../icons'
 import { button, el, openModal, setLabel, toast, waitingText } from '../ui'
-import { askSite, findExtension, showSite, SiteError, siteErrorText, type Extension } from './bridge'
+import { askSite, extensionSettings, findExtension, findWays, showSite, SiteError, siteErrorText, type Extension, type Way } from './bridge'
 import { clip, readCard, redact, stripAnsi, systemPrompt, wrap, type Section } from './context'
 import { commandFamily, commandText, parts, prose } from './render'
 import {
@@ -89,15 +89,20 @@ const OS_NAME: Record<string, string> = { linux: 'Linux', windows: 'Windows', da
 
 export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
   let turns: Turn[] = []
-  let providerId: ProviderId | null = null
+  let providerId: ProviderId = 'paste'
   let model = ''
   let key = ''
   let site = SITES[0].name
+  // Whether a chat site is asked with the person's account there, and how it is otherwise.
+  let own = false
+  let ways: Record<string, Way> = {}
   let autoSend = true
   const on: Record<SourceId, boolean> = { ...SOURCE_DEFAULTS }
   let computers: ShellAgent[] = []
   // The computer picked, by agent id (two computers can share a name), kept while it is away.
+  // Until the person picks, it is the only one in the room.
   let wanted = { id: '', name: '' }
+  let picked = false
   let stopWatch: (() => Promise<void>) | null = null
   let watching: string | null = null
   let answering: AbortController | null = null
@@ -108,12 +113,13 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
   // The page as the chat site last read it, to send it again only once it changed.
   let pageSent = ''
 
-  const current = (): Preset | null => (providerId ? preset(providerId) : null)
+  const current = (): Preset => preset(providerId)
   const siteOf = (name: string) => SITES.find((x) => x.name === name) ?? SITES[0]
   const drives = (name: string): string | null => {
     const id = siteOf(name).drive
     return id && extension?.sites.includes(id) ? id : null
   }
+  const wayOf = (name: string): Way => (own ? 'own' : (ways[siteOf(name).drive ?? ''] ?? 'own'))
 
   // ---------- the frame ----------
 
@@ -184,16 +190,17 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
 
   const refreshHead = () => {
     const p = current()
-    setLabel(providerBtn, [icon(Settings2), p ? (p.kind === 'paste' ? site : `${p.name}${model ? ` · ${model}` : ''}`) : t('Set up')])
-    foot.textContent = p
-      ? p.kind === 'paste'
-        ? drives(site)
-          ? t('Asked in {site}, in a tab of its own and with your session there. Room codes, links that carry a key, passwords and keys are left out.', { site })
-          : t('Goes to {site} only when you paste it there. Room codes, links that carry a key, passwords and keys are left out.', { site })
-        : p.local || p.kind === 'chrome'
-          ? t('Answered on this computer. Room codes, links that carry a key, passwords and keys are left out.')
-          : t('Goes to {name} with your key, under its terms. Room codes, links that carry a key, passwords and keys are left out.', { name: p.name })
-      : ''
+    setLabel(providerBtn, [icon(Settings2), p.kind === 'paste' ? site : `${p.name}${model ? ` · ${model}` : ''}`])
+    const where = () => {
+      if (p.local || p.kind === 'chrome') return t('Answered on this computer.')
+      if (p.kind !== 'paste') return t('Goes to {name} with your key, under its terms.', { name: p.name })
+      if (!drives(site)) return t('Goes to {site} only when you paste it there.', { site })
+      const way = wayOf(site)
+      if (way === 'private') return t('Asked in {site}, in a private window without your account.', { site })
+      if (way === 'unsaved') return t('Asked in {site}, in a temporary chat that stays out of your history there.', { site })
+      return t('Asked in {site}, with your account there if you are signed in.', { site })
+    }
+    foot.textContent = `${where()} ${t('Room codes, links that carry a key, passwords and keys are left out.')}`
   }
 
   // ---------- what it reads ----------
@@ -328,7 +335,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
 
   const buildSystem = async (clipboard: Promise<string | null> | null) => {
     const p = current()
-    const ctx = await gather(p?.budget ?? 24_000, clipboard)
+    const ctx = await gather(p.budget, clipboard)
     const c = selected()
     return {
       page: ctx.text,
@@ -383,6 +390,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     const c = computers.find((x) => x.id === pick.value)
     if (c) wanted = { id: c.id, name: c.name }
     else if (pick.value !== wanted.id) wanted = { id: '', name: '' }
+    picked = true
     void setItem('ai-computer', wanted)
     renderPick()
     renderSources()
@@ -397,6 +405,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     if (code && !host.offline())
       stopWatch = watchShells(code, host.relayOnly, (list) => {
         computers = list
+        if (!picked) wanted = list.length === 1 ? { id: list[0].id, name: list[0].name } : { id: '', name: '' }
         renderPick()
         renderSources()
         relabelAll()
@@ -627,7 +636,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
    *  site. */
   const sendBack = async () => {
     const p = current()
-    if (!p || answering) return
+    if (answering) return
     if (p.kind === 'paste' && !drives(site)) {
       const text = pending().join('\n\n')
       if (!text) return
@@ -692,7 +701,6 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
   const send = async (text: string) => {
     if (answering) return
     const p = current()
-    if (!p) return showSetup()
     if (p.needsKey && !key) return showSetup()
     // Read inside the click: Firefox and Safari allow the clipboard nowhere else.
     const clipboard = on.clipboard ? navigator.clipboard.readText().catch(() => null) : null
@@ -716,7 +724,11 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     const at = turns.length
     const x: Turn = { role: 'assistant', text: '', ts: Date.now(), via: drive ? site : model ? `${p.name} · ${model}` : p.name }
     const node = append(el('div', { class: 'ai-turn ai-assistant' }))
-    let waiting = drive ? t('Asking {site}, in a tab beside this one…', { site }) : t('Thinking…')
+    let waiting = drive
+      ? wayOf(site) === 'private'
+        ? t('Asking {site}, in a private window…', { site })
+        : t('Asking {site}, in a tab beside this one…', { site })
+      : t('Thinking…')
     fillAnswer(node, x, true, waiting)
     let frame = 0
     const paint = () => {
@@ -733,7 +745,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
             waiting = t('Thinking…')
             paint()
           }
-          for await (const reply of askSite({ site: drive, prompt, fresh, signal: ctrl.signal, onSent })) {
+          for await (const reply of askSite({ site: drive, prompt, fresh, own, signal: ctrl.signal, onSent })) {
             x.text = reply
             if (!frame) frame = requestAnimationFrame(paint)
           }
@@ -833,7 +845,8 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
         add(text)
       }
     })
-    const open = button(t('Open {site}', { site }), () => window.open(target.href, '_blank', 'noopener,noreferrer'), 'ghost small')
+    // A link, so the browser's own menu can open it in a private window.
+    const open = el('a', { class: 'ai-open', href: target.href, target: '_blank', rel: 'noopener noreferrer', text: t('Open {site}', { site }) })
     const box = el('div', { class: 'ai-paste stack' }, [
       el('p', {
         class: 'small',
@@ -857,9 +870,10 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
   const showSetup = () => {
     void (async () => {
       ;[chromeState, extension] = await Promise.all([onDevice(), findExtension()])
+      if (extension) ways = await findWays()
       const keys = Object.fromEntries(await Promise.all(PRESETS.filter((p) => p.needsKey).map(async (p) => [p.id, (await getItem<string>(`ai-key:${p.id}`)) ?? ''] as const)))
       const p0 = current()
-      let choice: ProviderId = p0 && p0.kind !== 'paste' ? p0.id : ADVANCED[0].id
+      let choice: ProviderId = p0.kind !== 'paste' ? p0.id : ADVANCED[0].id
       const list = el('div', { class: 'ai-presets', role: 'radiogroup', 'aria-label': t('API key or local model') })
       const detail = el('div', { class: 'stack ai-preset-detail' })
       const renderList = () =>
@@ -999,7 +1013,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
             },
             'ai-site',
           )
-          b.setAttribute('aria-pressed', String(p0?.kind === 'paste' && s.name === site))
+          b.setAttribute('aria-pressed', String(p0.kind === 'paste' && s.name === site))
           b.dataset.site = s.name
           return b
         }),
@@ -1008,13 +1022,38 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
         el('summary', { text: t('Advanced: API key or a model on this computer') }),
         el('div', { class: 'stack' }, [list, detail]),
       ]) as HTMLDetailsElement
-      advanced.open = !!p0 && p0.kind !== 'paste'
+      advanced.open = p0.kind !== 'paste'
+      const account = el('input', { type: 'checkbox', class: 'ai-own' }) as HTMLInputElement
+      account.checked = own
+      account.addEventListener('change', () => {
+        own = account.checked
+        void setItem('ai-own', own)
+        refreshHead()
+      })
       setup.replaceChildren(
-        el('h3', { text: t('Which AI chat do you use?') }),
-        el('p', { class: 'muted small', text: t('Your questions go there, with what is on this page and your own account. No key needed.') }),
+        el('h3', { text: t('Where it answers') }),
+        el('p', { class: 'muted small', text: t('Your questions go to this chat site, with what is on this page. No key needed.') }),
         sites,
         ...(extension
-          ? [el('p', { class: 'muted small', text: t('The urletc extension is on: it asks in a tab of its own and brings the answer here. Your other chats are never read.') })]
+          ? [
+              el('p', { class: 'muted small', text: t('The urletc extension is on: it asks in a tab of its own and brings the answer here. Your other chats are never read.') }),
+              el('label', { class: 'row tight small' }, [account, el('span', { text: t('Use my account there') })]),
+              el('p', {
+                class: 'muted small',
+                text: Object.values(ways).includes('private')
+                  ? t('Without it, a private window of its own is used, so nothing reaches your account or its history.')
+                  : t(
+                      'Without it, ChatGPT opens a temporary chat, which stays out of your history. To use no account at all, on any site, allow the extension in private windows.',
+                    ),
+              }),
+              ...(Object.values(ways).includes('private')
+                ? []
+                : [
+                    el('div', { class: 'row tight' }, [
+                      button(t('Allow private windows'), extensionSettings, 'ghost small', t("Opens the extension's page in the browser, where the switch is")),
+                    ]),
+                  ]),
+            ]
           : [el('p', { class: 'muted small', text: t('Each question is copied for you to paste there, and you paste the reply back here.') })]),
         ...(!extension && EXTENSION_URL
           ? [
@@ -1026,7 +1065,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
             ]
           : []),
         advanced,
-        ...(providerId ? [button(t('Cancel'), hideSetup, 'ghost small ai-setup-cancel')] : []),
+        button(t('Back to the chat'), hideSetup, 'ghost small ai-setup-cancel'),
       )
       setup.classList.remove('hidden')
       chat.classList.add('hidden')
@@ -1059,21 +1098,29 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
   }
 
   const load = async () => {
-    const [stored, pid, s, a, src, comp] = await Promise.all([
+    const [stored, pid, s, mine, a, src, comp] = await Promise.all([
       getItem<Turn[]>(CHAT_KEY),
       getItem<ProviderId>('ai-provider'),
       getItem<string>('ai-site'),
+      getItem<boolean>('ai-own'),
       getItem<boolean>('ai-autosend'),
       getItem<Partial<Record<SourceId, boolean>>>('ai-sources'),
       getItem<{ id?: unknown; name?: unknown }>('ai-computer'),
-      findExtension().then((x) => (extension = x)),
+      findExtension().then(async (x) => {
+        extension = x
+        if (x) ways = await findWays()
+      }),
     ])
     turns = Array.isArray(stored) ? stored.filter((x) => x && typeof x.text === 'string' && ['user', 'assistant', 'result'].includes(x.role)) : []
     if (s && SITES.some((x) => x.name === s)) site = s
+    own = mine === true
     autoSend = a ?? true
     auto.checked = autoSend
     for (const id of Object.keys(SOURCE_DEFAULTS) as SourceId[]) if (typeof src?.[id] === 'boolean') on[id] = src[id]
-    if (typeof comp?.id === 'string' && typeof comp.name === 'string') wanted = { id: comp.id, name: comp.name }
+    if (typeof comp?.id === 'string' && typeof comp.name === 'string') {
+      wanted = { id: comp.id, name: comp.name }
+      picked = true
+    }
     if (pid && PRESETS.some((p) => p.id === pid)) await choose(pid)
     refreshHead()
     renderAll()
@@ -1085,8 +1132,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
       void loaded.then(() => {
         watchRoom(host.room.code())
         renderSources()
-        if (!providerId) showSetup()
-        else if (setup.classList.contains('hidden')) input.focus()
+        if (setup.classList.contains('hidden')) input.focus()
       })
     },
     signedIn(code: string) {

@@ -51,6 +51,7 @@ if (['gemini.google.com', 'chatgpt.com'].includes(location.hostname)) {
 # What both stand-ins do with a question; `ui` differs in markup.
 SITE_JS = """
 window.asked = []
+window.asks = [] // the address each question was asked at
 function serve(ui) {
   let writing = null
   let slow = false
@@ -68,6 +69,7 @@ function serve(ui) {
   const accept = (q) => {
     if (q.trim().split('\\n').pop().includes('needs-sign-in') && !sessionStorage.signed) return ui.dialog()
     window.asked.push(q)
+    window.asks.push(location.pathname + location.search)
     ui.clear()
     ui.user(q)
     if (location.pathname === ui.home) history.pushState({}, '', ui.chat)
@@ -116,12 +118,21 @@ serve({
 })
 </script>""" % SITE_JS
 
+# `?signed` in the address signs in, for good: the page then has the box ChatGPT gives an account.
 CHATGPT = """<!doctype html><title>ChatGPT</title>
 <template id=reply><p><span data-n></span></p><div><span><button>Copy</button></span><div><span>bash</span></div><pre><code data-code-language="bash">uname -a</code></pre></div></template>
 <ol id=log></ol>
 <form><textarea id="mobile-composer-prompt"></textarea><button type="button" data-composer-submit></button></form>
 <script>%s
-const box = document.querySelector('textarea'), send = document.querySelector('[data-composer-submit]'), log = document.getElementById('log')
+if (location.search.includes('signed')) localStorage.signed = '1'
+if (localStorage.signed) {
+  const d = document.createElement('div')
+  d.id = 'prompt-textarea'
+  d.contentEditable = 'true'
+  Object.defineProperty(d, 'value', { get: () => d.innerText.trim(), set: (v) => (d.innerText = v) })
+  document.querySelector('textarea').replaceWith(d)
+}
+const box = document.querySelector('textarea, #prompt-textarea'), send = document.querySelector('[data-composer-submit]'), log = document.getElementById('log')
 box.addEventListener('input', () => (send.disabled = !box.value))
 const add = (role) => { const li = log.appendChild(document.createElement('li')); li.dataset.messageRole = role; return li }
 serve({
@@ -197,7 +208,13 @@ with sync_playwright() as p:
     page.set_default_timeout(8000)
     page.on('dialog', lambda d: d.accept())
     page.goto(f'{APP}/#/t/ask-ai')
-    page.wait_for_selector('.ai-setup:not(.hidden) .ai-site', timeout=30000)
+    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=30000)
+    check('first open: the chat is there at once, answered by ChatGPT, outside any history',
+          not page.locator('.ai-setup').is_visible() and page.locator('.ai-provider').inner_text().strip() == 'ChatGPT'
+          and 'temporary chat that stays out of your history' in page.locator('.ai-foot').inner_text(), page.locator('.ai-foot').inner_text())
+    page.locator('.ai-provider').click()
+    page.wait_for_selector('.ai-setup:not(.hidden) .ai-site', timeout=5000)
+    check('setup: the account is not used unless asked for', not page.locator('.ai-own').is_checked())
     says = {b['site']: b['text'] for b in page.locator('.ai-site').evaluate_all(
         '(bs) => bs.map((b) => ({ site: b.dataset.site, text: b.lastElementChild.textContent }))')}
     check('setup: Gemini and ChatGPT answer here with the extension, the others by copy and paste',
@@ -292,7 +309,62 @@ with sync_playwright() as p:
     check('chatgpt: a page slow to take the question is asked once, and its reply still arrives',
           gpt[0].evaluate('asked.length') == 2 and 'Answer 2.' in page.locator('.ai-assistant').last.inner_text(),
           str((gpt[0].evaluate('asked.length'), page.locator('.ai-error').all_inner_texts())))
+    gpt[0].close()
+
+    # Signed in there: the question goes to a chat the site does not save, and to the account's
+    # own page only when that is chosen.
+    seen = ctx.new_page()
+    seen.goto('https://chatgpt.com/?signed')
+    seen.close()
+    n = page.locator('.ai-assistant').count()
+    ask('Keep this out', n + 1)
+    gpt = sites('chatgpt.com')
+    check('chatgpt: someone signed in there is asked in a temporary chat',
+          len(gpt) == 1 and gpt[0].evaluate("!!localStorage.signed && asks.join() === '/?temporary-chat=true'"),
+          str(([q.url for q in gpt], page.locator('.ai-error').all_inner_texts())))
+    ask('Go on', n + 2)
+    check('chatgpt: and the next question goes on in that chat', gpt[0].evaluate('asked.length') == 2, str(page.locator('.ai-error').all_inner_texts()))
+    page.locator('.ai-provider').click()
+    page.locator('.ai-own').check()
+    page.locator('.ai-setup-cancel').click()
+    check('setup: the account chosen shows under the chat', 'with your account there' in page.locator('.ai-foot').inner_text(), page.locator('.ai-foot').inner_text())
+    ask('Keep this one', n + 3)
+    own_tab = [q for q in sites('chatgpt.com') if q is not gpt[0]]
+    check('chatgpt: with the account chosen, a new chat starts there, told the conversation so far',
+          len(own_tab) == 1 and own_tab[0].evaluate("asks.join() === '/' && asked[0].includes('Keep this out')"),
+          str(([q.url for q in ctx.pages], page.locator('.ai-error').all_inner_texts())))
+    page.locator('.ai-provider').click()
+    page.locator('.ai-own').uncheck()
+
+    # Private windows, once the browser's switch for them is on. Turning it on restarts the
+    # extension, which cuts off the copy in pages already open.
+    with ctx.expect_page() as opened:
+        page.locator('.ai-setup button', has_text='Allow private windows').click()
+    ext = opened.value
+    ext.wait_for_url('chrome://extensions/**')
+    check("setup: Allow private windows opens the browser's page for the extension", '?id=' in ext.url, ext.url)
+    # An unpacked extension restarts only while Developer mode is on.
+    ext.evaluate("""(async () => {
+      await chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true })
+      await chrome.developerPrivate.updateExtensionConfiguration({ extensionId: new URLSearchParams(location.search).get('id'), incognitoAccess: true })
+    })()""")
+    page.wait_for_timeout(1500)
+    ext.close()
+    page.bring_to_front()
+    page.reload()
+    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=20000)
+    poll(lambda: 'private window' in page.locator('.ai-foot').inner_text(), 5, page)
+    check('private: the chat says it asks in a private window', 'in a private window without your account' in page.locator('.ai-foot').inner_text(), page.locator('.ai-foot').inner_text())
+    before = set(ctx.pages)
+    n = page.locator('.ai-assistant').count()
+    ask('Between us', n + 1)
+    priv = [q for q in ctx.pages if q not in before and 'chatgpt.com' in q.url]
+    check('private: the question goes to a window with no account, and its reply comes back',
+          len(priv) == 1 and priv[0].evaluate("!localStorage.signed && asked.length === 1") and page.locator('.ai-assistant').count() == n + 1,
+          str(([q.url for q in ctx.pages], page.locator('.ai-error').all_inner_texts())))
     check('no page error in urletc', not errors, str(errors[:3]))
+    page.close()
+    check('private: that window closes with the urletc tab', poll(lambda: all(q.is_closed() for q in priv), 5, own), str([q.url for q in ctx.pages]))
     ctx.close()
 
 print(f'\n{len(passed)} passed, {len(failed)} failed')

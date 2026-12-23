@@ -3839,6 +3839,9 @@ input.log-link-input {
 .ai-paste p {
   margin: 0;
 }
+.ai-open {
+  padding: 0.3rem 0;
+}
 .ai-compose {
   display: flex;
   flex-direction: column;

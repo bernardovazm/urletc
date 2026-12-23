@@ -14,6 +14,8 @@ const DRIVERS = {
   },
   'chatgpt.com': {
     editor: 'textarea#mobile-composer-prompt, #prompt-textarea[contenteditable="true"]',
+    visitor: 'textarea', // the box of the page shown signed out
+    unsaved: 'temporary-chat=true',
     send: 'button[data-composer-submit]:not([data-stop-generating]), button[data-testid="send-button"]',
     stop: 'button[data-stop-generating], button[data-testid="stop-button"]',
     asked: '[data-message-role="user"], [data-message-author-role="user"]',
@@ -21,7 +23,7 @@ const DRIVERS = {
     body: '[data-assistant-markdown-root], .markdown',
   },
 }
-const EDITOR_MS = 20_000 // a site that shows no box by then wants a sign-in or a check
+const EDITOR_MS = 40_000 // a site that shows no box by then wants a sign-in or a check
 const STEP_MS = 400 // between looks at the page; ticks come faster, for the frames
 const START_MS = 60_000
 const SETTLE_MS = 1_200
@@ -81,6 +83,13 @@ chrome.runtime.onConnect.addListener((port) => {
       // the person may have opened another of theirs in this tab, which is not typed into.
       const missing = m.path && !lastNode?.isConnected && (location.pathname !== m.path || !answers().length)
       if (editor && !missing) {
+        // Someone signed in is moved to a chat the site does not save before anything is typed;
+        // the worker then asks again there. A visitor has no history, and that address would
+        // send them to sign in.
+        if (m.way === 'unsaved' && !m.path && !editor.matches(site.visitor) && !location.search.includes(site.unsaved)) {
+          step = null
+          return location.replace(`/?${site.unsaved}`)
+        }
         if (one(site.stop)) return Date.now() - t0 > EDITOR_MS ? fail('busy') : undefined
         before = answers().length
         askedBefore = asked()
@@ -100,7 +109,6 @@ chrome.runtime.onConnect.addListener((port) => {
       if (sent && taken()) return // an earlier press, on a page slow to show it
       const b = one(site.send)
       if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
-        say({ ev: 'pressed' })
         b.click()
         sent = Date.now()
         step = waitTaken

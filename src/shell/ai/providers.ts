@@ -402,9 +402,11 @@ export const EXTENSION_URL = ''
 // Claude's link redirects a signed-out visitor to sign in with the prompt kept. Gemini fills
 // nothing in from a link. These links are undocumented and can change; a site that stops
 // taking them still opens.
+// The first one answers until the person picks another: signed out, ChatGPT keeps answering
+// where Gemini wants a sign-in after two questions, and its link takes the whole page.
 export const SITES: Site[] = [
-  { name: 'Gemini', link: null, home: 'https://gemini.google.com/app', max: 0, drive: 'gemini' },
   { name: 'ChatGPT', link: (q) => `https://chatgpt.com/?q=${q}`, home: 'https://chatgpt.com/', max: 60_000, drive: 'chatgpt' },
+  { name: 'Gemini', link: null, home: 'https://gemini.google.com/app', max: 0, drive: 'gemini' },
   { name: 'Claude', link: (q) => `https://claude.ai/new?q=${q}`, home: 'https://claude.ai/new', max: 12_000 },
   { name: 'Copilot', link: (q) => `https://www.bing.com/copilotsearch?q=${q}`, home: 'https://copilot.microsoft.com/', max: 4_000 },
   { name: 'Perplexity', link: (q) => `https://www.perplexity.ai/search?q=${q}`, home: 'https://www.perplexity.ai/', max: 7_000 },

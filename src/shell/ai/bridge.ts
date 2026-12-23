@@ -1,7 +1,7 @@
 // The page's side of the browser extension (extension/, ARCHITECTURE 4.6). Its content script
 // runs in this page and answers over window.postMessage, so no extension id is needed and the
-// same code works in every browser. It asks a chat site in a tab of its own, with the
-// person's session there, and hands the reply back as Markdown.
+// same code works in every browser. It asks a chat site in a tab of its own, without the
+// person's account unless they choose it, and hands the reply back as Markdown.
 
 import { t } from '../../core/i18n'
 
@@ -10,6 +10,10 @@ export interface Extension {
   /** The sites it can ask, by Site.drive (providers.ts). */
   sites: string[]
 }
+
+/** How a site is asked: in a private window, in a chat the site does not keep, or as the
+ *  person is there. */
+export type Way = 'private' | 'unsaved' | 'own'
 
 /** Why a site gave no answer, as extension/site.js and background.js name it. */
 export class SiteError extends Error {
@@ -29,7 +33,7 @@ export function siteErrorText(code: string, site: string): string {
   return t('{site} may have changed its page, and the extension could not ask there. Copy and paste still works.', { site })
 }
 
-type Event = { id: string; ev: string; version?: string; sites?: string[]; text?: string; code?: string }
+type Event = { id: string; ev: string; version?: string; sites?: string[]; ways?: Record<string, Way>; text?: string; code?: string }
 const listeners = new Map<string, (e: Event) => void>()
 let listening = false
 const post = (m: Record<string, unknown>) => window.postMessage({ ...m, urletc: 'to-extension' }, location.origin)
@@ -61,12 +65,29 @@ export function findExtension(): Promise<Extension | null> {
   })
 }
 
+/** How each site is asked when the person's account is not to be used, by Site.drive. */
+export function findWays(): Promise<Record<string, Way>> {
+  return new Promise((resolve) => {
+    const done = (ways: Record<string, Way>) => {
+      listeners.delete(id)
+      clearTimeout(timer)
+      resolve(ways)
+    }
+    const id = open((e) => done(e.ways ?? {}))
+    const timer = setTimeout(() => done({}), 3000)
+    post({ id, op: 'ways' })
+  })
+}
+
+/** Opens the browser's page for the extension, where private windows are allowed. */
+export const extensionSettings = (): void => post({ id: crypto.randomUUID(), op: 'settings' })
+
 /** Brings the site's tab forward. */
 export const showSite = (site: string): void => post({ id: crypto.randomUUID(), op: 'show', site })
 
 /** Asks a site and yields its reply so far, whole each time. `fresh` starts a new chat there;
- *  otherwise the question continues the one this page began. */
-export async function* askSite(o: { site: string; prompt: string; fresh: boolean; signal: AbortSignal; onSent: () => void }): AsyncGenerator<string> {
+ *  otherwise the question continues the one this page began. `own` uses the person's account. */
+export async function* askSite(o: { site: string; prompt: string; fresh: boolean; own: boolean; signal: AbortSignal; onSent: () => void }): AsyncGenerator<string> {
   if (o.signal.aborted) return
   const queue: Event[] = []
   let wake = () => {}
@@ -78,7 +99,7 @@ export async function* askSite(o: { site: string; prompt: string; fresh: boolean
   const stop = () => post({ id, op: 'stop' })
   o.signal.addEventListener('abort', stop)
   try {
-    post({ id, op: 'ask', site: o.site, prompt: o.prompt, fresh: o.fresh })
+    post({ id, op: 'ask', site: o.site, prompt: o.prompt, fresh: o.fresh, own: o.own })
     // The content script answers at once, so silence means it is gone.
     let quiet: number | undefined = window.setTimeout(() => {
       queue.push({ id, ev: 'error', code: 'reload' })

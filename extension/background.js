@@ -3,9 +3,11 @@
 // The id and the conversation's address are kept in session storage, because the worker is
 // stopped when idle.
 const SITES = { gemini: 'https://gemini.google.com/app', chatgpt: 'https://chatgpt.com/' }
+// Sites with a chat they leave out of the account's history (site.js opens it).
+const UNSAVED = ['chatgpt']
 const APP = 'https://urletc.vercel.app'
 const HOME = `${APP}/#/t/ask-ai`
-const LOAD_MS = 30_000
+const LOAD_MS = 60_000 // a small computer takes 40 s to open a chat site
 const TICK_MS = 100
 const AFTER_MS = 3_000
 // Marks the tab as this extension's own (awake.js).
@@ -18,7 +20,27 @@ const exists = (id) =>
     () => true,
     () => false,
   )
+const windowExists = (id) =>
+  chrome.windows.get(id).then(
+    () => true,
+    () => false,
+  )
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** How a site is opened when the person's account is not to be used: in a private window, once
+ *  the browser's own switch lets this extension into those; else as a chat the site does not
+ *  save; else, for a site with no such chat, as it is. */
+const wayOf = async (site) => ((await chrome.extension.isAllowedIncognitoAccess()) ? 'private' : UNSAVED.includes(site) ? 'unsaved' : 'own')
+
+/** A tab for a chat, behind the page that asks. Private ones share one window, kept minimized. */
+async function openTab(way, url, from) {
+  if (way !== 'private' || from.incognito) return chrome.tabs.create({ url, active: false, windowId: from.windowId, index: from.index + 1 })
+  const mine = await saved('window')
+  if (mine !== undefined && (await windowExists(mine))) return chrome.tabs.create({ url, active: false, windowId: mine })
+  const w = await chrome.windows.create({ url, incognito: true, state: 'minimized' })
+  await chrome.storage.session.set({ window: w.id })
+  return w.tabs?.[0] ?? (await chrome.tabs.query({ windowId: w.id }))[0]
+}
 
 /** A port to the chat tab's content script, once the tab has loaded it. The page left behind
  *  by a new chat still answers until the new one replaces it, with the mark of the old chat. */
@@ -44,30 +66,32 @@ async function reach(tabId, mark, gone) {
 async function ask(page, m, gone, onSite) {
   const home = SITES[m.site]
   if (!home) return page.postMessage({ ev: 'error', code: 'site' })
+  const way = m.own ? 'own' : await wayOf(m.site)
   const key = chatKey(page.sender.tab.id, m.site)
   let chat = await saved(key)
-  if (chat && !(await exists(chat.tab))) chat = undefined
+  if (chat && (chat.way !== way || !(await exists(chat.tab)))) chat = undefined
   if (!chat && !m.fresh) return page.postMessage({ ev: 'error', code: 'lost' })
   const mark = m.fresh ? Date.now().toString(36) : chat.mark
   if (!chat) {
-    const tab = await chrome.tabs.create({ url: home + MARK + mark, active: false, windowId: page.sender.tab.windowId, index: page.sender.tab.index + 1 })
-    chat = { tab: tab.id, mark, path: '' }
+    const tab = await openTab(way, home + MARK + mark, page.sender.tab)
+    chat = { tab: tab.id, mark, path: '', way }
   } else if (m.fresh) {
     chat = { ...chat, mark, path: '' }
     await chrome.tabs.update(chat.tab, { url: home + MARK + mark })
   }
   await chrome.storage.session.set({ [key]: chat })
-  page.postMessage({ ev: 'opened' })
+  page.postMessage({ ev: 'opened', way })
   for (let tries = 0; ; tries++) {
     const port = await reach(chat.tab, mark, gone)
     if (gone()) return
     if (!port) return page.postMessage({ ev: 'error', code: 'load' })
     onSite(port)
-    const end = await converse(port, { op: 'ask', prompt: m.prompt, path: chat.path }, (ev) => gone() || page.postMessage(ev))
+    const end = await converse(port, { op: 'ask', prompt: m.prompt, path: chat.path, way }, (ev) => gone() || page.postMessage(ev))
     onSite(null)
     if (end.ev === 'done') await chrome.storage.session.set({ [key]: { ...chat, path: end.path } })
-    // A site can reload itself while it opens: asked again, as long as nothing was sent.
-    if (end.ev === 'closed' && !end.pressed && tries < 3 && !gone() && (await exists(chat.tab))) continue
+    // A site can reload itself while it opens, on a slow computer even after the press: asked
+    // again, as long as the question never showed there.
+    if (end.ev === 'closed' && !end.sent && tries < 3 && !gone() && (await exists(chat.tab))) continue
     if (end.ev === 'closed' && !gone()) page.postMessage({ ev: 'error', code: 'closed' })
     return
   }
@@ -76,13 +100,13 @@ async function ask(page, m, gone, onSite) {
 /** One question over a port, up to its done, its error or the end of the page there. */
 function converse(port, question, tell) {
   return new Promise((resolve) => {
-    let pressed = false
+    let sent = false
     // The chat tab is in the background, where its own timers are slowed to one a second and
     // later one a minute. Messages are not, so its checks run on these ticks, which also keep
     // this worker alive while the answer is being written.
     const tick = setInterval(() => port.postMessage({ op: 'tick' }), TICK_MS)
     port.onMessage.addListener((ev) => {
-      if (ev.ev === 'pressed') pressed = true
+      if (ev.ev === 'sent') sent = true
       tell(ev)
       if (ev.ev !== 'done' && ev.ev !== 'error') return
       resolve(ev)
@@ -94,7 +118,7 @@ function converse(port, question, tell) {
     })
     port.onDisconnect.addListener(() => {
       clearInterval(tick)
-      resolve({ ev: 'closed', pressed })
+      resolve({ ev: 'closed', sent })
     })
     port.postMessage(question)
   })
@@ -125,14 +149,35 @@ chrome.runtime.onConnect.addListener((page) => {
   })
 })
 
-chrome.runtime.onMessage.addListener((m, sender) => {
-  if (m.op !== 'show' || !sender.tab || sender.origin !== APP || !SITES[m.site]) return
+async function show(from, site) {
+  const chat = await saved(chatKey(from.id, site))
+  if (!chat || !(await exists(chat.tab))) return void (await chrome.tabs.create({ url: SITES[site] }))
+  const tab = await chrome.tabs.update(chat.tab, { active: true })
+  const { state } = await chrome.windows.get(tab.windowId)
+  await chrome.windows.update(tab.windowId, state === 'minimized' ? { state: 'normal', focused: true } : { focused: true })
+}
+
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (!sender.tab || sender.origin !== APP) return
+  if (m.op === 'show' && SITES[m.site]) void show(sender.tab, m.site)
+  // The switch for private windows is on the extension's own page of the browser.
+  else if (m.op === 'settings') void chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` })
+  else if (m.op === 'ways') {
+    void Promise.all(Object.keys(SITES).map(async (id) => [id, await wayOf(id)])).then((all) => reply(Object.fromEntries(all)))
+    return true
+  }
+})
+
+// A private chat goes with the urletc tab it answered: its window is minimized, and nothing
+// else would close it.
+chrome.tabs.onRemoved.addListener((id) => {
   void (async () => {
-    const chat = await saved(chatKey(sender.tab.id, m.site))
-    if (chat && (await exists(chat.tab))) {
-      const tab = await chrome.tabs.update(chat.tab, { active: true })
-      await chrome.windows.update(tab.windowId, { focused: true })
-    } else await chrome.tabs.create({ url: SITES[m.site] })
+    const all = await chrome.storage.session.get(null)
+    for (const [key, chat] of Object.entries(all)) {
+      if (!key.startsWith(chatKey(id, ''))) continue
+      await chrome.storage.session.remove(key)
+      if (chat.way === 'private') await chrome.tabs.remove(chat.tab).catch(() => {})
+    }
   })()
 })
 

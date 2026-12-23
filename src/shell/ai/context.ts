@@ -152,6 +152,11 @@ export function systemPrompt(o: { computer: Computer | null; computers: Computer
     lines.push(
       `The person can run commands on the computer "${o.computer.name}" (${o.computer.os}, ${shell}). To propose one, write it in a fenced code block tagged ${tag}: one block per step. The person reads it, may edit it, and runs it; its output then comes back to you in <command_output>.`,
       'Commands run in the home folder with no terminal and no input: no password prompts (sudo), editors, pagers or interactive programs; pass flags like --no-pager, -y, or pipe through head. Prefer read-only commands first, say what a command changes before proposing it, and keep each one short and clear.',
+      ...(o.computer.os === 'windows'
+        ? [
+            'PowerShell prints all the output of a command as one table shaped by its first object, so later objects of another kind come out blank: when a command has more than one statement, end each with | Format-List.',
+          ]
+        : []),
     )
   else if (o.computers.length)
     lines.push(

@@ -569,7 +569,9 @@ Advanced.
   so. ChatGPT's temporary chat sends a visitor to sign in, so its home page is opened first and
   the box it shows tells the two apart. "Use my account there" (`ai-own`) turns this off. A
   private chat closes with the urletc tab it answered. `page.js` runs in urletc's page and talks
-  to `bridge.ts` over `window.postMessage`, own window and origin only; `background.js` pairs
+  to `bridge.ts` over `window.postMessage`, own window and origin only. The panel opens without the
+  extension when no answer came in 400 ms, and takes one that comes later: a busy Celeron N4120
+  needs longer. `background.js` pairs
   each urletc tab with one chat tab per site; `site.js` fills the site's box, presses send and
   reads the reply. It connects only to a tab the extension opened, matched by a mark that tab's
   address carried, so chats the person has open are neither read nor typed into. A chat tab
@@ -1499,7 +1501,10 @@ key, the handshake transcripts and the frame format.
   which closes pipes a leftover process holds. The command runs as `powershell.exe -NoLogo
   -NoProfile -NonInteractive -Command <script>`, the script one argument quoted for
   CommandLineToArgvW, wrapped so output is UTF-8, progress is off and the exit code is the last
-  native program's, or 1 when the last statement failed. `-EncodedCommand` would need no quoting,
+  native program's, or 1 when the last statement failed. PowerShell lays out all of a script's
+  output for its first object, so objects of a later statement came out blank with exit 0
+  (`Get-Process | select Name; Get-PSDrive C | select Free`): the wrapper parses the command and
+  gives each plain pipeline of a command with several an `Out-Default` of its own. `-EncodedCommand` would need no quoting,
   but with standard error redirected Windows PowerShell 5.1 then writes errors and progress as
   CLIXML even under `-OutputFormat Text`. A command line holds at most 32,767 characters, so a
   longer command is refused before anything starts. On the Node way the only binaries that

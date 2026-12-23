@@ -1,7 +1,7 @@
 // The urletc program (scripts/urletc.mjs) as one file with werift, Trystero and term-core
 // inlined, plus the Windows helper and tray sources, the tray icon and the browser extension.
-// vite.config.ts serves it at /urletc.mjs from the same deploy as the page that opens its links, so a computer needs
-// Node 22+ and this file, not git and npm. scripts/term-exe.mjs puts the same bytes inside
+// vite.config.ts serves it at /urletc.mjs from the same deploy as the page that opens its links,
+// so a computer needs Node 22+ and this file, not git and npm. scripts/term-exe.mjs puts the same bytes inside
 // Node for Windows as urletc.exe. Left unminified so whoever runs it with their shell can read
 // it; it compresses to about 0.5 MB on the wire.
 //

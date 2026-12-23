@@ -412,12 +412,29 @@ with sync_playwright() as p:
         os.chmod(launcher, 0o755)
         env = {**os.environ, 'URLETC_TERM_HOME': os.path.join(home, 'state'), 'URLETC_BROWSER': launcher}
         agent = [os.environ.get('E2E_NODE', 'node'), os.path.join(REPO, 'scripts', 'urletc.mjs')]
-        # The room of this computer, as its agent saves it.
+        # A room saved for this computer, and an agent running in another: what `agent --room` does.
         subprocess.run([*agent, 'access', 'on'], env=env, capture_output=True, timeout=60)
         cfg = os.path.join(home, 'state', 'agent.json')
         saved = json.load(open(cfg))
         code = 'a' + os.urandom(4).hex()[:7]
-        json.dump({**saved, 'code': code}, open(cfg, 'w'))
+        json.dump({**saved, 'code': 'b' + code[1:]}, open(cfg, 'w'))
+        control = socket.socket(socket.AF_UNIX)
+        control.bind(os.path.join(home, 'control'))
+        control.listen()
+
+        def running_agent():
+            while True:
+                try:
+                    c, _ = control.accept()
+                except OSError:
+                    return
+                with c:
+                    c.recv(4096)
+                    c.sendall(json.dumps({'code': code}).encode() + b'\n')
+
+        threading.Thread(target=running_agent, daemon=True).start()
+        os.makedirs(os.path.join(home, 'state', 'run'), exist_ok=True)
+        json.dump({'pipe': os.path.join(home, 'control'), 'token': 'x'}, open(os.path.join(home, 'state', 'run', 'control.json'), 'w'))
         win = subprocess.Popen([*agent, 'ai'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         b = None
         end = time.time() + 60
@@ -443,7 +460,7 @@ with sync_playwright() as p:
         check('urletc ai: a window opens on the AI chat with the extension in it', up,
               f'{win.poll()} {page.url if page else None} {page.locator("body").inner_text()[:300] if page else ""} {win.stderr.read()[-300:] if win.poll() is not None else ""}')
         if up:
-            check("urletc ai: it is in this computer's room", bool(poll(lambda: page.locator('button.code-chip').inner_text().strip().lower() == code, 15, page)),
+            check("urletc ai: it is in the running agent's room", bool(poll(lambda: page.locator('button.code-chip').inner_text().strip().lower() == code, 15, page)),
                   page.locator('button.code-chip').inner_text())
             args = subprocess.run(['ps', '-ww', '-eo', 'args'], capture_output=True, text=True).stdout
             check('urletc ai: the room code is on no command line', code not in args.lower())
@@ -463,6 +480,7 @@ with sync_playwright() as p:
             win.kill()
             rc = 'still running'
         check('urletc ai: ends when its window closes', rc == 0, f'{rc}')
+        control.close()
         none = subprocess.run([*agent, 'ai'], env={**env, 'URLETC_BROWSER': os.path.join(home, 'missing')}, capture_output=True, text=True, timeout=60)
         check('urletc ai: a browser that cannot start is said in one line', none.returncode == 1 and 'did not start' in none.stderr and none.stderr.count('\n') == 1, none.stderr[-300:])
 

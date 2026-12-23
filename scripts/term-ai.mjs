@@ -102,7 +102,7 @@ export async function openAiChat({ dir, files, home, link, browser = findBrowser
   }
   const running = spawn(
     browser,
-    [`--user-data-dir=${path.join(dir, 'profile')}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check', home],
+    [`--user-data-dir=${path.join(dir, 'profile')}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', home],
     { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
   )
   const ended = new Promise((resolve, reject) => {

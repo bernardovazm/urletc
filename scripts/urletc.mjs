@@ -3265,11 +3265,12 @@ async function client(o) {
 
 // ---------- the AI chat window ----------
 
-/** `urletc ai`, until its window closes. It opens in the room saved for this computer, so the
- *  commands the chat proposes can run here. */
+/** `urletc ai`, until its window closes. It opens in this computer's room, so the commands the
+ *  chat proposes can run here: the running agent's, which `agent --room` does not save, else the
+ *  saved one. */
 async function aiWindow() {
   const files = typeof __URLETC_EXTENSION__ === 'object' ? __URLETC_EXTENSION__ : ai.extensionFiles()
-  const code = core.normCode(readJson(statePath('agent.json'))?.code)
+  const code = core.normCode((await control('status'))?.code || readJson(statePath('agent.json'))?.code)
   const home = `${ORIGIN}/#/t/ask-ai`
   try {
     await ai.openAiChat({ dir: statePath('ai'), files, home, link: code ? `${ORIGIN}/#/join/${code}?ai` : home })

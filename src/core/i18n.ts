@@ -69,6 +69,9 @@ export function detectLang(langs: readonly string[] = navigator.languages?.lengt
 export async function initI18n(): Promise<void> {
   const choice = chosenLang()
   lang = choice === 'auto' ? detectLang() : choice
+  // Before the catalog arrives: a browser that reads the page's language at load would otherwise
+  // see index.html's English and offer to translate a page about to be in the reader's language.
+  document.documentElement.lang = BCP47[lang]
   try {
     if (lang === 'pt') catalog = (await import('../locales/pt')).default
     else if (lang === 'es') catalog = (await import('../locales/es')).default
@@ -77,9 +80,9 @@ export async function initI18n(): Promise<void> {
     // rather than not booting.
     lang = 'en'
     catalog = {}
+    document.documentElement.lang = BCP47.en
   }
   rules = new Intl.PluralRules(BCP47[lang])
-  document.documentElement.lang = BCP47[lang]
 }
 
 export const currentLang = (): Lang => lang

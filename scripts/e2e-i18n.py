@@ -5,11 +5,13 @@ A browser in Portuguese (pt-BR) and one in Spanish (es-ES) get the page in their
 the Tools launcher, Connect, Settings, Shells and Download App: every visible text node and every
 title, aria-label and placeholder is compared with the English keys of src/locales/<lang>/*.json.
 In Settings the Language choice overrides the browser's language, survives a reload, and
-Automatic goes back to it. A browser in another language (de-DE) gets English.
+Automatic goes back to it. A browser in another language (de-DE) gets English, and so does one
+whose catalog fails to load; <html lang> is set before the catalog arrives.
 """
 import glob
 import json
 import os
+import re
 import sys
 from playwright.sync_api import sync_playwright
 
@@ -177,6 +179,26 @@ with sync_playwright() as p:
         sel.select_option('auto')
     pg.wait_for_selector('.composer', timeout=30000)
     check('settings: Automatic goes back to the browser\'s language', pg.evaluate('document.documentElement.lang') == 'pt-BR')
+    ctx.close()
+
+    # The catalog held back, then refused: a browser deciding whether to offer a translation reads
+    # <html lang> before the texts are in.
+    ctx = browser.new_context(locale='pt-BR', service_workers='block')
+    pg = ctx.new_page()
+    held = []
+    pg.route(re.compile(r'/assets/pt-[^/]+\.js$'), lambda r: held.append(r))
+    pg.goto(f'{BASE}/', wait_until='commit')
+    for _ in range(100):
+        if held:
+            break
+        pg.wait_for_timeout(100)
+    check('the page names its language before its texts arrive', bool(held) and pg.evaluate('document.documentElement.lang') == 'pt-BR',
+          f"{len(held)} held, {pg.evaluate('document.documentElement.lang')}")
+    for r in held:
+        r.abort()
+    pg.wait_for_selector('.composer', timeout=30000)
+    check('a catalog that fails to load leaves the page in English, and says so',
+          pg.evaluate('document.documentElement.lang') == 'en' and pg.locator('.topbar button.tools-btn').first.inner_text().strip() == 'Tools')
     ctx.close()
 
     ctx = browser.new_context(locale='de-DE')

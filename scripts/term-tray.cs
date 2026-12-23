@@ -13,7 +13,7 @@
 //   details <open 0|1> <agent id> <relays open> <relays> <local IPv4> <public address seen 0|1>
 //           <local addresses shared 0|1> <connections tried> <connected> <failed>
 //           <last failure HH:MM, or empty> <devices waiting for an answer> <version>
-//   notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw
+//   notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw | refused
 //          | error <access|setting|autostart|room> <detail>
 //   ask <DEVICE> <account> | unask <DEVICE> | join [bad | failed <detail>]
 //   rename [bad] | show
@@ -106,8 +106,10 @@ public static class UrletcTray
         public string Rename, CopyLink, ChangeRoom, OpenAi, StartWithWindows, Quit;
         public string WordRoom, NoRoomTip, TipConnected, TipAccessOff;
         public string RoomStateOn, RoomStateOff, NoRoomState;
-        public string NotifyOpened, NotifyChanged, NotifyIdle, NotifyWrongPw, NotifyError;
+        public string NotifyOpened, NotifyChanged, NotifyIdle, NotifyWrongPw, NotifyRefused, NotifyError;
         public string ErrorSetting, ErrorRoom;
+        // Reasons the agent gives in English; null keeps its own words.
+        public string NoBrowser, BrowserFailed, BrowserOld, StaysOff, OffNotSaved;
         public string AskPrompt, Allow, Deny, PasswordFor, Copy, Close;
         public string RenameTitle, RenameHelp, RenameButton, BadName;
         public string JoinTitle, JoinHelp, RoomBoxName, Cancel, JoinButton, NotARoom;
@@ -161,6 +163,7 @@ public static class UrletcTray
             NotifyChanged = "Changed while {0} was connected: {1}",
             NotifyIdle = "Terminal access turned off after {0} unused.",
             NotifyWrongPw = "Several wrong passwords for this computer.",
+            NotifyRefused = "Several devices asked to connect and none was allowed. New ones are refused for 5 minutes.",
             NotifyError = "{0} failed: {1}",
             ErrorSetting = "Setting",
             ErrorRoom = "Room",
@@ -257,6 +260,12 @@ public static class UrletcTray
             NotifyChanged = "Alterado enquanto {0} estava conectado: {1}",
             NotifyIdle = "O acesso ao terminal foi desligado depois de {0} sem uso.",
             NotifyWrongPw = "V\u00e1rias senhas erradas para este computador.",
+            NotifyRefused = "V\u00e1rios dispositivos pediram para se conectar e nenhum foi permitido. Novos pedidos s\u00e3o recusados por 5 minutos.",
+            NoBrowser = "n\u00e3o h\u00e1 Chrome nem Edge neste computador.",
+            BrowserFailed = "o navegador n\u00e3o respondeu. Tente de novo.",
+            BrowserOld = "o navegador \u00e9 antigo demais para a janela do chat de IA. Atualize-o.",
+            StaysOff = "esta conta \u00e9 de administrador, e a pergunta sobre isso n\u00e3o p\u00f4de ser mostrada.",
+            OffNotSaved = "foi desligado, mas isso n\u00e3o p\u00f4de ser salvo: volta ligado na pr\u00f3xima vez que o urletc abrir.",
             NotifyError = "{0} falhou: {1}",
             ErrorSetting = "Configura\u00e7\u00e3o",
             ErrorRoom = "Sala",
@@ -353,6 +362,12 @@ public static class UrletcTray
             NotifyChanged = "Cambiado mientras {0} estaba conectado: {1}",
             NotifyIdle = "El acceso a la terminal se desactiv\u00f3 despu\u00e9s de {0} sin uso.",
             NotifyWrongPw = "Varias contrase\u00f1as incorrectas para este equipo.",
+            NotifyRefused = "Varios dispositivos pidieron conectarse y no se permiti\u00f3 ninguno. Los nuevos se rechazan durante 5 minutos.",
+            NoBrowser = "no hay Chrome ni Edge en este equipo.",
+            BrowserFailed = "el navegador no respondi\u00f3. Int\u00e9ntalo otra vez.",
+            BrowserOld = "el navegador es demasiado antiguo para la ventana del chat de IA. Actual\u00edzalo.",
+            StaysOff = "esta cuenta es de administrador, y la pregunta sobre eso no se pudo mostrar.",
+            OffNotSaved = "se desactiv\u00f3, pero no se pudo guardar: vuelve activado la pr\u00f3xima vez que se abra urletc.",
             NotifyError = "{0} fall\u00f3: {1}",
             ErrorSetting = "Configuraci\u00f3n",
             ErrorRoom = "Sala",
@@ -673,7 +688,8 @@ public static class UrletcTray
                 : string.Format(L.NotifyIdle, f[2] + " " + L.Minutes);
         }
         else if (f[1] == "wrongpw") text = L.NotifyWrongPw;
-        else if (f[1] == "error" && f.Length >= 4) text = string.Format(L.NotifyError, ErrorWhat(f[2]), f[3]);
+        else if (f[1] == "refused") text = L.NotifyRefused;
+        else if (f[1] == "error" && f.Length >= 4) text = string.Format(L.NotifyError, ErrorWhat(f[2]), Reason(f[3]));
         else return;
         Balloon(L.Title, text);
     }
@@ -694,6 +710,19 @@ public static class UrletcTray
             parts[i] = p;
         }
         return string.Join(", ", parts);
+    }
+
+    // What the agent says went wrong, worded here for the reasons a person can meet; the rest,
+    // system errors mostly, stay as they come.
+    static string Reason(string s)
+    {
+        string known = null;
+        if (s.StartsWith("Chrome or Edge was not found", StringComparison.Ordinal)) known = L.NoBrowser;
+        else if (s.StartsWith("The browser did not", StringComparison.Ordinal)) known = L.BrowserFailed;
+        else if (s.StartsWith("This browser is too old", StringComparison.Ordinal)) known = L.BrowserOld;
+        else if (s.StartsWith("Terminal access stays off", StringComparison.Ordinal)) known = L.StaysOff;
+        else if (s.StartsWith("Terminal access is off, but", StringComparison.Ordinal)) known = L.OffNotSaved;
+        return known ?? s;
     }
 
     static string ErrorWhat(string key)
@@ -960,7 +989,7 @@ public static class UrletcTray
     {
         if (f.Length < 2) return "";
         if (f[1] == "bad") return L.NotARoom;
-        if (f[1] == "failed") return f.Length >= 3 ? f[2] : "";
+        if (f[1] == "failed") return f.Length >= 3 ? Reason(f[2]) : "";
         return "";
     }
 

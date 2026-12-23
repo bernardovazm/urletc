@@ -904,6 +904,24 @@ try:
         r = cli('allow', code_r, env=ENV_B) if code_r else None
         rc, out, err = ask_run.result(60)
         check('ask: once allowed the command runs and run exits 0', bool(r) and r.returncode == 0 and rc == 0 and ''.join(line for _, line in out).strip() == 'ALLOWED', f'{rc} {out} {err[-300:]}')
+        # Each run is a device of its own. Three questions in a row not allowed, the first because
+        # its device left before the answer, and the agent stops putting them on that person's
+        # screen for a while.
+        for i in range(3):
+            q_run = spawn('run', '-', '--lan', '--', 'echo NO', stdin=link(CODE, id_b) + '\n')
+            code_q = wait_for(lambda: (lambda w: w[0] if len(w) == 1 else '')(waiting(ENV_B)), CONNECT_TIMEOUT)
+            if i == 0:
+                q_run.kill()
+                closed = wait_for(lambda: not waiting(ENV_B), CONNECT_TIMEOUT)
+                check('ask: a question goes when its device leaves', bool(code_q) and bool(closed), str(waiting(ENV_B)))
+                continue
+            if code_q:
+                cli('deny', code_q, env=ENV_B)
+            q_run.result(60)
+        q_run = spawn('run', '-', '--lan', '--', 'echo NO', stdin=link(CODE, id_b) + '\n')
+        asked = wait_for(lambda: waiting(ENV_B) or q_run.poll() is not None, CONNECT_TIMEOUT)
+        rc, out, err = q_run.result(60)
+        check('ask: after three refusals in a row the next device is refused without a question', bool(asked) and rc != 0 and not out and not waiting(ENV_B), f'{rc} {out} {err[-300:]}')
         offs = [cli('ask', 'off', env=env) for env in (ENV_A, ENV_B)]
         check(
             'ask off: it is off on both computers, in status and saved',
@@ -919,6 +937,13 @@ try:
         st = wait_for(lambda: (lambda s: s if codes(s.stdout) == [code1] else None)(cli('status', env=ENV_A)), 15)
         check('leave: it ends that shell at once', bool(st) and 'Waiting' not in st.stdout, st.stdout if st else '')
         t2.close()
+
+        # ---------- the room link also opens these two ----------
+        d1.locator('.topbar button[data-tool="connect"]').click()
+        warn = wait_for(lambda: safe(lambda: d1.locator('.modal .warn-line').inner_text(), ''), 20)
+        check("connect: with neither asking first, the room's invite says it opens their terminals too", bool(warn) and 'alpha-pc and bravo-pc' in warn, str(warn))
+        d1.keyboard.press('Escape')
+        wait_for(lambda: d1.locator('.modal').count() == 0, 5)
 
         # ---------- a duplicated tab ----------
         # Duplicate tab copies sessionStorage, device id and target included, into another page
@@ -1005,6 +1030,8 @@ try:
         utf8 = 'héllo ✓ 𝄞'
         r = cli_bytes('run', '--lan', '--', f"printf '%s' '{utf8}'; printf '\\377\\000x'", env={**CLIENT, 'URLETC_TERM_LINK': link(CODE, id_a)})
         check('run: a link in URLETC_TERM_LINK by agent id; the command and its output are UTF-8 and bytes as they are', r.returncode == 0 and r.stdout == utf8.encode() + b'\xff\x00x', f'{r.returncode} {r.stdout!r} {r.stderr[-300:]!r}')
+        r = cli('run', '--lan', '--', 'seq 1 400000', env={**CLIENT, 'URLETC_TERM_LINK': link(CODE, id_a)})
+        check('run: output past what a device may be behind arrives whole, in order', r.returncode == 0 and r.stdout.split() == [str(n) for n in range(1, 400001)], f'{r.returncode} {len(r.stdout)} {r.stderr[-300:]!r}')
         r = cli('run', '-', '--lan', '--', 'hostname', stdin=link(CODE, id_a) + '\n')
         check("run: the card's run - -- hostname prints the computer's name and exits 0", r.returncode == 0 and r.stdout.strip() == socket.gethostname(), f'{r.returncode} {r.stdout} {r.stderr[-300:]}')
         # A client whose clock runs a minute ahead subscribed with a "since" the agent's events

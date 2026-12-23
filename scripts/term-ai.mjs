@@ -11,7 +11,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sys32 } from './term-win.mjs'
@@ -49,9 +49,7 @@ export function findBrowser(env = process.env) {
     return null
   }
   if (process.platform === 'darwin')
-    return (
-      ['Google Chrome', 'Microsoft Edge', 'Chromium'].map((n) => `/Applications/${n}.app/Contents/MacOS/${n}`).find((f) => existsSync(f)) ?? null
-    )
+    return ['Google Chrome', 'Microsoft Edge', 'Chromium'].map((n) => `/Applications/${n}.app/Contents/MacOS/${n}`).find((f) => existsSync(f)) ?? null
   const dirs = String(env.PATH ?? '').split(path.delimiter)
   for (const n of ['google-chrome', 'google-chrome-stable', 'microsoft-edge', 'chromium', 'chromium-browser'])
     for (const d of dirs) if (d && existsSync(path.join(d, n))) return path.join(d, n)
@@ -102,7 +100,15 @@ export async function openAiChat({ dir, files, home, link, browser = findBrowser
   }
   const running = spawn(
     browser,
-    [`--user-data-dir=${path.join(dir, 'profile')}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', home],
+    [
+      `--user-data-dir=${path.join(dir, 'profile')}`,
+      '--remote-debugging-pipe',
+      '--enable-unsafe-extension-debugging',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--hide-crash-restore-bubble',
+      home,
+    ],
     { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
   )
   const ended = new Promise((resolve, reject) => {
@@ -112,6 +118,10 @@ export async function openAiChat({ dir, files, home, link, browser = findBrowser
   const cdp = debugging(running)
   const setUp = async () => {
     await cdp('Extensions.loadUnpacked', { path: extension })
+    // An answer means this browser holds the profile, so no window runs an earlier version's.
+    for (const name of readdirSync(dir)) {
+      if (/^extension-[0-9a-f]{12}$/.test(name) && name !== path.basename(extension)) rmSync(path.join(dir, name), { recursive: true, force: true })
+    }
     // The extension reaches only pages opened after it, so the first tab gives way to another.
     const first = (await cdp('Target.getTargets')).targetInfos.filter((t) => t.type === 'page')
     await cdp('Target.createTarget', { url: link })

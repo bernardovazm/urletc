@@ -165,6 +165,12 @@ export const IDLE_MAX = 7 * 24 * 60
 const IDLE_UNIT_MS = Number(process.env.URLETC_TERM_IDLE_SECONDS) > 0 ? Number(process.env.URLETC_TERM_IDLE_SECONDS) * 1000 : 60_000
 const ASK_MS = 120_000 // a question nobody answers in this time is a no
 const MAX_QUESTIONS = 3
+// A device refused is not asked about again for REFUSED_MS, and after ASK_TRIES questions
+// refused or left unanswered in ASK_WINDOW_MS no device is: each question is a window over
+// whatever the person is doing, and whoever holds the room code can ask with key after key.
+const REFUSED_MS = 5 * 60_000
+const ASK_TRIES = 3
+const ASK_WINDOW_MS = 10 * 60_000
 // Wrong passwords: this many joins that never opened a frame in PW_WINDOW_MS refuse every join
 // for PW_LOCK_MS.
 const PW_TRIES = 5
@@ -1297,6 +1303,9 @@ async function agent(o) {
   let checkTimer = null
   let idleTimer = null
   let pwFails = [] // when joins under the password ended without opening a frame
+  const refused = new Map() // device keys refused lately, and until when
+  let asksRefused = []
+  let asksLockedUntil = 0
   let lockUntil = 0
   let pwChanging = false // no hello goes out while the password changes
 
@@ -1518,7 +1527,7 @@ async function agent(o) {
     const pc = p.room.room.getPeers()[p.peerId]
     // What is queued for the device leaves first.
     void p.q.then(() => setTimeout(() => pc?.close(), p.channel ? 500 : 0))
-    if (p.question) withdraw(p)
+    if (p.question) withdraw(p, why)
     if (p.pw && p.channel && !p.opened && NO_KEY.has(why)) wrongPassword(p)
     const s = p.shell
     if (s?.peer === p) {
@@ -1557,6 +1566,10 @@ async function agent(o) {
   function askFor(p, req) {
     let q = questions.get(p.dev)
     if (!q) {
+      if (Math.max(asksLockedUntil, refused.get(p.dev) ?? 0) > Date.now()) {
+        audit('refused', { device: p.code })
+        return drop(p, 'denied', BYE.denied)
+      }
       if (questions.size >= MAX_QUESTIONS || [...questions.values()].some((x) => x.code === p.code)) {
         audit('busy', { device: p.code })
         return drop(p, 'busy', 'busy')
@@ -1577,6 +1590,18 @@ async function agent(o) {
     send(p, core.F.WAIT, core.encodeJson({}))
     showState()
   }
+  function noteRefusal(dev, why) {
+    const now = Date.now()
+    for (const [k, until] of refused) if (until < now) refused.delete(k)
+    asksRefused = [...asksRefused.filter((a) => now - a.t < ASK_WINDOW_MS), { t: now, dev }]
+    if ((why !== 'no answer' && why !== 'left') || asksRefused.filter((a) => a.dev === dev).length >= ASK_TRIES) refused.set(dev, now + REFUSED_MS)
+    // Devices, not questions: one that keeps asking is refused alone.
+    if (new Set(asksRefused.map((a) => a.dev)).size < ASK_TRIES) return
+    asksRefused = []
+    asksLockedUntil = now + REFUSED_MS
+    if (tray) tray.send(['notify', 'refused'])
+    else announce(`Several devices asked for this computer's terminal and none was allowed: new ones are refused for ${REFUSED_MS / 60_000} minutes.`, 'urletc')
+  }
   /** Answers a question: yes lets its held requests through and, unless `why` says the setting
    *  did it, allows the key until access turns off; no ends them with the reason. */
   function decide(q, yes, why = '') {
@@ -1585,7 +1610,10 @@ async function agent(o) {
     clearTimeout(q.timer)
     tray?.send(['unask', q.code.toUpperCase()])
     audit(yes ? 'allow' : 'deny', { device: q.code, ...(why ? { why } : {}) })
-    if (yes && !why) allowed.add(q.dev)
+    if (yes) {
+      asksRefused = []
+      if (!why) allowed.add(q.dev)
+    } else noteRefusal(q.dev, why)
     for (const p of [...q.peers]) {
       p.question = null
       const req = p.held
@@ -1605,8 +1633,9 @@ async function agent(o) {
     showState()
     return true
   }
-  /** A question whose devices all left is withdrawn. */
-  function withdraw(p) {
+  /** A question whose devices all left is withdrawn. It counts as one not allowed: leaving and
+   *  coming back would otherwise put a new one on this screen each time. */
+  function withdraw(p, why) {
     const q = p.question
     p.question = null
     p.held = null
@@ -1615,6 +1644,7 @@ async function agent(o) {
     questions.delete(q.dev)
     clearTimeout(q.timer)
     tray?.send(['unask', q.code.toUpperCase()])
+    if (why !== 'ended' && why !== 'room left') noteRefusal(q.dev, 'left') // not when this end closed it
     idleCheckpoint()
   }
   /** The open question shown as `code`, or null. */
@@ -1792,15 +1822,36 @@ async function agent(o) {
     const child = await run.spawning
     if (!child || run.done) return
     run.child = child
-    child.onData((stream, b) => {
-      sendBytes(p, stream === 'err' ? core.F.ERR : core.F.OUT, b)
+    // Gathered as a shell's output is: a program that writes a line at a time would send a frame
+    // for each, and a frame waits up to 15 ms for the channel on Windows.
+    let type = 0
+    let pending = []
+    let bytes = 0
+    let timer = null
+    const flushRun = () => {
+      clearTimeout(timer)
+      timer = null
+      const out = Buffer.concat(pending, bytes)
+      pending = []
+      bytes = 0
+      if (out.length) sendBytes(p, type, out)
       if (p.backlog > RUN_PAUSE && child.pause && !run.paused) {
         run.paused = true
         child.pause()
       }
+    }
+    child.onData((stream, b) => {
+      const next = stream === 'err' ? core.F.ERR : core.F.OUT
+      if (next !== type) flushRun()
+      type = next
+      pending.push(b)
+      bytes += b.length
+      if (bytes >= FLUSH_BYTES) flushRun()
+      else timer ??= setTimeout(flushRun, FLUSH_MS)
     })
     child.onExit((code) => {
       if (run.done) return
+      flushRun()
       send(p, core.F.EXIT, core.encodeJson({ code }))
       audit('exit', { device: p.code, code })
       endRun(run, 'finished')
@@ -2120,6 +2171,12 @@ async function agent(o) {
     allowed.clear()
     pwFails = []
     lockUntil = 0
+    forgetRefusals()
+  }
+  const forgetRefusals = () => {
+    refused.clear()
+    asksRefused = []
+    asksLockedUntil = 0
   }
 
   /** Turns terminal access on or off; resolves to info(), or to {error} when on was refused. */
@@ -2231,6 +2288,7 @@ async function agent(o) {
       persist({ ask: on })
       cfg.ask = on
       audit(on ? 'ask-on' : 'ask-off')
+      forgetRefusals()
       // Off means nobody is asked: the devices waiting go through as a new one would now.
       if (!asking()) for (const q of [...questions.values()]) decide(q, true, 'ask turned off')
       rehello()
@@ -2599,6 +2657,22 @@ async function startRoom(cfg) {
   return code ? { code } : { exit: fail(BAD_ROOM, 2) }
 }
 
+/** The short commit of the program the site serves now, from its first lines; '' when the site
+ *  does not answer. */
+async function releasedBuild() {
+  try {
+    const res = await fetch(`${ORIGIN}/urletc.mjs`, { headers: { Range: 'bytes=0-1999' }, signal: AbortSignal.timeout(5000) })
+    let text = ''
+    for await (const chunk of res.body) {
+      text += Buffer.from(chunk).toString('latin1')
+      if (text.length >= 2000) break
+    }
+    return /\/blob\/([0-9a-f]{7})[0-9a-f]{33}\//.exec(text)?.[1] ?? ''
+  } catch {
+    return ''
+  }
+}
+
 async function start(o) {
   const problem = platformProblem()
   if (problem) {
@@ -2621,7 +2695,9 @@ async function start(o) {
   // the update, and its agent then takes over Start with Windows. Sign-in (--hidden) and a run
   // from a checkout leave the running agent alone; so does an agent run from a checkout.
   const otherBuild = (i) => /^[0-9a-f]{7}$/.test(VERSION) && !o.hidden && (i.build === undefined || (/^[0-9a-f]{7}$/.test(i.build) && i.build !== VERSION))
-  if (running && (!current3(running) || otherBuild(running))) {
+  // Browsers name a second download "urletc (1).exe", so the file opened by hand can be the older
+  // one: when the running agent is what the site serves now, it stays.
+  if (running && (!current3(running) || (otherBuild(running) && !(running.build && running.build === (await releasedBuild()))))) {
     if (!(await stopRunning(running))) {
       process.stderr.write(`urletc could not stop the earlier version running (pid ${running.pid}).\n`)
       await holdWindow()

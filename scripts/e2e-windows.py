@@ -11,8 +11,8 @@ Asserted for each agent: status prints the room, name, terminal access, link and
 agent's --room is not saved; agent.json is tied to this computer's MachineGuid; `run` reaches it
 by agent id and by name, gets stdout and stderr apart and in UTF-8, the exit code of `exit`, of a
 native program and of a failing cmdlet, errors and progress as text and never CLIXML, quotes and
-backslashes over two lines as typed, and the allow-listed environment; what a command or a shell
-started dies with its job object; `connect` on a pseudo console of its own opens PowerShell in
+backslashes over two lines as typed, 4 MB of output whole, and the allow-listed environment; what
+a command or a shell started dies with its job object; `connect` on a pseudo console of its own opens PowerShell in
 the home folder and leaves with Ctrl+] q; a new file in the Startup folder is reported, and so is
 the Run value urletc, under its own Start with Windows label, whether a device writes the
 agent's own command there or other data; `stop`, which leaves no helper behind, the one kept
@@ -815,6 +815,11 @@ def suite(label, argv, own, own_label):
     check(f'{label}: run reaches it by its name in the room', rc == 0 and out.strip() == 'by-name', f'{rc} {out!r} {err[-300:]!r}')
     rc, out, err = run(link, 'cmd.exe /c exit 3')
     check(f"{label}: a native program's exit code comes back", rc == 3, f'{rc} {out!r} {err[-300:]!r}')
+    # Twice what a device may be behind before it is dropped, a line at a time.
+    t1 = time.time()
+    rc, out, err = run(link, "[Console]::Out.Write((('x' * 99) + \"`n\") * 40000)")
+    check(f'{label}: 4 MB of output arrives whole, its program waiting for the channel', rc == 0 and out.count('x' * 99) == 40000, f"{rc} {len(out)} characters {err[-300:]!r}")
+    print(f'  [{label}] 4 MB in {time.time() - t1:.1f} s', flush=True)
     rc, out, err = run(link, "Get-Item 'C:\\nope-urletc-e2e'")
     check(f'{label}: a failing cmdlet exits 1 with its error as text on stderr', rc == 1 and 'nope-urletc-e2e' in err and 'CLIXML' not in err, f'{rc} {out!r} {err[-300:]!r}')
     tricky = 'q"\\" \\\\x"y %PATH% ^&|<> \\'

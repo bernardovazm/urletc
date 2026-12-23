@@ -202,7 +202,7 @@ export const questionArgs = () => ['-NoLogo', '-NoProfile', '-NonInteractive', '
 /** 'yes', 'no', or 'unavailable' when the dialog could not be shown, from the question's exit code. */
 export const questionAnswer = (code) => (code === 6 ? 'yes' : code === 7 ? 'no' : 'unavailable')
 
-/** Asks `texts` ({en, pt, es}, or one English string) with Yes (the default) and No; resolves
+/** Asks `texts` ({en, pt, es}, or one English string) with Yes and No (the default); resolves
  *  to questionAnswer's answer. */
 export function ask(texts) {
   const t = typeof texts === 'string' ? { en: texts } : texts
@@ -522,6 +522,9 @@ export async function startHelper(dir) {
     next: (type) => new Promise((resolve) => waiting.push({ type, resolve })),
     exited,
     alive: () => !gone && child.stdin.writable,
+    // Reading stops, the pipe fills, and the helper and the program behind it wait.
+    pause: () => child.stdout.pause(),
+    resume: () => child.stdout.resume(),
     error: () => errText,
     quit() {
       if (!child.stdin.writable) return
@@ -652,6 +655,8 @@ export async function winPty({ dir, argv, cwd, env, cols, rows }) {
   const pid = await begin(h, 1, cols, rows, windowsCommandLine(argv), cwd, env)
   return {
     pid,
+    pause: h.pause,
+    resume: h.resume,
     onData: (fn) => h.on(T.OUT, fn),
     onExit: exitOf(h),
     write: (b) => h.send(T.IN, Buffer.from(b)),
@@ -687,6 +692,8 @@ export async function winExec({ dir, command, cwd, env }) {
   const pid = await begin(h, 2, 0, 0, line, cwd, env)
   return {
     pid,
+    pause: h.pause,
+    resume: h.resume,
     onData(fn) {
       dataFn = fn
       for (const [stream, b] of early.splice(0)) fn(stream, b)
@@ -703,7 +710,7 @@ export async function winExec({ dir, command, cwd, env }) {
  * and the tray words them in the display language (English, Portuguese or Spanish).
  *   agent -> tray  state <code> <name> <access 0|1> <link> <autostart 0|1> <devices, comma list>
  *                        <ask 0|1> <password as shown, or empty> <idle minutes, 0 never>
- *                  notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw
+ *                  notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw | refused
  *                         | error <access|autostart|setting|ai> <detail>
  *                  join [bad | failed <detail>] (the Join window)  |  rename [bad] (the Rename window)
  *                  show (a balloon with the state)  |  ask <DEVICE> <account>  |  unask <DEVICE>

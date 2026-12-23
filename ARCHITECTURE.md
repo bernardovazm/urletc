@@ -1134,7 +1134,7 @@ key, the handshake transcripts and the frame format.
   or error closes (`run … | head`) it ends the command and exits 141.
 - **State.** Under `%LOCALAPPDATA%\urletc\term` or `$XDG_STATE_HOME/urletc/term`
   (`URLETC_TERM_HOME` replaces it for tests): directory 0700, files 0600, set again on every write.
-  `agent.json` is v3 `{v, machine, code, name, hideLan, allowRoot, access, ask, password, idle, key}`,
+  `agent.json` is v3 `{v, machine, code, name, noLan, allowRoot, access, ask, password, idle, key}`,
   `key` being the agent's Ed25519 private key (PKCS#8). A file from the earlier version keeps
   machine, name, allowRoot and key, so pins and the control pipe's name stay; its room and
   password reach nothing now and are dropped, `code` is unset, and the settings it lacked take
@@ -1348,8 +1348,8 @@ key, the handshake transcripts and the frame format.
   and a global IPv6 address are sent by default, because two devices behind one NAT that does not
   loop connections back meet only through them; `--no-lan` drops host candidates from the
   descriptions and ICE events of the agent, `connect` and `run` and turns IPv6 off, so only
-  server-reflexive (and relay) addresses reach the other side. agent.json stores it as `hideLan`;
-  the `lan: false` earlier versions wrote by default is ignored. The agent counts inbound bytes per connection before Trystero reassembles anything (its
+  server-reflexive (and relay) addresses reach the other side. agent.json stores it as `noLan`;
+  the `lan: false` and `hideLan: true` that earlier versions wrote unasked are ignored. The agent counts inbound bytes per connection before Trystero reassembles anything (its
   reassembly is uncapped) and closes a connection past 1 MiB/s; it drops a device past 400 frames
   a second, a device without a shell that sends more than 8 frames, and one 2 MiB behind on
   output. Trystero waits at most 10 s for a full data channel and then drops the rest of a message

@@ -478,7 +478,7 @@ check(
     }
   check(
     'files: agent.json is made on first use, tied to this machine, with a key, terminal access on, ask off, no password, no idle turn-off and no room',
-    Object.keys(c1).join() === 'v,machine,name,hideLan,allowRoot,access,ask,password,idle,key' &&
+    Object.keys(c1).join() === 'v,machine,name,noLan,allowRoot,access,ask,password,idle,key' &&
       c1.ask === false &&
       c1.password === null &&
       c1.idle === 0 &&
@@ -486,7 +486,7 @@ check(
       c1.machine === machine &&
       c1.name === core.defaultName(os.hostname()) &&
       c1.access === true &&
-      c1.hideLan === false &&
+      c1.noLan === false &&
       !c1.allowRoot &&
       typeof c1.key === 'string',
     JSON.stringify({ ...c1, key: '…' }),
@@ -542,35 +542,35 @@ check(
   check(
     'files: agent.json of the earlier version keeps its key, name and options; its room and password are dropped and no room is set',
     on.status === 0 &&
-      Object.keys(c4).join() === 'v,machine,name,hideLan,allowRoot,access,ask,password,idle,key' &&
+      Object.keys(c4).join() === 'v,machine,name,noLan,allowRoot,access,ask,password,idle,key' &&
       c4.password === null &&
       c4.v === 3 &&
       c4.key === c1.key &&
       c4.name === 'ana-pc' &&
-      c4.hideLan === false &&
+      c4.noLan === false &&
       c4.allowRoot === true &&
       c4.access === true &&
       !JSON.stringify(c4).includes(P),
     JSON.stringify({ ...c4, key: c4.key === c1.key ? 'kept' : 'changed' }),
   )
-  // lan: false was the default every install saved before hideLan, so it is ignored; hideLan is kept.
-  writeFileSync(file, JSON.stringify({ ...c4, hideLan: undefined, lan: false }))
+  // lan: false was a default and hideLan: true a bug's doing, so both are ignored; noLan is kept.
+  writeFileSync(file, JSON.stringify({ ...c4, noLan: undefined, hideLan: true, lan: false }))
   cli(['access', 'on'])
   const c6 = JSON.parse(readFileSync(file, 'utf8'))
-  writeFileSync(file, JSON.stringify({ ...c4, hideLan: true }))
+  writeFileSync(file, JSON.stringify({ ...c4, noLan: true }))
   cli(['access', 'on'])
   const c7 = JSON.parse(readFileSync(file, 'utf8'))
   check(
-    'files: an earlier lan: false gives way to sharing addresses, the default; a saved hideLan: true stays',
-    c6.hideLan === false && !('lan' in c6) && c7.hideLan === true,
-    JSON.stringify([c6.hideLan, c6.lan, c7.hideLan]),
+    'files: an earlier lan: false or hideLan: true gives way to sharing addresses, the default; a saved noLan: true stays',
+    c6.noLan === false && !('lan' in c6) && !('hideLan' in c6) && c7.noLan === true,
+    JSON.stringify([c6.noLan, c6.lan, c6.hideLan, c7.noLan]),
   )
   writeFileSync(file, JSON.stringify({ ...c3, machine: 'another-computer', lan: true }))
   cli(['access', 'off'])
   const c5 = JSON.parse(readFileSync(file, 'utf8'))
   check(
     'files: agent.json written on another computer gets a fresh key and no room or options',
-    c5.machine === machine && c5.key !== c3.key && c5.code === undefined && c5.hideLan === false && c5.name === core.defaultName(os.hostname()) && mode(file) === 0o600,
+    c5.machine === machine && c5.key !== c3.key && c5.code === undefined && c5.noLan === false && c5.name === core.defaultName(os.hostname()) && mode(file) === 0o600,
     JSON.stringify({ ...c5, key: '…' }),
   )
   rmSync(home, { recursive: true, force: true })

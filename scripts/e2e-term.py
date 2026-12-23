@@ -802,8 +802,8 @@ try:
         log_a = os.path.join(ENV_A['URLETC_TERM_HOME'], 'agent.log')
         check(
             'start: its room and options are saved and its log is private',
-            saved.get('code') == CODE and saved['name'] == 'alpha-pc' and saved.get('hideLan') is False and saved['allowRoot'] is True and saved['access'] is True and oct(os.stat(log_a).st_mode & 0o777) == '0o600',
-            str({k: saved.get(k) for k in ('code', 'name', 'hideLan', 'allowRoot', 'access')}),
+            saved.get('code') == CODE and saved['name'] == 'alpha-pc' and saved.get('noLan') is False and saved['allowRoot'] is True and saved['access'] is True and oct(os.stat(log_a).st_mode & 0o777) == '0o600',
+            str({k: saved.get(k) for k in ('code', 'name', 'noLan', 'allowRoot', 'access')}),
         )
         r = cli('start', env=ENV_A)
         check('start: a second start finds it running and prints its status', r.returncode == 0 and info(r.stdout)['agent'] == id_a and info(r.stdout)['room'] == CODE.upper(), r.stdout + r.stderr)
@@ -831,6 +831,9 @@ try:
             all(r.returncode == 0 for r in ons) and all(control_status(env).get('ask') is True and agent_json(env).get('ask') is True for env in (ENV_A, ENV_B)),
             ' | '.join((r.stdout + r.stderr)[-200:] for r in ons),
         )
+
+        # A setting saved by a running agent used to turn --no-lan on for its next start.
+        check('ask on: saving it leaves local addresses shared', agent_json(ENV_A).get('noLan') is False, str(agent_json(ENV_A).get('noLan')))
 
         # ---------- Tools > Shells, and a terminal in a tab ----------
         d1, shells = in_room(browser, CODE, 'shells')

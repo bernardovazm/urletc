@@ -525,7 +525,7 @@ function saveConfig(c) {
   const { machine, code, name, lan, allowRoot, access, ask, password, idle, key } = c
   writePrivate(
     statePath('agent.json'),
-    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, hideLan: !lan, allowRoot, access, ask, password: password || null, idle, key }, null, 2)}\n`,
+    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, noLan: !lan, allowRoot, access, ask, password: password || null, idle, key }, null, 2)}\n`,
   )
 }
 
@@ -561,8 +561,9 @@ async function loadConfig() {
     machine,
     code: (v3 && core.normCode(c.code)) || '',
     name: (same && core.normName(c.name)) || core.defaultName(os.hostname()),
-    // hideLan replaced lan, whose false was the default every install saved: lan is ignored.
-    lan: !(same && c.hideLan === true),
+    // Two earlier names are ignored, because each came to hold a "no" nobody had chosen: lan,
+    // whose false was the default, and hideLan, set by any setting changed on a running agent.
+    lan: !(same && c.noLan === true),
     allowRoot: same && !!c.allowRoot,
     access: same && typeof c.access === 'boolean' ? c.access : ACCESS_DEFAULT,
     ask: v3 && typeof c.ask === 'boolean' ? c.ask : ASK_DEFAULT,
@@ -575,7 +576,7 @@ async function loadConfig() {
     machine: c.machine,
     code: c.code || '',
     name: c.name,
-    lan: typeof c.hideLan === 'boolean' ? !c.hideLan : undefined,
+    lan: typeof c.noLan === 'boolean' ? !c.noLan : undefined,
     allowRoot: c.allowRoot,
     access: c.access,
     ask: c.ask,
@@ -588,10 +589,10 @@ async function loadConfig() {
 }
 
 /** agent.json as it is on disk now when it is still the file `cfg` came from (this version,
- *  this machine, this key), else null. */
+ *  this machine, this key), with lan as saveConfig takes it, else null. */
 function savedConfig(cfg) {
   const c = readJson(statePath('agent.json'))
-  return c?.v === CONFIG_VERSION && c.machine === cfg.machine && c.key === cfg.key ? c : null
+  return c?.v === CONFIG_VERSION && c.machine === cfg.machine && c.key === cfg.key ? { ...c, lan: c.noLan !== true } : null
 }
 
 /** The agent's signing key and its public half, from agent.json's pkcs8. */

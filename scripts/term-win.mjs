@@ -670,6 +670,42 @@ export async function winPty({ dir, argv, cwd, env, cols, rows }) {
   }
 }
 
+// PowerShell formats all a script prints as one stream, laid out for its first object: a second
+// statement's objects then come out as blank lines, with no error. So each statement of a command
+// that has several gets an Out-Default of its own. Programs are left alone, since they write
+// straight to the output, and so is anything that is not a plain pipeline.
+const EACH_STATEMENT = String.raw`function Split-UrletcOutput([string]$c) {
+  try {
+    $t = $null; $e = $null
+    $a = [Management.Automation.Language.Parser]::ParseInput($c, [ref]$t, [ref]$e)
+    if ($e.Count -or -not $a.EndBlock -or $a.EndBlock.Statements.Count -lt 2) { return $c }
+    for ($i = $a.EndBlock.Statements.Count - 1; $i -ge 0; $i--) {
+      $s = $a.EndBlock.Statements[$i]
+      if ($s -isnot [Management.Automation.Language.PipelineAst]) { continue }
+      $l = $s.PipelineElements[$s.PipelineElements.Count - 1]
+      if ($l -is [Management.Automation.Language.CommandAst]) {
+        $n = $l.GetCommandName()
+        if (-not $n) { continue }
+        $k = Get-Command $n -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($k -and $k.CommandType -eq 'Application') { continue }
+      } elseif ($l.Expression -is [Management.Automation.Language.UnaryExpressionAst]) { continue }
+      $c = $c.Insert($s.Extent.EndOffset, ' | Out-Default')
+    }
+  } catch { }
+  $c
+}`
+
+/** The script Windows PowerShell runs for a command: UTF-8 output, no progress, and the exit
+ *  code of the last program, or 1 when the last statement failed. */
+export function execScript(command) {
+  // PowerShell takes the typographic single quotes for plain ones, so those are doubled too.
+  const quoted = command.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')
+  const after = '$ok=$?; if ($LASTEXITCODE) {exit $LASTEXITCODE}; if (-not $ok) {exit 1}'
+  return `$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false; $global:LASTEXITCODE=0
+${EACH_STATEMENT}
+. ([scriptblock]::Create((Split-UrletcOutput '${quoted}') + [char]10 + '${after}'))`
+}
+
 /**
  * One PowerShell command with no console, standard output and error apart, then its exit
  * code; in a job object like the shell. The script goes as one -Command argument, quoted by
@@ -678,8 +714,7 @@ export async function winPty({ dir, argv, cwd, env, cols, rows }) {
  * nobody sees it and drawing it slows downloads several times over.
  */
 export async function winExec({ dir, command, cwd, env }) {
-  const script = `$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=New-Object Text.UTF8Encoding $false; $global:LASTEXITCODE=0\n${command}\n$ok=$?; if ($LASTEXITCODE) {exit $LASTEXITCODE}; if (-not $ok) {exit 1}`
-  const line = windowsCommandLine([powershell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script])
+  const line = windowsCommandLine([powershell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', execScript(command)])
   // CreateProcess takes at most 32767 characters.
   if (line.length >= 32767) throw new Error(`The command is too long for Windows PowerShell: ${command.length} characters, at most about 32000.`)
   const h = await takeHelper(dir)

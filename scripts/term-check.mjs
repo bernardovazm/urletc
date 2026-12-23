@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
 import * as core from '../src/p2p/term-core.mjs'
 import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
-import { cleanWinEnv, OWN_RUN_LABEL, questionAnswer, questionArgs, splitOwnRun, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
+import { cleanWinEnv, execScript, OWN_RUN_LABEL, questionAnswer, questionArgs, splitOwnRun, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
 import { detachedManifest, FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
 import {
   ACCESS_DEFAULT,
@@ -717,6 +717,8 @@ check(
 }
 {
   // CommandLineToArgvW: backslashes are literal unless they precede a quote.
+  // Windows PowerShell ends a quoted text at a typographic quote as well.
+  check('exec script: the command is one quoted text, whatever quotes it holds', execScript("a 'b' \u2018c\u2019").includes("(Split-UrletcOutput 'a ''b'' \u2018\u2018c\u2019\u2019')"))
   const line = windowsCommandLine(['C:\\Program Files\\x.exe', 'plain', 'a b', 'say "hi"', 'C:\\dir\\', ''])
   check('windows: arguments are quoted the way CommandLineToArgvW reads them back', line === '"C:\\Program Files\\x.exe" plain "a b" "say \\"hi\\"" C:\\dir\\ ""', line)
   const wenv = cleanWinEnv(

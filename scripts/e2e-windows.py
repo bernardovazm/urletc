@@ -813,6 +813,8 @@ def suite(label, argv, own, own_label):
     check(f'{label}: run gets stdout and stderr apart, in UTF-8, and the code of exit', rc == 7 and out.strip() == f'out-{text}' and f'err-{text}' in err and 'out-' not in err, f'{rc} {out!r} {err[-300:]!r}')
     rc, out, err = run(link_of(code, v['name']), "Write-Output 'by-name'")
     check(f'{label}: run reaches it by its name in the room', rc == 0 and out.strip() == 'by-name', f'{rc} {out!r} {err[-300:]!r}')
+    rc, out, err = run(link, "[pscustomobject]@{First=1}; [pscustomobject]@{Second='shown'}; cmd.exe /c echo third")
+    check(f'{label}: objects of a later statement are printed too, in order', rc == 0 and re.search(r'First.*Second.*shown.*third', out, re.S) is not None, f'{rc} {out!r} {err[-300:]!r}')
     rc, out, err = run(link, 'cmd.exe /c exit 3')
     check(f"{label}: a native program's exit code comes back", rc == 3, f'{rc} {out!r} {err[-300:]!r}')
     # Twice what a device may be behind before it is dropped, a line at a time.

@@ -1,0 +1,11 @@
+{
+  "name": {
+    "message": "urletc: your AI chat in urletc"
+  },
+  "description": {
+    "message": "Ask Gemini or ChatGPT from urletc, with your own session there and no key. The reply comes back into urletc."
+  },
+  "open": {
+    "message": "Open the AI chat in urletc"
+  }
+}

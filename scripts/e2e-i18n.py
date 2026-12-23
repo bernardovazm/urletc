@@ -120,16 +120,16 @@ def survey(pg, lang, label):
         left = english_left(pg, english)
         check(f'{label}: the {tool} card shows no English the catalog translates', not left, str(left[:20]))
 
-    pg.locator('.topbar .ai-toggle').click()
+    pg.evaluate("location.hash = '#/t/ask-ai'")
     pg.wait_for_selector('.ai-panel .ai-setup:not(.hidden)', timeout=10000)
+    pg.locator('.ai-advanced > summary').click()
     left = english_left(pg, english)
     check(f'{label}: the AI chat setup shows no English the catalog translates', not left, str(left[:20]))
-    pg.locator('.ai-setup input[name=ai-provider][value=paste]').check()
-    pg.locator('.ai-setup button.primary').click()
+    pg.locator('.ai-site[data-site=Gemini]').click()
     pg.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=10000)
     left = english_left(pg, english)
     check(f'{label}: the AI chat shows no English the catalog translates', not left, str(left[:20]))
-    pg.locator('.topbar .ai-toggle').click()
+    pg.locator('.ai-head button').last.click()
 
     # Playwright's headless shell (Chromium 159) crashes the renderer on
     # SpeechRecognition.available({processLocally: true}); Chrome and full Chromium answer it.

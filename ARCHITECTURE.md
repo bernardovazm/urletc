@@ -534,26 +534,48 @@ automatically when nothing has to be downloaded first (default), only on a click
   settings CDN.
 
 ### 4.6 AI chat
-A panel beside the feed (`src/shell/ai/`), opened from the top bar or the AI chat tool, holds
-one conversation about the page. Each request carries the page as context, and a command the
-model proposes runs on a computer in the room (5.8) when its Run is pressed, with the output
-going back to the model. There is no backend: the browser calls the model API itself, or the
-person carries the text to a chat site.
+A panel beside the feed (`src/shell/ai/`), opened by the AI chat tool and on the top bar only
+once pinned from Tools, holds one conversation about the page. Each request carries the page
+as context, and a command the model proposes runs on a computer in the room (5.8) when its
+Run is pressed, with the output going back to the model. There is no backend. The way in is a
+chat site the person already uses, with no key: the browser extension asks it, or the person
+copies and pastes. API keys and local models sit behind Advanced in the setup.
 
-- **How it answers** (`providers.ts`). An OpenAI-compatible streaming client covers Gemini
-  (the default, through `generativelanguage.googleapis.com/v1beta/openai`, model
-  `gemini-3.5-flash-lite`, whose free tier needs only a Google account), OpenRouter, OpenAI,
-  Groq, Mistral, DeepSeek, and Ollama (`localhost:11434`) and LM Studio (`localhost:1234`) on
-  this computer. Anthropic has its own adapter and the
-  `anthropic-dangerous-direct-browser-access` header. Every origin is in `connect-src`, in
-  `vercel.json` and `vite.config.ts` alike, so no other host can be reached. OpenRouter also
-  signs in with PKCE: the page redirects to `openrouter.ai/auth`, and the `?code=` it comes
-  back with is exchanged at `/api/v1/auth/keys` for a key, with the verifier kept in
-  sessionStorage. Chrome's Prompt API (`LanguageModel`) answers on the device where it is
-  available, for an English or Spanish page only. Copy and paste needs no key: the first turn copies the system prompt with the
-  question, a link opens the chat site (prefilled where `?q=` works, measured in 2026-12:
-  ChatGPT 60,000 characters, Claude fills in only, Gemini takes nothing from a link), and the
-  reply pasted back joins the conversation. Later turns copy only what is new.
+- **Chat sites.** The setup lists them (`SITES`). Without the extension, a question goes on the
+  clipboard, a link opens the site (prefilled where `?q=` works, measured in 2026-12: ChatGPT
+  60,000 characters, Claude fills in only, Gemini takes nothing from a link), and the reply
+  pasted back joins the conversation. A site that did not give the last answer is sent the
+  system prompt, the page and the conversation so far; after that, only what is new.
+- **Extension** (`extension/`, MV3, `storage` as its only permission). Asks Gemini and ChatGPT
+  in a tab it opens beside urletc, under the person's own session, and returns the reply as
+  Markdown. `page.js` runs in urletc's page and talks to `bridge.ts` over
+  `window.postMessage`, own window and origin only; `background.js` pairs each urletc tab with
+  one chat tab per site; `site.js` fills the site's box, presses send and reads the reply. It
+  connects only to a tab the extension opened, matched by a mark that tab's address carried,
+  so chats the person has open are neither read nor typed into. A chat tab since moved to
+  another conversation answers `lost`, and a new chat starts with the conversation so far.
+  Selectors read structure, never labels, so they hold in every interface language.
+  A site that shows a dialog or no box (sign-in, terms, a check) is reported with a button to
+  that tab, and nothing in it is pressed for the person.
+  A hidden tab gets no animation frames or resize notices and one timer run a second, and both
+  sites wait on those to draw: `awake.js` runs all three on the worker's ticks, in that tab
+  only. Measured 2026-12-22 in Chromium 159, signed out, with the chat tab hidden: a first
+  question of 24,000 characters is answered in 12 to 18 s on either site, later ones in about
+  4 s on Gemini and 3 to 15 s on ChatGPT, which takes as long for those with its tab shown.
+  Signed out, Gemini asks for a sign-in after two questions in a chat. `npm run extension`
+  zips it for the stores; `EXTENSION_URL` in `providers.ts` is the install link the setup
+  shows, empty until a store lists it. `scripts/e2e-ai-site.py` runs it in full Chromium
+  against stand-ins for both sites.
+- **Advanced** (`ADVANCED` in `providers.ts`). An OpenAI-compatible streaming client covers
+  Gemini (`generativelanguage.googleapis.com/v1beta/openai`, model `gemini-3.5-flash-lite`,
+  whose free tier needs only a Google account), OpenRouter, OpenAI, Groq, Mistral, DeepSeek,
+  and Ollama (`localhost:11434`) and LM Studio (`localhost:1234`) on this computer. Anthropic
+  has its own adapter and the `anthropic-dangerous-direct-browser-access` header. Every origin
+  is in `connect-src`, in `vercel.json` and `vite.config.ts` alike, so no other host can be
+  reached. OpenRouter also signs in with PKCE: the page redirects to `openrouter.ai/auth`, and
+  the `?code=` it comes back with is exchanged at `/api/v1/auth/keys` for a key, with the
+  verifier kept in sessionStorage. Chrome's Prompt API (`LanguageModel`) answers on the device
+  where it is available, for an English or Spanish page only.
 - **Keys** are kept in the encrypted store (`ai-key:<provider>`, src/core/store.ts), go only
   to their own provider's origin, and are masked out of any text sent, along with the codes
   below. Errors are reported by status: a refused key, a rate limit with its Retry-After, and

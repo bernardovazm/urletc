@@ -1,0 +1,104 @@
+// The page's side of the browser extension (extension/, ARCHITECTURE 4.6). Its content script
+// runs in this page and answers over window.postMessage, so no extension id is needed and the
+// same code works in every browser. It asks a chat site in a tab of its own, with the
+// person's session there, and hands the reply back as Markdown.
+
+import { t } from '../../core/i18n'
+
+export interface Extension {
+  version: string
+  /** The sites it can ask, by Site.drive (providers.ts). */
+  sites: string[]
+}
+
+/** Why a site gave no answer, as extension/site.js and background.js name it. */
+export class SiteError extends Error {
+  constructor(readonly code: string) {
+    super(code)
+  }
+}
+
+/** What to tell the person about a SiteError. */
+export function siteErrorText(code: string, site: string): string {
+  if (code === 'signin') return t('{site} wants something first, usually signing in. Do it in its tab, then ask again.', { site })
+  if (code === 'busy') return t('{site} is still writing an earlier answer.', { site })
+  if (code === 'load') return t('{site} did not open. Check the connection.', { site })
+  if (code === 'reload') return t('The extension was updated. Reload this page to use it.')
+  if (code === 'silent' || code === 'long') return t('{site} did not finish an answer. See what its tab shows.', { site })
+  if (code === 'closed') return t("{site}'s tab was closed or reloaded before the answer ended.", { site })
+  return t('{site} may have changed its page, and the extension could not ask there. Copy and paste still works.', { site })
+}
+
+type Event = { id: string; ev: string; version?: string; sites?: string[]; text?: string; code?: string }
+const listeners = new Map<string, (e: Event) => void>()
+let listening = false
+const post = (m: Record<string, unknown>) => window.postMessage({ ...m, urletc: 'to-extension' }, location.origin)
+
+function open(fn: (e: Event) => void): string {
+  if (!listening) {
+    listening = true
+    window.addEventListener('message', (e) => {
+      const m = e.data as (Event & { urletc?: string }) | null
+      if (e.source === window && e.origin === location.origin && m?.urletc === 'from-extension') listeners.get(m.id)?.(m)
+    })
+  }
+  const id = crypto.randomUUID()
+  listeners.set(id, fn)
+  return id
+}
+
+/** The extension, when this browser has it and it reaches this page. */
+export function findExtension(): Promise<Extension | null> {
+  return new Promise((resolve) => {
+    const done = (x: Extension | null) => {
+      listeners.delete(id)
+      clearTimeout(timer)
+      resolve(x)
+    }
+    const id = open((e) => done(e.ev === 'hello' ? { version: String(e.version ?? ''), sites: Array.isArray(e.sites) ? e.sites : [] } : null))
+    const timer = setTimeout(() => done(null), 400)
+    post({ id, op: 'hello' })
+  })
+}
+
+/** Brings the site's tab forward. */
+export const showSite = (site: string): void => post({ id: crypto.randomUUID(), op: 'show', site })
+
+/** Asks a site and yields its reply so far, whole each time. `fresh` starts a new chat there;
+ *  otherwise the question continues the one this page began. */
+export async function* askSite(o: { site: string; prompt: string; fresh: boolean; signal: AbortSignal; onSent: () => void }): AsyncGenerator<string> {
+  if (o.signal.aborted) return
+  const queue: Event[] = []
+  let wake = () => {}
+  let over = false
+  const id = open((e) => {
+    queue.push(e)
+    wake()
+  })
+  const stop = () => post({ id, op: 'stop' })
+  o.signal.addEventListener('abort', stop)
+  try {
+    post({ id, op: 'ask', site: o.site, prompt: o.prompt, fresh: o.fresh })
+    // The content script answers at once, so silence means it is gone.
+    let quiet: number | undefined = window.setTimeout(() => {
+      queue.push({ id, ev: 'error', code: 'reload' })
+      wake()
+    }, 5000)
+    for (;;) {
+      if (!queue.length) await new Promise<void>((r) => (wake = r))
+      const e = queue.shift()
+      if (!e) continue
+      clearTimeout(quiet)
+      quiet = undefined
+      if (e.ev === 'sent') o.onSent()
+      over = e.ev === 'done' || (e.ev === 'error' && e.code !== 'reload')
+      if (e.ev === 'error') throw new SiteError(e.code ?? '')
+      if ((e.ev === 'text' || e.ev === 'done') && e.text) yield e.text
+      if (e.ev === 'done') return
+    }
+  } finally {
+    if (!over) stop()
+    listeners.delete(id)
+    o.signal.removeEventListener('abort', stop)
+  }
+}

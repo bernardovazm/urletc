@@ -1159,10 +1159,14 @@ with sync_playwright() as p:
     _jf = page.locator('details.card[data-tool="json-format"] textarea').last
     _jf.wait_for(timeout=5000)
     _jf.fill('{"probe":"ai-ctx-7731"}')
-    page.locator('.topbar .ai-toggle').click()
+    check('ai: no AI control on the top bar until one is pinned', page.locator('.topbar [data-tool="ask-ai"], .topbar .ai-toggle').count() == 0)
+    page.evaluate("location.hash = '#/t/ask-ai'")
     page.wait_for_selector('.ai-panel:not(.hidden) .ai-setup:not(.hidden)', timeout=5000)
-    _presets = page.locator('.ai-setup input[name=ai-provider]').evaluate_all('(xs) => xs.map((x) => x.value)')
-    check('ai: setup offers Gemini first and copy-and-paste second', _presets[:2] == ['gemini', 'paste'], str(_presets))
+    _sites = page.locator('.ai-setup .ai-site').evaluate_all('(xs) => xs.map((x) => x.dataset.site)')
+    check('ai: setup offers the chat sites, and nothing about keys is in sight',
+          _sites[:2] == ['Gemini', 'ChatGPT'] and not page.locator('.ai-setup input').first.is_visible(), str(_sites))
+    page.locator('.ai-advanced > summary').click()
+    page.locator('.ai-setup input[name=ai-provider][value=gemini]').check()
     _AI_KEY = 'AIzaSyE2EKEY-0123456789abcdefghijklmn'
     page.fill('.ai-setup input[type=password]', _AI_KEY)
     page.locator('.ai-setup button.primary', has_text='Use it').click()
@@ -1199,9 +1203,16 @@ with sync_playwright() as p:
     poll_page(page, lambda: page.locator('.ai-panel.ai-busy').count() == 0, 10)
     page.locator('.ai-panel .ai-provider').click()
     page.wait_for_selector('.ai-setup:not(.hidden)', timeout=5000)
-    page.locator('.ai-setup input[name=ai-provider][value=paste]').check()
-    page.locator('.ai-setup button.primary', has_text='Use it').click()
+    page.locator('.ai-setup .ai-site[data-site=Gemini]').click()
     page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=5000)
+    page.fill('.ai-input', 'Moving here')
+    page.press('.ai-input', 'Enter')
+    page.wait_for_selector('.ai-paste textarea', timeout=5000)
+    _clip = page.evaluate('navigator.clipboard.readText()') or ''
+    check('ai paste: a site new to the conversation gets the page and what was said',
+          'ai-ctx-7731' in _clip and 'What is on this page?' in _clip and _clip.strip().endswith('Moving here') and _AI_KEY not in _clip and OWN_CODE not in _clip.lower(), repr(_clip[-160:]))
+    page.fill('.ai-paste textarea', 'Pasted answer 4411')
+    page.locator('.ai-paste button', has_text='Add the reply').click()
     page.fill('.ai-input', 'And now?')
     page.press('.ai-input', 'Enter')
     page.wait_for_selector('.ai-paste textarea', timeout=5000)
@@ -1215,12 +1226,26 @@ with sync_playwright() as p:
     check('ai: only the first turn called the model', len(_ai_bodies) == 1, str(len(_ai_bodies)))
     page.locator('.ai-panel button[aria-label="New chat"]').click()  # the page's dialog handler accepts the confirm
     check('ai: New chat empties the conversation', poll_page(page, lambda: page.locator('.ai-turn').count() == 0, 3))
-    page.locator('.topbar .ai-toggle').click()
-    check('ai: the top-bar control closes the panel', poll_page(page, lambda: not page.locator('.ai-panel').is_visible(), 3))
-    page.evaluate("location.hash = '#/t/ask-ai'")
-    check('ai: the AI chat tool opens the panel', poll_page(page, lambda: page.locator('.ai-panel').is_visible(), 5))
-    page.locator('.topbar .ai-toggle').click()
-    poll_page(page, lambda: not page.locator('.ai-panel').is_visible(), 3)
+    page.locator('.ai-panel button[aria-label="Close the AI panel"]').click()
+    check('ai: its close button closes the panel, and focus goes to Tools',
+          poll_page(page, lambda: not page.locator('.ai-panel').is_visible(), 3) and page.evaluate("document.activeElement.classList.contains('tools-btn')"))
+    page.locator('.topbar .tools-btn').click()
+    page.locator('.tool-item > button.tool-open', has_text='AI chat').click()
+    check('ai: the AI chat entry under Tools opens the panel', poll_page(page, lambda: page.locator('.ai-panel').is_visible(), 5))
+    page.locator('.topbar .tools-btn').click()
+    page.locator('.tool-item .pin-toggle[aria-label="Pin AI chat"]').click()
+    page.keyboard.press('Escape')
+    _aipin = page.locator('.topbar .tool-pin[data-tool="ask-ai"]')
+    _aipin.click()
+    _pin_closed = poll_page(page, lambda: not page.locator('.ai-panel').is_visible(), 3)
+    _aipin.click()
+    check('ai: pinned from Tools, its button on the bar closes and opens the panel',
+          _pin_closed and poll_page(page, lambda: page.locator('.ai-panel').is_visible(), 3))
+    _aipin.click()
+    page.locator('.topbar .tools-btn').click()
+    page.locator('.tool-item .pin-toggle[aria-label="Pin AI chat"]').click()
+    page.keyboard.press('Escape')
+    poll_page(page, lambda: not page.locator('.ai-panel').is_visible() and _aipin.count() == 0, 3)
     ctx.unroute('https://generativelanguage.googleapis.com/**')
     page.locator('details.card[data-tool="json-format"] > summary').last.click()
 
@@ -3208,7 +3233,7 @@ with sync_playwright() as p:
                 if not page.locator('.ai-panel').is_visible():
                     mount_failures.append(f'{tid}: the panel did not open')
                 else:
-                    page.locator('.topbar .ai-toggle').click()
+                    page.locator('.ai-panel button[aria-label="Close the AI panel"]').click()
             elif page.locator('details.card').count() <= cards_before:
                 mount_failures.append(f'{tid}: card did not render')
                 continue

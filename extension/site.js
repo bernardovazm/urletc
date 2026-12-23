@@ -1,0 +1,161 @@
+// Runs in a chat site's tab and does nothing until the background worker connects, which it
+// does only to a tab the extension opened. Puts the question in the site's own box, presses
+// its send button and reports the reply as it is written.
+// Selectors hold in every language of the sites, so none reads a label. ChatGPT serves two
+// pages, one signed out and one signed in, with different markup: each selector lists both.
+const DRIVERS = {
+  'gemini.google.com': {
+    editor: '.ql-editor[contenteditable="true"]',
+    send: 'input-area-v2 button:has(mat-icon[fonticon="arrow_upward"]), input-area-v2 button:has(mat-icon[fonticon="send"])',
+    stop: 'input-area-v2 button:has(mat-icon[fonticon="stop"])',
+    asked: 'user-query',
+    answers: 'model-response',
+    body: 'message-content',
+  },
+  'chatgpt.com': {
+    editor: 'textarea#mobile-composer-prompt, #prompt-textarea[contenteditable="true"]',
+    send: 'button[data-composer-submit]:not([data-stop-generating]), button[data-testid="send-button"]',
+    stop: 'button[data-stop-generating], button[data-testid="stop-button"]',
+    asked: '[data-message-role="user"], [data-message-author-role="user"]',
+    answers: '[data-message-role="assistant"], [data-message-author-role="assistant"]',
+    body: '[data-assistant-markdown-root], .markdown',
+  },
+}
+const EDITOR_MS = 20_000 // a site that shows no box by then wants a sign-in or a check
+const STEP_MS = 400 // between looks at the page; ticks come faster, for the frames
+const START_MS = 60_000
+const SETTLE_MS = 1_200
+const REFILL_MS = 12_000
+const LONGEST_MS = 10 * 60_000
+
+// A box over the page: signing in to go on, terms to accept, a check.
+const DIALOG = '[role="dialog"][aria-modal="true"], mat-dialog-container, dialog[open]'
+
+const site = DRIVERS[location.hostname]
+const one = (sel) => document.querySelector(sel)
+const asking = () => [...document.querySelectorAll(DIALOG)].some((d) => d.checkVisibility())
+const asked = () => document.querySelectorAll(site.asked).length
+const answers = () => document.querySelectorAll(site.answers)
+const squash = (s) => s.replace(/\s+/g, '')
+// The last answer given to urletc: while it is still on the page, so is its conversation.
+let lastNode = null
+
+const boxText = (editor) => editor?.value ?? editor?.innerText ?? ''
+
+/** Puts text in the site's editor and says whether all of it arrived. */
+function fill(editor, text) {
+  const whole = () => squash(boxText(editor)).length >= squash(text).length * 0.98
+  editor.focus()
+  document.execCommand('selectAll')
+  document.execCommand('insertText', false, text)
+  if (whole()) return true
+  document.execCommand('selectAll')
+  document.execCommand('delete')
+  const data = new DataTransfer()
+  data.setData('text/plain', text)
+  editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  return whole()
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'ask' || !site) return
+  let step = null // what each tick runs
+  let last = ''
+  let changed = 0
+  let looked = 0
+  const say = (m) => port.postMessage(m)
+  const fail = (code) => {
+    step = null
+    say({ ev: 'error', code })
+  }
+
+  const begin = (m) => {
+    const t0 = Date.now()
+    const late = () => Date.now() - t0 > EDITOR_MS + 25_000
+    let before = 0
+    let askedBefore = 0
+    let sent = 0
+    const waitEditor = () => {
+      const editor = one(site.editor)
+      // A conversation already begun, whose messages are not on the page yet or not any more:
+      // the person may have opened another of theirs in this tab, which is not typed into.
+      const missing = m.path && !lastNode?.isConnected && (location.pathname !== m.path || !answers().length)
+      if (editor && !missing) {
+        if (one(site.stop)) return Date.now() - t0 > EDITOR_MS ? fail('busy') : undefined
+        before = answers().length
+        askedBefore = asked()
+        if (!fill(editor, m.prompt)) return fail('fill')
+        step = waitSend
+      } else if (editor && Date.now() - t0 > 8_000) fail('lost')
+      else if (Date.now() - t0 > EDITOR_MS) fail('signin')
+    }
+    // Sent means the question shows in the conversation.
+    const taken = () => {
+      if (asked() <= askedBefore && answers().length <= before) return false
+      say({ ev: 'sent' })
+      step = follow
+      return true
+    }
+    const waitSend = () => {
+      if (sent && taken()) return // an earlier press, on a page slow to show it
+      const b = one(site.send)
+      if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+        say({ ev: 'pressed' })
+        b.click()
+        sent = Date.now()
+        step = waitTaken
+      } else if (late()) fail('send')
+    }
+    // A press before the page is ready does nothing and is repeated; a box emptied without a
+    // question, by a page that finished loading, is filled again, late enough that a slow page
+    // is not asked twice.
+    const waitTaken = () => {
+      const quiet = Date.now() - sent
+      if (taken()) return
+      if (late()) fail('send')
+      else if (quiet > 2_000 && asking()) fail('signin')
+      else if (one(site.stop)) return
+      else if (squash(boxText(one(site.editor)))) {
+        if (quiet > 3_000) step = waitSend
+      } else if (quiet > REFILL_MS) step = waitEditor
+    }
+    const follow = () => {
+      const now = Date.now()
+      const all = answers()
+      const node = all.length > before ? all[all.length - 1] : null
+      const parts = node ? [...node.querySelectorAll(site.body)] : []
+      const text = parts.map(replyText).filter(Boolean).join('\n\n')
+      if (text !== last) {
+        last = text
+        changed = now
+        say({ ev: 'text', text })
+      }
+      const writing = !!one(site.stop)
+      if (text && !writing && now - changed > SETTLE_MS) {
+        step = null
+        lastNode = node
+        say({ ev: 'done', text, path: location.pathname })
+      } else if (!text && !writing && now - sent > START_MS) fail(asking() ? 'signin' : 'silent')
+      else if (now - sent > LONGEST_MS) fail('long')
+    }
+    step = waitEditor
+    step()
+  }
+
+  port.onMessage.addListener((m) => {
+    if (m.op === 'ask') begin(m)
+    else if (m.op === 'tick') {
+      document.dispatchEvent(new Event('urletc-tick'))
+      if (Date.now() - looked < STEP_MS) return
+      looked = Date.now()
+      step?.()
+    } else if (m.op === 'stop') {
+      one(site.stop)?.click()
+      step = null
+      lastNode = [...answers()].pop() ?? null
+      say({ ev: 'done', text: last, path: location.pathname, stopped: true })
+    }
+  })
+  port.onDisconnect.addListener(() => (step = null))
+  say({ ev: 'ready', mark: sessionStorage.getItem('urletc-tab') })
+})

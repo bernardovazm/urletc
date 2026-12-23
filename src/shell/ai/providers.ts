@@ -1,9 +1,11 @@
-// Where the AI chat's answers come from (ARCHITECTURE 4.6). Each is called from this page with
-// the person's own key, sent only to that provider's origin, all of them listed in the CSP's
-// connect-src: an address typed in could not be reached, so there is no free-form endpoint.
-// One streaming client covers every OpenAI-compatible API; Anthropic and the browser's own
-// model have their own. "Copy and paste" calls nothing: the prompt goes to a chat site the
-// person already uses, and its reply is pasted back.
+// Where the AI chat's answers come from (ARCHITECTURE 4.6). The way in is a chat site the
+// person already uses, with no key: asked by the browser extension (bridge.ts) where it is
+// installed and knows the site, and otherwise by copy and paste. The rest are for whoever
+// has an API key or runs a model: each is called from this page with the person's own key,
+// sent only to that provider's origin, all of them listed in the CSP's connect-src, so an
+// address typed in could not be reached and there is no free-form endpoint. One streaming
+// client covers every OpenAI-compatible API; Anthropic and the browser's own model have
+// their own.
 
 import { currentLang, t } from '../../core/i18n'
 
@@ -30,6 +32,16 @@ export interface Preset {
 
 export const PRESETS: Preset[] = [
   {
+    id: 'paste',
+    name: '',
+    kind: 'paste',
+    needsKey: false,
+    model: '',
+    models: [],
+    budget: 24_000,
+    note: () => '',
+  },
+  {
     id: 'gemini',
     name: 'Google Gemini', // i18n-ignore product name
     kind: 'openai',
@@ -40,16 +52,6 @@ export const PRESETS: Preset[] = [
     keyUrl: 'https://aistudio.google.com/apikey',
     budget: 24_000,
     note: () => t('Free key from Google AI Studio, about 500 answers a day. On the free tier Google may use what is sent to improve its products.'),
-  },
-  {
-    id: 'paste',
-    name: '',
-    kind: 'paste',
-    needsKey: false,
-    model: '',
-    models: [],
-    budget: 24_000,
-    note: () => t('No key: the question goes to a chat site you already use, and you paste its reply back here.'),
   },
   {
     id: 'openrouter',
@@ -159,7 +161,8 @@ export const PRESETS: Preset[] = [
 ]
 
 export const preset = (id: string): Preset => PRESETS.find((p) => p.id === id) ?? PRESETS[0]
-export const presetName = (p: Preset): string => (p.kind === 'paste' ? t('Copy and paste') : p.name)
+/** The ones that need a key, a server of one's own or a model download. */
+export const ADVANCED = PRESETS.filter((p) => p.kind !== 'paste')
 
 export type Msg = { role: 'user' | 'assistant'; content: string }
 
@@ -188,7 +191,7 @@ async function call(p: Preset, url: string, init: RequestInit): Promise<Response
     throw new ProviderError(
       p.local
         ? t('{name} did not answer at {address}. Is it running, and does it allow this page?', { name: p.name, address: p.base ?? '' })
-        : t('{name} could not be reached. Check the connection.', { name: presetName(p) }),
+        : t('{name} could not be reached. Check the connection.', { name: p.name }),
     )
   }
   if (res.ok) return res
@@ -201,16 +204,15 @@ async function call(p: Preset, url: string, init: RequestInit): Promise<Response
     // no body worth showing
   }
   const wait = Number(res.headers.get('retry-after'))
-  if (res.status === 401 || res.status === 403)
-    throw new ProviderError(t('{name} refused the key ({status}). {detail}', { name: presetName(p), status: res.status, detail }).trim())
+  if (res.status === 401 || res.status === 403) throw new ProviderError(t('{name} refused the key ({status}). {detail}', { name: p.name, status: res.status, detail }).trim())
   if (res.status === 429)
     throw new ProviderError(
       wait > 0
-        ? t('{name} limits how often it answers: try again in {s} s, or pick another model.', { name: presetName(p), s: Math.ceil(wait) })
-        : t('{name} limits how often it answers: try again in a moment, or pick another model.', { name: presetName(p) }),
+        ? t('{name} limits how often it answers: try again in {s} s, or pick another model.', { name: p.name, s: Math.ceil(wait) })
+        : t('{name} limits how often it answers: try again in a moment, or pick another model.', { name: p.name }),
     )
-  if (res.status === 404) throw new ProviderError(t('{name} has no model by that name. {detail}', { name: presetName(p), detail }).trim())
-  throw new ProviderError(`${presetName(p)} ${res.status}${detail ? `: ${detail}` : ''}`)
+  if (res.status === 404) throw new ProviderError(t('{name} has no model by that name. {detail}', { name: p.name, detail }).trim())
+  throw new ProviderError(`${p.name} ${res.status}${detail ? `: ${detail}` : ''}`)
 }
 
 /** Server-sent events of a response, as {event, data}. */
@@ -378,7 +380,7 @@ async function* onDeviceStream(r: StreamRequest): AsyncGenerator<string> {
   }
 }
 
-// ---------- chat sites, for copy and paste ----------
+// ---------- chat sites ----------
 
 export interface Site {
   name: string
@@ -387,7 +389,13 @@ export interface Site {
   home: string
   /** The longest address it was seen to accept, in characters of the encoded URL. */
   max: number
+  /** Its id in the extension (extension/site.js), for one it can ask. */
+  drive?: string
 }
+
+/** Where the extension is installed from; empty until a store lists it, since a browser
+ *  installs one from anywhere else only in developer mode. */
+export const EXTENSION_URL = ''
 
 // Measured 2026-12-22 in a headed browser, signed out: ChatGPT took a 64,024-character address
 // and refused 96,024; Le Chat 12,032; Duck.ai 10,020; Grok 7,021; Bing's Copilot search 4,038.
@@ -395,8 +403,8 @@ export interface Site {
 // nothing in from a link. These links are undocumented and can change; a site that stops
 // taking them still opens.
 export const SITES: Site[] = [
-  { name: 'Gemini', link: null, home: 'https://gemini.google.com/app', max: 0 },
-  { name: 'ChatGPT', link: (q) => `https://chatgpt.com/?q=${q}`, home: 'https://chatgpt.com/', max: 60_000 },
+  { name: 'Gemini', link: null, home: 'https://gemini.google.com/app', max: 0, drive: 'gemini' },
+  { name: 'ChatGPT', link: (q) => `https://chatgpt.com/?q=${q}`, home: 'https://chatgpt.com/', max: 60_000, drive: 'chatgpt' },
   { name: 'Claude', link: (q) => `https://claude.ai/new?q=${q}`, home: 'https://claude.ai/new', max: 12_000 },
   { name: 'Copilot', link: (q) => `https://www.bing.com/copilotsearch?q=${q}`, home: 'https://copilot.microsoft.com/', max: 4_000 },
   { name: 'Perplexity', link: (q) => `https://www.perplexity.ai/search?q=${q}`, home: 'https://www.perplexity.ai/', max: 7_000 },

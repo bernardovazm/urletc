@@ -19,7 +19,6 @@
 // which is the only way a visible peer becomes a reachable one.
 
 import {
-  BotMessageSquare,
   CaptionsOff,
   Check,
   ChevronDown,
@@ -3561,7 +3560,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       const m = registry.get(id)
       if (!m) continue // a pin left behind by a tool that is no longer registered
-      const b = button(m.name, () => void launchTool(m), 'ghost tool-pin', tr('{description}. Pinned to the bar; unpin it under Tools.', { description: m.description ?? m.name }))
+      // The AI chat is a panel, so its pin closes it too.
+      const press = () => (m.id === 'ask-ai' && aiOpen ? setAiOpen(false) : void launchTool(m))
+      const b = button(m.name, press, 'ghost tool-pin', tr('{description}. Pinned to the bar; unpin it under Tools.', { description: m.description ?? m.name }))
       b.dataset.tool = m.id
       topbar.insertBefore(b, toolsBtn)
     }
@@ -5265,10 +5266,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     aiOpen = v
     aiAside.classList.toggle('hidden', !v)
     bodyEl.classList.toggle('ai-on', v)
-    aiBtn.setAttribute('aria-expanded', String(v))
     void setItem('ai-open', v)
     if (!v) {
-      if (had) aiBtn.focus()
+      if (had) (topbar.querySelector<HTMLElement>('.tool-pin[data-tool="ask-ai"]') ?? toolsBtn).focus()
       return
     }
     // A phone has room for one drawer.
@@ -5281,7 +5281,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       },
     )
   }
-  const aiBtn = button(icon(BotMessageSquare), () => setAiOpen(!aiOpen), 'icon ai-toggle', tr('AI chat'))
 
   // Sidebar is collapsible (and an overlay drawer on small screens). Auto-share stays in
   // the Connect modal because it only concerns paired devices; the sidebar carries the
@@ -5330,7 +5329,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     toolsBtn,
     shareBtn,
     clearBtn,
-    aiBtn,
     peersBtn,
   ])
 

@@ -1,9 +1,9 @@
 // The AI chat (ARCHITECTURE 4.6): a panel beside the feed that reads the page with every message,
-// answers through the provider the person set up (providers.ts), and turns the shell commands
-// in an answer into Run buttons for a computer in the room's Shells (term/run.ts). A command's
-// output goes back to the model on its own, so a back-and-forth of commands needs no copying.
-// Nothing runs without a press on its Run button, and the text run is the text shown, edits
-// included.
+// answers through the chat site or provider the person picked (providers.ts), and turns the
+// shell commands in an answer into Run buttons for a computer in the room's Shells
+// (term/run.ts). A command's output goes back to the model on its own, so a back-and-forth of
+// commands needs no copying. Nothing runs without a press on its Run button, and the text run
+// is the text shown, edits included.
 //
 // Loaded on first open (console.ts), so the console's chunk carries none of it.
 
@@ -15,15 +15,17 @@ import { openScreens, screenOf } from '../../term/screens'
 import { watchShells, type ShellAgent } from '../../term/shells'
 import { icon } from '../icons'
 import { button, el, openModal, setLabel, toast, waitingText } from '../ui'
+import { askSite, findExtension, showSite, SiteError, siteErrorText, type Extension } from './bridge'
 import { clip, readCard, redact, stripAnsi, systemPrompt, wrap, type Section } from './context'
 import { commandFamily, commandText, parts, prose } from './render'
 import {
+  ADVANCED,
+  EXTENSION_URL,
   listModels,
   onDevice,
   openRouterKey,
   openRouterSignIn,
   preset,
-  presetName,
   PRESETS,
   ProviderError,
   SITES,
@@ -61,6 +63,8 @@ const MAX_TURNS = 80
 const MAX_TURN_CHARS = 40_000
 // What of the conversation goes with a message: the newest turns, up to this many characters.
 const WIRE_BUDGET = 60_000
+// The same for a chat site new to the conversation, whose box takes less.
+const SITE_WIRE_BUDGET = 16_000
 const OUTPUT_TO_MODEL = 16_000
 const RUN_TIMEOUT = 120_000
 const SHOWN_OUTPUT = 200_000
@@ -100,8 +104,16 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
   const runs = new Set<AbortController>()
   let chromeState: Awaited<ReturnType<typeof onDevice>> = 'unavailable'
   let loaded: Promise<void> | null = null
+  let extension: Extension | null = null
+  // The page as the chat site last read it, to send it again only once it changed.
+  let pageSent = ''
 
   const current = (): Preset | null => (providerId ? preset(providerId) : null)
+  const siteOf = (name: string) => SITES.find((x) => x.name === name) ?? SITES[0]
+  const drives = (name: string): string | null => {
+    const id = siteOf(name).drive
+    return id && extension?.sites.includes(id) ? id : null
+  }
 
   // ---------- the frame ----------
 
@@ -172,13 +184,15 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
 
   const refreshHead = () => {
     const p = current()
-    setLabel(providerBtn, [icon(Settings2), p ? (p.kind === 'paste' ? `${presetName(p)} · ${site}` : `${presetName(p)}${model ? ` · ${model}` : ''}`) : t('Set up')])
+    setLabel(providerBtn, [icon(Settings2), p ? (p.kind === 'paste' ? site : `${p.name}${model ? ` · ${model}` : ''}`) : t('Set up')])
     foot.textContent = p
       ? p.kind === 'paste'
-        ? t('Goes to {site} only when you paste it there. Room codes, links that carry a key, passwords and keys are left out.', { site })
+        ? drives(site)
+          ? t('Asked in {site}, in a tab of its own and with your session there. Room codes, links that carry a key, passwords and keys are left out.', { site })
+          : t('Goes to {site} only when you paste it there. Room codes, links that carry a key, passwords and keys are left out.', { site })
         : p.local || p.kind === 'chrome'
           ? t('Answered on this computer. Room codes, links that carry a key, passwords and keys are left out.')
-          : t('Goes to {name} with your key, under its terms. Room codes, links that carry a key, passwords and keys are left out.', { name: presetName(p) })
+          : t('Goes to {name} with your key, under its terms. Room codes, links that carry a key, passwords and keys are left out.', { name: p.name })
       : ''
   }
 
@@ -317,6 +331,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     const ctx = await gather(p?.budget ?? 24_000, clipboard)
     const c = selected()
     return {
+      page: ctx.text,
       system: systemPrompt({ computer: c ? { name: c.name, os: c.os } : null, computers, sections: ctx.text, now: new Date() }),
       hidden: ctx.hidden,
     }
@@ -405,13 +420,13 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     return node
   }
 
-  const fillAnswer = (node: HTMLElement, x: Turn, streaming: boolean) => {
+  const fillAnswer = (node: HTMLElement, x: Turn, streaming: boolean, waiting = t('Thinking…')) => {
     const body: HTMLElement[] = [el('div', { class: 'ai-who small muted', text: whoAnswered(x) })]
     for (const p of parts(x.text)) {
       if (p.kind === 'text') body.push(prose(p.text))
       else body.push(codeBlock(p.lang, p.code, p.closed && !streaming))
     }
-    if (streaming && !x.text) body.push(el('p', { class: 'muted small' }, waitingText(t('Thinking…'))))
+    if (streaming && !x.text) body.push(el('p', { class: 'muted small' }, waitingText(waiting)))
     node.replaceChildren(...body)
   }
 
@@ -519,8 +534,10 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     return node
   }
 
-  const errorNode = (message: string, fix?: () => void) =>
-    append(el('div', { class: 'ai-error', role: 'alert' }, [el('span', { text: message }), ...(fix ? [button(t('Settings'), fix, 'ghost small')] : [])]))
+  const errorNode = (message: string, ...fixes: Array<[label: string, fix: (node: HTMLElement) => void]>) => {
+    const node = el('div', { class: 'ai-error', role: 'alert' }, [el('span', { text: message }), ...fixes.map(([label, fix]) => button(label, () => fix(node), 'ghost small'))])
+    return append(node)
+  }
 
   // ---------- running a command ----------
 
@@ -611,7 +628,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
   const sendBack = async () => {
     const p = current()
     if (!p || answering) return
-    if (p.kind === 'paste') {
+    if (p.kind === 'paste' && !drives(site)) {
       const text = pending().join('\n\n')
       if (!text) return
       try {
@@ -639,9 +656,9 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     const cmd = redact(x.command ?? '', host.codes(), key ? [key] : []).text
     return wrap({ tag: 'command_output', attrs, body: `$ ${cmd}\n${clip(r.text, OUTPUT_TO_MODEL)}${x.reason && x.end !== 'exit' ? `\n(${x.reason})` : ''}` })
   }
-  const wire = (): Msg[] => {
+  const wire = (budget = WIRE_BUDGET): Msg[] => {
     const out: Msg[] = []
-    let room = WIRE_BUDGET
+    let room = budget
     for (let i = turns.length - 1; i >= 0; i--) {
       const x = turns[i]
       const content = x.role === 'result' ? resultWire(x) : x.text
@@ -659,6 +676,19 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     return out
   }
 
+  /** What a chat site is sent, which keeps a conversation of its own: everything when it has
+   *  not seen this one (`fresh`), and otherwise only what is new. */
+  const sitePrompt = async (clipboard: Promise<string | null> | null, fresh: boolean): Promise<{ prompt: string; page: string }> => {
+    const body = pending().join('\n\n')
+    const { system, page } = await buildSystem(clipboard)
+    if (!fresh) return { prompt: page === pageSent ? body : `The page changed. It now reads:\n\n${page}\n\n---\n\n${body}`, page }
+    const earlier = wire(SITE_WIRE_BUDGET).slice(0, -pending().length)
+    const before = earlier.length ? `The conversation so far:\n\n${earlier.map((m) => wrap({ tag: m.role, body: m.content })).join('\n\n')}\n\n---\n\n` : ''
+    return { prompt: `${system}\n\n---\n\n${before}${body}`, page }
+  }
+  /** Whether the site holds this conversation: it gave the last answer. */
+  const known = () => [...turns].reverse().find((x) => x.role === 'assistant')?.via === site
+
   const send = async (text: string) => {
     if (answering) return
     const p = current()
@@ -674,7 +704,8 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
       save()
     }
     if (!turns.length || turns[turns.length - 1].role === 'assistant') return
-    if (p.kind === 'paste') return pasteSend(clipboard)
+    const drive = p.kind === 'paste' ? drives(site) : null
+    if (p.kind === 'paste' && !drive) return pasteSend(clipboard)
 
     const ctrl = new AbortController()
     answering = ctrl
@@ -683,23 +714,47 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     // or it came from an earlier answer). Its result is pushed meanwhile, so the answer goes
     // in at the place it started, ahead of those results, which then count as new.
     const at = turns.length
-    const x: Turn = { role: 'assistant', text: '', ts: Date.now(), via: model ? `${presetName(p)} · ${model}` : presetName(p) }
+    const x: Turn = { role: 'assistant', text: '', ts: Date.now(), via: drive ? site : model ? `${p.name} · ${model}` : p.name }
     const node = append(el('div', { class: 'ai-turn ai-assistant' }))
-    fillAnswer(node, x, true)
+    let waiting = drive ? t('Asking {site}, in a tab beside this one…', { site }) : t('Thinking…')
+    fillAnswer(node, x, true, waiting)
     let frame = 0
     const paint = () => {
       frame = 0
       const stick = atBottom()
-      fillAnswer(node, x, true)
+      fillAnswer(node, x, true, waiting)
       if (stick) log.scrollTop = log.scrollHeight
     }
     try {
+      if (drive) {
+        const ask = async (fresh: boolean) => {
+          const { prompt, page } = await sitePrompt(clipboard, fresh)
+          const onSent = () => {
+            waiting = t('Thinking…')
+            paint()
+          }
+          for await (const reply of askSite({ site: drive, prompt, fresh, signal: ctrl.signal, onSent })) {
+            x.text = reply
+            if (!frame) frame = requestAnimationFrame(paint)
+          }
+          pageSent = page
+        }
+        const fresh = !known()
+        try {
+          await ask(fresh)
+        } catch (e) {
+          // Its tab was closed, or shows another conversation: a new one, told this one.
+          if (fresh || !(e instanceof SiteError) || e.code !== 'lost') throw e
+          await ask(true)
+        }
+        return
+      }
       const { system } = await buildSystem(clipboard)
       if (!model && p.kind !== 'chrome') {
         model = (await listModels(p, key))[0] ?? ''
-        if (!model) throw new ProviderError(t('{name} lists no model. Pick one in the settings.', { name: presetName(p) }))
+        if (!model) throw new ProviderError(t('{name} lists no model. Pick one in the settings.', { name: p.name }))
         void setItem(`ai-model:${p.id}`, model)
-        x.via = `${presetName(p)} · ${model}`
+        x.via = `${p.name} · ${model}`
         refreshHead()
       }
       for await (const s of stream({ preset: p, key, model, system, messages: wire(), signal: ctrl.signal })) {
@@ -711,10 +766,22 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
       if (err.name !== 'AbortError') {
         cancelAnimationFrame(frame)
         if (!x.text) node.remove()
-        errorNode(
-          err instanceof ProviderError ? err.message : t('The answer failed: {error}', { error: err.message }),
-          err instanceof ProviderError ? () => showSetup() : undefined,
-        )
+        if (err instanceof SiteError)
+          errorNode(
+            siteErrorText(err.code, site),
+            ...(drive && err.code !== 'reload' ? [[t('Show {site}', { site }), () => showSite(drive)] as [string, () => void]] : []),
+            err.code === 'reload'
+              ? [t('Reload'), () => location.reload()]
+              : [
+                  t('Ask again'),
+                  (node) => {
+                    node.remove()
+                    void send('')
+                  },
+                ],
+          )
+        else if (err instanceof ProviderError) errorNode(err.message, [t('Settings'), () => showSetup()])
+        else errorNode(t('The answer failed: {error}', { error: err.message }))
       }
     } finally {
       cancelAnimationFrame(frame)
@@ -734,11 +801,9 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
   // ---------- copy and paste with a chat site ----------
 
   const pasteSend = async (clipboard: Promise<string | null> | null) => {
-    const s = SITES.find((x) => x.name === site) ?? SITES[0]
-    // The site keeps its own conversation: the page goes once, with the first question.
-    const first = !turns.some((x) => x.role === 'assistant')
-    const body = pending().join('\n\n')
-    const prompt = first ? `${(await buildSystem(clipboard)).system}\n\n---\n\n${body}` : body
+    const s = siteOf(site)
+    const first = !known()
+    const prompt = first ? (await sitePrompt(clipboard, true)).prompt : pending().join('\n\n')
     let copied = true
     try {
       await navigator.clipboard.writeText(prompt)
@@ -750,7 +815,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
   }
 
   /** Where a chat site's reply is pasted, and a way to open the site. */
-  const pasteBox = (prompt: string, target = { href: (SITES.find((x) => x.name === site) ?? SITES[0]).home, filled: false }, copied = true) => {
+  const pasteBox = (prompt: string, target = { href: siteOf(site).home, filled: false }, copied = true) => {
     log.querySelector('.ai-paste')?.remove()
     const area = el('textarea', { rows: '3', placeholder: t('Paste the reply here'), 'aria-label': t('Reply from {site}', { site }) }) as HTMLTextAreaElement
     const add = (text: string) => {
@@ -791,14 +856,15 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
 
   const showSetup = () => {
     void (async () => {
-      chromeState = await onDevice()
+      ;[chromeState, extension] = await Promise.all([onDevice(), findExtension()])
       const keys = Object.fromEntries(await Promise.all(PRESETS.filter((p) => p.needsKey).map(async (p) => [p.id, (await getItem<string>(`ai-key:${p.id}`)) ?? ''] as const)))
-      let choice: ProviderId = providerId ?? 'gemini'
-      const list = el('div', { class: 'ai-presets', role: 'radiogroup', 'aria-label': t('How it answers') })
+      const p0 = current()
+      let choice: ProviderId = p0 && p0.kind !== 'paste' ? p0.id : ADVANCED[0].id
+      const list = el('div', { class: 'ai-presets', role: 'radiogroup', 'aria-label': t('API key or local model') })
       const detail = el('div', { class: 'stack ai-preset-detail' })
       const renderList = () =>
         list.replaceChildren(
-          ...PRESETS.filter((p) => p.id !== 'chrome' || chromeState !== 'unavailable').map((p) => {
+          ...ADVANCED.filter((p) => p.id !== 'chrome' || chromeState !== 'unavailable').map((p) => {
             const radio = el('input', { type: 'radio', name: 'ai-provider', value: p.id }) as HTMLInputElement
             radio.checked = p.id === choice
             radio.addEventListener('change', () => {
@@ -807,7 +873,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
             })
             return el('label', { class: 'ai-preset' }, [
               radio,
-              el('span', { class: 'stack tight' }, [el('strong', { text: presetName(p) }), ...(keys[p.id] ? [el('span', { class: 'muted small', text: t('Key saved') })] : [])]),
+              el('span', { class: 'stack tight' }, [el('strong', { text: p.name }), ...(keys[p.id] ? [el('span', { class: 'muted small', text: t('Key saved') })] : [])]),
             ])
           }),
         )
@@ -816,7 +882,6 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
         const parts: HTMLElement[] = [el('p', { class: 'small', text: p.note() })]
         let keyField: HTMLInputElement | null = null
         let modelField: HTMLInputElement | null = null
-        let siteField: HTMLSelectElement | null = null
         if (p.needsKey) {
           keyField = el('input', {
             type: 'password',
@@ -890,15 +955,6 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
           )
           parts.push(el('label', { class: 'stack tight' }, [el('span', { class: 'small', text: t('Model') }), el('div', { class: 'ai-model-row' }, [modelField, load]), options]))
         }
-        if (p.kind === 'paste') {
-          siteField = el(
-            'select',
-            { 'aria-label': t('Chat site') },
-            SITES.map((s) => el('option', { value: s.name, text: s.name })),
-          ) as HTMLSelectElement
-          siteField.value = site
-          parts.push(el('label', { class: 'stack tight' }, [el('span', { class: 'small', text: t('Chat site') }), siteField]))
-        }
         const saveBtn = button(
           t('Use it'),
           () => {
@@ -911,7 +967,6 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
               }
               if (typed) await setItem(`ai-key:${p.id}`, typed)
               if (modelField) await setItem(`ai-model:${p.id}`, modelField.value.trim())
-              if (siteField) await setItem('ai-site', (site = siteField.value))
               await setItem('ai-provider', p.id)
               await choose(p.id)
               hideSetup()
@@ -920,17 +975,62 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
           'primary small',
         )
         parts.push(
-          el('div', { class: 'row tight' }, [saveBtn, ...(providerId ? [button(t('Cancel'), hideSetup, 'ghost small')] : [])]),
+          el('div', { class: 'row tight' }, [saveBtn]),
           el('p', { class: 'muted small', text: t("Keys stay in this browser's encrypted storage and go only to their own provider.") }),
         )
         detail.replaceChildren(...parts)
       }
       renderList()
       renderDetail()
-      setup.replaceChildren(el('h3', { text: t('How it answers') }), list, detail)
+      const sites = el(
+        'div',
+        { class: 'ai-sites' },
+        SITES.map((s) => {
+          const b = button(
+            [el('strong', { text: s.name }), ...(extension ? [el('span', { class: 'muted small', text: drives(s.name) ? t('Answers here') : t('Copy and paste') })] : [])],
+            () => {
+              void (async () => {
+                site = s.name
+                await setItem('ai-site', site)
+                await setItem('ai-provider', 'paste')
+                await choose('paste')
+                hideSetup()
+              })()
+            },
+            'ai-site',
+          )
+          b.setAttribute('aria-pressed', String(p0?.kind === 'paste' && s.name === site))
+          b.dataset.site = s.name
+          return b
+        }),
+      )
+      const advanced = el('details', { class: 'ai-advanced' }, [
+        el('summary', { text: t('Advanced: API key or a model on this computer') }),
+        el('div', { class: 'stack' }, [list, detail]),
+      ]) as HTMLDetailsElement
+      advanced.open = !!p0 && p0.kind !== 'paste'
+      setup.replaceChildren(
+        el('h3', { text: t('Which AI chat do you use?') }),
+        el('p', { class: 'muted small', text: t('Your questions go there, with what is on this page and your own account. No key needed.') }),
+        sites,
+        ...(extension
+          ? [el('p', { class: 'muted small', text: t('The urletc extension is on: it asks in a tab of its own and brings the answer here. Your other chats are never read.') })]
+          : [el('p', { class: 'muted small', text: t('Each question is copied for you to paste there, and you paste the reply back here.') })]),
+        ...(!extension && EXTENSION_URL
+          ? [
+              el('p', { class: 'small', text: t('With the urletc extension, Gemini and ChatGPT answer here, with nothing to copy or paste.') }),
+              el('div', { class: 'row tight' }, [
+                el('a', { class: 'small', href: EXTENSION_URL, target: '_blank', rel: 'noopener noreferrer', text: t('Get the extension') }),
+                button(t('Reload once it is added'), () => location.reload(), 'ghost small'),
+              ]),
+            ]
+          : []),
+        advanced,
+        ...(providerId ? [button(t('Cancel'), hideSetup, 'ghost small ai-setup-cancel')] : []),
+      )
       setup.classList.remove('hidden')
       chat.classList.add('hidden')
-      ;(setup.querySelector('input:checked') as HTMLElement | null)?.focus()
+      ;(setup.querySelector('.ai-site[aria-pressed=true], .ai-site') as HTMLElement | null)?.focus()
     })()
   }
   const hideSetup = () => {
@@ -952,6 +1052,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
     answering?.abort()
     for (const r of runs) r.abort()
     turns = []
+    pageSent = ''
     void removeItem(CHAT_KEY)
     renderAll()
     input.focus()
@@ -965,6 +1066,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
       getItem<boolean>('ai-autosend'),
       getItem<Partial<Record<SourceId, boolean>>>('ai-sources'),
       getItem<{ id?: unknown; name?: unknown }>('ai-computer'),
+      findExtension().then((x) => (extension = x)),
     ])
     turns = Array.isArray(stored) ? stored.filter((x) => x && typeof x.text === 'string' && ['user', 'assistant', 'result'].includes(x.role)) : []
     if (s && SITES.some((x) => x.name === s)) site = s
@@ -998,7 +1100,7 @@ export function mountAiPanel(aside: HTMLElement, host: AiHost): AiPanel {
           hideSetup()
           toast(t('Signed in with OpenRouter'))
         })
-        .catch((e: Error) => errorNode(e.message, () => showSetup()))
+        .catch((e: Error) => errorNode(e.message, [t('Settings'), () => showSetup()]))
     },
   }
 }

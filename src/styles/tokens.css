@@ -3241,8 +3241,8 @@ input.log-link-input {
    800px the brand goes (decorative). Below 470px the status chip goes (80px of text the roster drawer
    also reports), below 360px the room link goes (Connect holds the same action, and the
    address bar holds the link). Below 480px Tools and Connect show their icons alone. The
-   code chip, the clear-feed button, the AI chat toggle, the roster toggle, Tools and the
-   Connect pin survive every step. The theme toggle lives in Settings and is
+   code chip, the clear-feed button, the roster toggle, Tools and the Connect pin survive
+   every step. The theme toggle lives in Settings and is
    off the bar entirely. Measured with the drawer toggle and a "1 connected" chip on the
    bar, nothing overflows from 320 to 1440px, sharing or not; pinned tickers
    (src/shell/tickers.ts) only take what is left and hide whole when it runs out. */
@@ -3893,6 +3893,38 @@ input.log-link-input {
   margin: 0;
   font-size: 0.95rem;
 }
+.ai-setup > p {
+  margin: 0;
+}
+.ai-sites {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: 0.35rem;
+}
+.ai-site {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  padding: 0.5rem 0.6rem;
+  text-align: left;
+  border: 1px solid var(--border);
+}
+.ai-site[aria-pressed='true'] {
+  border-color: var(--fg-mute);
+  background: var(--surface-2);
+}
+.ai-advanced > summary {
+  cursor: pointer;
+  color: var(--fg-mute);
+  font-size: 0.85rem;
+}
+.ai-advanced > .stack {
+  margin-top: 0.6rem;
+}
+.ai-setup-cancel {
+  align-self: flex-start;
+}
 .ai-presets {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
@@ -3932,8 +3964,7 @@ input.log-link-input {
 .modal.ai-peek {
   width: min(52rem, 94vw);
 }
-:root.stage-view .ai-panel,
-:root.stage-view .ai-toggle {
+:root.stage-view .ai-panel {
   display: none !important;
 }
 

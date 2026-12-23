@@ -104,6 +104,9 @@ run_suite "$PY" scripts/e2e-console.py
 # 5b. Interface language: Portuguese and Spanish browsers, and the choice in Settings.
 run_suite "$PY" scripts/e2e-i18n.py
 
+# 5c. The AI chat answered by a chat site through the browser extension, against stand-ins.
+run_suite "$PY" scripts/e2e-ai-site.py
+
 # 6. Two-context history replay. Its own harness because it needs a second browser
 #    context and real rendezvous between them, which the single-page suite above is not
 #    shaped for. Slower than everything else here, hence the opt-out.

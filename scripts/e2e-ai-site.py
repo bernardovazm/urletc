@@ -15,8 +15,10 @@ extension, opens the chat in the computer's room and gets an answer; a second on
 that window.
 """
 import http.server
+import io
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -26,6 +28,7 @@ import socket
 import threading
 import time
 import urllib.request
+import zipfile
 from playwright.sync_api import sync_playwright
 
 BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
@@ -60,6 +63,8 @@ if (['gemini.google.com', 'chatgpt.com'].includes(location.hostname)) {
 SITE_JS = """
 window.asked = []
 window.asks = [] // the address each question was asked at
+// The person's words come last, in a tag of their own when the page goes with them.
+const line = (q) => q.trim().replace(/\\s*<\\/request-\\w+>$/, '').split('\\n').pop()
 function serve(ui) {
   let writing = null
   let slow = false
@@ -67,7 +72,7 @@ function serve(ui) {
     if (writing) { writing.stop = true; return }
     const q = ui.read()
     if (!q.trim() || slow) return
-    if (q.trim().split('\\n').pop().includes('slow-page')) {
+    if (line(q).includes('slow-page')) {
       slow = true // the question shows only later, and presses until then do nothing
       return setTimeout(() => { slow = false; accept(q) }, 3600)
     }
@@ -75,14 +80,22 @@ function serve(ui) {
   }
   ui.press(press)
   const accept = (q) => {
-    if (q.trim().split('\\n').pop().includes('needs-sign-in') && !sessionStorage.signed) return ui.dialog()
+    if (line(q).includes('needs-sign-in') && !sessionStorage.signed) return ui.dialog()
     window.asked.push(q)
     window.asks.push(location.pathname + location.search)
     ui.clear()
     ui.user(q)
     if (location.pathname === ui.home) history.pushState({}, '', ui.chat)
+    const n = window.asked.length
+    // Taken, but not begun for a while: until then there is nothing on the page to stop.
+    if (line(q).includes('late-start')) return setTimeout(() => begin(q, n), 1500)
+    begin(q, n)
+  }
+  const begin = (q, n) => {
     const box = ui.answer()
-    const words = q.trim().split('\\n').pop().includes('long-story') ? Array.from({ length: 4000 }, (_, i) => 'word' + i) : null
+    const half = line(q).includes('half-story') && !localStorage.half
+    if (half) localStorage.half = '1'
+    const words = half || line(q).includes('long-story') ? Array.from({ length: 4000 }, (_, i) => 'word' + i) : null
     const me = (writing = { stop: false })
     ui.busy(true)
     const end = () => { writing = null; ui.busy(false) }
@@ -93,7 +106,7 @@ function serve(ui) {
         return me.stop || i >= words.length ? end() : ui.later(box, draw)
       }
       box.append(document.getElementById('reply').content.cloneNode(true))
-      box.querySelector('[data-n]').textContent = 'Answer ' + window.asked.length + '.'
+      box.querySelector('[data-n]').textContent = 'Answer ' + n + '.'
       end()
     }
     ui.later(box, draw)
@@ -126,7 +139,8 @@ serve({
 })
 </script>""" % SITE_JS
 
-# `?signed` in the address signs in, for good: the page then has the box ChatGPT gives an account.
+# `?signed` in the address signs in, for good: the page then has the box ChatGPT gives an account,
+# and writes its replies as it does there, with the code directly in the reply's body.
 CHATGPT = """<!doctype html><title>ChatGPT</title>
 <template id=reply><p><span data-n></span></p><div><span><button>Copy</button></span><div><span>bash</span></div><pre><code data-code-language="bash">uname -a</code></pre></div></template>
 <ol id=log></ol>
@@ -139,6 +153,18 @@ if (localStorage.signed) {
   d.contentEditable = 'true'
   Object.defineProperty(d, 'value', { get: () => d.innerText.trim(), set: (v) => (d.innerText = v) })
   document.querySelector('textarea').replaceWith(d)
+  document.getElementById('reply').innerHTML = `<p><span data-n></span></p>
+<pre><div><div>bash</div><div><button>Copy code</button></div><div><code class="hljs language-bash">cat &lt;&lt;E
+a
+
+b
+E
+</code></div></div></pre>
+<p>Then:</p>
+<ol><li><p>Look:</p><pre><div><div>sh</div><div><code class="language-sh">date
+
+id
+</code></div></div></pre></li><li><p>Done.</p></li></ol>`
 }
 const box = document.querySelector('textarea, #prompt-textarea'), send = document.querySelector('[data-composer-submit]'), log = document.getElementById('log')
 box.addEventListener('input', () => (send.disabled = !box.value))
@@ -148,7 +174,12 @@ serve({
   press: (fn) => send.addEventListener('click', fn),
   read: () => box.value, clear: () => { box.value = ''; send.disabled = true },
   user: (q) => (add('user').textContent = q),
-  answer: () => { const d = document.createElement('div'); d.setAttribute('data-assistant-markdown-root', ''); return add('assistant').appendChild(d) },
+  answer: () => {
+    const d = document.createElement('div')
+    if (localStorage.signed) d.className = 'markdown'
+    else d.setAttribute('data-assistant-markdown-root', '')
+    return add('assistant').appendChild(d)
+  },
   busy: (b) => send.toggleAttribute('data-stop-generating', b),
   later: (el, fn) => { const o = new ResizeObserver(() => { o.disconnect(); fn() }); o.observe(log) },
   dialog: () => {},
@@ -206,6 +237,11 @@ def serve_sites():
     return srv.server_address[1]
 
 
+def said(q):
+    """A question as the person wrote it, out of the tag it goes in when the page goes along."""
+    return re.sub(r'\s*</request-\w+>$', '', q.strip())
+
+
 def poll(fn, secs, page):
     end = time.time() + secs
     while time.time() < end:
@@ -216,11 +252,63 @@ def poll(fn, secs, page):
 
 
 PORT = serve_sites()
+MAPPED = ['--ignore-certificate-errors', f'--host-resolver-rules=MAP gemini.google.com:443 127.0.0.1:{PORT}, MAP chatgpt.com:443 127.0.0.1:{PORT}']
+
+
+def adding(p, home):
+    """The setup's three steps, then the zip it links to added while that page stays open. A
+    person drops it on chrome://extensions; here the browser is told to load it over CDP, which
+    unpacks nothing, so the test does."""
+    ctx = p.chromium.launch_persistent_context('', channel='chromium', headless=True, locale='en-US', service_workers='block',
+                                               viewport={'width': 1280, 'height': 860}, ignore_default_args=['--disable-extensions'], args=['--enable-unsafe-extension-debugging', *MAPPED])
+    ctx.route(f'{APP}/**', lambda route: route.fulfill(response=ctx.request.get(BASE + route.request.url[len(APP):])))
+    page = ctx.new_page()
+    page.set_default_timeout(8000)
+    page.goto(f'{APP}/#/t/ask-ai')
+    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=30000)
+    poll(lambda: page.locator('.ai-have').count() == 1, 10, page)  # once it has looked for the extension
+    check('adding: without the extension the chat says how it is asked, and offers more', 'only when you paste it there' in page.locator('.ai-foot').inner_text()
+          and page.locator('.ai-have').is_visible(), page.locator('.ai-foot').inner_text())
+    page.locator('.ai-have').click()
+    page.wait_for_selector('.ai-setup:not(.hidden) .ai-steps')
+    steps = page.locator('.ai-setup .ai-steps > li')
+    link = steps.locator('a[download]')
+    check('adding: three steps, the first a file from this site', steps.count() == 3 and link.get_attribute('href') == '/urletc-extension.zip', str(steps.all_inner_texts()))
+    got = ctx.request.get(f'{BASE}/urletc-extension.zip')
+    folder = os.path.join(home, 'dropped')
+    with zipfile.ZipFile(io.BytesIO(got.body())) as z:
+        names = sorted(z.namelist())
+        z.extractall(folder)
+    want = sorted(os.path.relpath(os.path.join(d, f), EXT) for d, _, fs in os.walk(EXT) for f in fs if not f.endswith('.md'))
+    check('adding: the file is the extension, without its documentation', got.ok and names == want, str(names))
+    cdp = ctx.browser.new_browser_cdp_session()
+    ids = [cdp.send('Extensions.loadUnpacked', {'path': folder})['id']]
+    check('adding: the open page takes it at once and goes back to the chat', poll(lambda: page.locator('.ai-chat').is_visible()
+          and 'temporary chat' in page.locator('.ai-foot').inner_text(), 10, page), page.locator('.ai-foot').inner_text())
+    # The same key names it, so a newer file replaces it; the page's old copy of page.js is cut off.
+    manifest = os.path.join(folder, 'manifest.json')
+    m = json.load(open(manifest))
+    json.dump({**m, 'version': '99.0'}, open(manifest, 'w'))
+    ids.append(cdp.send('Extensions.loadUnpacked', {'path': folder})['id'])
+    HELLO = """() => new Promise((done) => {
+      const got = []
+      addEventListener('message', (e) => e.data?.urletc === 'from-extension' && e.data.id === 'x' && got.push(e.data.version ?? e.data.code))
+      postMessage({ urletc: 'to-extension', id: 'x', op: 'hello' }, location.origin)
+      setTimeout(() => done(got), 500)
+    })"""
+    said = []
+    poll(lambda: said.append(page.evaluate(HELLO)) or said[-1] == ['99.0'], 8, page)
+    check('adding: a newer one takes its place, and answers alone in the page still open', ids[0] == ids[1] and said[-1] == ['99.0'], f'{ids} {said[-1:]}')
+    ctx.close()
+
+
 with sync_playwright() as p:
+    with tempfile.TemporaryDirectory(prefix='urletc-ai-add-') as home:
+        adding(p, home)
+
     ctx = p.chromium.launch_persistent_context(
         '', channel='chromium', headless=True, locale='en-US', service_workers='block', viewport={'width': 1280, 'height': 860},
-        args=[f'--disable-extensions-except={EXT}', f'--load-extension={EXT}', '--ignore-certificate-errors',
-              f'--host-resolver-rules=MAP gemini.google.com:443 127.0.0.1:{PORT}, MAP chatgpt.com:443 127.0.0.1:{PORT}'])
+        args=[f'--disable-extensions-except={EXT}', f'--load-extension={EXT}', *MAPPED])
     ctx.add_init_script(HIDDEN)
 
     def app(route):
@@ -271,13 +359,13 @@ with sync_playwright() as p:
     chat = sites('gemini.google.com')
     asked = chat[0].evaluate('asked') if chat else []
     check('gemini: one tab of its own, asked once, with the page and the question',
-          len(chat) == 1 and len(asked) == 1 and asked[0].rstrip().endswith('What is here?') and 'assistant built into urletc' in asked[0], str((len(chat), [a[:80] for a in asked])))
+          len(chat) == 1 and len(asked) == 1 and said(asked[0]).endswith('What is here?') and 'assistant built into urletc' in asked[0], str((len(chat), [a[:80] for a in asked])))
     check('gemini: the tab opens behind urletc', page.evaluate('document.visibilityState') == 'visible' and '#urletc' not in chat[0].url, chat[0].url)
 
     ask('And now?', 2)
     asked = chat[0].evaluate('asked')
     check('gemini: a second question continues the same chat, with only what is new',
-          len(sites('gemini.google.com')) == 1 and len(asked) == 2 and asked[1].strip().endswith('And now?') and 'assistant built into urletc' not in asked[1], str([a[:120] for a in asked[1:]]))
+          len(sites('gemini.google.com')) == 1 and len(asked) == 2 and said(asked[1]).endswith('And now?') and 'assistant built into urletc' not in asked[1], str([a[:120] for a in asked[1:]]))
 
     page.fill('.ai-input', 'long-story')
     page.press('.ai-input', 'Enter')
@@ -300,14 +388,14 @@ with sync_playwright() as p:
     page.locator('.ai-error button', has_text='Ask again').click()
     check('gemini: Ask again sends the same question once that is done',
           poll(lambda: page.locator('.ai-assistant').count() > before and page.locator('.ai-panel.ai-busy').count() == 0, 20, page)
-          and chat[0].evaluate('asked').pop().strip().endswith('needs-sign-in please'), str(page.locator('.ai-error').all_inner_texts()))
+          and said(chat[0].evaluate('asked').pop()).endswith('needs-sign-in please'), str(page.locator('.ai-error').all_inner_texts()))
 
     chat[0].close()
     ask('Still there?', before + 2)
     chat = sites('gemini.google.com')
     asked = chat[0].evaluate('asked') if chat else ['']
     check('gemini: with its tab closed, a new chat is told the conversation so far',
-          len(chat) == 1 and len(asked) == 1 and 'And now?' in asked[0] and 'Answer 2.' in asked[0] and asked[0].rstrip().endswith('Still there?'), str([a[-200:] for a in asked]))
+          len(chat) == 1 and len(asked) == 1 and 'And now?' in asked[0] and 'Answer 2.' in asked[0] and said(asked[0]).endswith('Still there?'), str([a[-200:] for a in asked]))
 
     # The person moves that tab to another conversation: it is not typed into.
     chat[0].evaluate("document.getElementById('log').replaceChildren(); history.pushState({}, '', '/app/ffffffffffffffff')")
@@ -324,6 +412,52 @@ with sync_playwright() as p:
     check('gemini: New chat starts one there too', chat[0].evaluate('asked.length') == 1 and page.locator('.ai-assistant').count() == 1 and 'Answer 1.' in page.locator('.ai-assistant').last.inner_text(),
           str(page.locator('.ai-error').all_inner_texts()))
 
+    # Stopped before the site began to answer: what it still writes is not the next answer.
+    page.fill('.ai-input', 'late-start')
+    page.press('.ai-input', 'Enter')
+    poll(lambda: chat[0].evaluate('asked.length') == 2, 10, page)
+    page.wait_for_timeout(600)
+    page.locator('.ai-send').click()
+    poll(lambda: page.locator('.ai-panel.ai-busy').count() == 0, 5, page)
+    ask('After that one', 2)
+    check('gemini: after a Stop before the reply began, the next question gets its own reply',
+          'Answer 3.' in page.locator('.ai-assistant').last.inner_text() and page.locator('.ai-assistant').count() == 2,
+          str((page.locator('.ai-assistant').all_inner_texts(), page.locator('.ai-error').all_inner_texts())))
+
+    # The site's tab goes away in the middle of a reply.
+    page.fill('.ai-input', 'half-story')
+    page.press('.ai-input', 'Enter')
+    poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 15, page)
+    chat[0].close()
+    lost = poll(lambda: page.locator('.ai-error button', has_text='Ask again').count() == 1, 10, page)
+    if lost:
+        page.locator('.ai-error button', has_text='Ask again').click()
+    check('gemini: Ask again after half a reply asks again, and the half is gone',
+          lost and poll(lambda: page.locator('.ai-panel.ai-busy').count() == 0 and 'Answer 1.' in page.locator('.ai-assistant').last.inner_text(), 20, page)
+          and page.locator('.ai-assistant').count() == 3 and 'word20' not in page.locator('.ai-log').inner_text(), str(page.locator('.ai-error').all_inner_texts()))
+
+    # New chat in the middle of a reply: nothing of it comes into the new one.
+    page.fill('.ai-input', 'long-story')
+    page.press('.ai-input', 'Enter')
+    poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 15, page)
+    page.locator('.ai-panel button[aria-label="New chat"]').click()
+    page.wait_for_timeout(1500)
+    clear = page.locator('.ai-turn').count() == 0 and page.locator('.ai-panel.ai-busy').count() == 0
+    ask('Something else', 1)
+    check('New chat during a reply starts empty, and the next question is on its own',
+          clear and page.locator('.ai-turn').count() == 2 and 'word' not in page.locator('.ai-log').inner_text()
+          and 'long-story' not in sites('gemini.google.com')[0].evaluate('asked').pop(), str(page.locator('.ai-turn').all_inner_texts()))
+
+    # The same conversation in a second urletc tab.
+    twin = ctx.new_page()
+    twin.goto(f'{APP}/#/t/ask-ai')
+    twin.wait_for_selector('.ai-turn', timeout=20000)
+    page.bring_to_front()
+    ask('Seen by both', 2)
+    check('two tabs show the same conversation', poll(lambda: twin.locator('.ai-turn').count() == 4 and 'Seen by both' in twin.locator('.ai-log').inner_text(), 5, page),
+          str(twin.locator('.ai-turn').all_inner_texts()))
+    twin.close()
+
     page.locator('.ai-provider').click()
     page.locator('.ai-site[data-site=ChatGPT]').click()
     n = page.locator('.ai-assistant').count()
@@ -333,7 +467,7 @@ with sync_playwright() as p:
     check('chatgpt: the reply of a hidden tab comes into the panel, code included',
           page.locator('.ai-assistant .ai-cmd textarea').last.input_value() == 'uname -a' and 'bash' not in page.locator('.ai-assistant .ai-prose').last.inner_text(),
           str(page.locator('.ai-error').all_inner_texts()))
-    check('chatgpt: another site is told the conversation so far', len(asked) == 1 and 'From the top' in asked[0] and asked[0].rstrip().endswith('Over here now'), str([a[-200:] for a in asked]))
+    check('chatgpt: another site is told the conversation so far', len(asked) == 1 and 'Something else' in asked[0] and said(asked[0]).endswith('Over here now'), str([a[-200:] for a in asked]))
 
     ask('slow-page', n + 2)
     check('chatgpt: a page slow to take the question is asked once, and its reply still arrives',
@@ -352,6 +486,10 @@ with sync_playwright() as p:
     check('chatgpt: someone signed in there is asked in a temporary chat',
           len(gpt) == 1 and gpt[0].evaluate("!!localStorage.signed && asks.join() === '/?temporary-chat=true'"),
           str(([q.url for q in gpt], page.locator('.ai-error').all_inner_texts())))
+    reply = page.locator('.ai-assistant').last
+    check('chatgpt: a reply with its code among its text keeps both, and the blank lines of the code',
+          [q.input_value() for q in reply.locator('.ai-cmd textarea').all()] == ['cat <<E\na\n\nb\nE', 'date\n\nid'] and 'Then:' in reply.inner_text() and 'Done.' in reply.inner_text(),
+          str((reply.inner_text(), [q.input_value() for q in reply.locator('.ai-cmd textarea').all()])))
     ask('Go on', n + 2)
     check('chatgpt: and the next question goes on in that chat', gpt[0].evaluate('asked.length') == 2, str(page.locator('.ai-error').all_inner_texts()))
     page.locator('.ai-provider').click()
@@ -392,9 +530,21 @@ with sync_playwright() as p:
     check('private: the question goes to a window with no account, and its reply comes back',
           len(priv) == 1 and priv[0].evaluate("!localStorage.signed && asked.length === 1") and page.locator('.ai-assistant').count() == n + 1,
           str(([q.url for q in ctx.pages], page.locator('.ai-error').all_inner_texts())))
+    page.locator('.ai-provider').click()
+    page.locator('.ai-own').check()
+    page.locator('.ai-setup-cancel').click()
+    ask('With my account now', n + 2)
+    check('private: that window closes once the account is used instead', page.locator('.ai-assistant').count() == n + 2 and all(q.is_closed() for q in priv),
+          str(([q.url for q in ctx.pages], page.locator('.ai-error').all_inner_texts())))
+    page.locator('.ai-provider').click()
+    page.locator('.ai-own').uncheck()
+    page.locator('.ai-setup-cancel').click()
+    before = set(ctx.pages)
+    ask('And without it', n + 3)
+    priv = [q for q in ctx.pages if q not in before and 'chatgpt.com' in q.url]
     check('no page error in urletc', not errors, str(errors[:3]))
     page.close()
-    check('private: that window closes with the urletc tab', poll(lambda: all(q.is_closed() for q in priv), 5, own), str([q.url for q in ctx.pages]))
+    check('private: and closes with the urletc tab', len(priv) == 1 and poll(lambda: all(q.is_closed() for q in priv), 5, own), str([q.url for q in ctx.pages]))
     ctx.close()
 
     # --- urletc ai ---

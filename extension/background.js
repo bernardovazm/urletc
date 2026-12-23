@@ -69,7 +69,11 @@ async function ask(page, m, gone, onSite) {
   const way = m.own ? 'own' : await wayOf(m.site)
   const key = chatKey(page.sender.tab.id, m.site)
   let chat = await saved(key)
-  if (chat && (chat.way !== way || !(await exists(chat.tab)))) chat = undefined
+  if (chat && (chat.way !== way || !(await exists(chat.tab)))) {
+    // Its private window is minimized, so nobody would close it.
+    if (chat.way === 'private') await chrome.tabs.remove(chat.tab).catch(() => {})
+    chat = undefined
+  }
   if (!chat && !m.fresh) return page.postMessage({ ev: 'error', code: 'lost' })
   const mark = m.fresh ? Date.now().toString(36) : chat.mark
   if (!chat) {
@@ -178,6 +182,20 @@ chrome.tabs.onRemoved.addListener((id) => {
       await chrome.storage.session.remove(key)
       if (chat.way === 'private') await chrome.tabs.remove(chat.tab).catch(() => {})
     }
+  })()
+})
+
+// The pages of urletc already open get the page's side of the extension now, not at their next
+// load, and the one just used comes forward after an install, which happens in another tab.
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason !== 'install' && reason !== 'update') return
+  void (async () => {
+    const pages = await chrome.tabs.query({ url: `${APP}/*` })
+    for (const { id } of pages) await chrome.scripting.executeScript({ target: { tabId: id }, files: ['page.js'] }).catch(() => {})
+    const last = pages.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0]
+    if (reason !== 'install' || !last) return
+    await chrome.tabs.update(last.id, { active: true })
+    await chrome.windows.update(last.windowId, { focused: true })
   })()
 })
 

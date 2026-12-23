@@ -41,6 +41,10 @@ const answers = () => document.querySelectorAll(site.answers)
 const squash = (s) => s.replace(/\s+/g, '')
 // The last answer given to urletc: while it is still on the page, so is its conversation.
 let lastNode = null
+// How many answers the page had when a question was stopped before its own began. The site may
+// still write that one, which must not be taken for the answer to the next question.
+let owed = -1
+const OWED_MS = 3_000
 
 const boxText = (editor) => editor?.value ?? editor?.innerText ?? ''
 
@@ -62,6 +66,7 @@ function fill(editor, text) {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'ask' || !site) return
   let step = null // what each tick runs
+  let pressed = -1 // the answers there were when the question was sent, until its own begins
   let last = ''
   let changed = 0
   let looked = 0
@@ -91,6 +96,8 @@ chrome.runtime.onConnect.addListener((port) => {
           return location.replace(`/?${site.unsaved}`)
         }
         if (one(site.stop)) return Date.now() - t0 > EDITOR_MS ? fail('busy') : undefined
+        if (m.path && owed >= 0 && answers().length <= owed && Date.now() - t0 < OWED_MS) return
+        owed = -1
         before = answers().length
         askedBefore = asked()
         if (!fill(editor, m.prompt)) return fail('fill')
@@ -111,6 +118,7 @@ chrome.runtime.onConnect.addListener((port) => {
       if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
         b.click()
         sent = Date.now()
+        pressed = before
         step = waitTaken
       } else if (late()) fail('send')
     }
@@ -131,6 +139,7 @@ chrome.runtime.onConnect.addListener((port) => {
       const now = Date.now()
       const all = answers()
       const node = all.length > before ? all[all.length - 1] : null
+      if (node) pressed = -1
       const parts = node ? [...node.querySelectorAll(site.body)] : []
       const text = parts.map(replyText).filter(Boolean).join('\n\n')
       if (text !== last) {
@@ -159,7 +168,16 @@ chrome.runtime.onConnect.addListener((port) => {
       step?.()
     } else if (m.op === 'stop') {
       one(site.stop)?.click()
-      step = null
+      // Pressed too soon for the site to have a stop button: it is pressed once it shows, in
+      // the moment the ticks still go on. Once only: a second press of that place may be Send.
+      const late = () => {
+        const b = one(site.stop)
+        if (!b) return
+        b.click()
+        step = null
+      }
+      step = pressed >= 0 ? late : null
+      owed = pressed
       lastNode = [...answers()].pop() ?? null
       say({ ev: 'done', text: last, path: location.pathname, stopped: true })
     }

@@ -10,4 +10,4 @@ dev-dist
 __pycache__
 *.log
 dist-exe
-urletc-extension.zip
+urletc-extension*.zip

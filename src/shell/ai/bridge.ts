@@ -7,6 +7,8 @@ import { t } from '../../core/i18n'
 
 export interface Extension {
   version: string
+  /** Added as the zip urletc offers, which no store updates. */
+  dropped: boolean
   /** The sites it can ask, by Site.drive (providers.ts). */
   sites: string[]
 }
@@ -33,23 +35,38 @@ export function siteErrorText(code: string, site: string): string {
   return t('{site} may have changed its page, and the extension could not ask there. Copy and paste still works.', { site })
 }
 
-type Event = { id: string; ev: string; version?: string; sites?: string[]; ways?: Record<string, Way>; text?: string; code?: string }
+type Event = { id: string; ev: string; version?: string; dropped?: boolean; sites?: string[]; ways?: Record<string, Way>; text?: string; code?: string }
 const listeners = new Map<string, (e: Event) => void>()
+let arrived: (() => void) | null = null
 let listening = false
 const post = (m: Record<string, unknown>) => window.postMessage({ ...m, urletc: 'to-extension' }, location.origin)
 
+function listen(): void {
+  if (listening) return
+  listening = true
+  window.addEventListener('message', (e) => {
+    const m = e.data as (Event & { urletc?: string }) | null
+    if (e.source !== window || e.origin !== location.origin || m?.urletc !== 'from-extension') return
+    if (m.ev === 'here') arrived?.()
+    else listeners.get(m.id)?.(m)
+  })
+}
+
+/** Calls `fn` when the extension is added or updated while this page is open. */
+export function onExtension(fn: () => void): void {
+  listen()
+  arrived = fn
+}
+
 function open(fn: (e: Event) => void): string {
-  if (!listening) {
-    listening = true
-    window.addEventListener('message', (e) => {
-      const m = e.data as (Event & { urletc?: string }) | null
-      if (e.source === window && e.origin === location.origin && m?.urletc === 'from-extension') listeners.get(m.id)?.(m)
-    })
-  }
+  listen()
   const id = crypto.randomUUID()
   listeners.set(id, fn)
   return id
 }
+
+/** Whether version `a` comes before `b`. */
+export const older = (a: string, b: string): boolean => a.localeCompare(b, 'en', { numeric: true }) < 0
 
 /** The extension, when this browser has it and it reaches this page. */
 export function findExtension(): Promise<Extension | null> {
@@ -59,7 +76,7 @@ export function findExtension(): Promise<Extension | null> {
       clearTimeout(timer)
       resolve(x)
     }
-    const id = open((e) => done(e.ev === 'hello' ? { version: String(e.version ?? ''), sites: Array.isArray(e.sites) ? e.sites : [] } : null))
+    const id = open((e) => done(e.ev === 'hello' ? { version: String(e.version ?? ''), dropped: e.dropped === true, sites: Array.isArray(e.sites) ? e.sites : [] } : null))
     const timer = setTimeout(() => done(null), 400)
     post({ id, op: 'hello' })
   })

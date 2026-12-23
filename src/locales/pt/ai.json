@@ -14,7 +14,6 @@
   "Computer to run commands on": "Computador onde executar comandos",
   "Runs on": "Executa em",
   "Conversation": "Conversa",
-  "Ask about anything on this page. The cards, the room and its computers go with each message, so there is nothing to copy.": "Pergunte sobre qualquer coisa nesta página. Os cards, a sala e seus computadores vão com cada mensagem, então não há nada para copiar.",
   "Pick a computer above to let it propose commands: each one runs only when you press Run, and its output comes back to it.": "Escolha um computador acima para que ela proponha comandos: cada um só executa quando você toca em Executar, e a saída volta para ela.",
   "What it reads": "O que ela lê",
   "Ask something…": "Pergunte algo…",
@@ -148,7 +147,6 @@
   "The urletc extension is on: it asks in a tab of its own and brings the answer here. Your other chats are never read.": "A extensão do urletc está ativa: ela pergunta numa aba própria e traz a resposta para cá. Suas outras conversas nunca são lidas.",
   "With the urletc extension, Gemini and ChatGPT answer here, with nothing to copy or paste.": "Com a extensão do urletc, o Gemini e o ChatGPT respondem aqui, sem copiar nem colar nada.",
   "Get the extension": "Obter a extensão",
-  "Reload once it is added": "Recarregar depois de adicionar",
   "Each question is copied for you to paste there, and you paste the reply back here.": "Cada pergunta é copiada para você colar lá, e você cola a resposta de volta aqui.",
   "Asked in {site}, in a private window without your account.": "Perguntado em {site}, numa janela anônima sem a sua conta.",
   "Asked in {site}, in a temporary chat that stays out of your history there.": "Perguntado em {site}, num chat temporário que fica fora do seu histórico lá.",
@@ -166,5 +164,15 @@
   "Allow private windows": "Permitir janelas anônimas",
   "Opens the extension's page in the browser, where the switch is": "Abre a página da extensão no navegador, onde fica a opção",
   "Back to the chat": "Voltar ao chat",
-  "To have ChatGPT answer here with nothing to paste, use the urletc app: Open AI chat, in the menu of its icon by the clock.": "Para o ChatGPT responder aqui sem você colar nada, use o app do urletc: Abrir chat de IA, no menu do ícone dele perto do relógio."
+  "The urletc app opens this chat with the extension already in: Open AI chat, in the menu of its icon by the clock.": "O app do urletc abre este chat já com a extensão: Abrir chat de IA, no menu do ícone dele perto do relógio.",
+  "There is a newer extension. Drop it on {address} as you did with this one:": "Há uma extensão mais nova. Solte-a em {address} como fez com esta:",
+  "Download the extension": "Baixar a extensão",
+  "Have it answer here": "Receber a resposta aqui",
+  "Open this address in a new tab and turn on Developer mode there:": "Abra este endereço numa aba nova e ligue o Modo do desenvolvedor lá:",
+  "Drag the downloaded file onto that page. This chat comes back by itself, ready.": "Arraste o arquivo baixado para aquela página. Este chat volta sozinho, pronto.",
+  "The extension is in: Gemini and ChatGPT answer here now.": "A extensão está ativa: o Gemini e o ChatGPT agora respondem aqui.",
+  "Ask about anything on this page: its cards, the room and its computers go along with each message.": "Pergunte sobre qualquer coisa desta página: os cards, a sala e os computadores dela vão junto com cada mensagem.",
+  "Part of it is easy to miss: it has long gaps or invisible characters.": "Parte dele é fácil de não ver: tem espaços longos ou caracteres invisíveis.",
+  "It turns off one of the computer's protections.": "Desliga uma das proteções do computador.",
+  "Run anyway on {name}": "Executar mesmo assim em {name}"
 }

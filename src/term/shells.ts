@@ -381,13 +381,20 @@ export function watchShells(code: string, relayOnly: boolean, onChange: (list: S
     watches.set(code, w)
   }
   const watch = w
-  const sub: Sub = { onChange, onError }
+  const sub: Sub = {
+    onChange: (list) => {
+      // For the console, which says so where the room's link is copied.
+      if (list.length) window.dispatchEvent(new CustomEvent('wt:computers', { detail: { code, open: list.filter((a) => !a.pw && !a.ask).map((a) => a.name) } }))
+      onChange(list)
+    },
+    onError,
+  }
   watch.subs.add(sub)
   // A second list of the same room starts from what the first has heard.
   queueMicrotask(() => {
     if (!watch.subs.has(sub)) return
     if (watch.error) onError(watch.error)
-    else onChange(watch.list)
+    else sub.onChange(watch.list)
   })
   return async () => {
     if (!watch.subs.delete(sub) || watch.subs.size) return

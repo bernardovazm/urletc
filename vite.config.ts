@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { defineConfig, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { extensionZip } from './scripts/extension-zip.mjs'
 import { bundleTermAgent, TERM_AGENT } from './scripts/term-bundle.mjs'
 import { trysteroClock } from './scripts/trystero-clock.mjs'
 
@@ -21,6 +22,10 @@ const hardening = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 }
+
+// What the service worker's list holds of the build's lazy chunks (ARCHITECTURE section 2).
+const SHELL_ASSET = /^assets\/(?:index-|workbox-window)/
+const SMALL_CHUNK = 60_000
 
 // Production CSP and Trusted Types, kept in sync with vercel.json. Applied to
 // `vite preview`, which serves the built bundle the way the deploy does, so a Trusted
@@ -138,6 +143,22 @@ function termAgent(): Plugin {
   }
 }
 
+// The browser extension as the zip a person drops on chrome://extensions (the AI chat's setup
+// links to it), so it always matches the page that offers it.
+const EXTENSION = 'urletc-extension.zip'
+const extensionFile: Plugin = {
+  name: 'extension-zip',
+  generateBundle() {
+    this.emitFile({ type: 'asset', fileName: EXTENSION, source: extensionZip('page') })
+  },
+  configureServer(server) {
+    server.middlewares.use(`/${EXTENSION}`, (_req, res) => {
+      res.setHeader('Content-Type', 'application/zip')
+      res.end(extensionZip('page'))
+    })
+  },
+}
+
 export default defineConfig({
   server: { headers: isolation },
   preview: { headers: { ...isolation, ...hardening } },
@@ -146,6 +167,7 @@ export default defineConfig({
     xtermCsp,
     trysteroClock(),
     termAgent(),
+    extensionFile,
     previewPathHeaders,
     VitePWA({
       strategies: 'injectManifest',
@@ -158,14 +180,20 @@ export default defineConfig({
       injectManifest: {
         // Precache only the app shell. The entry's static imports are added at install
         // from index.html's modulepreload list (sw.ts), since no glob can name them apart
-        // from the lazy chunks. Lazy tool chunks + workers are runtime-cached on first use
-        // by the SW fetch handler. That keeps SW install light and preserves lazy loading.
-        // Heavy self-hosted OCR core is never precached.
+        // from the lazy chunks. The small lazy chunks are listed too, but the worker fetches
+        // them only when the page says it is idle (sw.ts), so install stays light; the larger
+        // ones and the workers are cached on first use. Heavy self-hosted OCR core is never
+        // precached.
         //
         // Do not add manifest.webmanifest: vite-plugin-pwa injects it into the precache
         // list itself, and a duplicate URL makes Cache.addAll reject with InvalidStateError,
         // which fails the install event and leaves nothing precached.
-        globPatterns: ['index.html', 'assets/index-*.{js,css}', 'assets/workbox-window*.js'],
+        globPatterns: ['index.html', 'assets/*.{js,css}'],
+        manifestTransforms: [
+          (entries) => ({
+            manifest: entries.filter((e) => !e.url.startsWith('assets/') || SHELL_ASSET.test(e.url) || e.size < SMALL_CHUNK),
+          }),
+        ],
         maximumFileSizeToCacheInBytes: 3_000_000,
       },
       manifest: {

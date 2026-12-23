@@ -6,29 +6,30 @@ import { el } from '../ui'
 
 export type Part = { kind: 'text'; text: string } | { kind: 'code'; lang: string; code: string; closed: boolean }
 
-/** `text` split at its fenced code blocks. A block still streaming is not `closed`. */
+/** `text` split at its fenced code blocks, those indented under a list item included, whose
+ *  lines lose that indent. A block still streaming is not `closed`. */
 export function parts(text: string): Part[] {
   const out: Part[] = []
   const lines = text.split('\n')
   let buf: string[] = []
-  let fence: { mark: string; lang: string; body: string[] } | null = null
+  let fence: { mark: string; lang: string; body: string[]; indent: RegExp } | null = null
   const flushText = () => {
     if (buf.join('').trim()) out.push({ kind: 'text', text: buf.join('\n') })
     buf = []
   }
   for (const line of lines) {
     if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)
+      const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line)
       if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length) {
         out.push({ kind: 'code', lang: fence.lang, code: fence.body.join('\n'), closed: true })
         fence = null
-      } else fence.body.push(line)
+      } else fence.body.push(line.replace(fence.indent, ''))
       continue
     }
-    const open = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/.exec(line)
+    const open = /^([ \t]*)(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/.exec(line)
     if (open) {
       flushText()
-      fence = { mark: open[1], lang: open[2].toLowerCase(), body: [] }
+      fence = { mark: open[2], lang: open[3].toLowerCase(), body: [], indent: new RegExp(`^[ \\t]{0,${open[1].length}}`) }
     } else buf.push(line)
   }
   if (fence) out.push({ kind: 'code', lang: fence.lang, code: fence.body.join('\n'), closed: false })
@@ -92,15 +93,32 @@ export function commandFamily(lang: string): 'unix' | 'windows' | 'any' | null {
   return lang ? null : 'any'
 }
 
-/** A block as the command it holds: prompts of a console transcript dropped, and its output
- *  lines with them. */
+const UNIX_PROMPT = /^(?:[\w.-]+@[^\s$#]+[^$#\n]*)?\$ /
+// In a block tagged as a transcript: `$ `, or a user and host before `#` or `%`. A bare `# ` is
+// a root prompt only where no line has one of those; beside them it is a comment.
+const HOST_PROMPT = /^(?:[\w.-]+@[^\s$#%]+[^$#%\n]*[$#%]|\$) /
+const BARE_PROMPT = /^[#%] /
+const PS_PROMPT = /^PS [^>\n]*> /
+
+/** A block as the command it holds. A console transcript, told by a prompt on its first line,
+ *  gives the lines after its prompts, with the ones that continue them, and not its output. */
 export function commandText(lang: string, code: string): string {
   const lines = code.replace(/\s+$/, '').split('\n')
-  if (lang === 'console' || lang === 'shellsession' || lines.some((l) => /^\$ /.test(l))) {
-    const cmds = lines.filter((l) => /^\$ /.test(l)).map((l) => l.slice(2))
-    if (cmds.length) return cmds.join('\n')
+  const told = lang === 'console' || lang === 'shellsession'
+  const unix = !told ? UNIX_PROMPT : lines.some((l) => HOST_PROMPT.test(l)) ? HOST_PROMPT : BARE_PROMPT
+  const first = lines.find((l) => l.trim() && (unix === BARE_PROMPT || !/^\s*#/.test(l))) ?? ''
+  const prompt = [PS_PROMPT, unix].find((re) => re.test(first))
+  if (!prompt) return lines.join('\n')
+  const goesOn = prompt === PS_PROMPT ? /[`|{(,]\s*$/ : /(?:\\|\||&&)$/
+  const out: string[] = []
+  let open = false
+  for (const l of lines) {
+    if (prompt.test(l)) {
+      out.push(l.replace(prompt, ''))
+      open = true
+    } else if (open && /^>>? /.test(l)) out.push(l.replace(/^>>? /, ''))
+    else if (open && goesOn.test(out[out.length - 1])) out.push(l)
+    else open = false
   }
-  const ps = lines.filter((l) => /^PS [^>\n]*> /.test(l))
-  if (ps.length) return ps.map((l) => l.replace(/^PS [^>\n]*> /, '')).join('\n')
-  return lines.join('\n')
+  return out.join('\n')
 }

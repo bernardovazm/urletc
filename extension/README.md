@@ -24,11 +24,22 @@ Open AI chat, in the menu of its icon by the clock, opens a Chrome or Edge windo
 with this extension in it, in the computer's room, signed in nowhere. Nothing is added to your own
 browser. `node urletc.mjs ai` does the same on Linux.
 
-## Install from source
+## Install
 
-Chrome, Edge or another Chromium browser, 116 or later: open `chrome://extensions`, turn on
-Developer mode, choose Load unpacked and pick this folder, then reload urletc.
+Chrome, Edge or another Chromium browser, 116 or later:
 
-`npm run extension` writes `urletc-extension.zip` for a store upload. Design and
+1. Download [urletc-extension.zip](https://urletc.vercel.app/urletc-extension.zip). Leave it zipped.
+2. Open `chrome://extensions` and turn on Developer mode, at the top right.
+3. Drop the zip on that page. The open urletc tab finds the extension by itself.
+
+The AI chat shows the same steps. Developer mode has to stay on, and nothing updates the extension
+by itself: the chat says when there is a newer one, which is dropped the same way.
+
+From a checkout, Load unpacked with this folder works too.
+
+## Stores
+
+`npm run extension` writes `urletc-extension.zip` for the Chrome and Edge stores and
+`urletc-extension-firefox.zip` for addons.mozilla.org (Firefox 140 or later). Design and
 measurements: [ARCHITECTURE.md](../ARCHITECTURE.md), 4.6. The store texts are in
 [STORE.md](STORE.md).

@@ -393,9 +393,10 @@ export interface Site {
   drive?: string
 }
 
-/** Where the extension is installed from; empty until a store lists it, since a browser
- *  installs one from anywhere else only in developer mode. */
+/** The extension's page in a store, which adds it in two clicks; empty until one lists it.
+ *  From anywhere else a browser takes it only in developer mode, as the zip at EXTENSION_ZIP. */
 export const EXTENSION_URL = ''
+export const EXTENSION_ZIP = '/urletc-extension.zip'
 
 // Measured 2026-12-22 in a headed browser, signed out: ChatGPT took a 64,024-character address
 // and refused 96,024; Le Chat 12,032; Duck.ai 10,020; Grok 7,021; Bing's Copilot search 4,038.
@@ -440,9 +441,6 @@ export async function openRouterSignIn(): Promise<void> {
   sessionStorage.setItem(PKCE_KEY, verifier)
   location.assign(`https://openrouter.ai/auth?callback_url=${encodeURIComponent(`${location.origin}/`)}&code_challenge=${challenge}&code_challenge_method=S256`)
 }
-
-/** Whether this page came back from an OpenRouter sign-in it started. */
-export const signInPending = (): boolean => !!sessionStorage.getItem(PKCE_KEY)
 
 export async function openRouterKey(code: string): Promise<string> {
   const verifier = sessionStorage.getItem(PKCE_KEY)

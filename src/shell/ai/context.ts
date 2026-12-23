@@ -70,18 +70,26 @@ export function clip(text: string, max: number): string {
   return `${text.slice(0, head)}\n[… ${text.length - max} characters cut …]\n${text.slice(text.length - (max - head))}`
 }
 
-// Shapes of credentials worth hiding wherever they turn up: provider keys, tokens, private
-// keys, and name=value assignments of secrets.
+// Shapes of credentials worth hiding wherever they turn up: private keys (a cut one up to the
+// end), provider keys and tokens, passwords inside addresses, and secrets given a value by
+// name, as in DB_PASSWORD=x, "client_secret": "x" or --token x. A first group is kept.
+const SECRET_NAME = String.raw`(?:pass(?:word|wd|phrase)|pwd|secret|token|credentials?|(?:api|access|account|private|signing|encryption)[_-]?key)(?:_\w*|\d*)`
 const SECRETS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
   /\bsk-(?:ant-|or-v1-|proj-)?[A-Za-z0-9_-]{20,}/g,
+  /\b[rs]k_(?:live|test)_[A-Za-z0-9]{10,}/g,
   /\bAIza[0-9A-Za-z_-]{35}\b/g,
-  /\bgsk_[A-Za-z0-9]{20,}/g,
+  /\b(?:gsk|hf|npm)_[A-Za-z0-9]{20,}/g,
+  /\bglpat-[A-Za-z0-9_-]{16,}/g,
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+  /\bxox[abeprs]-[A-Za-z0-9-]{10,}/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
-  /\b((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*[=:]\s*)("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s'"]{3,})/gi,
+  /\b([a-z][a-z0-9+.-]{1,20}:\/\/[^\s/:@"']{0,100}:)[^\s/@"']{1,200}(?=@)/gi,
+  /\b(authorization["']?\s*[=:]\s*["']?(?:basic|bearer|token)\s+)[^\s'"]{6,}/gi,
+  /\b(bearer\s+)[A-Za-z0-9._~+/-]{20,}=*/gi,
+  new RegExp(String.raw`(${SECRET_NAME}["']?\s*(?:=>|[=:])\s*)(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s'"]{3,})`, 'gi'),
+  new RegExp(String.raw`(--${SECRET_NAME}\s+)(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s'"-][^\s'"]{2,})`, 'gi'),
 ]
 
 /**
@@ -107,7 +115,8 @@ export function redact(text: string, codes: string[], keys: string[] = []): { te
     const re = new RegExp(`\\b${code}\\b`, 'gi')
     out = out.replace(re, () => note('[room code hidden]'))
   }
-  for (const re of SECRETS) out = out.replace(re, (_m: string, lead?: string) => note(typeof lead === 'string' && /[=:]\s*$/.test(lead) ? `${lead}[hidden]` : '[secret hidden]'))
+  // Without a group, the callback's second argument is the match's position.
+  for (const re of SECRETS) out = out.replace(re, (_m: string, lead?: unknown) => note(typeof lead === 'string' ? `${lead}[hidden]` : '[secret hidden]'))
   return { text: out, hidden }
 }
 
@@ -125,11 +134,14 @@ export interface Section {
   body: string
 }
 
-const attr = (v: string) => v.replace(/[\n\r"]/g, ' ').slice(0, 120)
+const attr = (v: string) => v.replace(/[\n\r"<>]/g, ' ').slice(0, 120)
+// A message or a card that writes these tags itself could end its own block and pose as the
+// person's request.
+const OUR_TAG = /<(?=\s*\/?\s*(?:page|room|computers|card|message|line|clipboard|clipboard_history|terminal|command_output|note|user|assistant|request[\w-]*)\b)/gi
 export const wrap = (s: Section): string =>
   `<${s.tag}${Object.entries(s.attrs ?? {})
     .map(([k, v]) => ` ${k}="${attr(v)}"`)
-    .join('')}>\n${s.body.trim()}\n</${s.tag}>`
+    .join('')}>\n${s.body.trim().replace(OUR_TAG, '&lt;')}\n</${s.tag}>`
 
 export interface Computer {
   name: string

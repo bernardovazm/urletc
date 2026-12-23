@@ -50,6 +50,7 @@ export interface RunOptions {
 const MAX_SHELLS = 3 // the agent's limit, named in its busy message
 // The agent waits ASK_MS (120 s) for an answer at the computer.
 const ASK_WAIT = 125_000
+const PASSWORD_WAIT = 300_000
 const HEAD_SHARE = 0.25
 
 // Passwords typed this page, by room and computer, so a second command does not ask again.
@@ -150,9 +151,11 @@ export async function runCommand(code: string, agentId: string, command: string,
     const onAbort = () => stop('stopped', t('Stopped.'))
     if (o.signal?.aborted) return onAbort()
     o.signal?.addEventListener('abort', onAbort)
-    arm(o.findTimeout ?? 60_000, 'not-found', () =>
-      wrong ? t('Wrong password.') : t('The computer did not answer. urletc has to be running there, in this room, with terminal access on.'),
-    )
+    const look = () =>
+      arm(o.findTimeout ?? 60_000, 'not-found', () =>
+        wrong ? t('Wrong password.') : t('The computer did not answer. urletc has to be running there, in this room, with terminal access on.'),
+      )
+    look()
 
     const answer = async (h: Hello, id: string) => {
       if (!room.claim(id)) return
@@ -162,8 +165,11 @@ export async function runCommand(code: string, agentId: string, command: string,
         if (h.pw) {
           pw = passwords.get(pwKey) ?? ''
           if (!pw) {
+            // The computer answered: the wait is for the person now.
+            arm(PASSWORD_WAIT, 'stopped', () => t('No password given.'))
             const typed = o.password ? await o.password(h.name, wrong) : null
             if (done) return
+            look()
             pw = (typed && core.normPassword(typed)) || ''
             if (!pw) return stop('stopped', typed === null ? t('No password given.') : t('The password is 12 letters and digits.'))
             passwords.set(pwKey, pw)

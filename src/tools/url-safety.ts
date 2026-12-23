@@ -147,62 +147,11 @@ export function scriptsOf(text: string): string[] {
 
 // Deliberately short. A full public suffix list is a 15k-entry download; these are the
 // multi-label suffixes common enough that getting them wrong would misreport the
-// registrable domain of an ordinary link.
-const MULTI_SUFFIX = new Set([
-  'co.uk',
-  'org.uk',
-  'ac.uk',
-  'gov.uk',
-  'me.uk',
-  'net.uk',
-  'sch.uk',
-  'com.br',
-  'net.br',
-  'org.br',
-  'gov.br',
-  'edu.br',
-  'com.au',
-  'net.au',
-  'org.au',
-  'gov.au',
-  'edu.au',
-  'co.jp',
-  'ne.jp',
-  'or.jp',
-  'ac.jp',
-  'go.jp',
-  'co.nz',
-  'net.nz',
-  'org.nz',
-  'govt.nz',
-  'com.mx',
-  'com.ar',
-  'com.co',
-  'com.pe',
-  'com.cn',
-  'net.cn',
-  'org.cn',
-  'gov.cn',
-  'co.za',
-  'co.in',
-  'net.in',
-  'org.in',
-  'co.kr',
-  'or.kr',
-  'com.tr',
-  'com.tw',
-  'com.hk',
-  'com.sg',
-  'co.il',
-  'com.es',
-  'com.pl',
-  'com.ua',
-  'com.ru',
-  'co.id',
-  'com.my',
-  'com.ph',
-  'com.vn',
-])
+// registrable domain of an ordinary link. com, co, net, org, gov, edu and ac under a country's
+// two letters are one everywhere they are common, and listing countries one by one left out
+// com.pt, so one phishing page under it marked every .com.pt site.
+const COUNTRY_SUFFIX = /^(?:com?|net|org|gov|edu|ac)\.[a-z]{2}$/
+const MULTI_SUFFIX = new Set(['me.uk', 'sch.uk', 'ne.jp', 'or.jp', 'go.jp', 'govt.nz', 'or.kr'])
 
 // Platforms that hand every customer a subdomain of one shared domain, from the private
 // section of the public suffix list. Each subdomain is a separate site, so a feed listing
@@ -232,6 +181,10 @@ const SHARED_HOSTING = new Set([
   'webflow.io',
   'wixsite.com',
   'weebly.com',
+  'gitbook.io',
+  'framer.app',
+  'framer.website',
+  'wasmer.app',
 ])
 
 const SHORTENERS = new Set([
@@ -425,7 +378,7 @@ export function splitHost(hostname: string): { labels: string[]; sld: string; tl
   const labels = hostname.split('.').filter(Boolean)
   if (labels.length < 2) return { labels, sld: labels[0] ?? '', tld: '', suffixLen: 0 }
   const lastTwo = labels.slice(-2).join('.')
-  const suffixLen = MULTI_SUFFIX.has(lastTwo) && labels.length >= 3 ? 2 : 1
+  const suffixLen = (COUNTRY_SUFFIX.test(lastTwo) || MULTI_SUFFIX.has(lastTwo)) && labels.length >= 3 ? 2 : 1
   return { labels, sld: labels[labels.length - suffixLen - 1] ?? '', tld: labels[labels.length - 1], suffixLen }
 }
 
@@ -817,10 +770,6 @@ export const FEEDS: FeedSpec[] = [
   },
 ]
 
-export function feedById(id: string): FeedSpec | undefined {
-  return FEEDS.find((f) => f.id === id)
-}
-
 // Feed bodies live in their own IndexedDB store rather than the encrypted vault. They are
 // public blocklists with nothing personal in them, and putting eleven megabytes in the
 // vault would mean re-wrapping all of it on every passphrase mode switch and losing
@@ -1197,6 +1146,11 @@ export function structuralBlock(r: Report): HTMLElement {
 export async function renderPasteVerdict(url: string, out: HTMLElement): Promise<void> {
   const report = analyzeUrl(url)
   if (!report) return
+  // A room or page link just copied here was scored like a stranger's, on its key and length.
+  if (new URL(report.url).origin === location.origin) {
+    out.replaceChildren(el('div', { class: 'muted small', text: t('A link to urletc itself.') }))
+    return
+  }
   if (!(await pasteCheckEnabled())) {
     out.replaceChildren(button(t('Check this link'), () => void runPasteVerdict(report, out), 'ghost'))
     return

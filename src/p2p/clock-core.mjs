@@ -22,12 +22,9 @@
 export const SKEW_MIN_MS = 2000
 export const SINCE_SLACK_S = 2
 
+// Milliseconds to add to Date.now() for the site's time; 0 when the clock agrees with it.
 let offsetMs = 0
 
-/** Milliseconds to add to Date.now() for the site's time; 0 when the clock agrees with it. */
-export function clockOffsetMs() {
-  return offsetMs
-}
 
 /** Seconds since the epoch on the site's clock, the unit Nostr's created_at and since use. */
 export function nostrNow() {

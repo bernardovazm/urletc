@@ -809,13 +809,25 @@ details.note > .note-body {
 }
 /* Sender attribution on a received file card. A file and a chat message are both things
    someone sent you, so this is `.msg .who` at the same size and the same muted ink, sitting
-   in the card summary instead of over a bubble. It is metadata, so it holds its width while
-   the filename is what ellipsizes. */
+   in the card summary instead of over a bubble. */
 .card-from {
   font-size: 0.74rem;
   color: var(--fg-mute);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.card-size {
   flex: none;
+  white-space: nowrap;
+}
+/* A narrow card (a phone, the chat beside an expanded stage) puts the sender under the name,
+   which otherwise shrank to nothing between the two. */
+details.card > summary:has(> .card-from) {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+details.card > summary:has(> .card-from) > strong {
+  max-width: calc(100% - 6.5rem);
 }
 details.card > summary > strong {
   min-width: 0;
@@ -978,8 +990,9 @@ button.refresh-rooms.busy > .ico {
 }
 .peer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.25rem 0.5rem;
   padding: 0.4rem 0.5rem;
   border-radius: var(--radius-sm);
 }
@@ -1001,7 +1014,7 @@ button.refresh-rooms.busy > .ico {
 /* Generated names (three hyphenated parts) tell devices apart only whole, so a name wraps
    at a hyphen instead of ellipsing two devices down to the same first word. */
 .peer .name {
-  flex: 1;
+  flex: 1 1 7rem;
   min-width: 0;
   overflow-wrap: anywhere;
   line-height: 1.25;
@@ -1017,9 +1030,8 @@ button.refresh-rooms.busy > .ico {
   color: var(--fg-mute);
   font-size: 0.82rem;
 }
-/* The row is a no-wrap flex line and .badge has no flex-basis, so in a narrow sidebar the
-   state chip would clip or wrap its own text instead of letting .peer .name (which wraps)
-   absorb the squeeze. */
+/* The state chip never clips or wraps its own text. With a volume control in the row there is
+   no width left for the name, so the controls take a line of their own. */
 .peer .peer-state,
 .peer .peer-relay {
   flex: none;
@@ -1027,7 +1039,9 @@ button.refresh-rooms.busy > .ico {
 }
 .peer .ctl {
   display: flex;
+  align-items: center;
   gap: 0.05rem;
+  margin-inline-start: auto;
 }
 .peer input[type='range'] {
   width: 56px;
@@ -1090,6 +1104,23 @@ button.refresh-rooms.busy > .ico {
   padding: 0.5rem 0.5rem 0.5rem 0.85rem;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-sm);
+}
+/* a link as a QR code, shown on request */
+.qr-box:empty {
+  display: none;
+}
+.qr-box {
+  display: grid;
+  justify-items: center;
+  gap: 0.4rem;
+}
+.qr {
+  width: min(100%, 13rem);
+  height: auto;
+  border-radius: var(--radius-sm);
+}
+.warn-line {
+  color: var(--warn);
 }
 /* Connect's list of rooms joined before: code, an editable name, when, and the actions.
    The name field keeps a usable width and wraps to its own line on a phone rather than
@@ -1426,9 +1457,9 @@ button.icon.on {
     width: auto;
     padding: 0.35rem 0.45rem;
   }
-  /* Send and your live mic and camera toggles stay; attach, media and tool buttons are a
+  /* Send, the microphone, a file and your live mic and camera toggles stay; the rest is a
      Shrink away. */
-  :root.stage-max .composer .bar > :not(.live-toggle):not(.primary):not(.spacer) {
+  :root.stage-max .composer .bar > :not(.live-toggle):not(.beside-stage):not(.primary):not(.spacer) {
     display: none;
   }
 }
@@ -1807,6 +1838,40 @@ video.tile {
   z-index: 1;
 }
 
+/* The only source on the stage: as wide as the feed, where the cover's text and its button fit. */
+.stage.layout-grid > .stage-tile.covered:only-child {
+  grid-column: 1 / -1;
+}
+.stage.layout-grid > .stage-tile.covered:only-child,
+.stage.layout-grid > .stage-tile.covered:only-child video.tile {
+  min-height: 13rem;
+  max-height: 46vh;
+}
+.stage-invite.hidden {
+  display: none;
+}
+.stage-invite:not(.hidden) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem 0.8rem;
+  width: min(var(--maxw), 100%);
+  margin: 0 auto 0.4rem;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: 0.9rem;
+}
+.empty-what {
+  margin: 0;
+  color: var(--fg-dim);
+}
+.empty-start {
+  justify-content: center;
+  margin: 0.3rem 0;
+}
+
 /* Shown over a remote tile whose sound the autoplay policy held back. Centred and solid,
    because it is the one thing on the tile the viewer has to act on. */
 .tile-sound {
@@ -2028,7 +2093,7 @@ button.offline-toggle.on {
 /* The room code chip and the price chips are both mono; a label on the code keeps it from
    reading as one more symbol. CSS content, so innerText and the copied code stay bare. */
 .topbar button.code-chip::before {
-  content: 'code';
+  content: attr(data-label);
   margin-right: 0.45em;
   letter-spacing: 0.04em;
   color: var(--fg-mute);
@@ -2105,10 +2170,13 @@ pre {
 }
 
 /* overlays */
+/* Over the message box rather than on its Send button (console.ts keeps the height). A toast
+   holds nothing to press, so what is under it stays in reach. */
 #toasts {
   position: fixed;
   right: 1rem;
-  bottom: 1rem;
+  bottom: calc(var(--composer-h, 0px) + 1rem);
+  pointer-events: none;
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
@@ -3348,6 +3416,23 @@ input.log-link-input {
   .topbar .badge {
     display: none;
   }
+  .roster-toggle {
+    position: relative;
+  }
+  .roster-toggle[data-count]:not([data-count='']):after {
+    content: attr(data-count);
+    position: absolute;
+    top: 1px;
+    right: 0;
+    min-width: 1.1em;
+    padding: 0 0.2em;
+    border-radius: 0.6em;
+    background: var(--fg);
+    color: var(--bg);
+    font-size: 0.65rem;
+    line-height: 1.15rem;
+    font-variant-numeric: tabular-nums;
+  }
 }
 @media (max-width: 360px) {
   /* The room link goes here. The people drawer toggle must not: it is the one control
@@ -3771,8 +3856,10 @@ input.log-link-input {
   font-family: var(--mono);
   font-size: 0.82rem;
   line-height: 1.45;
-  white-space: pre;
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  field-sizing: content;
+  max-height: 60vh;
   resize: vertical;
 }
 .ai-cmd-text:focus {
@@ -3924,6 +4011,13 @@ input.log-link-input {
 }
 .ai-advanced > .stack {
   margin-top: 0.6rem;
+}
+.ai-steps {
+  margin: 0;
+  padding-left: 1.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
 }
 .ai-setup-cancel {
   align-self: flex-start;

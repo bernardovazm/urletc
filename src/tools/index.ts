@@ -43,6 +43,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Detect clipboard content and route it to the right action')
     },
+    get keywords() {
+      return t('history copy paste')
+    },
     category: 'clipboard',
     version: '0.2.0',
     icon: ClipboardIcon,
@@ -61,6 +64,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Ask about the page, with its cards and computers read in, and run the commands it proposes on your computers')
     },
+    get keywords() {
+      return t('chatgpt gemini claude assistant question')
+    },
     category: 'util',
     version: '0.1.0',
     icon: BotMessageSquare,
@@ -76,6 +82,9 @@ export function registerBuiltins(): void {
     },
     get description() {
       return t('Test data by region: names, national IDs, cards, UUID')
+    },
+    get keywords() {
+      return t('password uuid random fake cpf phone')
     },
     category: 'util',
     version: '0.4.0',
@@ -125,6 +134,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Draw and write on a board every connected device shares')
     },
+    get keywords() {
+      return t('draw paint sketch')
+    },
     category: 'p2p',
     version: '0.1.0',
     icon: PenLine,
@@ -141,6 +153,9 @@ export function registerBuiltins(): void {
     },
     get description() {
       return t("Get urletc for Windows or Linux, so any device in this room can open that computer's terminal")
+    },
+    get keywords() {
+      return t('agent computer terminal remote install windows linux')
     },
     category: 'p2p',
     version: '0.3.0',
@@ -159,6 +174,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Open the terminal of a computer in this room')
     },
+    get keywords() {
+      return t('terminal remote command line ssh powershell computer')
+    },
     category: 'p2p',
     version: '0.1.0',
     icon: SquareTerminal,
@@ -176,6 +194,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Extract text from an image with Tesseract')
     },
+    get keywords() {
+      return t('image photo picture scan read translate translation')
+    },
     category: 'media',
     version: '0.1.0',
     icon: ScanText,
@@ -192,6 +213,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Transcribe a file or the mic on-device with Whisper')
     },
+    get keywords() {
+      return t('dictation dictate voice microphone audio captions')
+    },
     category: 'media',
     version: '0.1.0',
     icon: Mic,
@@ -207,6 +231,9 @@ export function registerBuiltins(): void {
     },
     get description() {
       return t('Speak text aloud with on-device voices')
+    },
+    get keywords() {
+      return t('voice read aloud speak')
     },
     category: 'media',
     version: '0.1.0',
@@ -239,6 +266,9 @@ export function registerBuiltins(): void {
     },
     get description() {
       return t('Stats, case transforms, entity extraction')
+    },
+    get keywords() {
+      return t('count words uppercase lowercase')
     },
     category: 'util',
     version: '0.1.0',
@@ -288,6 +318,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('SHA-1/256/384/512 of text or a file')
     },
+    get keywords() {
+      return t('checksum md5 sha')
+    },
     category: 'util',
     version: '0.2.0',
     icon: Hash,
@@ -303,6 +336,9 @@ export function registerBuiltins(): void {
     },
     get description() {
       return t('Line-by-line diff of two texts')
+    },
+    get keywords() {
+      return t('compare difference')
     },
     category: 'util',
     version: '0.1.0',
@@ -320,6 +356,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Convert between epoch, ISO and local time')
     },
+    get keywords() {
+      return t('date time clock')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Clock,
@@ -336,6 +375,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Publish camera, mic or screen, arrange the stage, record, and copy an OBS link')
     },
+    get keywords() {
+      return t('camera microphone screen share record obs')
+    },
     category: 'p2p',
     version: '0.1.0',
     icon: Clapperboard,
@@ -351,6 +393,9 @@ export function registerBuiltins(): void {
     },
     get description() {
       return t('Test mic, camera and speakers: preview, level meter, loopback, sample recording')
+    },
+    get keywords() {
+      return t('webcam camera microphone sound test')
     },
     category: 'media',
     version: '0.1.0',
@@ -384,6 +429,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('A throwaway email address from mail.gw, received and read in the app')
     },
+    get keywords() {
+      return t('mail inbox temporary')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Mail,
@@ -402,6 +450,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Shorten a link with spoo.me, which receives the link you submit')
     },
+    get keywords() {
+      return t('url short')
+    },
     category: 'util',
     version: '0.1.0',
     icon: LinkHorizontal,
@@ -417,6 +468,9 @@ export function registerBuiltins(): void {
     },
     get description() {
       return t('Check a link against live phishing feeds, plus a local read of the URL itself')
+    },
+    get keywords() {
+      return t('phishing safe virus link')
     },
     category: 'util',
     version: '0.2.0',
@@ -434,6 +488,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Crypto prices from CoinGecko and currency rates from Frankfurter (ECB), with Coinbase and currency-api as fallbacks; pin any to the top bar')
     },
+    get keywords() {
+      return t('crypto bitcoin dollar euro currency exchange')
+    },
     category: 'util',
     version: '0.1.0',
     icon: ChartLine,
@@ -450,6 +507,9 @@ export function registerBuiltins(): void {
     },
     get description() {
       return t('Current conditions, 24 hours and 7 days from Open-Meteo for a place you search or choose; pin it to the top bar')
+    },
+    get keywords() {
+      return t('forecast temperature rain')
     },
     category: 'util',
     version: '0.1.0',
@@ -469,6 +529,9 @@ export function registerBuiltins(): void {
     get description() {
       return t('Convert, retime and repair SRT and WebVTT files, all on-device')
     },
+    get keywords() {
+      return t('captions video')
+    },
     category: 'util',
     version: '0.1.0',
     icon: Captions,
@@ -484,6 +547,9 @@ export function registerBuiltins(): void {
     },
     get description() {
       return t('Passphrase lock, auto-OCR and live captions')
+    },
+    get keywords() {
+      return t('language theme dark light privacy passphrase nearby offline')
     },
     category: 'util',
     version: '0.2.0',

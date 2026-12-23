@@ -54,8 +54,9 @@ let locked = false
 // enablePassphrase, disablePassphrase and wipeAll post here, and every other tab drops its
 // key and reloads onto what is on disk now. A channel never receives its own messages.
 const rekeyChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('wt-store') : null
-rekeyChannel?.addEventListener('message', () => {
+rekeyChannel?.addEventListener('message', (e: MessageEvent) => {
   lock()
+  if (e.data === 'wiped') clearSession()
   location.reload()
 })
 
@@ -199,10 +200,6 @@ async function finishSwitch(target: StoreMode, toKey: CryptoKey, fromKey: Crypto
 
 export async function getStoreMode(): Promise<StoreMode> {
   return ((await get<string>(MODE_ID, keyStore)) ?? 'device') as StoreMode
-}
-
-export function isLocked(): boolean {
-  return locked
 }
 
 function requireKey(): CryptoKey {
@@ -400,8 +397,18 @@ export async function allKeys(): Promise<string[]> {
 export function wipeAll(): Promise<void> {
   return rekey(async () => {
     await wipeStore()
-    rekeyChannel?.postMessage('rekeyed')
+    rekeyChannel?.postMessage('wiped')
   })
+}
+
+/** What this tab alone holds: the terminal it opened, with its room code and a typed password,
+ *  and the id of its device key (src/term/). */
+function clearSession(): void {
+  try {
+    sessionStorage.clear()
+  } catch {
+    // storage blocked by policy, so there is nothing of ours in it
+  }
 }
 
 async function wipeStore(): Promise<void> {
@@ -416,12 +423,15 @@ async function wipeStore(): Promise<void> {
     // storage blocked by policy, so there is nothing of ours in it
   }
 
+  clearSession()
+
   // Independent of the vault and of each other, so one unavailable API does not strand the
   // rest. Every cache name is dropped, not just the current precache, since a superseded
   // one is still app data. Losing the precache costs offline start until the next online
   // load.
   await Promise.allSettled([
     clear(feedStore),
+    clear(createStore('wt-term', 'keys')), // device keys computers already allowed (src/term/device.ts)
     (async () => {
       if (!('caches' in globalThis)) return
       for (const name of await caches.keys()) await caches.delete(name)

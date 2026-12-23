@@ -8,6 +8,7 @@
 
 import { loadOrCreateIdentity } from '../core/identity'
 import { getItem, setItem } from '../core/store'
+import { clockSynced } from './clock'
 import { CODE_ALPHABET } from './discovery'
 import { LOG_RELAYS, RoomLog, deriveFromLink, hkdf, memberSecret, newOuterKey, type Link, type Room, type Signer } from './log-core.mjs'
 
@@ -63,7 +64,8 @@ async function deviceSigner(name: () => string): Promise<Signer> {
 /** Open a room's log. A member link gets the outer key and the device signer and can post;
  *  a read link reads and syncs only. */
 export async function openRoomLog(link: Link, name: () => string): Promise<RoomLog> {
-  const room = await deriveFromLink(link)
+  // A device whose clock runs ahead asked for messages newer than its own "now" and saw none.
+  const [room] = await Promise.all([deriveFromLink(link), clockSynced()])
   if (link.kind === 'read') return new RoomLog(room, { relays: LOG_RELAYS })
   return new RoomLog(room, { relays: LOG_RELAYS, outerSk: await outerKey(room), signer: await deviceSigner(name) })
 }

@@ -76,12 +76,13 @@ export function toast(message: string, ms = 2500): void {
 /**
  * Write text to the clipboard and toast the outcome. `write` defaults to the raw
  * navigator API; tools pass their permission-gated `ctx.clipboard.write` so one
- * feedback path serves both host chrome and sandboxed capability facades.
+ * feedback path serves both host chrome and sandboxed capability facades. `said` is the
+ * toast, where "Copied" is not enough.
  */
-export async function copyText(text: string, write: (t: string) => Promise<void> = (t) => navigator.clipboard.writeText(t)): Promise<boolean> {
+export async function copyText(text: string, write: (t: string) => Promise<void> = (t) => navigator.clipboard.writeText(t), said = t('Copied')): Promise<boolean> {
   try {
     await write(text)
-    toast(t('Copied'))
+    toast(said)
     return true
   } catch {
     toast(t('Copy blocked'))

@@ -732,5 +732,6 @@
   "the image is gone": "la imagen ya no existe",
   "Take {label} off the top bar": "Quitar {label} de la barra superior",
   "Put {label} on the top bar: one press copies a new one": "Poner {label} en la barra superior: un clic copia un valor nuevo",
-  "Pin {label}": "Fijar {label}"
+  "Pin {label}": "Fijar {label}",
+  "A link to urletc itself.": "Un enlace del propio urletc."
 }

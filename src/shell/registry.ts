@@ -17,6 +17,8 @@ export interface ToolManifest {
   id: string // built-in: slug; workshop: SHA-256 content id
   name: string
   description?: string
+  /** What people may type looking for it, beyond its name and description. */
+  keywords?: string
   category: 'clipboard' | 'media' | 'p2p' | 'workshop' | 'util'
   version: string // semver
   icon?: IconNode // a Lucide icon node, drawn by shell/icons.ts

@@ -75,6 +75,16 @@ async function afterUnlock(app: HTMLElement, caps: CryptoCaps): Promise<void> {
   else if (dictating) await (await import('./dictate/view')).mountDictate(app)
   else await mountConsole(app, caps)
   registerSW({ immediate: true, onNeedReload: () => void bundleIsCurrent().then((current) => current || updateWhenIdle()) })
+  setTimeout(() => void keepForOffline().catch(() => {}), OFFLINE_AFTER_MS)
+}
+
+// The tools work offline once their code is stored, so the worker is asked to store it when
+// the page has settled, unless the browser is saving data (sw.ts).
+const OFFLINE_AFTER_MS = 10_000
+async function keepForOffline(): Promise<void> {
+  if (!('serviceWorker' in navigator) || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return
+  const { active } = await navigator.serviceWorker.ready
+  active?.postMessage({ keepForOffline: performance.getEntriesByType('resource').map((e) => e.name) })
 }
 
 // After a deploy the new worker activates and claims every open tab as soon as any tab of

@@ -23,7 +23,11 @@ for (const e of manifest) {
   for (const ch of `${e.url} ${e.revision ?? ''};`) hash = Math.imul(hash ^ ch.charCodeAt(0), 0x01000193)
 }
 const CACHE = PREFIX + (hash >>> 0).toString(36)
-const ASSETS = manifest.map((e) => e.url)
+// The shell is fetched at install. The rest of the list is the small lazy chunks
+// (vite.config.ts), fetched when the page asks (keepForOffline).
+const isShell = (url: string) => !/^\/?assets\/(?!index-|workbox-window)/.test(url)
+const ASSETS = manifest.map((e) => e.url).filter(isShell)
+const LATER = manifest.map((e) => e.url).filter((u) => !isShell(u))
 const indexEntry = manifest.find((e) => e.url.endsWith('index.html'))
 const INDEX_URL = indexEntry ? indexEntry.url : 'index.html'
 // A module script sends Origin even to its own origin, while addAll sends none, so under
@@ -103,6 +107,28 @@ async function carryBinaries(from: string): Promise<void> {
     if (res) await cache.put(path, res)
   }
 }
+
+// A tool never opened was in no cache, so offline its card failed to load, and the chunks a
+// first visit loads before this worker exists (the language, the room code) were in none
+// either. The page sends what it loaded once it is idle, and the small chunks go with it.
+async function keepForOffline(loaded: string[]): Promise<void> {
+  const cache = await caches.open(CACHE)
+  const paths = new Set(
+    [...loaded, ...LATER]
+      .map((u) => new URL(u, self.location.href))
+      .flatMap((u) => (u.origin === self.location.origin && /^\/assets\/[\w.-]+$/.test(u.pathname) ? [u.pathname] : [])),
+  )
+  for (const path of paths) {
+    if (await cache.match(path, MATCH)) continue
+    const res = (await caches.match(path, MATCH)) ?? (await fetch(path))
+    if (storable(res)) await cache.put(path, res)
+  }
+}
+
+self.addEventListener('message', (event) => {
+  const loaded = (event.data as { keepForOffline?: unknown } | null)?.keepForOffline
+  if (Array.isArray(loaded)) event.waitUntil(keepForOffline(loaded.filter((u): u is string => typeof u === 'string')).catch(() => {}))
+})
 
 function withIsolation(res: Response): Response {
   const headers = new Headers(res.headers)

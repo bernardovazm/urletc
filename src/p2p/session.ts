@@ -24,7 +24,8 @@ import { aesKeyFromBytes, b64ToBytes, bytesToB64, deriveSharedSecret, randomByte
 import { loadOrCreateIdentity } from '../core/identity'
 import { t } from '../core/i18n'
 import { holdUpdateWhile } from '../core/update-hold'
-import { syncClock } from './clock-core.mjs'
+import { clockSynced } from './clock'
+import { cleanFileName, cleanName } from './name-core.mjs'
 import { ManifestSchema, verifyManifest, type Manifest } from '../workshop/manifest'
 import { normalizeJoinCode } from './discovery'
 import { SecureChannel, type SealedMessage } from './ratchet'
@@ -102,7 +103,6 @@ const STUN_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }, 
 // timeout (11 to 20 s) on a host that would never answer. Settings' Check relay exists for
 // that failure.
 let turnServers: RTCIceServer[] = []
-let turnSource: 'device' | 'deployment' | null = null
 // One array object for the page's life, rewritten in place. Trystero keeps the joinRoom
 // config by reference and reads rtcConfig.iceServers each time it builds a connection, so a
 // room already joined picks up a changed relay for every connection it builds afterwards.
@@ -211,10 +211,8 @@ export function setTurnServers(list: RTCIceServer[] | null): void {
   const own = list ? validateIceServers(list) : null
   if (own && 'servers' in own) {
     turnServers = own.servers
-    turnSource = 'device'
   } else {
     turnServers = deploymentRelay()
-    turnSource = turnServers.length ? 'deployment' : null
   }
   ICE_SERVERS.splice(0, ICE_SERVERS.length, ...(turnServers.length ? STUN_SERVERS.slice(0, 1) : STUN_SERVERS), ...turnServers)
   for (const pc of openConnections) {
@@ -236,10 +234,6 @@ export function hasTurnRelay(): boolean {
   return turnServers.length > 0
 }
 
-export function relaySource(): 'device' | 'deployment' | null {
-  return turnSource
-}
-
 /**
  * The room deriveShellRoom (src/p2p/term-core.mjs) names for a terminal agent's room, name
  * and password, for the terminal view (src/term/view.ts, ARCHITECTURE 5.8), which speaks
@@ -255,17 +249,7 @@ export function joinTermRoom(roomId: string, password: string, relayOnly: boolea
   policyFixed = true
   return joinRoom({ appId: `${APP_ID}/${roomId}`, password, relayConfig: { urls: NOSTR_RELAYS }, rtcConfig: RTC_CONFIG, rtcPolyfill: trackedPeerConnection() }, roomId)
 }
-// The clock rendezvous events are stamped and filtered with (clock-core.mjs): read from the
-// site's Date header as this module loads, and waited for before the first room reaches the
-// relays, since a subscription keeps the "since" it was sent with. A HEAD passes the service
-// worker untouched. Capped, so a slow answer delays a join by at most CLOCK_WAIT_MS and the
-// device's own clock is used.
-const CLOCK_WAIT_MS = 1500
-const clockSync = syncClock(fetch, '/llms.txt', CLOCK_WAIT_MS)
-/** Resolves once the clock is read, or CLOCK_WAIT_MS after this module loaded. */
-export function clockSynced(): Promise<unknown> {
-  return Promise.race([clockSync, new Promise((r) => setTimeout(r, CLOCK_WAIT_MS))])
-}
+export { clockSynced }
 let relayHealthReported = false
 
 /** Surface degraded rendezvous once, quietly. Silent while every relay is up. */
@@ -281,8 +265,8 @@ function reportRelayHealth(ev: SessionEvents): void {
     if (up === urls.length) return
     ev.onSystem?.(
       up
-        ? t('Rendezvous is running on {up} of {total} relays, so devices still find each other.', { up, total: urls.length })
-        : t('No rendezvous relay answered, so other devices cannot be found. Local tools still work.'),
+        ? t('{up} of {total} servers that help devices find each other are answering. Connecting still works.', { up, total: urls.length })
+        : t('None of the servers that help devices find each other answered, so no other device can be found right now. The tools here still work.'),
     )
   }, RELAY_HEALTH_DELAY)
 }
@@ -294,7 +278,6 @@ const MAX_PENDING_CHUNKS = 4096 // chunks buffered for a not-yet-announced fileI
 const MAX_CLOSED_FILES = 256 // refused, finished or timed-out fileIds whose late chunks are dropped
 const MAX_CHAT_CHARS = 4000 // inbound chat text ceiling (see the 'chat' branch below)
 const MAX_NAME_CHARS = 32 // peer display name, inbound
-const MAX_FILENAME_CHARS = 80 // received file name, inbound
 const MAX_MIME_CHARS = 100 // received file MIME type, inbound
 const MAX_INCOMING_FILES = 16 // concurrent in-flight receives
 const CHANNEL_WAIT_MS = 5000 // how long a sealed frame waits for a handshake still deriving
@@ -319,7 +302,10 @@ const FILE_STALL_MS = 20_000 // silence on an in-flight receive before asking, t
 const MAX_REPAIR_ROUNDS = 3 // repair asks honoured per incoming file
 const MAX_REPAIR_CHUNKS = 256 // indices carried by one repair ask
 const OUTGOING_TTL_MS = 120_000 // how long a sent file stays re-sendable for repairs
-const MAX_OUTGOING_FILES = 8 // sent files kept re-sendable at once
+const ACCEPT_TTL_MS = 600_000 // how long an offered file waits for the other side's yes
+// Both cover what one press of Send may hold (MAX_ATTACH in console.ts).
+const MAX_FILE_OFFERS = 20 // files one peer may have waiting for an answer here
+const MAX_OUTGOING_FILES = 24 // sent files kept re-sendable at once
 const MAX_CODE_CHARS = 20 // inbound join code ceiling (the Connect field's own maxlength)
 const MIN_CODE_CHARS = 4 // anything shorter is treated as a mistyped code
 
@@ -448,6 +434,21 @@ export interface ReceivedFile {
   from: string
 }
 
+/** A file a peer wants to send where files wait for a yes (askFiles). Nothing of it has been
+ *  taken: `accept` asks the sender for it, `decline` tells them no. Answered, expired or left
+ *  behind by its sender, it ends with onFileOfferEnd. */
+export interface FileOffer {
+  id: string
+  peerId: string
+  from: string
+  pubKeyHex: string
+  name: string
+  size: number
+  /** False when too much is arriving already; the offer then stays. Throws once the sender is gone. */
+  accept(): Promise<boolean>
+  decline(): void
+}
+
 /**
  * One signal on the presence tier's invite channel. `offer` carries a validated join
  * code the peer is asking you to join; `withdraw` retracts their offer; `decline`
@@ -516,6 +517,8 @@ export interface SessionEvents {
   onSystem?: (text: string, about?: SystemAbout) => void
   onFileProgress?: (fileId: string, name: string, done: number, total: number, outgoing: boolean) => void
   onFileReceived?: (f: ReceivedFile) => void
+  onFileOffer?: (o: FileOffer) => void
+  onFileOfferEnd?: (peerId: string, id: string) => void
   onPeerStream?: (peerId: string, stream: MediaStream, meta?: unknown) => void
   onPeerLeave?: (peerId: string) => void
   /**
@@ -651,9 +654,13 @@ type FileChunkMeta = { fileId: string; i: number; iv: string }
 type Envelope =
   | { t: 'chat'; id: string; text: string }
   | { t: 'name'; name: string }
-  | { t: 'file'; fileId: string; name: string; ftype: string; size: number; total: number; key: string }
+  // `ask`: the sender waits for 'fgo'. Without it the chunks are already on their way.
+  | { t: 'file'; fileId: string; name: string; ftype: string; size: number; total: number; key: string; ask?: true }
+  | { t: 'fgo'; fileId: string }
+  | { t: 'fno'; fileId: string }
   | { t: 'fend'; fileId: string }
   | { t: 'fneed'; fileId: string; missing: number[] }
+type FileEnvelope = Extract<Envelope, { t: 'file' }>
 type InviteEnvelope = { t: 'offer'; code: string } | { t: 'withdraw' } | { t: 'decline' }
 type HistEnvelope = { t: 'hreq' } | { t: 'hres'; items: HistoryRecord[] }
 
@@ -701,10 +708,12 @@ interface Outgoing {
   file: File
   key: CryptoKey
   total: number
-  // The repair window. `sending` is true for the whole first pass, when `expires` is not yet
+  // The repair window. `sending` counts the first passes running, during which `expires` is not
   // meaningful: a transfer longer than the TTL must not read as expired while it is running.
-  sending: boolean
+  sending: number
   expires: number
+  // Recipients offered the file who have not said yes (askFiles).
+  waiting: Set<string>
   // Who the file went to, and the repair asks served to each. The receiver stops after
   // MAX_REPAIR_ROUNDS on its own, but a modified one would not, and every served ask makes
   // this device re-read, re-encrypt and upload up to MAX_REPAIR_CHUNKS chunks again.
@@ -758,6 +767,14 @@ export async function joinRoomSession(opts: {
    * ANDed below and presenceOnly wins.
    */
   allowHistory?: boolean
+  /**
+   * Files wait for the receiver's yes: the sender keeps the bytes until it says so, and the
+   * receiver takes none before. For nearby, whose room anyone behind the same public address
+   * derives: a tab that had only opened the site took files and pictures from strangers.
+   */
+  askFiles?: boolean
+  /** The room of this person's own paired devices, so an arrival is said as one of them. */
+  ownDevices?: boolean
   /** Read right before the room is joined; false aborts with JoinCancelled. */
   stillWanted?: () => boolean
   events: SessionEvents
@@ -1115,6 +1132,8 @@ export async function joinRoomSession(opts: {
     // Their half-sent files can never complete, since nobody is left to ask. Report and
     // free the slot rather than holding it against MAX_INCOMING_FILES for the page's life.
     for (const [fileId, inc] of [...incoming]) if (inc.peerId === peerId) abandonIncoming(fileId)
+    for (const id of [...(offered.get(peerId)?.keys() ?? [])]) endOffer(peerId, id)
+    for (const out of outgoing.values()) out.waiting.delete(peerId)
     historyServed.delete(peerId)
     historyPending.delete(peerId)
     historyAsked.delete(peerId)
@@ -1188,16 +1207,18 @@ export async function joinRoomSession(opts: {
       // The handshake is the primary inbound name path and the {t:'name'} rename envelope
       // below is the secondary one. Both are capped, because an uncapped one lets a peer
       // seat an unbounded string in the roster, every chat author line and the feed.
-      name:
-        String(data.name ?? '')
-          .trim()
-          .slice(0, MAX_NAME_CHARS) || 'anon',
+      name: cleanName(data.name ?? '', MAX_NAME_CHARS) || 'anon',
       pubKeyHex: theirPubHex,
       ready: true,
       safety: await safetyNumber(id.publicKeyHex, theirPubHex),
     }
     emitRoster()
-    ev.onSystem?.(t('Secure channel established with {name}.', { name: st.info.name }), { secureWith: theirPubHex })
+    ev.onSystem?.(
+      opts.ownDevices ? t('Connected to {name}, one of your paired devices.', { name: st.info.name }) : t('Secure channel established with {name}.', { name: st.info.name }),
+      {
+        secureWith: theirPubHex,
+      },
+    )
     // Offer active local media only now that the peer is authenticated (also avoids
     // the join-time race where a stream lands before the handshake completes).
     for (const [stream, meta] of activeStreams) void offerMedia(peerId, stream, meta)
@@ -1240,6 +1261,69 @@ export async function joinRoomSession(opts: {
     inc.timer = setTimeout(() => {
       void requestRepair(fileId).then((asked) => (asked ? watchIncoming(fileId) : abandonIncoming(fileId)))
     }, FILE_STALL_MS)
+  }
+
+  /** Send a file's chunks to peers that hold its key, and say when they are all out. Returns
+   *  those still connected at the end. */
+  async function pushFile(fileId: string, out: Outgoing, to: string[]): Promise<string[]> {
+    // Chunks are encrypted once with the per-file key and targeted at the recipients
+    // only. Peers we skipped (already reached via another tier) get nothing.
+    //
+    // One send covers every recipient, so a peer whose channel closed mid-file used to
+    // reject the whole call and abandon the transfer to everyone else, as an unhandled
+    // rejection. Drop the peers that are gone and carry on with the rest.
+    let live = to
+    out.sending++
+    try {
+      for (let i = 0; i < out.total && live.length; i++) {
+        const buf = new Uint8Array(await out.file.slice(i * CHUNK, (i + 1) * CHUNK).arrayBuffer())
+        const iv = randomBytes(12)
+        const aad = enc.encode(`${fileId}:${i}`)
+        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, out.key, buf))
+        const payload: FileChunk = { fileId, i, iv, ct }
+        try {
+          await sendChunk(payload, live)
+        } catch {
+          live = live.filter((peerId) => peers.get(peerId)?.channel)
+          if (!live.length) break
+          try {
+            await sendChunk(payload, live)
+          } catch {
+            /* the recipient's repair round covers what this pass could not place */
+          }
+        }
+        ev.onFileProgress?.(fileId, out.file.name, i + 1, out.total, true)
+      }
+      // Announce the end explicitly. Chunks carry no acknowledgement, so without this a
+      // receive that lost pieces has nothing to react to until its watchdog fires.
+      for (const peerId of live) {
+        const st = peers.get(peerId)
+        if (!st?.channel) continue
+        try {
+          await msg.send(await st.channel.seal(enc.encode(JSON.stringify({ t: 'fend', fileId } satisfies Envelope))), { target: peerId })
+        } catch {
+          /* gone; nothing to tell */
+        }
+      }
+    } finally {
+      // The window opens now, once every chunk and the fend are out, so its clock covers
+      // the repair phase rather than the send. In a finally so a pass that throws still
+      // lets the entry age out. A concurrent send never evicts a sending entry, so it is
+      // still here to finalise.
+      out.sending--
+      out.expires = Math.max(out.expires, Date.now() + OUTGOING_TTL_MS)
+    }
+    return live
+  }
+
+  /** Send an offered file to a peer that said yes. False when none of its offers waits. */
+  function startAccepted(fileId: string, peerId: string, name: string): boolean {
+    const out = outgoing.get(fileId)
+    if (!out?.waiting.has(peerId) || (!out.sending && out.expires < Date.now())) return false
+    out.waiting.delete(peerId)
+    ev.onSystem?.(t('{name} accepted "{file}". Sending it.', { name, file: cleanFileName(out.file.name) }))
+    void pushFile(fileId, out, [peerId]).catch(() => {})
+    return true
   }
 
   /** Re-encrypt and re-send one chunk to one peer. Same AAD binding as the first pass. */
@@ -1301,6 +1385,126 @@ export async function joinRoomSession(opts: {
     }
   }
 
+  const fileName = (env: FileEnvelope) => cleanFileName(env.name ?? '') || 'file'
+
+  /** Whether an offer's size and piece count agree and are within the ceiling. The size is what
+   *  the person reads before accepting, so it has to be the size that arrives. */
+  function saneOffer(peerId: string, env: FileEnvelope): boolean {
+    const ok = Number.isFinite(env.size) && env.size >= 0 && env.total === Math.max(1, Math.ceil(env.size / CHUNK)) && env.total <= MAX_FILE_CHUNKS
+    if (ok) return true
+    closeFile(pendKey(peerId, env.fileId))
+    ev.onSystem?.(t('Rejected an oversized or malformed file offer.'), WARN)
+    return false
+  }
+
+  /** Start receiving a file a peer offered: '' once it is, or why not. */
+  async function takeFile(peerId: string, st: PeerState, env: FileEnvelope): Promise<'' | 'files' | 'bytes' | 'twice'> {
+    // Imported before the caps below, so they and incoming.set run with no await between
+    // them: two offers checked across this await each saw the other's room as free.
+    const key = await aesKeyFromBytes(b64ToBytes(env.key))
+    // Without this cap one authenticated peer can announce unlimited files, each
+    // allocating a 32768-slot backing array. MAX_PENDING_FILES gates `pendingChunks`,
+    // which is a different map and does not bound this one.
+    if (incoming.size >= MAX_INCOMING_FILES) return 'files'
+    let held = env.total * CHUNK
+    for (const other of incoming.values()) held += other.total * CHUNK
+    if (held > MAX_INCOMING_BYTES) return 'bytes'
+    // A second offer reusing a fileId already in flight is dropped rather than allowed to
+    // replace the entry, which would cancel the original transfer with decrypt failures.
+    if (incoming.has(env.fileId)) return 'twice'
+    // Name/MIME/size are peer-controlled and reach the feed, the download attribute
+    // and the Blob type, so they are bounded here rather than at each render site.
+    const fname = fileName(env)
+    const ftype = String(env.ftype ?? '').slice(0, MAX_MIME_CHARS)
+    incoming.set(env.fileId, {
+      id: env.fileId,
+      from: st.info.deviceId,
+      peerId,
+      name: fname,
+      ftype,
+      size: env.size,
+      total: env.total,
+      key,
+      chunks: new Array(env.total),
+      received: 0,
+      timer: null,
+      repairs: 0,
+    })
+    ev.onSystem?.(t('Incoming file "{name}" ({kb} KB)...', { name: fname, kb: Math.round(env.size / 1024) }))
+    watchIncoming(env.fileId)
+    const pend = pendingChunks.get(pendKey(peerId, env.fileId))
+    if (pend) {
+      if (pend.timer) clearTimeout(pend.timer)
+      pendingChunks.delete(pendKey(peerId, env.fileId))
+      for (const c of pend.chunks) await handleChunk(env.fileId, c)
+    }
+    return ''
+  }
+
+  // Files waiting for an answer here, by the peer that offered them (askFiles), each with the
+  // timer that ends its offer when the sender's does.
+  const offered = new Map<string, Map<string, ReturnType<typeof setTimeout>>>()
+  /** False when that offer had already ended. */
+  function endOffer(peerId: string, id: string): boolean {
+    const open = offered.get(peerId)
+    if (!open?.has(id)) return false
+    clearTimeout(open.get(id))
+    open.delete(id)
+    if (!open.size) offered.delete(peerId)
+    ev.onFileOfferEnd?.(peerId, id)
+    return true
+  }
+  /** Pass an offer on for someone to answer. The sender sends nothing until it hears yes. */
+  function offerFile(peerId: string, st: PeerState, raw: FileEnvelope): void {
+    const id = raw.fileId
+    const open = offered.get(peerId) ?? new Map<string, ReturnType<typeof setTimeout>>()
+    if (open.has(id) || open.size >= MAX_FILE_OFFERS || !saneOffer(peerId, raw)) return
+    offered.set(
+      peerId,
+      open.set(
+        id,
+        setTimeout(() => endOffer(peerId, id), ACCEPT_TTL_MS),
+      ),
+    )
+    // What waits is only what is used, at its bounded length, however long the envelope was.
+    const env: FileEnvelope = {
+      t: 'file',
+      fileId: id,
+      name: fileName(raw),
+      ftype: String(raw.ftype ?? '').slice(0, MAX_MIME_CHARS),
+      size: raw.size,
+      total: raw.total,
+      key: String(raw.key ?? '').slice(0, 64),
+    }
+    const asks = raw.ask === true
+    const answer = async (a: 'fgo' | 'fno') => {
+      if (peers.get(peerId) !== st || !st.channel) throw new Error('gone')
+      await msg.send(await st.channel.seal(enc.encode(JSON.stringify({ t: a, fileId: id } satisfies Envelope))), { target: peerId })
+    }
+    ev.onFileOffer?.({
+      id,
+      peerId,
+      from: st.info.deviceId,
+      pubKeyHex: st.info.pubKeyHex,
+      name: env.name,
+      size: env.size,
+      decline: () => {
+        if (endOffer(peerId, id)) void answer('fno').catch(() => {})
+      },
+      accept: async () => {
+        if (!open.has(id) || peers.get(peerId) !== st) throw new Error('gone')
+        const full = await takeFile(peerId, st, env)
+        if (full === 'files' || full === 'bytes') return false
+        if (!endOffer(peerId, id)) return true // answered already, by a second press
+        await answer('fgo')
+        // The previous release sends without waiting: its chunks went by unkept, so they are
+        // asked for now rather than after FILE_STALL_MS of silence.
+        if (!asks) await requestRepair(id)
+        return true
+      },
+    })
+  }
+
   msg.onMessage = async (data, ctx) => {
     if (opts.presenceOnly) return // presence tiers neither send nor receive messages
     const opened = await openFrom(ctx.peerId, data)
@@ -1337,7 +1541,7 @@ export async function joinRoomSession(opts: {
         mine: false,
       })
     } else if (env.t === 'name') {
-      const name = String(env.name).trim().slice(0, MAX_NAME_CHARS) || 'anon'
+      const name = cleanName(env.name, MAX_NAME_CHARS) || 'anon'
       if (st.info.name !== name) {
         st.info = { ...st.info, name }
         emitRoster()
@@ -1346,65 +1550,17 @@ export async function joinRoomSession(opts: {
       // fileId keys two maps and now also identifies a stored history record, so it is
       // bounded here rather than trusted. Ours are UUIDs, which pass.
       if (!HISTORY_ID_RE.test(String(env.fileId ?? ''))) return
-      if (!Number.isInteger(env.total) || env.total < 1 || env.total > MAX_FILE_CHUNKS) {
-        closeFile(pendKey(ctx.peerId, env.fileId))
-        ev.onSystem?.(t('Rejected an oversized or malformed file offer.'), WARN)
-        return
-      }
-      // Imported before the caps below, so they and incoming.set run with no await between
-      // them: two offers checked across this await each saw the other's room as free.
-      const key = await aesKeyFromBytes(b64ToBytes(env.key))
-      // Without this cap one authenticated peer can announce unlimited files, each
-      // allocating a 32768-slot backing array. MAX_PENDING_FILES gates `pendingChunks`,
-      // which is a different map and does not bound this one.
-      if (incoming.size >= MAX_INCOMING_FILES) {
-        closeFile(pendKey(ctx.peerId, env.fileId))
-        ev.onSystem?.(t('Too many files in flight from peers. Rejected one.'), WARN)
-        return
-      }
-      let held = env.total * CHUNK
-      for (const other of incoming.values()) held += other.total * CHUNK
-      if (held > MAX_INCOMING_BYTES) {
-        closeFile(pendKey(ctx.peerId, env.fileId))
-        ev.onSystem?.(t('Too much file data in flight from peers. Rejected one; it can be sent again once the others finish.'), WARN)
-        return
-      }
-      // A second offer reusing a fileId already in flight is dropped rather than allowed to
-      // replace the entry, which would cancel the original transfer with decrypt failures.
-      if (incoming.has(env.fileId)) {
-        closeFile(pendKey(ctx.peerId, env.fileId))
-        return
-      }
-      // Name/MIME/size are peer-controlled and reach the feed, the download attribute
-      // and the Blob type, so they are bounded here rather than at each render site.
-      const fname =
-        String(env.name ?? '')
-          .trim()
-          .slice(0, MAX_FILENAME_CHARS) || 'file'
-      const ftype = String(env.ftype ?? '').slice(0, MAX_MIME_CHARS)
-      const fsize = Number.isFinite(env.size) && env.size >= 0 ? env.size : 0
-      incoming.set(env.fileId, {
-        id: env.fileId,
-        from: st.info.deviceId,
-        peerId: ctx.peerId,
-        name: fname,
-        ftype,
-        size: fsize,
-        total: env.total,
-        key,
-        chunks: new Array(env.total),
-        received: 0,
-        timer: null,
-        repairs: 0,
-      })
-      ev.onSystem?.(t('Incoming file "{name}" ({kb} KB)...', { name: fname, kb: Math.round(fsize / 1024) }))
-      watchIncoming(env.fileId)
-      const pend = pendingChunks.get(pendKey(ctx.peerId, env.fileId))
-      if (pend) {
-        if (pend.timer) clearTimeout(pend.timer)
-        pendingChunks.delete(pendKey(ctx.peerId, env.fileId))
-        for (const c of pend.chunks) await handleChunk(env.fileId, c)
-      }
+      if (opts.askFiles) return offerFile(ctx.peerId, st, env)
+      if (!saneOffer(ctx.peerId, env)) return
+      const why = await takeFile(ctx.peerId, st, env)
+      if (why) closeFile(pendKey(ctx.peerId, env.fileId))
+      if (why === 'files') ev.onSystem?.(t('Too many files in flight from peers. Rejected one.'), WARN)
+      if (why === 'bytes') ev.onSystem?.(t('Too much file data in flight from peers. Rejected one; it can be sent again once the others finish.'), WARN)
+    } else if (env.t === 'fgo') {
+      startAccepted(String(env.fileId ?? ''), ctx.peerId, st.info.name)
+    } else if (env.t === 'fno') {
+      const out = outgoing.get(String(env.fileId ?? ''))
+      if (out?.waiting.delete(ctx.peerId)) ev.onSystem?.(t('{name} declined "{file}".', { name: st.info.name, file: cleanFileName(out.file.name) }))
     } else if (env.t === 'fend') {
       // The sender has run out of chunks to push. Anything still missing is missing for
       // good unless it is asked for, so this is where a truncated transfer is caught
@@ -1419,6 +1575,9 @@ export async function joinRoomSession(opts: {
       const out = outgoing.get(String(env.fileId ?? ''))
       if (!out || (!out.sending && out.expires < Date.now())) return
       if (!out.recipients.has(ctx.peerId)) return
+      // The previous release takes a file without a word and asks for what is missing, here all
+      // of it, so its first ask is its yes.
+      if (startAccepted(String(env.fileId), ctx.peerId, st.info.name)) return
       const served = out.repairs.get(ctx.peerId) ?? 0
       if (served >= MAX_REPAIR_ROUNDS) return
       out.repairs.set(ctx.peerId, served + 1)
@@ -1433,8 +1592,8 @@ export async function joinRoomSession(opts: {
         }
       }
       // Serving a repair keeps the file re-sendable for the next round, so a receiver that
-      // needs several rounds does not race the TTL.
-      out.expires = Date.now() + OUTGOING_TTL_MS
+      // needs several rounds does not race the TTL. Never shorter: others may still be deciding.
+      out.expires = Math.max(out.expires, Date.now() + OUTGOING_TTL_MS)
       const st2 = peers.get(ctx.peerId)
       if (st2?.channel) await msg.send(await st2.channel.seal(enc.encode(JSON.stringify({ t: 'fend', fileId: String(env.fileId) } satisfies Envelope))), { target: ctx.peerId })
     }
@@ -1460,6 +1619,7 @@ export async function joinRoomSession(opts: {
       await handleChunk(data.fileId, data)
       return
     }
+    if (opts.askFiles) return // nothing was accepted, so nothing is kept
     const key = pendKey(ctx.peerId, data.fileId)
     if (closedFiles.has(key)) return
     let pend = pendingChunks.get(key)
@@ -1549,19 +1709,18 @@ export async function joinRoomSession(opts: {
     const ts = Number(r.ts)
     if (!Number.isFinite(ts) || ts < MIN_HISTORY_TS || ts > Date.now() + MAX_HISTORY_FUTURE_MS) return null
     // A file record is a name, not bytes, so it is capped as a file name would be.
-    const text = String(r.text ?? '').slice(0, kind === 'file' ? MAX_FILENAME_CHARS : MAX_CHAT_CHARS)
+    const text = kind === 'file' ? cleanFileName(r.text ?? '') : String(r.text ?? '').slice(0, MAX_CHAT_CHARS)
     if (!text) return null
-    const rawDevice = String(r.deviceId ?? '')
+    // deviceId is a SHA-256 hex digest in every record we mint. A record without one names no
+    // author, and taken in, a forged copy of a known message kept the real one out: the same id
+    // under its true author then read as a duplicate.
+    const deviceId = String(r.deviceId ?? '')
+    if (!/^[0-9a-f]{1,64}$/.test(deviceId)) return null
     const size = Number(r.size)
     return {
       id,
-      // deviceId is a SHA-256 hex digest in every record we mint. Anything else is not
-      // an author we can attribute, so it becomes no author rather than a free string.
-      deviceId: /^[0-9a-f]{1,64}$/.test(rawDevice) ? rawDevice : '',
-      name:
-        String(r.name ?? '')
-          .trim()
-          .slice(0, MAX_NAME_CHARS) || 'anon',
+      deviceId,
+      name: cleanName(r.name ?? '', MAX_NAME_CHARS) || 'anon',
       text,
       ts: Math.floor(ts),
       kind,
@@ -1990,7 +2149,16 @@ export async function joinRoomSession(opts: {
       // whole call, so losing one recipient does not cancel the file for the others.
       const recipients: typeof ready = []
       for (const [peerId, st] of ready) {
-        const env: Envelope = { t: 'file', fileId, name: file.name, ftype: file.type || 'application/octet-stream', size: file.size, total, key: bytesToB64(keyBytes) }
+        const env: Envelope = {
+          t: 'file',
+          fileId,
+          name: file.name,
+          ftype: file.type || 'application/octet-stream',
+          size: file.size,
+          total,
+          key: bytesToB64(keyBytes),
+          ...(opts.askFiles ? { ask: true as const } : {}),
+        }
         try {
           await msg.send(await st.channel!.seal(enc.encode(JSON.stringify(env))), { target: peerId })
           recipients.push([peerId, st])
@@ -2002,62 +2170,27 @@ export async function joinRoomSession(opts: {
       // Kept re-sendable for a while so a recipient can ask for pieces that never landed
       // (the 'fneed' branch above). Bounded in both count and time, since this holds the
       // whole file in memory.
+      const now = Date.now()
+      for (const [k, o] of outgoing) if (!o.sending && o.expires < now) outgoing.delete(k)
       if (outgoing.size >= MAX_OUTGOING_FILES) {
-        // Never evict an entry whose first pass is still running: its bytes are still needed
-        // and its slot is not idle. Among the rest, drop the one closest to expiry.
-        const oldest = [...outgoing.entries()].filter(([, o]) => !o.sending).sort((a, b) => a[1].expires - b[1].expires)[0]
+        // Never evict an entry whose first pass is still running, or one somebody may still
+        // accept: its bytes are still needed. Among the rest, drop the one closest to expiry.
+        const oldest = [...outgoing.entries()].filter(([, o]) => !o.sending && !o.waiting.size).sort((a, b) => a[1].expires - b[1].expires)[0]
         if (oldest) outgoing.delete(oldest[0])
       }
-      outgoing.set(fileId, { file, key: aesKey, total, sending: true, expires: 0, recipients: new Set(recipients.map(([p]) => p)), repairs: new Map() })
-
-      // Chunks are encrypted once with the per-file key and targeted at the recipients
-      // only. Peers we skipped (already reached via another tier) get nothing.
-      //
-      // One send covers every recipient, so a peer whose channel closed mid-file used to
-      // reject the whole call and abandon the transfer to everyone else, as an unhandled
-      // rejection. Drop the peers that are gone and carry on with the rest.
-      let live = recipients.map(([peerId]) => peerId)
-      try {
-        for (let i = 0; i < total && live.length; i++) {
-          const buf = new Uint8Array(await file.slice(i * CHUNK, (i + 1) * CHUNK).arrayBuffer())
-          const iv = randomBytes(12)
-          const aad = enc.encode(`${fileId}:${i}`)
-          const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, aesKey, buf))
-          const payload: FileChunk = { fileId, i, iv, ct }
-          try {
-            await sendChunk(payload, live)
-          } catch {
-            live = live.filter((peerId) => peers.get(peerId)?.channel)
-            if (!live.length) break
-            try {
-              await sendChunk(payload, live)
-            } catch {
-              /* the recipient's repair round covers what this pass could not place */
-            }
-          }
-          ev.onFileProgress?.(fileId, file.name, i + 1, total, true)
-        }
-        // Announce the end explicitly. Chunks carry no acknowledgement, so without this a
-        // receive that lost pieces has nothing to react to until its watchdog fires.
-        for (const [peerId, st] of recipients) {
-          if (!live.includes(peerId) || !st.channel) continue
-          try {
-            await msg.send(await st.channel.seal(enc.encode(JSON.stringify({ t: 'fend', fileId } satisfies Envelope))), { target: peerId })
-          } catch {
-            /* gone; nothing to tell */
-          }
-        }
-      } finally {
-        // The window opens now, once every chunk and the fend are out, so its clock covers
-        // the repair phase rather than the send. In a finally so a pass that throws still
-        // lets the entry age out. A concurrent send never evicts a sending entry, so it is
-        // still here to finalise.
-        const held = outgoing.get(fileId)
-        if (held) {
-          held.sending = false
-          held.expires = Date.now() + OUTGOING_TTL_MS
-        }
+      const ids = recipients.map(([p]) => p)
+      const out: Outgoing = {
+        file,
+        key: aesKey,
+        total,
+        sending: 0,
+        expires: opts.askFiles ? Date.now() + ACCEPT_TTL_MS : 0,
+        waiting: new Set(opts.askFiles ? ids : []),
+        recipients: new Set(ids),
+        repairs: new Map(),
       }
+      outgoing.set(fileId, out)
+      const live = opts.askFiles ? ids : await pushFile(fileId, out, ids)
       return recipients.filter(([peerId]) => live.includes(peerId)).map(([, st]) => st.info.pubKeyHex)
     },
 
@@ -2105,6 +2238,7 @@ export async function joinRoomSession(opts: {
       for (const inc of incoming.values()) if (inc.timer) clearTimeout(inc.timer)
       incoming.clear()
       outgoing.clear()
+      for (const [peerId, open] of [...offered]) for (const id of [...open.keys()]) endOffer(peerId, id)
       for (const pend of pendingChunks.values()) if (pend.timer) clearTimeout(pend.timer)
       pendingChunks.clear()
       closedFiles.clear()

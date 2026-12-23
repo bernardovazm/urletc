@@ -13,6 +13,9 @@
 
 import { schnorr, utils } from '@noble/secp256k1'
 import { nostrNow } from './clock-core.mjs'
+import { cleanName } from './name-core.mjs'
+
+export { MAX_NAME, cleanName } from './name-core.mjs'
 
 export const LOG_KIND = 7421
 export const DELETE_KIND = 5
@@ -21,7 +24,6 @@ export const LOG_RELAYS = ['wss://relay.primal.net', 'wss://relay.nostr.net', 'w
 /** A message counts as saved when this many relays answered OK. */
 export const SAVED_AT = 3
 export const MAX_TEXT = 4000
-export const MAX_NAME = 40
 export const MAX_EVENT_BYTES = 16 * 1024
 export const TTL_SECONDS = 90 * 24 * 3600
 export const RATE_PER_MIN = 120
@@ -265,16 +267,6 @@ export async function verifyBody(room, body) {
   }
   return { write, device }
 }
-
-/** A display name with nothing that can start a line, a fence or a control sequence in a
- *  transcript: control and format characters, line and paragraph separators and backticks
- *  become spaces. */
-export const cleanName = (s) =>
-  String(s)
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff`]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_NAME)
 
 /** A checked copy of a decrypted body, or null. Only these fields ever reach a renderer. */
 export function checkBody(b) {
@@ -871,9 +863,6 @@ export class RoomLog {
  * under their own key), so a signed record is never attributed to its outer key.
  */
 export const authorOf = (rec) => (rec.verified ? `d:${rec.from.deviceId}` : `k:${rec.pubkey}`)
-
-/** Whether a delete record comes from the author of the message it targets. */
-export const sameAuthor = (target, del) => authorOf(target) === authorOf(del)
 
 // ---------- transcript ----------
 

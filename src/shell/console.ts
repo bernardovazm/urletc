@@ -47,6 +47,7 @@ import {
   Plus,
   Power,
   RadioTower,
+  QrCode,
   RefreshCw,
   ScreenShare,
   ScreenShareOff,
@@ -74,6 +75,7 @@ import { CODE_LENGTH, abortProbes, codeRoom, generateJoinCode, nearbyRoom, norma
 import { noteRelayOnlyAtLoad } from '../p2p/policy'
 import { ensurePersonalSecret, onSecretReplaced, pairLink, personalRoom, resetPersonalSecret } from '../p2p/personal'
 import type { Link, LogRecord, PageMessage, RoomLog } from '../p2p/log'
+import { cleanFileName } from '../p2p/name-core.mjs'
 import type { ChatMessage, HistoryRecord, InviteSignal, PeerTransport, ReceivedFile, RoomSession, RosterPeer, SessionEvents, TransportState } from '../p2p/session'
 import { setTransientGuard } from '../tools/close-guard'
 import { markActivity } from './attention'
@@ -265,6 +267,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const pendingInvites = new Map<string, { peerId: string; code: string; timer: number }>()
   // Inbound invite prompts still on screen, keyed by peerId: at most one per peer.
   const inboundInvites = new Map<string, HTMLElement>()
+  // Files offered over nearby and not answered yet, by peer and offer.
+  const offerCards = new Map<string, HTMLElement>()
   // Declared here rather than beside startPresence() because syncCodeUrl() reads it, and
   // syncCodeUrl runs from the deep-link router, which dispatches long before the presence
   // bootstrap further down would have initialised it.
@@ -397,6 +401,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  so a device reachable on two tiers is not sent the same megabytes twice, which also
    *  meant a throw on the first tier silently cancelled the file for every later one. */
   async function sendFileAll(file: File): Promise<string[]> {
+    // Every receiver refuses one over this (MAX_FILE_CHUNKS in session.ts), after it reads "Sent" here.
+    if (file.size > 2 * 1024 ** 3) throw new Error(tr('files over 2 GB cannot be sent'))
     const skipped = droppedKeys()
     const sent = new Set(skipped)
     const failed: string[] = []
@@ -429,7 +435,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const setDelivery = (line: HTMLElement, keys: readonly string[] | null) => {
     line.textContent =
       keys === null
-        ? tr('Not sent yet: no device is connected. It goes to the first one that joins.')
+        ? tr('Not sent yet: no device is connected. It goes to your own devices, or to whoever joins this code.')
         : keys.length
           ? tr('Sent to {names}', { names: namesOf(keys) })
           : tr('Sent to no one: no device is connected.')
@@ -550,9 +556,24 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       img.title = tr('Show at full size')
     }
   }).observe(feedInner, { childList: true, subtree: true })
+  const screenCapture = screenShareSupport().capture
+  const allTools: HTMLElement = button([icon(Wrench), tr('See all tools')], () => openTools('', allTools, true), 'ghost')
   const empty = el('div', { class: 'empty' }, [
     el('div', { class: 'big', text: 'urletc' }),
-    el('div', { text: p2pReady ? tr('Paste, drop or attach. Type / for tools. Nearby devices connect automatically.') : tr('Paste, drop or attach. Type / for tools.') }),
+    el('p', { class: 'empty-what', text: tr('Share your screen, talk and chat with a link. No account, nothing to install.') }),
+    ...(p2pReady && !logView
+      ? [
+          el('div', { class: 'row empty-start' }, [
+            ...(screenCapture ? [button([icon(ScreenShare), tr('Share my screen')], () => void startMedia('screen'), 'primary')] : []),
+            button([icon(RadioTower), tr('Join with a code')], () => void openConnect(toolsBtn), 'ghost'),
+            allTools,
+          ]),
+        ]
+      : []),
+    el('div', {
+      class: 'small',
+      text: p2pReady ? tr('Paste, drop or attach. Type / for tools. Nearby devices connect automatically.') : tr('Paste, drop or attach. Type / for tools.'),
+    }),
   ])
   feedInner.append(empty)
   // Every feed item (card, message, even system lines) can be removed with its own delete
@@ -693,22 +714,29 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (node.matches('.msg')) return !node.hasAttribute('data-log-order')
     return node.matches('.sys') && !node.querySelector('button, a, input')
   }
+  // Once per burst: a room history adds hundreds of cards in one go.
+  let trimQueued = false
+  const trimFeedSoon = () => {
+    if (trimQueued) return
+    trimQueued = true
+    queueMicrotask(() => {
+      trimQueued = false
+      trimFeed()
+    })
+  }
+  // Counted over the lines that may go: counting every item, a room history longer than the cap
+  // left no room, and each new message was taken off as it was added.
   const trimFeed = () => {
-    let over = feedInner.childElementCount - FEED_CAP
-    if (over <= 0) return
-    for (let item = feedInner.firstElementChild; item && over > 0;) {
-      const next = item.nextElementSibling
-      if (item.classList.contains('feed-item') && trimmable(item)) {
-        try {
-          removers.get(item)?.()
-        } catch {
-          /* ignore */
-        }
-        item.remove()
-        trimmed++
-        over--
+    if (feedInner.childElementCount <= FEED_CAP) return
+    const lines = [...feedInner.children].filter((item) => item.classList.contains('feed-item') && trimmable(item))
+    for (const item of lines.slice(0, Math.max(0, lines.length - FEED_CAP))) {
+      try {
+        removers.get(item)?.()
+      } catch {
+        /* ignore */
       }
-      item = next
+      item.remove()
+      trimmed++
     }
     if (!trimmed) return
     trimNote.textContent = trp(
@@ -827,7 +855,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return wrap
     }
     feedInner.append(wrap)
-    trimFeed()
+    trimFeedSoon()
     feed.scrollTop = feed.scrollHeight
     syncJumpLatest()
     return wrap
@@ -1010,7 +1038,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // joins this person's devices. Each is offered once, live, to the devices present;
         // replayed, it would reach whoever joins the old room later.
         .filter((r) => !carriesKeyLink(r.text))
-        .map(({ id, deviceId, name, text, ts, kind, size }) => ({ id, deviceId, name, text, ts, kind, size }))
+        // One typed here before any room gave this device its id is stored with none, and a
+        // record without an author is refused at the other end.
+        .map(({ id, deviceId, name, text, ts, kind, size, tier: from }) => ({ id, deviceId: deviceId || (from === 'me' ? ownDeviceId() : ''), name, text, ts, kind, size }))
     )
   }
 
@@ -1280,6 +1310,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  feed reports, so the chip does not count trouble the feed never mentions. */
   const shakyCount = () => mergedPeers().filter((x) => BROADCAST_TIERS.includes(x.tier) && peerState(x.peer, x.tier, false)[0] === 'reconnecting').length
 
+  // Set once the message box and the people button exist.
+  let onStatus: (connected: number) => void = () => {}
+  let peopleBtn: HTMLElement | null = null
   const updateStatus = () => {
     // Say something only when there is something to say. Searching/idle states
     // ("looking for devices...") add noise without information, so the chip hides.
@@ -1305,6 +1338,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       ? tr('Offline: this device is connected to no one. Press to show the switch that goes back online.')
       : tr('{label}. Press to see who, or to go offline.', { label })
     syncOfflineControls()
+    onStatus(n)
   }
   updateStatus()
 
@@ -1618,14 +1652,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const wrap = node.closest('.feed-item')
     const mine = JSON.parse(node.dataset.logOrder ?? '[]') as [number, number, string]
     const after = (o: [number, number, string]) => o[0] - mine[0] || o[1] - mine[1] || (o[2] > mine[2] ? 1 : o[2] < mine[2] ? -1 : 0)
-    for (const other of feedInner.querySelectorAll<HTMLElement>('.msg[data-log-order]')) {
-      if (other === node) continue
-      if (after(JSON.parse(other.dataset.logOrder ?? '[]') as [number, number, string]) > 0) {
-        const at = other.closest('.feed-item')
-        if (wrap && at) feedInner.insertBefore(wrap, at)
-        return
-      }
+    // From the newest back: history arrives mostly in order, so one look is usually enough.
+    let at: Element | null = null
+    for (let item = wrap?.previousElementSibling; item; item = item.previousElementSibling) {
+      const order = item.querySelector<HTMLElement>(':scope > .msg[data-log-order]')?.dataset.logOrder
+      if (!order) continue
+      if (after(JSON.parse(order) as [number, number, string]) <= 0) break
+      at = item
     }
+    if (wrap && at) feedInner.insertBefore(wrap, at)
   }
   /** Take every message its own author deleted off the feed and out of the local history, so
    *  P2P replay cannot hand it back. Only that author's copies: a signed message goes by its
@@ -1823,6 +1858,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
   }
 
+  const sizeText = (n: number) => (n < 1024 ? tr('{n} B', { n }) : tr('{n} KB', { n: Math.round(n / 1024) }))
   const fileCard = (f: ReceivedFile, via?: string) => {
     const who = via ? `${senderLabel(f.from)} · ${via}` : senderLabel(f.from)
     // Images arrive with nothing else identifying them, so a file card names its sender.
@@ -1830,7 +1866,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // reads like the author line over a chat bubble.
     const { card, body } = collapsibleCard([
       el('strong', { text: f.name }),
-      el('span', { class: 'muted small', text: `${Math.round(f.size / 1024)} KB` }),
+      el('span', { class: 'muted small card-size', text: sizeText(f.size) }),
       el('span', { class: 'card-from', text: tr('from {who}', { who }) }),
     ])
     if (f.ftype.startsWith('image/')) {
@@ -1859,47 +1895,66 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   // The button comes with a line saying where the file is: a pasted image is only on this
   // device until it is sent, and people took the card in their own feed for a message the
-  // others had received.
-  const sendFileBtn = (file: () => File) => {
+  // others had received. Send sends it as well: `waiting` is what was attached and has not
+  // gone anywhere.
+  type Held = { name: string; card: HTMLElement; press: () => Promise<void> }
+  const waiting = new Set<Held>()
+  /** Sends what waits one after another: a room takes a limited number of files at a time, and
+   *  a card sent on its own meanwhile is skipped. */
+  let sendingHeld: Promise<void> = Promise.resolve()
+  const sendHeld = (held: Held[]) => {
+    sendingHeld = sendingHeld.then(async () => {
+      for (const w of held) if (waiting.has(w) && w.card.isConnected) await w.press()
+    })
+  }
+  const shownName = (f: File) => cleanFileName(f.name)
+  const sendFileBtn = (file: () => File, attached = false) => {
     if (!p2pReady) return null
     const line = el('span', { class: 'sent-to muted small', text: tr('Only on this device') })
-    const b = button(
-      tr('Send to devices'),
-      () => {
-        const f = file()
-        const rooms = openRooms() // where it was sent from, not where this ends up when the send settles
-        line.textContent = tr('Sending...')
-        void sendFileAll(f)
-          .catch((e: unknown) => {
-            // A peer dropping mid-file rejects the whole send, and without this the
-            // failure surfaces only as an unhandled rejection. Report it where the
-            // click happened.
-            toast(tr('Could not send {name}: {error}', { name: f.name || tr('the file'), error: (e as Error).message }))
-            return [] as string[]
-          })
-          .then((keys) => {
-            const n = keys.length
-            line.textContent = n ? tr('Sent to {names}', { names: namesOf(keys) }) : tr('Only on this device: no device is connected.')
-            toast(n ? tr('Sending to {n}...', { n }) : tr('No one connected'))
-            // A reference only. Bytes are never persisted: a blob URL does not survive
-            // a reload, and re-sending megabytes to every late joiner is not history.
-            if (n)
-              remember({
-                id: crypto.randomUUID(),
-                deviceId: selfDeviceId(),
-                name: displayName,
-                text: f.name,
-                ts: Date.now(),
-                kind: 'file',
-                size: f.size,
-                tier: 'me',
-                rooms,
-              })
-          })
-      },
-      'ghost',
-    )
-    return el('span', { class: 'row send-file' }, [b, line])
+    const press = (): Promise<void> => {
+      for (const w of waiting) if (w.card === row) waiting.delete(w)
+      const f = file()
+      const rooms = openRooms() // where it was sent from, not where this ends up when the send settles
+      line.textContent = tr('Sending...')
+      return sendFileAll(f)
+        .catch((e: unknown) => {
+          // A peer dropping mid-file rejects the whole send, and without this the
+          // failure surfaces only as an unhandled rejection. Report it where the
+          // click happened.
+          toast(tr('Could not send {name}: {error}', { name: shownName(f) || tr('the file'), error: (e as Error).message }))
+          return [] as string[]
+        })
+        .then((keys) => {
+          const n = keys.length
+          // Nearby devices take a file only once someone there accepts it (FileOffer).
+          const asked = keys.filter((k) => mergedPeers().find((x) => x.peer.pubKeyHex === k)?.tier === 'nearby')
+          line.textContent = !n
+            ? tr('Only on this device: no device is connected.')
+            : asked.length === n
+              ? tr('Offered to {names}, nearby. It goes once they accept it.', { names: namesOf(keys) })
+              : asked.length
+                ? tr('Sent to {names}. {others}, nearby, must accept it first.', { names: namesOf(keys.filter((k) => !asked.includes(k))), others: namesOf(asked) })
+                : tr('Sent to {names}', { names: namesOf(keys) })
+          toast(!n ? tr('No one connected') : asked.length === n ? tr('Waiting for {names} to accept it', { names: namesOf(asked) }) : tr('Sending to {n}...', { n }))
+          // A reference only. Bytes are never persisted: a blob URL does not survive
+          // a reload, and re-sending megabytes to every late joiner is not history.
+          if (n)
+            remember({
+              id: crypto.randomUUID(),
+              deviceId: selfDeviceId(),
+              name: displayName,
+              text: shownName(f),
+              ts: Date.now(),
+              kind: 'file',
+              size: f.size,
+              tier: 'me',
+              rooms,
+            })
+        })
+    }
+    const row = el('span', { class: 'row send-file' }, [button(tr('Send to devices'), () => void press(), 'ghost'), line])
+    if (attached) waiting.add({ name: shownName(file()) || tr('the file'), card: row, press })
+    return row
   }
 
   // Images that land in the feed are usually here for their text (screenshots of
@@ -2146,7 +2201,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   function screenTookStage(tile: StageTile): void {
     if (spotId) return
     toggleSpot(tile.id)
-    if (stageView || stageMaxOn()) return
+    // Only where the chat stays beside the expanded stage (the same query as in tokens.css).
+    // On a phone it hid the messages for a picture hardly larger than in the feed.
+    if (stageView || stageMaxOn() || !matchMedia('(min-width: 1000px) and (min-aspect-ratio: 5/4)').matches) return
     setStageMax(true)
     autoMaxBy = tile.id
   }
@@ -2253,7 +2310,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const audienceSyncs = new Set<() => void>()
   const syncAudience = () => {
     for (const f of [...audienceSyncs]) f()
+    syncStageInvite()
   }
+  // While something is shared and nobody is there to see it, the stage says how to bring them.
+  const stageInvite = el('div', { class: 'stage-invite hidden' }, [
+    el('span', { text: tr('Nobody is here to see it yet.') }),
+    button([icon(LinkIcon), tr('Copy the link to send')], () => void copyRoomLink(), 'primary small'),
+  ])
+  tilesHead.after(stageInvite)
+  const syncStageInvite = () =>
+    stageInvite.classList.toggle('hidden', !localStreams.size || offline || stageView || mergedPeers().some((x) => x.peer.ready && MEDIA_TIERS.includes(x.tier)))
 
   /** Re-read every source's name. Names change after a tile is built (a rename, or the
    *  roster catching up), and a nameplate fixed at build time kept the old one. A sender
@@ -2934,7 +3000,22 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // left to the topbar's screen button and each of your own tiles' stop control.
   const micToggle = button(icon(Mic), () => setLocalEnabled('audio', !localTracksOf('audio').some((t) => t.enabled)), 'icon live-toggle', tr('Mute your microphone'))
   const camToggle = button(icon(Video), () => setLocalEnabled('video', !localTracksOf('video').some((t) => t.enabled)), 'icon live-toggle', tr('Turn your camera off'))
-  /** Reflect real track state in the bar: the buttons are a view of the tracks. */
+  const micStart = button(
+    icon(Mic),
+    () => void startMedia('audio'),
+    'icon beside-stage',
+    tr('Share your microphone with your room and your paired devices, never with nearby ones. It can also caption what you say, on this device'),
+  )
+  const camStart = button(
+    icon(Video),
+    () => void startMedia('video'),
+    'icon',
+    tr('Share your camera and microphone with your room and your paired devices, never with nearby ones'),
+  )
+  const stopAll = button(icon(CircleStop), stopMedia, 'icon', tr('Stop sharing cam/mic/screen'))
+  /** Reflect real track state in the bar: the buttons are a view of the tracks. One live gives
+   *  its start button's place to the toggle with the same icon, and stopping shows with
+   *  something to stop. */
   function syncMediaButtons(): void {
     const a = localTracksOf('audio')
     const v = localTracksOf('video')
@@ -2942,6 +3023,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const vOn = v.some((t) => t.enabled)
     micToggle.classList.toggle('hidden', !a.length)
     camToggle.classList.toggle('hidden', !v.length)
+    micStart.classList.toggle('hidden', !!a.length)
+    camStart.classList.toggle('hidden', !!v.length)
+    stopAll.classList.toggle('hidden', !localStreams.size)
     setLabel(micToggle, icon(aOn ? Mic : MicOff))
     setLabel(camToggle, icon(vOn ? Video : VideoOff))
     micToggle.title = aOn ? tr('Mute your microphone') : tr('Unmute your microphone')
@@ -2951,6 +3035,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     micToggle.setAttribute('aria-pressed', String(!aOn))
     camToggle.setAttribute('aria-pressed', String(!vOn))
     syncScreenBtn()
+    syncStageInvite()
   }
 
   /** Publish one local source (camera / screen / mic) to the trusted tiers (personal +
@@ -2982,7 +3067,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     notifyStage()
     syncMediaButtons()
     if (!targets.length) sys(tr('Started locally. Pair a device or share a code to stream it.'))
-    else if (sessions.has('nearby')) sys(tr('Streaming to paired/code devices only; nearby peers never get your media automatically.'))
+    else if (sessions.has('nearby')) sys(tr('Only your devices and this room get it, not people nearby.'))
     if (kind !== 'screen' && stream.getAudioTracks().length) void maybeOfferCaptions(stream)
   }
 
@@ -3004,11 +3089,34 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   async function startMedia(mode: 'audio' | 'video' | 'screen') {
     const kind: SourceKind = mode === 'screen' ? 'screen' : mode === 'video' ? 'cam' : 'mic'
     const constraints: MediaStreamConstraints = mode === 'screen' ? {} : { audio: true, video: mode === 'video' }
+    mediaNote?.remove()
+    mediaNote = null
     try {
       await publishLocal(kind, constraints)
-    } catch {
-      toast(tr('Camera/mic/screen denied or unavailable'))
+    } catch (e) {
+      const name = (e as DOMException).name
+      // Closing the browser's picker is an answer, not a failure.
+      if (mode === 'screen' && name === 'NotAllowedError') return toast(tr('Nothing was shared.'))
+      mediaNote = addCard(
+        el('div', { class: 'sys media-note', role: 'alert' }, [
+          icon(TriangleExclamationPoint),
+          el('span', { text: mediaErrorText(mode, name) }),
+          button(tr('Try again'), () => void startMedia(mode), 'ghost small'),
+        ]),
+      )
     }
+  }
+  let mediaNote: HTMLElement | null = null
+  const mediaErrorText = (mode: 'audio' | 'video' | 'screen', name: string): string => {
+    if (mode === 'screen') return tr('The screen could not be shared. Close other apps that record it, then try again.')
+    if (name === 'NotAllowedError')
+      return mode === 'audio'
+        ? tr('The microphone is blocked for this site. Allow it from the icon beside the address, then try again.')
+        : tr('The camera or the microphone is blocked for this site. Allow them from the icon beside the address, then try again.')
+    if (name === 'NotFoundError') return mode === 'audio' ? tr('No microphone was found.') : tr('No camera, or no microphone, was found.')
+    return mode === 'audio'
+      ? tr('Another app is using the microphone. Close it, then try again.')
+      : tr('Another app is using the camera or the microphone. Close it, then try again.')
   }
   /** Every local track of one kind across the camera and mic streams. A screen share is left
    *  out: its video track is not a camera, and "Turn your camera off" blanked the shared
@@ -3023,7 +3131,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // Offered only where the browser exposes screen capture at all, which leaves it off
   // phones.
   const SCREEN_ENTRY = 'screen'
-  const screenCapture = screenShareSupport().capture
   // With one screen live the button stops it. With more, it asks which: stopping every
   // screen at once took the game table down along with the music tab beside it.
   const toggleScreen = (anchor?: HTMLElement) => {
@@ -3215,7 +3322,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     window.clearTimeout(genCloseTimer)
     genCloseTimer = window.setTimeout(closeGenFlyout, 450)
   }
+  // Opened by a "/" typed in the message box, which keeps the focus.
+  let typedLauncher = false
   const closeLauncher = () => {
+    typedLauncher = false
     launcher?.remove()
     launcher = null
     launcherAnchor?.setAttribute('aria-expanded', 'false')
@@ -3291,7 +3401,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     true,
   )
 
-  function openTools(filter = '', anchor?: HTMLElement, focusFirst = false) {
+  function openTools(filter = '', anchor?: HTMLElement, focusFirst = false, beside = anchor) {
     closeLauncher()
     window.clearTimeout(launcherCloseTimer)
     const menu = el('div', { class: 'menu tool-grid' })
@@ -3317,7 +3427,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     // The English names stay as aliases beside the visible, translated ones, so "/conectar"
     // and "/connect" both find Connect.
-    const hit = (...names: string[]) => names.some((n) => n.toLowerCase().includes(filter.toLowerCase()))
+    const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    const wanted = fold(filter)
+    const has = (...names: string[]) => names.some((n) => fold(n).includes(wanted))
+    // By name first. What a tool is for ("terminal", "traduzir") counts only when no name
+    // matches, so one that does still opens at once.
+    const named =
+      has('share screen', tr('Share screen'), 'go offline', 'reconnect', 'offline', 'rooms off', tr('Go offline'), 'connect', tr('Connect')) ||
+      orderedTools().some((m) => has(m.name, m.id))
+    const hit = (...names: string[]) => has(...names)
+    const about = (words: string) => !named && has(words)
     const renderItems = () => {
       menu.replaceChildren()
       if (screenCapture && hit('share screen', tr('Share screen'), tr('Stop sharing'), screenTitle())) {
@@ -3361,7 +3480,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         b.dataset.tool = OFFLINE_ENTRY
         menu.append(el('div', { class: 'tool-item' }, [b, pinToggle(OFFLINE_ENTRY, tr('Go offline'))]))
       }
-      if (hit('connect', tr('Connect'))) {
+      if (hit('connect', tr('Connect')) || about(tr('room code join leave invite pair phone link nearby'))) {
         const b = button(
           [icon(RadioTower), tr('Connect')],
           () => {
@@ -3375,7 +3494,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         b.dataset.tool = CONNECT_ENTRY
         menu.append(el('div', { class: 'tool-item' }, [b, pinToggle(CONNECT_ENTRY, tr('Connect'))]))
       }
-      const list = orderedTools().filter((m) => hit(m.name, m.id))
+      const list = orderedTools().filter((m) => hit(m.name, m.id) || about(`${m.keywords ?? ''} ${m.description ?? ''}`))
       for (const m of list) {
         const b = button(
           [icon(m.icon ?? Wrench), m.name],
@@ -3420,7 +3539,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     menu.addEventListener('pointerenter', (e) => e.pointerType === 'mouse' && window.clearTimeout(launcherCloseTimer))
     menu.addEventListener('pointerleave', (e) => e.pointerType === 'mouse' && scheduleLauncherClose())
     document.body.append(menu)
-    placeMenu(menu, (anchor ?? topbar).getBoundingClientRect())
+    placeMenu(menu, (beside ?? topbar).getBoundingClientRect())
     launcher = menu
     launcherAnchor = anchor ?? null
     launcherAnchor?.setAttribute('aria-expanded', 'true')
@@ -3431,6 +3550,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // sat right beside it.
     if (focusFirst) menu.querySelector<HTMLElement>('button')?.focus()
     menu.addEventListener('keydown', (e) => {
+      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
+      if (step || e.key === 'Home' || e.key === 'End') {
+        const entries = [...menu.querySelectorAll<HTMLElement>('.tool-open')]
+        const at = entries.findIndex((x) => x.closest('.tool-item')?.contains(document.activeElement))
+        e.preventDefault()
+        const next = step ? at + step : e.key === 'Home' ? 0 : entries.length - 1
+        // Up from the first entry goes back to a filter being typed.
+        if (next < 0 && typedLauncher) ta.focus()
+        else entries[(next + entries.length) % entries.length]?.focus()
+        return
+      }
       if (e.key !== 'Tab' || !anchor) return
       const f = menu.querySelectorAll<HTMLElement>('button')
       if (document.activeElement !== (e.shiftKey ? f[0] : f[f.length - 1])) return
@@ -3584,12 +3714,36 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     ta.style.height = 'auto'
     ta.style.height = `${Math.min(ta.scrollHeight, window.innerHeight * 0.38)}px`
   }
-  const fileInput = el('input', { type: 'file', class: 'hidden' }) as HTMLInputElement
-  const imgInput = el('input', { type: 'file', accept: 'image/*', class: 'hidden' }) as HTMLInputElement
+  // The box names who gets what is typed, people nearby above all: they connect by themselves.
+  onStatus = (connected) => {
+    const to = mergedPeers().filter((x) => x.peer.ready && BROADCAST_TIERS.includes(x.tier))
+    const near = to.filter((x) => x.tier === 'nearby')
+    const names = (list: typeof to) => namesOf(list.map((x) => x.peer.pubKeyHex))
+    if (!p2pReady) ta.placeholder = tr('Type, or / for tools')
+    else if (!to.length) ta.placeholder = tr('Message your devices, or type / for tools')
+    else if (near.length === to.length) ta.placeholder = tr('Message {names} (nearby), or type / for tools', { names: names(near) })
+    else if (near.length) ta.placeholder = tr('Message {names} and, nearby, {others}', { names: names(to.filter((x) => x.tier !== 'nearby')), others: names(near) })
+    else ta.placeholder = tr('Message {names}, or type / for tools', { names: names(to) })
+    // The narrow top bar has no room for the status words: the people button carries the count.
+    if (peopleBtn) peopleBtn.dataset.count = offline ? '×' : connected ? String(connected) : ''
+    syncStageInvite()
+  }
+  const fileInput = el('input', { type: 'file', multiple: '', class: 'hidden' }) as HTMLInputElement
+  const imgInput = el('input', { type: 'file', accept: 'image/*', multiple: '', class: 'hidden' }) as HTMLInputElement
 
-  const send = () => {
+  // Attachments already said to be waiting: once each.
+  const told = new WeakSet<object>()
+  const send = (e?: Event) => {
     const text = ta.value.trim()
-    if (!text) return
+    for (const w of waiting) if (!w.card.isConnected) waiting.delete(w)
+    const held = reachableCount() ? [...waiting] : []
+    // The button only: Enter in an empty box is too easy a slip to send a picture that was
+    // pasted here for its text.
+    if (!text) {
+      if (e && held.length) sendHeld(held)
+      else if (e && waiting.size) toast(tr('No one connected'))
+      return
+    }
     if (text.startsWith('/')) {
       // One match opens at once; several open the filtered launcher with focus in it, so the
       // keyboard can pick one (focus left in the emptied field reached nothing).
@@ -3622,7 +3776,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const auto = !!c?.auto && !(rosters.get('code') ?? []).length
     const join = (code: string) =>
       void setCode(code).then((ok) => {
-        if (ok) toast(tr('Joined code {code}', { code: code.toUpperCase() }))
+        if (!ok) return
+        toast(tr('Joined code {code}', { code: code.toUpperCase() }))
+        lookForOthers(code)
       })
     if (c && !auto) node.append(button(tr('Join code {code}', { code: c.code.toUpperCase() }), () => join(c.code), 'ghost small', tr('Connect using this as a join code')))
     const reachable = !(c && auto) && reachableCount() > 0
@@ -3656,9 +3812,31 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     ta.value = ''
     autosize()
+    const untold = held.filter((w) => !told.has(w))
+    if (untold.length) {
+      for (const w of untold) told.add(w)
+      toast(
+        trp(untold.length, '{names} is still only on this device. Press Send again to send it.', '{names} are still only on this device. Press Send again to send them.', {
+          names: new Intl.ListFormat(locale(), { type: 'conjunction' }).format(untold.map((w) => w.name)),
+        }),
+      )
+    }
   }
-  ta.addEventListener('input', autosize)
+  // The list opens as soon as "/" is typed and narrows with each letter.
+  ta.addEventListener('input', () => {
+    autosize()
+    if (/^\/[^/\n]*$/.test(ta.value)) {
+      openTools(ta.value.slice(1).trim(), slashBtn, false, composer) // above the box, not over what is typed
+      typedLauncher = true
+    } else if (typedLauncher) closeLauncher()
+  })
+  ta.addEventListener('blur', () => setTimeout(() => typedLauncher && !launcher?.contains(document.activeElement) && document.hasFocus() && closeLauncher()))
   ta.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' && typedLauncher) {
+      e.preventDefault()
+      launcher?.querySelector<HTMLElement>('.tool-open')?.focus()
+      return
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       // A held Enter arriving from elsewhere (a delete that moved focus here) sends nothing.
@@ -3668,11 +3846,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   async function handleAttach(file: File | null | undefined) {
     if (!file) return
-    const { card, body } = collapsibleCard([el('strong', { text: file.name }), el('span', { class: 'muted small', text: tr('{n} KB', { n: Math.round(file.size / 1024) }) })])
+    const name = shownName(file) // as the other side will read it
+    const { card, body } = collapsibleCard([el('strong', { text: name }), el('span', { class: 'muted small card-size', text: sizeText(file.size) })])
     const actions = el('div', { class: 'row' })
     if (file.type.startsWith('image/')) {
       const u = URL.createObjectURL(file)
-      const img = el('img', { class: 'preview', alt: file.name }) as HTMLImageElement
+      const img = el('img', { class: 'preview', alt: name }) as HTMLImageElement
       img.src = u
       img.onload = () => URL.revokeObjectURL(u)
       img.onerror = () => URL.revokeObjectURL(u) // revoke even if the image fails to decode
@@ -3684,7 +3863,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         void runOcrInto(file, out, mode === 'copy')
         actions.append(copyBtn(() => out.textContent ?? ''))
       }
-      const sf = sendFileBtn(() => file)
+      const sf = sendFileBtn(() => file, true)
       if (sf) actions.append(sf)
       body.append(actions, out)
     } else if (isAudioFile(file)) {
@@ -3703,14 +3882,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         stt.retry,
         copyBtn(() => out.textContent ?? ''),
       )
-      const sf = sendFileBtn(() => file)
+      const sf = sendFileBtn(() => file, true)
       if (sf) actions.append(sf)
       body.append(actions, el('div', { class: 'row small stt-meta' }, [stt.lang, stt.redo]), out)
       addCard(card, () => URL.revokeObjectURL(u))
       void runSttInto(file, stt)
       return
     } else {
-      const sf = sendFileBtn(() => file)
+      const sf = sendFileBtn(() => file, true)
       if (sf) actions.append(sf)
       body.append(actions)
     }
@@ -3817,19 +3996,31 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       retry.classList.remove('hidden')
     }
   }
-  fileInput.addEventListener('change', () => void handleAttach(fileInput.files?.[0]))
+  /** One card per file, in the order chosen. The input is emptied, or choosing the same file
+   *  again changes nothing and attaches nothing. */
+  const attachAll = async (files: Iterable<File> | null | undefined) => {
+    const all = [...(files ?? [])]
+    for (const f of all.slice(0, MAX_ATTACH)) await handleAttach(f)
+    if (all.length > MAX_ATTACH) toast(tr('Only the first {n} files were added.', { n: MAX_ATTACH }))
+  }
+  const MAX_ATTACH = 20
+  for (const input of [fileInput, imgInput])
+    input.addEventListener('change', () => {
+      const files = [...(input.files ?? [])]
+      input.value = ''
+      void attachAll(files)
+    })
   // The empty feed says files can be dropped. With nothing taking the drop, the browser
   // opened the file in place of the app, leaving every room and losing the outbox.
   document.addEventListener('dragover', (e) => {
     if (e.dataTransfer?.types.includes('Files')) e.preventDefault()
   })
   document.addEventListener('drop', (e) => {
-    const f = e.dataTransfer?.files[0]
-    if (!f) return
+    const files = e.dataTransfer?.files
+    if (!files?.length) return
     e.preventDefault()
-    void handleAttach(f)
+    void attachAll(files)
   })
-  imgInput.addEventListener('change', () => void handleAttach(imgInput.files?.[0]))
 
   const slashBtn = hoverTools(button('/', () => openTools('', slashBtn, true), 'icon', tr('Tools (hover to open, drag to reorder)')))
   const composerCollapseBtn = button(
@@ -3845,16 +4036,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const composer = el('div', { class: 'composer' }, [
     ta,
     el('div', { class: 'bar' }, [
-      button(icon(Paperclip), () => fileInput.click(), 'icon', tr('Attach a file')),
+      button(icon(Paperclip), () => fileInput.click(), 'icon beside-stage', tr('Attach a file')),
       button(icon(ImageIcon), () => imgInput.click(), 'icon', tr('Attach an image')),
-      button(icon(Mic), () => void startMedia('audio'), 'icon', tr('Share your microphone (paired/code devices only; can live-caption you on-device)')),
-      button(icon(Video), () => void startMedia('video'), 'icon', tr('Share your camera and microphone (paired/code devices only)')),
+      micStart,
+      micToggle,
+      camStart,
+      camToggle,
       // Not where the browser cannot capture a screen (phones), as in the top bar: the press
       // ended in a toast that read as a refused permission.
-      ...(screenCapture ? [button(icon(ScreenShare), () => void startMedia('screen'), 'icon', tr('Share your screen (paired/code devices only)'))] : []),
-      micToggle,
-      camToggle,
-      button(icon(CircleStop), stopMedia, 'icon', tr('Stop sharing cam/mic/screen')),
+      ...(screenCapture
+        ? [button(icon(ScreenShare), () => void startMedia('screen'), 'icon', tr('Share your screen with your room and your paired devices, never with nearby ones'))]
+        : []),
+      stopAll,
       slashBtn,
       el('span', { class: 'spacer' }),
       composerCollapseBtn,
@@ -3862,6 +4055,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     ]),
   ])
   const composerWrap = el('div', { class: 'composer-wrap' }, [composer, fileInput, imgInput])
+  // Toasts sit above it (tokens.css).
+  if ('ResizeObserver' in window) new ResizeObserver(() => document.documentElement.style.setProperty('--composer-h', `${composerWrap.offsetHeight}px`)).observe(composerWrap)
   function applyComposerCollapsed() {
     composerWrap.classList.toggle('composer-collapsed', composerCollapsed)
     setLabel(composerCollapseBtn, icon(composerCollapsed ? ChevronUp : ChevronDown))
@@ -3995,10 +4190,42 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     onSystem: (t, about) => {
       const key = about?.secureWith
       const elsewhere = (other: Tier, list: RosterPeer[]) => other !== tier && BROADCAST_TIERS.includes(other) && list.some((p) => p.ready && p.pubKeyHex === key)
-      if (key && [...rosters].some(([other, list]) => elsewhere(other, list))) return
+      if (key && [...rosters].some(([other, list]) => elsewhere(other, list))) {
+        // Except that a device met nearby or by code first is one of this person's own.
+        if (tier !== 'personal') return
+        presenceLines.get(key)?.pop()?.remove()
+      }
       const who = key ?? about?.leftWith
       if (who) presenceLine(who, t, key ? Lock : undefined)
       else sys(t, about?.warn ? TriangleExclamationPoint : undefined)
+    },
+    onFileOffer: (o) => {
+      if (dropped.has(o.from)) return
+      const accept = () =>
+        o.accept().catch(() => {
+          toast(tr('{who} left before the file could be sent.', { who: senderLabel(o.from) }))
+          return true
+        })
+      const ask = () => {
+        const who = `${senderLabel(o.from)} · ${provenance(tier, o.from) ?? ''}`
+        const card = el('div', { class: 'sys file-offer' }, [
+          icon(Download),
+          el('span', { text: tr('{who} wants to send you "{name}" ({size}).', { who, name: o.name, size: sizeText(o.size) }) }),
+          button(tr('Accept'), () => void accept().then((ok) => ok || toast(tr('Too much is arriving at once. Accept this one when the others finish.'))), 'primary small'),
+          button(tr('Decline'), () => o.decline(), 'ghost small'),
+        ])
+        offerCards.set(`${o.peerId}:${o.id}`, card)
+        addCard(card, () => o.decline())
+        announce(tr('{who} wants to send you a file: {name}', { who: senderLabel(o.from), name: o.name }))
+        markActivity()
+      }
+      if (verified.has(o.pubKeyHex)) void accept().then((ok) => ok || ask())
+      else ask()
+    },
+    onFileOfferEnd: (peerId, id) => {
+      const key = `${peerId}:${id}`
+      offerCards.get(key)?.closest('.feed-item')?.remove()
+      offerCards.delete(key)
     },
     onFileReceived: (f) => {
       if (dropped.has(f.from)) return
@@ -4102,6 +4329,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     joining.set(tier, { roomId: room.roomId, run })
     return run
   }
+  // Joins that failed for want of a connection, made together once it is back.
+  let joinOnline = false
+  window.addEventListener('online', () => {
+    if (!joinOnline) return
+    joinOnline = false
+    offlineSwitch = offlineSwitch.then(() => connectRooms(false)).catch(() => {})
+  })
   async function joinTierOnce(tier: Tier, room: { roomId: string; password: string }): Promise<RoomSession | null> {
     try {
       const mod = await loadEngine()
@@ -4113,6 +4347,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         primary: tier === 'personal',
         presenceOnly: tier === 'presence',
         allowHistory: HISTORY_TIERS.includes(tier),
+        askFiles: tier === 'nearby',
+        ownDevices: tier === 'personal',
         stillWanted: () => !offline,
         events: makeEvents(tier),
       })
@@ -4140,8 +4376,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       sys(
         e instanceof CryptoUnsupportedError
           ? tr('P2P unavailable on this browser. Local tools still work.')
-          : tr('Could not connect ({tier}): {error}', { tier: TIER_LABELS[tier](), error: (e as Error).message }),
+          : navigator.onLine
+            ? tr('Could not connect ({tier}): {error}', { tier: TIER_LABELS[tier](), error: (e as Error).message })
+            : tr('No internet: {tier} connects once it is back.', { tier: TIER_LABELS[tier]() }),
       )
+      if (!navigator.onLine) joinOnline = true
       return null
     }
   }
@@ -4268,6 +4507,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // Set as soon as anything asks for a code room, so the boot pass that restores the stored
   // one cannot overtake an invite link whose switch is still on its way.
   let codeAsked = false
+  // A mistyped code or an old link opens a room like any other, only empty: said once there has
+  // been time to connect.
+  const LOOK_MS = 15_000
+  let looking = 0
+  function lookForOthers(code: string): void {
+    window.clearTimeout(looking)
+    looking = window.setTimeout(() => {
+      if (codeLabel === code && !offline && !(rosters.get('code') ?? []).length)
+        sys(tr('Nobody is in room {code} yet. Check the code with whoever sent it, or leave this page open for them.', { code: code.toUpperCase() }))
+    }, LOOK_MS)
+  }
   function setCode(code: string | null): Promise<boolean> {
     if (code) codeAsked = true
     const run = codeSwitch.then(() => switchCode(code))
@@ -4315,8 +4565,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       setCodeLabel(code)
       if (!(await joinTier('code', await codeRoom(code)))) {
         setCodeLabel('')
-        // Held back while it was joining: kept like a refusal above, and the code stays stored.
-        if (offline || relayHeld) {
+        // Held back while it was joining, or no internet: kept like a refusal above, and the
+        // code stays stored.
+        if (offline || relayHeld || joinOnline) {
           pendingCode = code
           updateCodeChip()
           return false
@@ -4622,6 +4873,51 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     ]
   }
 
+  /** Shows and hides `text` as a QR code in `box`: a phone's camera opens the link with nothing
+   *  typed or sent. Behind a button, since a code on a shared screen can be read by whoever is
+   *  watching. */
+  const qrButton = (text: string, label: string, box: () => HTMLElement) => {
+    const b = button(
+      [icon(QrCode), tr('QR code')],
+      () => {
+        const open = box().childElementCount > 0
+        b.setAttribute('aria-expanded', String(!open))
+        if (open) return box().replaceChildren()
+        void import('./qr').then(({ qrImage }) => {
+          const img = qrImage(text, label)
+          box().replaceChildren(...(img ? [img, el('div', { class: 'muted small', text: tr("Point the other device's camera at it.") })] : []))
+          box().scrollIntoView({ block: 'nearest' })
+        })
+      },
+      'ghost',
+      label,
+    )
+    b.setAttribute('aria-expanded', 'false')
+    return b
+  }
+
+  // Computers seen in a room whose terminal opens to anyone holding the code (no password, no
+  // question). The link that invites to a call is that code, so it is said where it is copied.
+  const OPEN_COMPUTERS = 'open-computers'
+  const openComputers = new Map<string, string[]>(Object.entries((await getItem<Record<string, string[]>>(OPEN_COMPUTERS).catch(() => undefined)) ?? {}))
+  window.addEventListener('wt:computers', (e) => {
+    const { code, open } = (e as CustomEvent<{ code: string; open: string[] }>).detail
+    if ((openComputers.get(code) ?? []).join() === open.join()) return
+    openComputers.delete(code)
+    if (open.length) openComputers.set(code, open)
+    void setItem(OPEN_COMPUTERS, Object.fromEntries([...openComputers].slice(-20))).catch(() => {})
+  })
+  const openHere = (code: string): string[] => {
+    const names = openComputers.get(code)
+    return names?.length
+      ? [
+          tr('This link also opens the terminal of {names}. To invite people, use a new code, or make urletc there ask first or require a password.', {
+            names: new Intl.ListFormat(locale(), { type: 'conjunction' }).format(names),
+          }),
+        ]
+      : []
+  }
+
   // ---------- connect modal ----------
   async function openConnect(returnTo?: HTMLElement) {
     // The online list switch here and the one in Settings write the same key and send the
@@ -4643,26 +4939,25 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         el('div', { class: 'row modal-head' }, [el('h4', { text: tr('Connect') }), el('span', { class: 'spacer' }), button(icon(X), close, 'icon sm', tr('Close'))]),
       )
 
-      // Rooms off: for using the tools alone, with no way for anyone to reach this device.
-      if (p2pReady) {
+      // Rooms off: for using the tools alone, with no way for anyone to reach this device. It
+      // comes first only while it is on, when it is the one thing here that matters.
+      const offSwitch = () => {
         const offChk = el('input', { type: 'checkbox', class: 'offline-chk' }) as HTMLInputElement
         offChk.checked = offline
         offChk.addEventListener('change', () => void setOffline(offChk.checked).then(render))
-        content.append(
-          el('label', { class: 'row small' }, [
-            offChk,
-            el('span', {
-              text: tr(
-                'Rooms off: stay unreachable and use the tools alone. Nothing connects to your devices, nearby, the online list or a code room, and no relay or discovery server is contacted, until you switch this back.',
-              ),
-            }),
-          ]),
-        )
-        if (offline) {
-          content.append(el('div', { class: 'row' }, [el('span', { class: 'spacer' }), button(tr('Close'), close, 'ghost')]))
-          if (!content.contains(document.activeElement)) offChk.focus()
-          return
-        }
+        return el('label', { class: 'row small' }, [
+          offChk,
+          el('span', {
+            text: tr(
+              'Go offline: stay unreachable and use the tools alone. Nothing connects to your devices, nearby, the online list or a code room, and no relay or discovery server is contacted, until you switch this back.',
+            ),
+          }),
+        ])
+      }
+      if (p2pReady && offline) {
+        content.append(offSwitch(), el('div', { class: 'row' }, [el('span', { class: 'spacer' }), button(tr('Close'), close, 'ghost')]))
+        if (!content.contains(document.activeElement)) content.querySelector<HTMLElement>('.offline-chk')?.focus()
+        return
       }
 
       // A read link reads one room's history and joins nothing; joining starts from a member
@@ -4679,10 +4974,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         return
       }
 
-      // "This device" is the name peers see. Renames propagate live to connected peers.
-      // The same field is in the roster, so both are built by nameField().
-      content.append(el('div', { class: 'group-label', text: tr('This device') }), nameField())
-
       // Code is the fast path to reach anyone. Joining someone comes first, sharing yours
       // follows. All routes go through setCode(), so either side's code becomes the room
       // for both.
@@ -4690,7 +4981,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         el('div', { class: 'group-label', text: tr('Join someone with their code') }),
         el('div', {
           class: 'muted small',
-          text: tr('Ask them for the code in their topbar (or send yours below). Same code = same room. Typing it in the message box joins it too.'),
+          text: tr('Ask them for the code at the top of their page, or send them yours below. Typing it in the message box joins it too.'),
         }),
       )
       const codeInput = el('input', {
@@ -4706,13 +4997,157 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           toast(tr('Use at least 4 letters or digits'))
           return
         }
-        if (await setCode(code)) sys(tr('Your join code is now {code}.', { code: code.toUpperCase() }))
-        void render()
+        if (!(await setCode(code))) return void render()
+        close()
+        sys(tr('Joined room {code}. Whoever is in it shows up here in a few seconds.', { code: code.toUpperCase() }))
+        lookForOthers(code)
       }
       codeInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') void use()
       })
       content.append(el('div', { class: 'row' }, [codeInput, button(tr('Join'), () => void use(), 'primary', tr('Connect with whoever uses this code; it becomes your code too'))]))
+
+      content.append(el('div', { class: 'group-label', text: codeLabel ? tr('Or have them join you') : tr('Or create a code to share') }))
+      if (inPersistentRoom()) {
+        // The live code is derived from the member secret and opens the live room without
+        // its history, so it is never shown or handed out: the member link is the invite.
+        content.append(
+          el('div', { class: 'muted small', text: tr('They join with the member link below, which also carries the history.') }),
+          el('div', { class: 'row' }, [
+            button(tr('Copy member link'), () => void copyText(inviteLink(codeLabel)), 'ghost', tr('Anyone with it can read the whole history and post')),
+            button(
+              tr('Leave persistent room'),
+              () => {
+                void setCode(null).then(render)
+              },
+              'ghost',
+              tr('Leave this room. Its history stays on the relays for anyone with its links'),
+            ),
+          ]),
+        )
+      } else if (codeLabel) {
+        // The invite link spares the other person any typing: it opens urletc
+        // already joined to this room (#/join/<code>, see the router).
+        const invite = inviteLink(codeLabel)
+        const inviteQr = el('div', { class: 'qr-box' })
+        // The code is editable where it shows: another one typed over it becomes the room, as
+        // joining it above would, on Enter or on leaving the field (the change event).
+        const mine = el('input', {
+          type: 'text',
+          class: 'code-big',
+          value: codeLabel,
+          maxlength: '20',
+          spellcheck: 'false',
+          autocomplete: 'off',
+          autocapitalize: 'characters',
+          'aria-label': tr('Your join code'),
+          'aria-describedby': 'code-edit-hint',
+        }) as HTMLInputElement
+        let moved = codeLabel
+        mine.addEventListener('change', async () => {
+          const code = normalizeJoinCode(mine.value)
+          if (code === moved) return
+          if (code.length < 4) {
+            toast(tr('Use at least 4 letters or digits'))
+            mine.value = moved
+            return
+          }
+          moved = code
+          if (await setCode(code)) sys(tr('Your join code is now {code}.', { code: code.toUpperCase() }))
+          void render()
+        })
+        content.append(
+          mine,
+          el('div', { class: 'muted small', id: 'code-edit-hint', text: tr('Type your own code over it and press Enter.') }),
+          el('div', { class: 'row' }, [
+            button(tr('Copy code'), () => void copyText(codeLabel), 'ghost', tr('Send it over any channel, then they type it on their device')),
+            button(tr('Copy invite link'), () => void copyText(invite), 'primary', tr('Zero typing for them: the link opens urletc already joined to your room')),
+            qrButton(invite, tr('Invite link as a QR code'), () => inviteQr),
+            button(
+              tr('New random code'),
+              async () => {
+                const code = generateJoinCode()
+                if (await setCode(code)) sys(tr('New join code: {code}.', { code: code.toUpperCase() }))
+                void render()
+              },
+              'ghost',
+              tr('Generate a fresh code (the old one stops working)'),
+            ),
+            button(
+              tr('Leave room'),
+              () => {
+                const left = codeLabel.toUpperCase()
+                void setCode(null).then(() => {
+                  if (!codeLabel) sys(tr('You left room {code}.', { code: left }))
+                  return render()
+                })
+              },
+              'ghost',
+              tr('Leave this room. Nobody reaches you by code until you join or create another'),
+            ),
+          ]),
+          inviteQr,
+          ...openHere(codeLabel).map((text) => el('div', { class: 'small warn-line', text })),
+        )
+      } else {
+        content.append(
+          el('div', { class: 'row' }, [
+            button(
+              tr('Create a code'),
+              async () => {
+                const code = generateJoinCode()
+                if (await setCode(code)) sys(tr('New join code: {code}.', { code: code.toUpperCase() }))
+                void render()
+              },
+              'ghost',
+              tr('Generate a random join code to share'),
+            ),
+          ]),
+        )
+      }
+
+      // Personal pairs your own devices for good (cross-network). Auto-share lives
+      // here because it only ever targets these paired devices.
+      content.append(el('div', { class: 'group-label', text: tr('My devices (pair once)') }))
+      try {
+        const link = pairLink(await ensurePersonalSecret())
+        const pairQr = el('div', { class: 'qr-box' })
+        const field = el('input', { type: 'text', class: 'full', value: link, readonly: '', 'aria-label': tr('Pairing link') }) as HTMLInputElement
+        const autoChk = el('input', { type: 'checkbox' }) as HTMLInputElement
+        autoChk.checked = autoShare
+        autoChk.addEventListener('change', () => {
+          autoShare = autoChk.checked
+          void setItem('auto-share', autoShare)
+        })
+        content.append(
+          el('div', {
+            class: 'muted small',
+            text: tr('Open this link on your other device, or point its camera at the QR code. From then on the two connect by themselves, on any network.'),
+          }),
+          field,
+          el('div', { class: 'row' }, [
+            button(tr('Copy link'), () => void copyText(link), 'ghost', tr('Copy the pairing link')),
+            qrButton(link, tr('Pairing link as a QR code'), () => pairQr),
+            button(
+              tr('Reset link'),
+              async () => {
+                if (!confirm(tr('Reset the pairing link? Devices paired with the old link disconnect until you pair them with the new one.'))) return
+                const secret = await resetPersonalSecret()
+                await leaveTier('personal')
+                await joinTier('personal', await personalRoom(secret))
+                toast(tr('New pairing link ready'))
+                void render()
+              },
+              'ghost',
+              tr('Rotate the secret; old links stop working'),
+            ),
+          ]),
+          pairQr,
+          el('label', { class: 'row small' }, [autoChk, el('span', { text: tr('Auto-share my clipboard with these paired devices') })]),
+        )
+      } catch {
+        content.append(el('div', { class: 'muted small', text: tr('Pairing needs a newer browser (crypto).') }))
+      }
 
       // Rooms this device was in before. Joining one switches the code room, the same as
       // typing its code; the others in it see you arrive as usual.
@@ -4763,96 +5198,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         content.append(list)
       }
 
-      content.append(el('div', { class: 'group-label', text: codeLabel ? tr('Or have them join you') : tr('Or create a code to share') }))
-      if (inPersistentRoom()) {
-        // The live code is derived from the member secret and opens the live room without
-        // its history, so it is never shown or handed out: the member link is the invite.
-        content.append(
-          el('div', { class: 'muted small', text: tr('They join with the member link below, which also carries the history.') }),
-          el('div', { class: 'row' }, [
-            button(tr('Copy member link'), () => void copyText(inviteLink(codeLabel)), 'ghost', tr('Anyone with it can read the whole history and post')),
-            button(
-              tr('Leave persistent room'),
-              () => {
-                void setCode(null).then(render)
-              },
-              'ghost',
-              tr('Leave this room. Its history stays on the relays for anyone with its links'),
-            ),
-          ]),
-        )
-      } else if (codeLabel) {
-        // The invite link spares the other person any typing: it opens urletc
-        // already joined to this room (#/join/<code>, see the router).
-        const invite = inviteLink(codeLabel)
-        // The code is editable where it shows: another one typed over it becomes the room, as
-        // joining it above would, on Enter or on leaving the field (the change event).
-        const mine = el('input', {
-          type: 'text',
-          class: 'code-big',
-          value: codeLabel,
-          maxlength: '20',
-          spellcheck: 'false',
-          autocomplete: 'off',
-          autocapitalize: 'characters',
-          'aria-label': tr('Your join code'),
-          'aria-describedby': 'code-edit-hint',
-        }) as HTMLInputElement
-        let moved = codeLabel
-        mine.addEventListener('change', async () => {
-          const code = normalizeJoinCode(mine.value)
-          if (code === moved) return
-          if (code.length < 4) {
-            toast(tr('Use at least 4 letters or digits'))
-            mine.value = moved
-            return
-          }
-          moved = code
-          if (await setCode(code)) sys(tr('Your join code is now {code}.', { code: code.toUpperCase() }))
-          void render()
-        })
-        content.append(
-          mine,
-          el('div', { class: 'muted small', id: 'code-edit-hint', text: tr('Type your own code over it and press Enter.') }),
-          el('div', { class: 'row' }, [
-            button(tr('Copy code'), () => void copyText(codeLabel), 'ghost', tr('Send it over any channel, then they type it on their device')),
-            button(tr('Copy invite link'), () => void copyText(invite), 'ghost', tr('Zero typing for them: the link opens urletc already joined to your room')),
-            button(
-              tr('New random code'),
-              async () => {
-                const code = generateJoinCode()
-                if (await setCode(code)) sys(tr('New join code: {code}.', { code: code.toUpperCase() }))
-                void render()
-              },
-              'ghost',
-              tr('Generate a fresh code (the old one stops working)'),
-            ),
-            button(
-              tr('Stop code room'),
-              () => {
-                void setCode(null).then(render)
-              },
-              'ghost',
-              tr('Close the code room. No one can join by code until you set a new one'),
-            ),
-          ]),
-        )
-      } else {
-        content.append(
-          el('div', { class: 'row' }, [
-            button(
-              tr('Create a code'),
-              async () => {
-                const code = generateJoinCode()
-                if (await setCode(code)) sys(tr('New join code: {code}.', { code: code.toUpperCase() }))
-                void render()
-              },
-              'ghost',
-              tr('Generate a random join code to share'),
-            ),
-          ]),
-        )
-      }
+      // "This device" is the name peers see. Renames propagate live to connected peers.
+      // The same field is in the roster, so both are built by nameField().
+      content.append(el('div', { class: 'group-label', text: tr('This device') }), nameField())
+
+      // Nearby is automatic; just report state.
+      const nearbyText =
+        nearbyState === 'on'
+          ? tr('On: anyone on this network running urletc appears under "Nearby". They stay untrusted until you verify them.')
+          : nearbyState === 'searching'
+            ? tr('Checking this network...')
+            : nearbyState === 'off'
+              ? tr('Off. Turn on Nearby discovery in Settings to find devices on this network.')
+              : tr('Unavailable on this network (WebRTC/UDP blocked).')
+      content.append(el('div', { class: 'group-label', text: tr('Nearby (automatic)') }), el('div', { class: 'muted small', text: nearbyText }), ...presenceBlock())
 
       // A persistent room keeps its history on relays for anyone holding its link. Made here,
       // never from a code: the secret is 16 fresh random bytes (makePersistent).
@@ -4907,8 +5266,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         )
       }
 
-      // History sits directly under the code section because that is the setting it
-      // qualifies: a code room is where sharing it would actually cost something.
       // Sending and receiving are two checkboxes, not one, and the one that can leak is
       // the one that starts off.
       content.append(el('div', { class: 'group-label', text: tr('Earlier messages') }))
@@ -4998,57 +5355,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         ]),
       )
 
-      // Personal pairs your own devices for good (cross-network). Auto-share lives
-      // here because it only ever targets these paired devices.
-      content.append(el('div', { class: 'group-label', text: tr('My devices (pair once)') }))
-      try {
-        const link = pairLink(await ensurePersonalSecret())
-        const field = el('input', { type: 'text', class: 'full', value: link, readonly: '', 'aria-label': tr('Pairing link') }) as HTMLInputElement
-        const autoChk = el('input', { type: 'checkbox' }) as HTMLInputElement
-        autoChk.checked = autoShare
-        autoChk.addEventListener('change', () => {
-          autoShare = autoChk.checked
-          void setItem('auto-share', autoShare)
-        })
-        content.append(
-          el('div', {
-            class: 'muted small',
-            text: tr('Open this link on your other device. Both auto-join your private room from then on, on any network.'),
-          }),
-          field,
-          el('div', { class: 'row' }, [
-            button(tr('Copy link'), () => void copyText(link), 'ghost', tr('Copy the pairing link')),
-            button(
-              tr('Reset link'),
-              async () => {
-                if (!confirm(tr('Reset the pairing link? Devices paired with the old link disconnect until you pair them with the new one.'))) return
-                const secret = await resetPersonalSecret()
-                await leaveTier('personal')
-                await joinTier('personal', await personalRoom(secret))
-                toast(tr('New pairing link ready'))
-                void render()
-              },
-              'ghost',
-              tr('Rotate the secret; old links stop working'),
-            ),
-          ]),
-          el('label', { class: 'row small' }, [autoChk, el('span', { text: tr('Auto-share my clipboard with these paired devices') })]),
-        )
-      } catch {
-        content.append(el('div', { class: 'muted small', text: tr('Pairing needs a newer browser (crypto).') }))
-      }
-
-      // Nearby is automatic; just report state.
-      const nearbyText =
-        nearbyState === 'on'
-          ? tr('On: anyone on this network running urletc appears under "Nearby". They stay untrusted until you verify them.')
-          : nearbyState === 'searching'
-            ? tr('Checking this network...')
-            : nearbyState === 'off'
-              ? tr('Off. Turn on Nearby discovery in Settings to find devices on this network.')
-              : tr('Unavailable on this network (WebRTC/UDP blocked).')
-      content.append(el('div', { class: 'group-label', text: tr('Nearby (automatic)') }), el('div', { class: 'muted small', text: nearbyText }), ...presenceBlock())
-
       // Pre-call gear check: one click into the Device Check tool.
       content.append(
         el('div', { class: 'group-label', text: tr('Before a call') }),
@@ -5065,6 +5371,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           ),
         ]),
       )
+
+      if (p2pReady) content.append(el('div', { class: 'group-label', text: tr('Go offline') }), offSwitch())
 
       content.append(el('div', { class: 'row' }, [el('span', { class: 'spacer' }), button(tr('Close'), close, 'ghost')]))
       // A re-render replaces the element that had focus, and focus falls to the body, where
@@ -5132,6 +5440,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           ? tr('{code} · private', { code: codeLabel.toUpperCase() })
           : codeLabel.toUpperCase()
         : ''
+    codeChip.dataset.label = tr('code')
     codeChip.classList.toggle('hidden', !codeLabel)
     codeChip.classList.toggle('saved-room', persistent)
     codeChip.title = saving
@@ -5144,38 +5453,33 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   /** The room link, minted on demand. A code is created if there is not one yet, so the
    *  button always has something to hand over instead of being disabled on a fresh load. */
-  const shareBtn = button(
-    icon(LinkIcon),
-    () => {
-      void (async () => {
-        // A read-only page joins nothing, so its link is the read link it was opened with.
-        if (logView) {
-          if (await copyText(location.href)) toast(tr('Read link copied'))
-          return
-        }
-        let code = codeLabel
-        if (!code) {
-          // Held back, a minted code would only be queued, and replace the stored room once
-          // rooms can connect again.
-          if (offline || (relayOnly && !(await loadEngine()).hasRelay())) {
-            toast(offline ? tr('Rooms are off. Turn them on in Connect.') : tr('Relay only is on with no relay set, so no room can open.'))
-            return
-          }
-          code = generateJoinCode()
-          if (!(await setCode(code))) {
-            toast(tr('Could not open a room'))
-            return
-          }
-        }
-        // In a persistent room the link is the member link, which carries write access and the
-        // whole history: said as the code chip says it.
-        const persistent = inPersistentRoom()
-        if (await copyText(inviteLink(code))) toast(persistent ? tr('Member link copied. Anyone with it can read the whole history.') : tr('Room link copied'))
-      })()
-    },
-    'icon room-link',
-    tr('Copy the room link to share'),
-  )
+  const copyRoomLink = async () => {
+    // A read-only page joins nothing, so its link is the read link it was opened with.
+    if (logView) {
+      await copyText(location.href, undefined, tr('Read link copied'))
+      return
+    }
+    let code = codeLabel
+    if (!code) {
+      // Held back, a minted code would only be queued, and replace the stored room once
+      // rooms can connect again.
+      if (offline || (relayOnly && !(await loadEngine()).hasRelay())) {
+        toast(offline ? tr('Rooms are off. Turn them on in Connect.') : tr('Relay only is on with no relay set, so no room can open.'))
+        return
+      }
+      code = generateJoinCode()
+      if (!(await setCode(code))) {
+        toast(tr('Could not open a room'))
+        return
+      }
+    }
+    // In a persistent room the link is the member link, which carries write access and the
+    // whole history: said as the code chip says it.
+    const persistent = inPersistentRoom()
+    await copyText(inviteLink(code), undefined, persistent ? tr('Member link copied. Anyone with it can read the whole history.') : tr('Room link copied'))
+    for (const text of openHere(code)) sys(text, TriangleExclamationPoint)
+  }
+  const shareBtn = button(icon(LinkIcon), () => void copyRoomLink(), 'icon room-link', tr('Copy the room link to share'))
   const toolsBtn = hoverTools(
     button(
       [icon(LayoutGrid), el('span', { class: 'lbl', text: tr('Tools') })],
@@ -5312,6 +5616,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // roster a complementary one, so a screen reader can jump between them.
   const bodyEl = el('div', { class: 'body' }, [el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap]), aiAside, sidebar])
   const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen), 'icon roster-toggle', tr('Show / hide devices & people'))
+  peopleBtn = peersBtn
+  updateStatus()
   const applySidebar = () => {
     sidebar.classList.toggle('open', sidebarOpen)
     bodyEl.classList.toggle('side-collapsed', !sidebarOpen)
@@ -5513,14 +5819,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           // A reload or a language switch lands on the #/join/ address this device wrote for
           // its own room, which is not an invite from anyone.
           const own = (await getItem<string>('join-code').catch(() => undefined)) === code
-          if ((await setCode(code)) && !own)
-            sys(
-              tr("Joined code {code} from your invite link. You're in the same room as whoever sent it.", {
-                code: code.toUpperCase(),
-              }),
-            )
+          if ((await setCode(code)) && !own) {
+            sys(tr('Joined room {code}. Whoever is in it shows up here in a few seconds.', { code: code.toUpperCase() }))
+            lookForOthers(code)
+          }
         })()
-      }
+      } else sys(tr('That link has no valid room code. Ask for it again, or type the code in Connect.'))
     }
   }).start()
 
@@ -5535,7 +5839,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // ---------- global paste (image capture; text routed when not typing) ----------
   document.addEventListener('paste', (e) => {
     const dt = e.clipboardData
-    if (!dt) return
+    if (!dt || e.defaultPrevented) return
     // Never hijack a paste aimed at another text field (the Connect modal's inputs,
     // a tool's textarea...). Those pastes belong to the browser rather than the feed.
     const ae = document.activeElement as HTMLElement | null

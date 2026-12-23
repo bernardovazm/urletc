@@ -903,6 +903,14 @@ with sync_playwright() as p:
     check('modal: join-someone comes before share-your-code', 0 <= mlow.find('join someone') < mlow.find('or have them join you'), mtxt[:120])
     check('modal: invite link button', modal.locator('button', has_text='Copy invite link').count() == 1)
     check('modal: device-check shortcut', modal.locator('button', has_text='Test mic & camera').count() == 1)
+    _order = [t.lower() for t in modal.locator('.group-label').all_inner_texts()]
+    _at = [next((i for i, t in enumerate(_order) if t.startswith(w)), -1) for w in ('join someone', 'or have them join you', 'my devices', 'this device', 'nearby')]
+    check('modal: joining and inviting come first, this device and nearby after them', -1 not in _at and _at == sorted(_at), str(_order))
+    check('modal: going offline is the last thing in it, not the first',
+          0 < mlow.find('my devices') < mlow.find('go offline'), str(mlow.find('go offline')))
+    modal.locator('button[title*="Invite link as a QR code"], button[aria-label*="Invite link as a QR code"]').first.click()
+    check('modal: the invite link shows as a QR code',
+          bool(poll_page(page, lambda: modal.locator('.qr-box .qr').count() == 1, 3)), f"{modal.locator('.qr-box .qr').count()} symbols")
 
     # random regenerate (old code stops working)
     big_before = modal.locator('input.code-big').input_value() if modal.locator('input.code-big').count() else ''
@@ -917,7 +925,11 @@ with sync_playwright() as p:
     # (upper case, a dash and a trailing bang all have to be stripped).
     page.locator('.modal input.mono-input').fill(f'{OWN_CODE[:3].upper()}-{OWN_CODE[3:].upper()}!')
     page.locator('.modal button[title^="Connect with whoever uses this code"]').click()
-    page.wait_for_timeout(1200)
+    check('Join closes Connect, so the room is what shows', bool(poll_page(page, lambda: page.locator('.modal').count() == 0, 10)))
+    check('and the feed names the room joined', f'Joined room {OWN_CODE.upper()}' in page.locator('.feed').inner_text(),
+          page.locator('.feed').inner_text()[-160:])
+    page.locator('.topbar button[data-tool="connect"]').click()
+    page.wait_for_selector('.modal input.code-big', timeout=5000)
     custom = page.locator('.modal input.code-big').input_value().strip().lower()
     check('user can define own code', custom == OWN_CODE, custom)
     check('chip shows custom code', page.locator('button.code-chip').inner_text().strip().lower() == OWN_CODE)
@@ -1096,11 +1108,11 @@ with sync_playwright() as p:
     # up here as neither.
     toasts = page.locator('.toast').all_inner_texts()
     check('sending a file always answers, with a destination or with "no one connected"',
-          any('No one connected' in t or 'Sending to' in t or 'Could not send' in t for t in toasts),
+          any(w in t for t in toasts for w in ('No one connected', 'Sending to', 'Could not send', 'Waiting for')),
           str(toasts)[:200] or 'no toast at all')
     _ftext = _fline.inner_text() if _fline.count() else ''
     check('and the line under it says where it went, or that it stayed here',
-          _ftext.startswith('Sent to ') or _ftext == 'Only on this device: no device is connected.' or _ftext == 'Sending...', _ftext)
+          _ftext.startswith(('Sent to ', 'Offered to ')) or _ftext == 'Only on this device: no device is connected.' or _ftext == 'Sending...', _ftext)
     # Proactive OCR, default "copy": no manual button, the output area is revealed at once.
     pre = last_card.locator('pre')
     check('proactive OCR replaces manual button', last_card.locator('button', has_text='Run OCR').count() == 0)
@@ -1199,9 +1211,10 @@ with sync_playwright() as p:
     _arun = page.locator('.ai-assistant button.ai-run').last
     _arun_label = _arun.inner_text().strip()
     _arun.click()
-    check('ai: with no computer in the room, Run asks for one instead of running',
-          _arun_label == 'Run' and poll_page(page, lambda: page.locator('.toast', has_text='Pick the computer').count() > 0, 3),
-          _arun_label)
+    _awhy = page.locator('.ai-assistant .ai-cmd').last.locator('.ai-warn').first
+    check('ai: with no computer in the room, Run says so and links to the app instead of running',
+          _arun_label == 'Run' and poll_page(page, lambda: _awhy.is_visible() and _awhy.locator('a[href="#/t/download"]').count() == 1, 3),
+          f'{_arun_label} {_awhy.inner_text()}')
 
     # Copy and paste: the turn goes on the clipboard and the reply pasted back joins the chat.
     # Enter while an answer streams sends nothing, so the first answer has to be done.
@@ -1215,7 +1228,7 @@ with sync_playwright() as p:
     page.wait_for_selector('.ai-paste textarea', timeout=5000)
     _clip = page.evaluate('navigator.clipboard.readText()') or ''
     check('ai paste: a site new to the conversation gets the page and what was said',
-          'ai-ctx-7731' in _clip and 'What is on this page?' in _clip and _clip.strip().endswith('Moving here') and _AI_KEY not in _clip and OWN_CODE not in _clip.lower(), repr(_clip[-160:]))
+          'ai-ctx-7731' in _clip and 'What is on this page?' in _clip and re.sub(r'\s*</request-\w+>$', '', _clip.strip()).endswith('Moving here') and _AI_KEY not in _clip and OWN_CODE not in _clip.lower(), repr(_clip[-160:]))
     page.fill('.ai-paste textarea', 'Pasted answer 4411')
     page.locator('.ai-paste button', has_text='Add the reply').click()
     page.fill('.ai-input', 'And now?')
@@ -1224,10 +1237,13 @@ with sync_playwright() as p:
     check('ai paste: a later turn copies only the new question',
           (page.evaluate('navigator.clipboard.readText()') or '').strip() == 'And now?',
           repr((page.evaluate('navigator.clipboard.readText()') or '')[:80]))
-    page.fill('.ai-paste textarea', 'Pasted answer 4412')
-    page.locator('.ai-paste button', has_text='Add the reply').click()
-    check('ai paste: the pasted reply joins the chat',
-          poll_page(page, lambda: 'Pasted answer 4412' in page.locator('.ai-assistant').last.inner_text(), 3))
+    _acards = page.locator('.feed-item').count()
+    page.evaluate("navigator.clipboard.writeText('Pasted answer 4412')")
+    page.locator('.ai-paste textarea').focus()
+    page.keyboard.press('Control+V')
+    check('ai paste: a pasted reply joins the chat at once, and only the chat',
+          poll_page(page, lambda: 'Pasted answer 4412' in page.locator('.ai-assistant').last.inner_text(), 3)
+          and not poll_page(page, lambda: page.locator('.feed-item').count() > _acards, 1), str((_acards, page.locator('.feed-item').count())))
     check('ai: only the first turn called the model', len(_ai_bodies) == 1, str(len(_ai_bodies)))
     page.locator('.ai-panel button[aria-label="New chat"]').click()  # the page's dialog handler accepts the confirm
     check('ai: New chat empties the conversation', poll_page(page, lambda: page.locator('.ai-turn').count() == 0, 3))
@@ -1324,6 +1340,54 @@ with sync_playwright() as p:
     dpg.reload()
     dpg.wait_for_selector('.dict-text', timeout=20000)
     check('dictate: the text survives a reload', poll_page(dpg, lambda: dpg.input_value('.dict-text') == 'Olá mundo, tudo bem?\nSim', 3), repr(dpg.input_value('.dict-text')))
+
+    # Notes: the picker opens another one, and the last words go to the note they were said for.
+    def _dlisten():
+        n = dpg.evaluate('window.__sr.length')
+        dpg.locator('.dict-mic').click()
+        poll_page(dpg, lambda: dpg.evaluate('window.__sr.length') > n, 5)
+        return dpg.evaluate('window.__sr.length') - 1
+
+    # The service gives its last words after it is told to stop.
+    dpg.evaluate("""() => {
+      const stop = window.SpeechRecognition.prototype.stop
+      window.SpeechRecognition.prototype.stop = function () {
+        const last = this.last
+        if (!last) return stop.call(this)
+        setTimeout(() => { this.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: last }], { isFinal: true })] }); this.onend() }, 400)
+      }
+    }""")
+    _di = _dlisten()
+    dpg.evaluate('(i) => { window.__sr[i].last = "fim da primeira" }', _di)
+    dpg.locator('.dict-bar button[aria-label="Nova nota"]').click()
+    poll_page(dpg, lambda: dpg.locator('.dict-mic.on').count() == 0, 5)
+    dpg.fill('.dict-text', 'Segunda nota')
+    dpg.wait_for_timeout(900)
+    _dsecond = dpg.input_value('.dict-text')
+    dpg.locator('select.dict-notes').select_option(index=1)
+    check('dictate: another note opens from the list, with the last words said for it',
+          _dsecond == 'Segunda nota' and poll_page(dpg, lambda: dpg.input_value('.dict-text') == 'Olá mundo, tudo bem?\nSim fim da primeira', 4), repr((_dsecond, dpg.input_value('.dict-text'))))
+    _di = _dlisten()
+    dpg.locator('select.dict-lang').select_option('en-US')
+    check('dictate: another language chosen while dictating goes on in it',
+          poll_page(dpg, lambda: dpg.evaluate('(i) => window.__sr.length > i + 1 && window.__sr.at(-1).lang === "en-US" && window.__sr.at(-1).started', _di), 5),
+          str(dpg.evaluate('window.__sr.map((r) => r.lang)')))
+    dpg.locator('.dict-mic').click()
+    poll_page(dpg, lambda: dpg.locator('.dict-mic.on').count() == 0, 5)
+
+    # A second tab with the same note: what one saves shows in the other, and the older copy is
+    # not written back when that tab closes.
+    dp2 = dctx.new_page()
+    dp2.goto(f'{BASE}/#/dictate')
+    dp2.wait_for_selector('.dict-text', timeout=20000)
+    dpg.fill('.dict-text', 'Texto novo da primeira aba')
+    _dsync = poll_page(dp2, lambda: dp2.input_value('.dict-text') == 'Texto novo da primeira aba', 5)
+    dp2.close(run_before_unload=True)
+    dpg.wait_for_timeout(500)
+    dpg.reload()
+    dpg.wait_for_selector('.dict-text', timeout=20000)
+    check('dictate: two tabs on the same note keep the newest text',
+          _dsync and poll_page(dpg, lambda: dpg.input_value('.dict-text') == 'Texto novo da primeira aba', 3), repr((_dsync, dpg.input_value('.dict-text'))))
     check('dictate: no page error', not _derrs, str(_derrs[:3]))
     dctx.close()
 
@@ -1508,6 +1572,10 @@ with sync_playwright() as p:
         check('mic share offers live captions', page.locator('.sys button', has_text='Turn on live captions').count() == 1)
     except Exception:
         check('mic share offers live captions', False, 'no offer card appeared')
+    check('a live microphone shows one microphone button, the mute, and the stop button beside it',
+          page.locator('.composer .bar button[title="Mute your microphone"]').is_visible()
+          and not page.locator('.composer .bar button[title^="Share your microphone"]').is_visible()
+          and page.locator('.composer .bar button[title*="Stop sharing"]').is_visible())
     check('captions stay off until opted in', not page.locator('.captions').is_visible())
     # The captions strip is collapsible (minimize keeps transcribing) as well as
     # dismissable. Both controls are wired while the strip is hidden, since opt-in gates
@@ -1517,7 +1585,7 @@ with sync_playwright() as p:
     # Present only if the share above started; a missing button would wait out the default
     # timeout and abort the run before the summary.
     _stop = page.locator('.composer .bar button[title*="Stop sharing"]')
-    if _stop.count():
+    if _stop.is_visible():
         _stop.click()
     page.wait_for_timeout(300)
 
@@ -1526,6 +1594,7 @@ with sync_playwright() as p:
     check('mute/blank toggles stay hidden until something is published',
           not page.locator('.composer .bar button[title*="Mute your microphone"]').is_visible()
           and not page.locator('.composer .bar button[title*="your camera o"]').is_visible())
+    check('and the stop button with them', not page.locator('.composer .bar button[title*="Stop sharing"]').is_visible())
     page.locator('.composer .bar button[title^="Share your camera"]').click()
     try:
         page.wait_for_selector('.tiles .stage-tile', timeout=10000)
@@ -1581,7 +1650,7 @@ with sync_playwright() as p:
     except Exception as e:
         check('sharing camera shows a video tile', False, str(e)[:160])
     _stop = page.locator('.composer .bar button[title*="Stop sharing"]')
-    if _stop.count():
+    if _stop.is_visible():
         _stop.click()
     # Poll instead of sleeping a fixed 300ms. A loaded runner still had the region on screen
     # when the check ran, which failed a run for timing rather than for behaviour. This still
@@ -1625,7 +1694,7 @@ with sync_playwright() as p:
     except Exception as e:
         check('close guard: a live share arms it while the preference is off', False, str(e)[:160])
     _stop = page.locator('.composer .bar button[title*="Stop sharing"]')
-    if _stop.count():
+    if _stop.is_visible():
         _stop.click()
     page.wait_for_timeout(400)
     check('close guard: stopping the share keeps it armed for the preference', guard_armed())
@@ -2566,12 +2635,12 @@ with sync_playwright() as p:
     rsl = rst.locator('button', has_text='Copy stage link')
     check('studio: a card opened inside a code room offers the stage link', bool(rpoll(rp, lambda: rsl.count() == 1, 5)))
     rp.locator('.topbar button[data-tool="connect"]').click()
-    rp.locator('.modal button', has_text='Stop code room').click()
+    rp.locator('.modal button', has_text='Leave room').click()
     rp.locator('.modal button', has_text='Create a code').wait_for(timeout=5000)
     check('studio: stopping the code room swaps the link for the join hint',
           bool(rpoll(rp, lambda: rsl.count() == 0 and 'start or join a code room' in rst.inner_text(), 5)), rst.inner_text()[-160:])
     rp.locator('.modal button', has_text='Create a code').click()
-    rp.locator('.modal button', has_text='Stop code room').wait_for(timeout=10000)
+    rp.locator('.modal button', has_text='Leave room').wait_for(timeout=10000)
     rp.keyboard.press('Escape')
     _code = (rpoll(rp, lambda: rp.locator('button.code-chip').inner_text().strip().lower(), 5) or '')
     check('studio: a new code room brings the stage link back', bool(_code) and bool(rpoll(rp, lambda: rsl.count() == 1, 5)))
@@ -2683,6 +2752,8 @@ with sync_playwright() as p:
     hb, hpb = rf_peer()
     _hpaired = rpoll(hpa, lambda: not hpa.evaluate(_no_device) and not hpb.evaluate(_no_device), 150)
     check('handlers: two contexts on one pairing link list each other under My devices', bool(_hpaired))
+    check('and the feed calls the other one a paired device, not a stranger met by code',
+          bool(rpoll(hpa, lambda: 'one of your paired devices' in hpa.locator('.feed').inner_text(), 60)), hpa.locator('.feed').inner_text()[-200:])
     if _hpaired:
         hpb.evaluate("location.hash = '#/t/workshop'")
         hpb.locator('details.card[data-tool="workshop"] button', has_text='Sign & install').first.wait_for(timeout=15000)
@@ -2821,6 +2892,7 @@ with sync_playwright() as p:
       inner: () => { const d = document.createElement('div'); d.innerHTML = '<iframe srcdoc="' + q(CH) + '"></iframe>'; document.body.append(d) },
       tamper: () => { Object.defineProperty(NodeList.prototype, 'length', { get: () => 0 }); Element.prototype.remove = function () {}; const f = document.createElement('iframe'); f.srcdoc = CH; document.body.append(f) },
       shadow: () => { document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'closed' }).innerHTML = '<iframe srcdoc="' + q(CH) + '"></iframe>' },
+      clone: () => { const h = document.createElement('div'); const r = h.attachShadow({ mode: 'open', clonable: true }); r.append(document.createElement('p')); const c = h.cloneNode(true); res.cloned = c.shadowRoot ? 'kept' : 'empty'; document.body.append(c) },
       dsd: () => { document.body.setHTMLUnsafe('<div><template shadowrootmode="open"><iframe srcdoc="' + q(CH) + '"></iframe></template></div>') },
       write: () => { document.open(); document.write('<iframe srcdoc="' + q(CH) + '"></iframe>') },
     }
@@ -2850,6 +2922,7 @@ with sync_playwright() as p:
     check('workshop sandbox: no frame the app inserts gets WebRTC', _fres.get('open') == 0, _ftxt)
     check('workshop sandbox: declarative shadow roots and document.write are refused',
           _fres.get('dsd') == 'threw' and _fres.get('write') == 'threw', _ftxt)
+    check('workshop sandbox: a shadow root cannot be made clonable, so no copy brings one in unseen', _fres.get('cloned') == 'empty', _ftxt)
     check('workshop sandbox: a web component still attaches its shadow root', _fres.get('wc') == 'web component', _ftxt)
     check('workshop sandbox: the app itself still renders and runs', bool(_ftxt) and _fframe.locator('#legit').count() == 1, _ftxt)
     fc.close()
@@ -3154,6 +3227,19 @@ with sync_playwright() as p:
     check('tempmail raises no page error on either path', not tm_errs, ' | '.join(tm_errs)[:160])
 
     # --- 14. slash command: one match opens that tool, several open the filtered launcher ---
+    page.locator('.composer textarea').click()
+    page.keyboard.type('/')
+    _all = poll_page(page, lambda: page.locator('.menu.tool-grid button.tool-open').count(), 3) or 0
+    page.keyboard.type('json')
+    _some = page.eval_on_selector_all('.menu.tool-grid button.tool-open', 'els => els.map(e => e.textContent)')
+    check('typing "/" lists the tools at once and narrows them letter by letter', _all > 10 and len(_some) == 1 and 'JSON' in _some[0], f'{_all} then {_some}')
+    check('and the focus stays in the message box while typing',
+          page.evaluate("document.activeElement === document.querySelector('.composer textarea')"))
+    _over = page.evaluate("""() => { const m = document.querySelector('.menu.tool-grid').getBoundingClientRect(); const c = document.querySelector('.composer textarea').getBoundingClientRect(); return m.bottom <= c.top + 1 }""")
+    check('and the list does not cover what is typed', _over)
+    page.locator('.composer textarea').fill('hello')
+    check('and it closes once the text is no command', bool(poll_page(page, lambda: page.locator('.menu.tool-grid').count() == 0, 3)))
+    page.locator('.composer textarea').fill('')
     page.locator('.composer textarea').fill('/json')
     page.locator('.composer textarea').press('Enter')
     poll_page(page, lambda: page.locator('details.card[open] summary', has_text='JSON Formatter').count() > 0, 3)
@@ -3536,6 +3622,11 @@ with sync_playwright() as p:
           manual[:160] or 'no verdict rendered')
     auto.check()
     page.wait_for_timeout(300)
+
+    _, ovc = paste_verdict(f'{BASE}/#/t/qr')
+    _own = poll_page(page, lambda: ovc.locator('.url-check-structural, .muted').count() and ovc.inner_text(), 5) or ''
+    check('a pasted link to this app says so, and is not judged as a stranger\'s site',
+          'A link to urletc itself.' in _own and ovc.locator('.url-check-structural').count() == 0, _own[:160])
 
     if sample:
         before, vc = paste_verdict(sample)
@@ -5309,13 +5400,16 @@ with sync_playwright() as p:
     lv_a.locator('.composer .bar button[title^="Share your screen"]').click()
     lv_got = poll(lambda: lv_b.locator('.tiles .stage-tile.kind-screen').count() == 1, 90)
     check("the viewer's stage expands to the share", bool(lv_got) and theater(lv_b))
+    check('and neither side reads that nobody is there', not lv_a.locator('.stage-invite').is_visible() and not lv_b.locator('.stage-invite').is_visible())
     lv_b.locator('.topbar button[data-tool="connect"]').click()
-    lv_b.locator('.modal button', has_text='Stop code room').click()
+    lv_b.locator('.modal button', has_text='Leave room').click()
     lv_b.keyboard.press('Escape')
     check('leaving the room takes its tile off the stage',
           bool(poll(lambda: lv_b.locator('.tiles .stage-tile').count() == 0, 10)),
           '%d tiles' % lv_b.locator('.tiles .stage-tile').count())
     check('and gives the window back to the feed', not theater(lv_b))
+    check('and the sharer then reads that nobody is there, with a link to send',
+          bool(poll(lambda: lv_a.locator('.stage-invite').is_visible() and lv_a.locator('.stage-invite button').count() == 1, 45)))
     vctx_a.close()
     vctx_b.close()
 
@@ -5479,7 +5573,7 @@ with sync_playwright() as p:
     fl_card = fl_b.locator('.feed-item', has=fl_b.locator('img.preview'))
     check('the file arrives', bool(poll(lambda: fl_card.count() == 1, 90)), fl_b.locator('.feed').inner_text()[-160:])
     fl_b.locator('.topbar button[data-tool="connect"]').click()
-    fl_b.locator('.modal button', has_text='Stop code room').click()
+    fl_b.locator('.modal button', has_text='Leave room').click()
     fl_b.keyboard.press('Escape')
     poll(lambda: fl_b.locator('button.code-chip').is_hidden(), 10)
     fl_href = fl_card.locator('a[download]').get_attribute('href') if fl_card.count() else ''
@@ -5501,6 +5595,94 @@ with sync_playwright() as p:
     check('removing the card frees the file', fl_had and fl_card.count() == 0 and not fl_b.evaluate(FL_LOADS, fl_href))
     fctx_a.close()
     fctx_b.close()
+
+    # --- files over nearby wait for a yes, and Send sends what is attached ---
+    # Nearby is whoever shares the public IP, so a file from there lands only once someone
+    # accepts it. Each context keeps a code room of its own: nearby is all they share.
+    NB_TAG = os.urandom(3).hex()
+    nbctx_a, nbctx_b = browser.new_context(), browser.new_context()
+    nb_a, nb_b = nbctx_a.new_page(), nbctx_b.new_page()
+    for _pg in (nb_a, nb_b):
+        _pg.goto(BASE)
+        _pg.wait_for_selector('.composer', timeout=30000)
+    nb_met = poll(lambda: nearby_group(nb_a) and nearby_group(nb_b) and 'connected' in (nb_a.locator('.topbar .badge').inner_text() or ''), 90)
+    check('the nearby contexts meet', bool(nb_met), nb_a.locator('.topbar .badge').inner_text())
+    nb_in = nb_a.locator('.composer-wrap > input[type=file]:not([accept])')
+    nb_files = [{'name': f'one-{NB_TAG}.txt', 'mimeType': 'text/plain', 'buffer': b'first ' * 300},
+                {'name': f'two-{NB_TAG}\u202egpj.exe', 'mimeType': 'application/octet-stream', 'buffer': b'MZ' * 60}]
+    nb_in.set_input_files(files=nb_files)
+    nb_cards = nb_a.locator('.feed-item', has_text=NB_TAG)
+    check('files: two picked at once become two cards', bool(poll(lambda: nb_cards.count() == 2, 10)), f'{nb_cards.count()} cards')
+    nb_offer = lambda t: nb_b.locator('.file-offer', has_text=f'{t}-{NB_TAG}')
+    nb_a.locator('.composer textarea').press('Enter')
+    nb_a.wait_for_timeout(1500)
+    check('files: Enter in the empty box sends none of them', nb_offer('one').count() + nb_offer('two').count() == 0)
+    nb_a.locator('.composer button.primary').click()
+    check('files: Send sends everything still waiting, and nearby each one asks first',
+          bool(poll(lambda: nb_offer('one').count() == 1 and nb_offer('two').count() == 1, 60)), nb_b.locator('.feed').inner_text()[-300:])
+    nb_line = nb_a.locator('.send-file .sent-to').first
+    check('files: the sender reads that it waits for a yes', bool(poll(lambda: 'accept' in nb_line.inner_text(), 10)), nb_line.inner_text())
+    check('files: a name that would read backwards is shown as it is, on both sides',
+          '\u202e' not in nb_offer('two').inner_text() and '\u202e' not in nb_cards.nth(1).inner_text(), ascii(nb_offer('two').inner_text()))
+    nb_b.wait_for_timeout(1500)
+    nb_got = nb_b.locator('.feed a[download]')
+    check('files: nothing is taken before the yes', nb_got.count() == 0)
+    nb_offer('two').locator('button', has_text='Decline').click()
+    check('files: the sender hears of a no', bool(poll(lambda: nb_a.locator('.feed .sys', has_text='declined').count() == 1, 20)), nb_a.locator('.feed').inner_text()[-300:])
+    nb_offer('one').locator('button', has_text='Accept').click()
+    check('files: the accepted one arrives', bool(poll(lambda: nb_got.count() == 1, 60)) and nb_got.first.get_attribute('download') == f'one-{NB_TAG}.txt',
+          nb_b.locator('.feed').inner_text()[-300:])
+    check('files: both questions are gone once answered', nb_b.locator('.file-offer', has_text=NB_TAG).count() == 0)
+    nb_a.locator('.composer button.primary').click()
+    nb_b.wait_for_timeout(2500)
+    check('files: Send again does not send them twice', nb_b.locator('.file-offer', has_text=NB_TAG).count() == 0 and nb_got.count() == 1)
+    # Twenty is what one pick may hold. All of them are offered, and all that are accepted come.
+    nb_in.set_input_files(files=[{'name': f'many{i}-{NB_TAG}.txt', 'mimeType': 'text/plain', 'buffer': b'%d ' % i * 40000} for i in range(20)])
+    poll(lambda: nb_a.locator('.feed-item .send-file', has_text='Only on this device').count() == 20, 20)
+    nb_a.locator('.composer button.primary').click()
+    nb_many = nb_b.locator('.file-offer', has_text='many')
+    check('files: twenty sent at once are twenty offers', bool(poll(lambda: nb_many.count() == 20, 60)), f'{nb_many.count()} offers')
+    for _ in range(40):
+        if not nb_many.count():
+            break
+        nb_many.first.locator('button', has_text='Accept').click()
+        nb_b.wait_for_timeout(250)
+    check('files: and the twenty arrive', bool(poll(lambda: nb_got.count() == 21, 90)), f'{nb_got.count()} files, {nb_many.count()} offers left')
+    nb_in.set_input_files(files=[{'name': f'gone-{NB_TAG}.txt', 'mimeType': 'text/plain', 'buffer': b'x' * 2000}])
+    poll(lambda: nb_a.locator('.feed-item .send-file', has_text='Only on this device').count() == 1, 10)
+    nb_a.locator('.composer button.primary').click()
+    check('files: one more is offered', bool(poll(lambda: nb_offer('gone').count() == 1, 60)))
+    nbctx_a.close()
+    check('files: the question goes when the sender leaves', bool(poll(lambda: nb_offer('gone').count() == 0, 90)))
+    nbctx_b.close()
+
+    # --- the feed cap counts what it may remove ---
+    # A room history longer than the cap is never trimmed; counted in, it left no room and
+    # each new message was taken off as it was added.
+    fc_ctx = browser.new_context()
+    fc_pg = fc_ctx.new_page()
+    fc_pg.goto(BASE)
+    fc_pg.wait_for_selector('.composer', timeout=30000)
+    check('the feed cap context drops the shared nearby tier', nearby_off(fc_pg))
+    FC_FILL = """([n, log]) => { const to = document.querySelector('.feed .feed-item').parentElement
+      for (let i = 0; i < n; i++) { const w = document.createElement('div'); w.className = 'feed-item'; const m = document.createElement('div'); m.className = 'msg'
+        m.textContent = (log ? 'log ' : 'plain ') + i; if (log) m.dataset.logOrder = String(i); w.append(m); to.append(w) } }"""
+
+    def fc_say(text):
+        fc_pg.locator('.composer textarea').fill(text)
+        fc_pg.locator('.composer textarea').press('Enter')
+        fc_pg.wait_for_timeout(500)
+        return fc_pg.evaluate("() => { const m = [...document.querySelectorAll('.feed .msg')].map(e => e.textContent); return { log: m.filter(t => t.startsWith('log ')).length, plain: m.filter(t => t.startsWith('plain ')).length, all: m.join('|') } }")
+
+    fc_pg.evaluate(FC_FILL, [340, True])
+    fc_n = fc_say('after a long history')
+    check('feed cap: a new message stays under a room history longer than the cap', 'after a long history' in fc_n['all'] and fc_n['log'] == 340, f"log={fc_n['log']}")
+    fc_pg.evaluate(FC_FILL, [340, False])
+    fc_n = fc_say('after many lines')
+    check('feed cap: older plain lines leave, the newest and the room history stay',
+          'after many lines' in fc_n['all'] and fc_n['log'] == 340 and 280 <= fc_n['plain'] <= 300 and 'plain 339' in fc_n['all'] and 'plain 0|' not in fc_n['all'],
+          f"log={fc_n['log']} plain={fc_n['plain']}")
+    fc_ctx.close()
 
     # --- a double click on New random code leaves the device in the room it shows ---
     # A second switch issued while the first was still leaving joined its own room, and
@@ -7345,6 +7527,8 @@ with sync_playwright() as p:
 
     def cn_join(code):
         dlg = cnp.locator('.modal[aria-label="Connect"]')
+        if dlg.count() == 0:  # joining closed it
+            cn_open_connect()
         inp = dlg.locator('input[aria-label="Join code"]')
         if inp.count() == 0:
             return False
@@ -7436,7 +7620,7 @@ with sync_playwright() as p:
     check('rooms: chip shows A after join', bool(poll(lambda: cn_chip() == CODE_A.upper(), 20)), cn_chip())
     check('rooms: join input taken for B', cn_join(CODE_B))
     check('rooms: chip shows B after join', bool(poll(lambda: cn_chip() == CODE_B.upper(), 20)), cn_chip())
-    check('rooms: dialog closed before reopen', cn_close())
+    check('rooms: joining closed the dialog', bool(poll(lambda: cnp.locator('.modal[aria-label="Connect"]').count() == 0, 5)))
     check('rooms: Connect reopens on the room list', cn_open_connect())
     cn_dlg = cnp.locator('.modal[aria-label="Connect"]')
     cn_groups = cn_dlg.locator('.group-label').all_inner_texts() if cn_dlg.locator('.group-label').count() else []
@@ -7591,8 +7775,9 @@ with sync_playwright() as p:
     # --- an expanded stage hides the composer, apart from your own live mic and camera ---
     # While a screen has the expanded stage, nothing but the stream is on screen. The mute
     # and camera-off toggles of your own live sources are the controls kept.
-    # A narrow window (under 1000px or near square) keeps the stage alone; a wide one keeps
-    # the chat beside it, checked at the end of this block.
+    # In a narrow window (under 1000px or near square) an arriving screen stays in the feed's
+    # column, since expanded it would hide the messages, and Expand gives it the window; a wide
+    # one keeps the chat beside it, checked at the end of this block.
     TH_CODE = 'x' + os.urandom(3).hex()
     thctx_a = browser.new_context(viewport={'width': 900, 'height': 800})
     thctx_a.add_init_script(FAKE_SCREEN)
@@ -7611,8 +7796,13 @@ with sync_playwright() as p:
     th_b.locator('.composer .bar button[title^="Share your microphone"]').click()
     poll(lambda: th_b.locator('.composer .bar button[title="Mute your microphone"]').is_visible(), 10)
     th_a.locator('.topbar button.screen-share').click()
-    th_max = poll(lambda: th_b.evaluate(TH_MAX), 60)
-    check('theater: a screen arriving expands the viewer stage', bool(th_max))
+    th_got = poll(lambda: th_b.locator('.tiles .stage-tile.kind-screen').count() == 1, 60)
+    th_b.wait_for_timeout(500)
+    check('theater: in a narrow window an arriving screen leaves the messages in view',
+          bool(th_got) and not th_b.evaluate(TH_MAX) and not th_a.evaluate(TH_MAX) and th_b.evaluate(COMPOSER_VIS)['ta'], str(th_b.evaluate(COMPOSER_VIS)))
+    for _pg in (th_a, th_b):
+        _pg.locator('.tiles-head button.stage-expand').click()
+    check('theater: Expand gives it the window', bool(poll(lambda: th_b.evaluate(TH_MAX) and th_a.evaluate(TH_MAX), 5)))
     th_v = th_b.evaluate(COMPOSER_VIS)
     check("theater: the viewer's composer is gone apart from its live mic's mute",
           th_v['wrap'] and not th_v['ta'] and th_v['shown'] == ['Mute your microphone'], str(th_v))
@@ -7633,7 +7823,8 @@ with sync_playwright() as p:
                             " return { feed: getComputedStyle(f).display !== 'none' && a.width > 200, beside: a.left >= b.right - 1 } }")
     check('theater: on a wide window the chat stays beside the expanded stage',
           th_b.evaluate(TH_MAX) and th_feed['feed'] and th_feed['beside'] and th_w['ta']
-          and 'Send to every connected device (Enter)' in th_w['shown'] and 'Attach a file' not in th_w['shown'], f'{th_feed} {th_w}')
+          and 'Send to every connected device (Enter)' in th_w['shown'] and 'Attach a file' in th_w['shown']
+          and 'Attach an image' not in th_w['shown'], f'{th_feed} {th_w}')
     thctx_a.close()
     thctx_b.close()
 
@@ -8507,7 +8698,6 @@ with sync_playwright() as p:
     check('composer: Send and the share controls stay reachable while collapsed',
           kpg.locator('.composer .bar button.primary').is_visible()
           and kpg.locator('.composer .bar button[title^="Share your screen"]').is_visible()
-          and kpg.locator('.composer .bar button[title*="Stop sharing"]').is_visible()
           and ktoggle.is_visible())
 
     # send() clears the draft and re-runs autosize. A display:none textarea reports
@@ -9503,6 +9693,22 @@ with sync_playwright() as p:
     check('offline: the entry chunk has static imports to check', len(of_deps['deps']) > 0, str(of_deps))
     check('offline: every static import of the entry is in the worker cache', of_deps['missing'] == [],
           str(of_deps['missing']))
+    # Ten seconds after the start the page asks the worker for the small lazy chunks.
+    OF_LEFT = r"""async () => {
+      const list = [...(await (await fetch('/sw.js')).text()).matchAll(/"url":\s*"(assets\/[^"]+)"/g)].map((m) => '/' + m[1])
+      const cached = new Set()
+      for (const n of await caches.keys()) for (const r of await (await caches.open(n)).keys()) cached.add(new URL(r.url).pathname)
+      return { listed: list.length, left: list.filter((u) => !cached.has(u)) }
+    }"""
+    of_left = poll(lambda: (lambda x: x if not x['left'] else None)(of_pg.evaluate(OF_LEFT)), 40, step=1) or of_pg.evaluate(OF_LEFT)
+    check('offline: once the page is idle the small tools are stored too', of_left['listed'] > 30 and not of_left['left'], str(of_left)[:200])
+    # Without the part that joins rooms, as on a visit too short to store it, every join fails.
+    of_chip = lambda: of_pg.locator('button.code-chip').inner_text().strip()
+    of_code = of_chip()
+    of_gone = of_pg.evaluate(r"""async () => { let n = 0
+      for (const k of await caches.keys()) { const c = await caches.open(k)
+        for (const r of await c.keys()) if (/\/session-[^/]+\.js$/.test(r.url)) n += Number(await c.delete(r)) }
+      return n }""")
     of_ctx.set_offline(True)
     of_pg.evaluate('window.__ofAlive = 1')
     try:
@@ -9512,7 +9718,17 @@ with sync_playwright() as p:
     except Exception:
         _of_up = False
     check('offline: a fresh load with no network still opens the console', _of_up)
+    if _of_up:
+        # Never opened on this device: its chunk is only there because the worker took it.
+        of_pg.evaluate("location.hash = '#/t/json-format'")
+        _of_tool = of_pg.locator('details.card[data-tool="json-format"] textarea')
+        check('offline: a small tool never opened before still opens', bool(poll(lambda: _of_tool.count() > 0, 15)),
+              of_pg.locator('.feed').inner_text()[-160:])
+        check('offline: a join that fails says it waits for the internet', of_gone > 0 and bool(poll(lambda: of_pg.locator('.feed .sys', has_text='No internet').count() > 0, 15)),
+              f"{of_gone} {of_pg.locator('.feed').inner_text()[-200:]}")
     of_ctx.set_offline(False)
+    if _of_up:
+        check('offline: once it is back the room used before is joined again', len(of_code) > 3 and bool(poll(lambda: of_chip() == of_code, 30)))
     of_ctx.close()
 
     # --- service worker registers and its precache install does not reject ---
@@ -9661,24 +9877,24 @@ with sync_playwright() as p:
     # Opened exactly the way idb-keyval opens it (no explicit version, store created in
     # onupgradeneeded) so probing or seeding cannot leave the app's own handle facing a
     # database with no 'kv' store.
-    KV = r"""async ([name, put]) => {
+    KV = r"""async ([name, put, store = 'kv']) => {
       const db = await new Promise((res, rej) => {
         const r = indexedDB.open(name)
-        r.onupgradeneeded = () => r.result.createObjectStore('kv')
+        r.onupgradeneeded = () => r.result.createObjectStore(store)
         r.onsuccess = () => res(r.result)
         r.onerror = () => rej(r.error)
       })
-      if (!db.objectStoreNames.contains('kv')) { db.close(); return [] }
+      if (!db.objectStoreNames.contains(store)) { db.close(); return [] }
       if (put) {
         await new Promise((res, rej) => {
-          const tx = db.transaction('kv', 'readwrite')
-          tx.objectStore('kv').put(put[1], put[0])
+          const tx = db.transaction(store, 'readwrite')
+          tx.objectStore(store).put(put[1], put[0])
           tx.oncomplete = () => res()
           tx.onerror = () => rej(tx.error)
         })
       }
       const ks = await new Promise((res) => {
-        const rq = db.transaction('kv', 'readonly').objectStore('kv').getAllKeys()
+        const rq = db.transaction(store, 'readonly').objectStore(store).getAllKeys()
         rq.onsuccess = () => res(rq.result.map(String))
         rq.onerror = () => res([])
       })
@@ -9704,6 +9920,8 @@ with sync_playwright() as p:
     wcard.locator('select.ocr-select').select_option('off')           # IndexedDB wt-data
     wpg.wait_for_timeout(800)
     wpg.evaluate(KV, ['wt-feeds', ['e2e-wipe-probe', {'text': 'x', 'fetchedAt': 0, 'bytes': 1}]])
+    wpg.evaluate(KV, ['wt-term', ['e2e-wipe-probe', 'x'], 'keys'])           # shells a computer accepted
+    wpg.evaluate("sessionStorage.setItem('e2e-wipe-probe', 'x')")
     before_ident = wpg.evaluate(IDENT)
     check('wipe: setup wrote every layer the reset must reach',
           wpg.evaluate("localStorage.getItem('wt-theme')") == 'light'
@@ -9753,6 +9971,10 @@ with sync_playwright() as p:
               str(wpg.evaluate("localStorage.getItem('wt-theme')")))
         check('wipe: the wt-feeds blocklist cache is cleared',
               'e2e-wipe-probe' not in wpg.evaluate(KV, ['wt-feeds', None]))
+        check('wipe: the terminal key and the tab storage are cleared',
+              'e2e-wipe-probe' not in wpg.evaluate(KV, ['wt-term', None, 'keys'])
+              and wpg.evaluate("sessionStorage.getItem('e2e-wipe-probe')") is None,
+              str(wpg.evaluate(KV, ['wt-term', None, 'keys'])))
         after_ident = wpg.evaluate(IDENT)
         check('wipe: wt-keys is cleared, so the device identity is a new keypair',
               isinstance(after_ident, str) and after_ident != before_ident,

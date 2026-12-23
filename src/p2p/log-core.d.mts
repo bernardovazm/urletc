@@ -5,7 +5,6 @@ export const DELETE_KIND: number
 export const LOG_RELAYS: string[]
 export const SAVED_AT: number
 export const MAX_TEXT: number
-export const MAX_NAME: number
 export const MAX_EVENT_BYTES: number
 export const TTL_SECONDS: number
 export const RATE_PER_MIN: number
@@ -85,7 +84,7 @@ export function fromHex(h: string): Uint8Array
 export function toB64u(b: Uint8Array): string
 export function fromB64u(s: string): Uint8Array
 export function canonical(v: unknown): string
-export function cleanName(s: unknown): string
+export { MAX_NAME, cleanName } from './name-core.mjs'
 export function authorOf(rec: LogRecord): string
 export function newMemberSecret(): string
 export function memberSecret(s: string): Uint8Array | null
@@ -106,7 +105,6 @@ export function newOuterKey(): string
 export function outerPub(skHex: string): string
 export function signEvent(skHex: string, e: { kind: number; tags: string[][]; content: string; created_at?: number }): Promise<NostrEvent>
 export function verifyEvent(ev: unknown): Promise<boolean>
-export function sameAuthor(target: LogRecord, del: LogRecord): boolean
 export function selectMessages(chats: LogRecord[], opts?: { since?: number; limit?: number }): LogRecord[]
 export function transcriptJson(room: Room, chats: LogRecord[], stats?: RelayStats): unknown
 export function transcriptMarkdown(room: Room, chats: LogRecord[], stats?: RelayStats): string

@@ -18,11 +18,12 @@ Run button on each command.
   shows that tab. The extension presses nothing there for you.
 - Each site's own terms apply to what is asked there. Some restrict automated use.
 
-## On Windows, with urletc.exe
+## With urletc on a computer
 
-Open AI chat, in the menu of its icon by the clock, opens a Chrome or Edge window of its own
-with this extension in it, in the computer's room, signed in nowhere. Nothing is added to your own
-browser. `node urletc.mjs ai` does the same on Linux.
+A computer in the room running urletc (urletc.exe, or `node urletc.mjs`) answers the chat for
+every device there, in a Chrome or Edge window of its own with this extension in it, signed in
+nowhere. Nothing is then needed in your own browser. "Answer the AI chat" in the menu of its icon
+by the clock, or `urletc ai off`, turns that off.
 
 ## Install
 
@@ -32,8 +33,8 @@ Chrome, Edge or another Chromium browser, 116 or later:
 2. Open `chrome://extensions` and turn on Developer mode, at the top right.
 3. Drop the zip on that page. The open urletc tab finds the extension by itself.
 
-The AI chat shows the same steps. Developer mode has to stay on, and nothing updates the extension
-by itself: the chat says when there is a newer one, which is dropped the same way.
+The AI chat's settings show the same steps. Developer mode has to stay on, and nothing updates the extension
+by itself: the settings say when there is a newer one, which is dropped the same way.
 
 From a checkout, Load unpacked with this folder works too.
 

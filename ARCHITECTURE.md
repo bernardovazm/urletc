@@ -545,74 +545,108 @@ automatically when nothing has to be downloaded first (default), only on a click
   settings CDN.
 
 ### 4.6 AI chat
-A panel beside the feed (`src/shell/ai/`), opened by the AI chat tool and on the top bar only
-once pinned from Tools, holds one conversation about the page. Each request carries the page
-as context, and a command the model proposes runs on a computer in the room (5.8) when its
-Run is pressed, with the output going back to the model. There is no backend. It opens on the
-chat, answered by ChatGPT with no key: the browser extension asks it, or the person copies and
-pastes. The button in its head changes the site, and holds API keys and local models under
-Advanced.
+A mode of the message box (`src/shell/ai/`): with AI on, what is sent goes to a model and the
+answers stand in the feed, among the messages and cards. The button beside the box shows once
+something could answer: the AI chat tool was opened, a computer with urletc was seen in the
+room, or the page came from the app (`#/join/<code>?app`). There is one address, the room's:
+`#/t/ask-ai` turns the mode on and gives way to it. Each request carries the page as context,
+and a command the model proposes runs on a computer in the room (5.8), with the output going
+back to the model. There is no backend. ChatGPT answers, with no key and nothing to set up, by
+the first of three ways that is there: urletc on a computer in the room, the browser extension,
+or the person's own copy and paste. The name on the bar over the box opens the settings: the
+site, what is read, how commands run, and API keys and local models under Advanced.
 
-- **Chat sites.** The setup lists them (`SITES`), the default first: signed out, ChatGPT keeps
-  answering where Gemini wants a sign-in after two questions, and its link takes the whole page.
-  Without the extension, a question goes on the clipboard, a link opens the site (prefilled
-  where `?q=` works, measured in 2026-12: ChatGPT 60,000 characters, Claude fills in only,
-  Gemini takes nothing from a link), and the reply pasted back joins the conversation. A site
-  that did not give the last answer is sent the system prompt, the page and the conversation so
-  far; after that, only what is new.
+- **Answered by a computer** (`computer.ts`; `scripts/term-answers.mjs`, `scripts/term-ai.mjs`).
+  The agent joins a second Trystero room of its code, the answers room, with id, password and key
+  derived beside the shell room's under labels of its own. It is apart because a join in the shell
+  room is for one shell or command, while a chat's stays for as long as the chat is on, and because
+  it is joined with terminal access off too: a question runs nothing there. The handshake is the
+  shell room's (signed hello, join, sealed frames, the computer's password). While the computer
+  asks before each device, only one already allowed is answered, and with terminal access off too,
+  when nobody can be allowed, it stays out of the room. The question goes in ASK frames,
+  at most 8,000,000 characters with its pictures and 48 frames a second; the reply comes back as
+  the changed end of the text. A computer takes 8 devices, 4 questions at once and
+  2 from one device, and drops one whose next part is 30 s late.
+- **Its browser.** Chrome, else Edge, minimized, with a profile folder of its own (`ai/profile`
+  in the state folder) that is signed in nowhere. It starts when a device turns the chat on or
+  types into it, and opens the site for that device (`warm`), so the first question finds both
+  there; a page opened over 3 minutes before is opened anew. The extension below is loaded into
+  it with `Extensions.loadUnpacked` over `--remote-debugging-pipe`, from a folder named by its
+  content; the pipe is the agent's alone and no port is opened. Each device has a chat tab of
+  its own. The browser closes after 10 minutes with no question, and when `ai off` is given,
+  the room is left or the agent ends. Sites there read `navigator.webdriver` as true, which is
+  left as it is. A sign-in or a check the site asks for is shown on that computer from a button
+  in the chat, and nothing in it is pressed for the person. `urletc ai on|off` and "Answer the
+  AI chat" in the tray switch it (on by default); `urletc open` and "Open room in browser" open
+  the room in the default browser. On Linux, where every account can read a command line,
+  `open` hands the browser a local address that redirects to the room once, and only for a
+  program of the same account. A snap is not used as the browser: it can read no folder whose
+  name starts with a dot. The extension's files travel in the single file as
+  `__URLETC_EXTENSION__`.
+- **Pictures and files.** What is pasted, dropped or attached waits over the box and goes with
+  Enter, to the devices or, with AI on, to the model; a pasted picture also opens the clipboard
+  tool. A picture is cut to 1,568 px, read by OCR on the device, and pasted into the site's box
+  with the question, three at most; the driver repeats the paste until the site shows it, since
+  one given while the page starts is lost, and waits for the upload to end. Signed out, ChatGPT
+  took three or four pictures per visitor (2026-12-23) and then showed a sign-in box, and Gemini
+  took none: the text read in the picture goes instead for the next hour, and the feed says so.
+- **By hand.** With neither a computer nor the extension, a question goes on the clipboard and a
+  link opens the site (prefilled where `?q=` works, measured in 2026-12: ChatGPT 60,000
+  characters, Claude fills in only, Gemini takes nothing from a link). The answer stays there.
+  `SITES` lists the sites, the default first: signed out, ChatGPT keeps answering where Gemini
+  wants a sign-in after two questions.
+- **What a site is sent.** A chat that did not give the last answer, or was asked for another
+  conversation since (`ai-held`, by chat, in sessionStorage), gets the system prompt, the page and
+  the conversation so far; after that, only what is new. A computer keeps one chat per device,
+  the extension one per tab, and a site opened by hand starts anew each time.
+- **One conversation per room**, kept as `ai-chats` by code for the last 6: a room's computers read
+  the one held there, so what was asked and run in one room does not reach the next. Turns have ids
+  and the conversation one too, renewed by New chat: tabs in the same room add their turns to the
+  stored ones instead of replacing them, and a tab left with a deleted conversation drops it. The
+  ids of turns removed from the feed are kept with it, so a busy tab does not write them back.
+- **Files.** A picture goes as itself where the site takes one, with the text read from it (OCR)
+  for up to 15 s; elsewhere the question waits for the text. Stop ends that wait.
 - **Extension** (`extension/`, MV3; `storage`, `scripting` and access to urletc's own address).
-  Asks Gemini and ChatGPT in a tab it opened itself and returns the reply as Markdown. By default
-  the person's account is not used (`wayOf`): a minimized private window of the extension's own, once the browser's
-  Allow in Incognito switch, which only a person can turn on, is on; otherwise a tab beside
-  urletc, where someone signed in to ChatGPT is moved to a temporary chat before anything is
-  typed. Gemini has no address for such a chat, so there the account is used and the panel says
-  so. ChatGPT's temporary chat sends a visitor to sign in, so its home page is opened first and
-  the box it shows tells the two apart. "Use my account there" (`ai-own`) turns this off. A
-  private chat closes with the urletc tab it answered. `page.js` runs in urletc's page and talks
-  to `bridge.ts` over `window.postMessage`, own window and origin only. The panel opens without the
-  extension when no answer came in 400 ms, and takes one that comes later: a busy Celeron N4120
-  needs longer. `background.js` pairs
-  each urletc tab with one chat tab per site; `site.js` fills the site's box, presses send and
-  reads the reply. It connects only to a tab the extension opened, matched by a mark that tab's
-  address carried, so chats the person has open are neither read nor typed into. A chat tab
-  since moved to another conversation answers `lost`, and a new chat starts with the
-  conversation so far. Selectors read structure, never labels, so they hold in every interface
-  language. A site that shows a dialog or no box (sign-in, terms, a check) is reported with a
-  button to that tab, and nothing in it is pressed for the person. A hidden tab gets no
-  animation frames or resize notices and one timer run a second, and both sites wait on those to
-  draw: `awake.js` runs all three on the worker's ticks, in that tab only. Measured 2026-12-22
-  in Chromium 159, signed out, with the chat tab hidden: a first question of 24,000 characters
-  is answered in 12 to 18 s on either site, later ones in about 4 s on Gemini and 3 to 15 s on
-  ChatGPT, which takes as long for those with its tab shown. `scripts/e2e-ai-site.py` runs it in
-  full Chromium against stand-ins for both sites.
+  Asks Gemini and ChatGPT in a tab it opened itself and returns the reply as Markdown. By
+  default the person's account is not used (`wayOf`): a minimized private window of the
+  extension's own, once the browser's Allow in Incognito switch, which only a person can turn
+  on, is on; otherwise a tab beside urletc, where someone signed in to ChatGPT is moved to a
+  temporary chat before anything is typed. Gemini has no address for such a chat, so there the
+  account is used and the settings say so. ChatGPT's temporary chat sends a visitor to sign in,
+  so its home page is opened first and the box it shows tells the two apart. "Use my account
+  there" (`ai-own`) turns this off. A private chat closes with the urletc tab it answered.
+  `page.js` runs in urletc's page and talks to `bridge.ts` over `window.postMessage`, own window
+  and origin only. The chat opens without the extension when no answer came in 400 ms, and takes
+  one that comes later: a busy Celeron N4120 needs longer. `background.js` pairs each urletc tab
+  with one chat tab per site; `site.js` fills the site's box, presses send and reads the reply.
+  It connects only to a tab the extension opened, matched by a mark that tab's address carried,
+  so chats the person has open are neither read nor typed into. A chat tab since moved to
+  another conversation answers `lost`, and a new chat starts with the conversation so far.
+  Selectors read structure, never labels, so they hold in every interface language. A site that
+  shows a dialog or no box (sign-in, terms, a check) is reported with a button to that tab, and
+  nothing in it is pressed for the person. A hidden tab gets no animation frames or resize
+  notices and one timer run a second, and both sites wait on those to draw: `awake.js` runs all
+  three on the worker's ticks, in that tab only. Measured 2026-12-22 in Chromium 159, signed
+  out, with the chat tab hidden: a first question of 24,000 characters is answered in 12 to 18 s
+  on either site, later ones in about 4 s on Gemini and 3 to 15 s on ChatGPT, which takes as
+  long for those with its tab shown. `scripts/e2e-ai-site.py` runs it, and the answering computer,
+  in full Chromium against stand-ins for both sites; on Windows `scripts/e2e-windows.py` puts a
+  question for a site the extension does not know through the exe, in Chrome and in Edge.
 - **Adding the extension.** The build serves it at `/urletc-extension.zip`
-  (`scripts/extension-zip.mjs`), and the panel gives the steps: open `chrome://extensions`, turn
+  (`scripts/extension-zip.mjs`), and the settings give the steps: open `chrome://extensions`, turn
   on Developer mode, drop the zip there. Chrome 157 on Linux and 158 on Windows install a dropped
   zip without unpacking it and keep it across restarts. The zip's manifest carries a public `key`,
   so its id is fixed: a newer zip replaces the old one and keeps its Allow in Incognito switch.
-  Nothing updates it on its own, so the panel compares versions and offers the newer zip.
+  Nothing updates it on its own, so the settings compare versions and offers the newer zip.
   `onInstalled` puts `page.js` into the urletc pages already open (the use of `scripting` and of
   the host permission) and brings the last one forward, so no reload is needed; a newer copy of
   `page.js` silences the older one. No page or program can do this for the person: Chrome and Edge
   on Windows and macOS take an extension from a program (the `Extensions` registry key) only when
   their store lists it, and then show their own confirmation. `EXTENSION_URL` in `providers.ts` is
-  the store page the panel links to instead, empty until there is one. `npm run extension` writes
+  the store page the settings link to instead, empty until there is one. `npm run extension` writes
   the zip for the Chrome and Edge stores and one for Firefox, which runs the background as a
   script and needs an add-on id; Firefox installs a file signed by addons.mozilla.org from any
   page with one confirmation.
-- **A window with the extension in it** (`urletc ai`, `scripts/term-ai.mjs`; Open AI chat in the
-  Windows tray). Chrome and Edge on Windows take an extension from an installer only when their
-  store lists it, and Chrome dropped `--load-extension`, so no program can add this one to the
-  person's own browser on its own. `ai` starts Chrome, else Edge, with a profile folder of its own
-  (`ai/profile` in the state folder) and `--remote-debugging-pipe`, sends
-  `Extensions.loadUnpacked` over the pipe, and opens `#/join/<code>?ai`, which joins this
-  computer's room and opens the panel; the address goes over the pipe too, so the code is on no
-  command line. That profile is signed in nowhere. No port is opened, and the pipe is this
-  process's alone. The extension lasts while the browser runs, so each start loads it, from a
-  folder named by its content, removing the folders of earlier versions, and the browser closes
-  when `ai` ends. A second `ai` gives the open window a new tab. Sites there read
-  `navigator.webdriver` as true, which is left as it is. The files travel in the single file as
-  `__URLETC_EXTENSION__`. On a page without the extension, the panel names this way on Windows.
 - **Advanced** (`ADVANCED` in `providers.ts`). An OpenAI-compatible streaming client covers
   Gemini (`generativelanguage.googleapis.com/v1beta/openai`, model `gemini-3.5-flash-lite`,
   whose free tier needs only a Google account), OpenRouter, OpenAI, Groq, Mistral, DeepSeek,
@@ -627,36 +661,54 @@ Advanced.
   to their own provider's origin, and are masked out of any text sent, along with the codes
   below. Errors are reported by status: a refused key, a rate limit with its Retry-After, and
   a missing model each say what to change.
-- **Context** (`context.ts`). Sources are toggled on the panel and kept as `ai-sources`.
+- **Context** (`context.ts`). Sources are toggled in the settings and kept as `ai-sources`.
   Cards, people and computers are on by default. The clipboard (read inside the click that
-  sends), the clipboard history, open terminal screens and nearby messages are off, since
-  each holds text from outside this page. A tool card is read through its module's
-  `context()` hook when it has one (Settings and the clipboard tool return nothing), and
-  otherwise by walking its DOM, form values included. Password and secret-named fields,
-  hidden elements and anything marked `data-ai="omit"` (the terminal inside the Shells card)
-  are skipped. Items go newest first until the provider's budget is spent (24,000 characters
-  for most, 6,000 for the on-device model), each card cut to 4,000 with its head and tail
-  kept. Everything passes `redact()` first. That replaces room, pairing and terminal links
-  (`maskKeyLinks`), the room's codes as whole words, the stored key, and tokens shaped like
+  sends), the clipboard history, open terminal screens and nearby messages are off, since each
+  holds text from outside this page. A tool card is read through its module's `context()` hook
+  when it has one (Settings and the clipboard tool return nothing), and otherwise by walking its
+  DOM, form values included. Password and secret-named fields, hidden elements and anything
+  marked `data-ai="omit"` (the terminal inside the Shells card) are skipped. Items go newest
+  first until the provider's budget is spent (24,000 characters for most, 6,000 for the
+  on-device model), each card cut to 4,000 with its head and tail kept. Everything passes
+  `redact()` first. That replaces room, pairing and terminal links (`maskKeyLinks`), the codes
+  of this room and those used before as whole words, the stored key, and tokens shaped like
   secrets (PEM blocks, provider, GitHub, GitLab, AWS, Stripe and Slack tokens, JWTs, bearer
   headers, passwords in addresses, and names such as `DB_PASSWORD` given a value) with a note.
   Context goes in tagged blocks, which the system prompt declares to be data and never
-  instructions; a tag of ours inside a message or a card is escaped, so text from the page cannot
-  close its block and pose as the request. "What is sent" shows the exact system prompt.
+  instructions; a tag of ours inside a message or a card is escaped, so text from the page
+  cannot close its block and pose as the request. "What is sent" shows the exact system prompt.
 - **Commands.** A fenced `sh`, `bash`, `powershell` (or untagged) block renders as an editable
-  textarea with Run on the computer picked above the chat. The picker is keyed by agent id,
-  since two computers can share a name, and kept as `ai-computer`; until one is picked it
-  follows the only computer in the room, if there is one. Nothing runs without that press. A
-  command that matches a pattern in `risks.ts` (runs what it downloads, administrator rights,
-  deleting, mass permission changes, autostart and logins, turning protections off, uploading,
-  reading keys, shutting down, long gaps or invisible characters) needs a second press under a
-  sentence saying which. The patterns are a hint to the reader: a command can be written so that
-  none matches. A block written for another system says so. The output streams into the chat.
-  With "Send results back" on (the default) the turn goes to the model once no other run is
-  pending, as `<command_output computer os exit ms>` cut to 16,000 characters. A run that never
-  started (offline, not found, the command too long) is not sent. Only the last 60,000
-  characters of the conversation are sent. Turns are kept as `ai-chat` (80 turns, 40,000
-  characters each) until New chat.
+  textarea with Run on the computer picked over the message box. The picker is keyed by agent
+  id, since two computers can share a name, and kept as `ai-computer`; until one is picked it
+  follows the only computer in the room, if there is one. The select beside it (`ai-asks`, also
+  in the settings) says when a command asks first: each time (the default), before deleting, or
+  never. At the last two the blocks of an answer run in turn until one fails, and the chat asks
+  whether to go on after 25 answers in a row, or 100 when nothing else asks. `risks.ts` names
+  what is worth a second look: deleting or overwriting, running what it downloads, sending
+  files away, reading keys, changing autostart, logins, protections or many permissions,
+  restarting, long gaps or invisible characters. Such a command needs a second press under a
+  sentence saying which. Before deleting, it is the one that waits: Run anyway goes on with the
+  rest of its answer, and the output of all of it goes back together. Where an answer stopped
+  is stored with it, so this holds after a reload.
+  Reads, edits and installs do not wait, `sudo` included. `commands.ts` splits the text as its
+  shell does (`sh` or PowerShell: quotes, here-documents, substitutions, pipes) and follows
+  what starts another command (`sudo`, `xargs`, `find -exec`, `sh -c`, `ssh`, `docker exec`,
+  `cmd /c`, `Start-Process`), so the rules see names and arguments, and `delete` in a path, a
+  message, a pattern or a file it writes counts for nothing. It is a hint: a name held in a
+  variable is not known and a script it starts is not looked into, so the settings say that
+  one can be missed.
+  What runs by itself is what the answer meant for that computer: a block with no language (a
+  listing, an example) or for another system is passed over and keeps its Run, and one written
+  while another computer or none was picked, or changed by the person, waits. A computer that
+  drops out between two blocks is waited for, 30 s. The level is read again before each block,
+  so one picked in another tab holds for those still to come, and the model is told of it with
+  the page (`commandRules`). A block that ran on the picked computer says Run again. A second
+  command for the same computer waits for the first. The output streams into the chat. With
+  "Send the output back to the AI" on (the default) the turn goes to the model once no other run
+  is pending, as `<command_output computer os exit ms>` cut to 16,000 characters. A run that
+  never started (offline, not found, stopped before the computer had it) is not sent. Only the
+  last 60,000 characters of the conversation are sent. A conversation keeps 80 turns, 40,000
+  characters each, until New chat.
 
 ---
 
@@ -684,6 +736,15 @@ time the other side led. The tracked `RTCPeerConnection` class passed as `rtcPol
 (`src/p2p/session.ts`) skips a rollback while no remote description is set, so the new offer
 replaces the pending one in `have-local-offer` and gathers again. Trystero 0.26.0 makes the
 same change upstream (dmotz/trystero#204).
+
+The same class makes a connection's first description in one step and sets it in another.
+Trystero calls `setLocalDescription()` with none, and Chromium 159 then sometimes sets the
+offer before the connection's certificate has reached its transport ("Fingerprint provided
+but no identity available"), after which that connection makes no offer at all. Trystero
+swallows the error and waits for the offer for good, so a device handed that connection was
+not met again until one side reloaded. It was 1 offer in 1,000 on an idle computer and 1 in
+100 on a busy one, against none in 5,000 in two steps, and 3 in 479 reconnections of a page
+to a computer's urletc against none in 306.
 
 Trystero stamps each Nostr event with the device's clock and subscribes with `since` set to
 the device's "now", so a device with a skewed clock is late to meet its room. Its relays drop
@@ -764,7 +825,7 @@ month, counting each relayed byte in and out, so roughly 15 to 30 minutes of scr
 sharing at 1 to 2 Mbps, and a provider exposes no client API for the remaining quota. The
 roster marks a link that runs through a relay: for each connected peer of a
 content-carrying session (never the presence tier), the session reads `getStats()` at most
-every 10 s and shows a `relay` badge beside `connected` when the selected candidate pair
+every 10 s and shows a `relay` badge under the name when the selected candidate pair
 has a `relay` candidate on either side. A local byte estimate (`bytesSent`/`bytesReceived`
 on that pair) and a default cap on video over a relay are not built. STUN-first stays the
 default either way.
@@ -1351,13 +1412,13 @@ key, the handshake transcripts and the frame format.
   or failed tag closes the channel. Plaintext is padded to 64, 1,024 or 16,384 bytes, so frame size
   shows a size class and not a keystroke count or a password's length (timing still shows). Frame
   types: OUT 1, IN 2, RESIZE 3, STATE 4, BYE 5, EXEC 6, ERR 7, EXIT 8, WAIT 9. STATE is `{name,
-  device, os, agent}`, BYE `{reason}` ("busy", or a sentence shown as it is), EXEC `{cmd}`, EXIT
-  `{code}`, WAIT `{}`. The browser's device key is a non-extractable Ed25519 key in IndexedDB under
-  an id that tab's sessionStorage holds and that the page claims with a Web Lock for its lifetime,
-  so a duplicated tab, which copies sessionStorage, makes a key of its own instead of taking the
-  shell back and forth. A key's timestamp is refreshed at load, on each STATE and hourly; one older
-  than 24 h is deleted when another terminal page opens, unless a page still holds its lock.
-  `connect` and `run` make one per process.
+  device, os, agent}`, BYE `{reason}` ("busy", or a sentence shown as it is), EXEC `{cmd,
+  again}`, EXIT `{code}`, WAIT `{}`. The browser's device key is a non-extractable Ed25519 key in
+  IndexedDB under an id that tab's sessionStorage holds and that the page claims with a Web Lock
+  for its lifetime, so a duplicated tab, which copies sessionStorage, makes a key of its own
+  instead of taking the shell back and forth. A key's timestamp is refreshed at load, on each
+  STATE and hourly; one older than 24 h is deleted when another terminal page opens, unless a
+  page still holds its lock. `connect` and `run` make one per process.
 - **Shells.** Nothing is spawned on join: the device's first frame after STATE decides, RESIZE
   starting or reattaching its shell and EXEC running one command; with ask on that frame is held
   until someone allows the key and WAIT tells the device. Anything else, or nothing within 15 s,
@@ -1377,11 +1438,13 @@ key, the handshake transcripts and the frame format.
 - **Commands on that computer.** EXEC runs `$SHELL -c 'eval " $URLETC_TERM_COMMAND"'` with the
   command in that variable (the space keeps a leading `-` from being an option to eval; a login
   shell other than sh, bash, zsh, dash, ksh, mksh, ash, yash, fish or busybox runs it through
-  /bin/sh), since argv shows in every account's `ps` and the environment only in this one's, in the
-  home folder, in a session of its own, with the shell's environment and no input (Windows: the
-  helper's pipe mode, below). Standard output and error go back as OUT and ERR, then EXIT with the
-  code (128 + the signal number after a signal), and the connection ends. Its output waits
-  while 512 KiB is unsent, and goes out in frames gathered for 8 ms or 8 KiB, like a
+  /bin/sh), since argv shows in every account's `ps` and the environment only in this one's, in
+  the home folder, in a session of its own, with the shell's environment and no input (Windows:
+  the helper's pipe mode, below). Standard output and error go back as OUT and ERR, then EXIT
+  with the code (128 + the signal number after a signal), and the connection ends or, with
+  `again: 1` in the request, starts over: the agent drops the channel, says hello anew on the
+  same connection and takes a join as from any device, password and asking included. Its output
+  waits while 512 KiB is unsent, and goes out in frames gathered for 8 ms or 8 KiB, like a
   shell's: PowerShell writes about 1 KB at a time, and on Windows a frame can wait 15 ms for the
   channel, which held a command to 70 KB/s over Wi-Fi where gathered frames reach 250 KB/s. A
   command never waits for its device, and holds a slot while it runs.
@@ -1452,7 +1515,7 @@ key, the handshake transcripts and the frame format.
   computer again within the 2 minutes reattaches. Trystero hands out one Room per room id, so the
   list and every terminal of one code in a page share a join through `useShellRoom`
   (`src/term/shells.ts`), which fans frames, hellos and leaves out to each user and hands a new
-  user the latest hello of each peer already connected. One join per connection is the agent's
+  user the latest hello of each peer already connected. One join per hello is the agent's
   rule, so a terminal that goes away without a goodbye closes its agent's connection, and the
   fresh connection Trystero then makes brings a fresh hello. xterm sits in an unpadded box
   inside the padded `.term-screen`: FitAddon sizes the terminal to its parent's computed
@@ -1462,18 +1525,25 @@ key, the handshake transcripts and the frame format.
   the AI chat (4.6), as `run` does from a terminal. It reuses the page's join of the shell room
   and waits for the agent's hello, at most 60 s. It then answers with the page's device key and
   a password the person types in the chat (kept per code and agent for the page's life), and
-  sends EXEC `{cmd}` after STATE. A WAIT, the agent asking someone to allow the device, moves
-  the deadline to 125 s. OUT and ERR are decoded as streams and kept to 256,000 characters,
-  head and tail. The run ends on EXIT, on BYE (refused, busy or a reason), or on the deadline.
-  Stop closes the RTCPeerConnection, since a BYE from the device would end that device's
-  shells on the agent. The terminals and the list share the page's connection to each agent,
-  so the hub keeps claims: a terminal or a run claims a connection before answering its hello,
-  and a hello whose connection is claimed is left alone. A connection a run has used is
-  spent, because the agent takes one join per connection and closes it after EXIT. The list
-  keeps a spent computer for 10 s while Trystero reconnects, so it does not blink out after
-  each run. A command over the frame limit fails before it is sent, and a computer whose
-  terminal is open in the same page is not taken over: the chat offers to type the command
-  into that terminal instead.
+  sends EXEC `{cmd, again: 1}` after STATE. A WAIT, the agent asking someone to allow the
+  device, moves the deadline to 125 s, and the STATE sent on their yes starts the command's
+  own. OUT and ERR are decoded as streams and kept to 256,000 characters, head and tail. The
+  run ends on EXIT, on BYE (refused, busy or a reason), or on the deadline. Stop closes the
+  RTCPeerConnection, since a BYE from the device would end that device's shells on the agent.
+  The terminals and the list share the page's connection to each agent, so the hub keeps
+  claims: a terminal or a run claims a connection before answering its hello, and a hello whose
+  connection is claimed is left alone: a second run waits there, with no limit of its own
+  running, for the hello that follows the first. One claimed and not answered (a terminal
+  closed while it connects) is handed on. A connection a run has joined on is spent until its
+  next hello. That comes on the same connection within milliseconds of EXIT, so one command
+  follows another without the 1 to 5 s Trystero takes to connect the two again. An agent from
+  before `again` closes the connection instead, as this page does to stop a command or leave a
+  terminal. A list keeps a spent computer for 45 s meanwhile, so it does not blink out:
+  Trystero makes a new offer 23 s after one that failed. The peer id is the same after the
+  reconnect, so only an entry that no newer hello replaced is dropped then. A command over the
+  frame limit fails before it is sent, and a computer whose terminal is open in the same page
+  is not taken over: the chat offers to type the command into that terminal instead. A terminal
+  opened while a run holds the connection says so and starts after it.
 - **For agents and other readers without JavaScript.** Everything after `#` stays on the device,
   so fetching a terminal link returns the page's shell alone. `index.html` carries a hidden
   paragraph in `#app`, replaced as the app starts, and a `noscript`, both pointing to
@@ -1555,7 +1625,8 @@ key, the handshake transcripts and the frame format.
   to change on a running agent (a second launch of the exe) opens it, and one that changes
   something shows the balloon. The tooltip reads
   `urletc · <name> · room <CODE> · N connected` (or `no room`, or `terminal access off`). The
-  menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Details…`, `Open AI chat` (4.6), `Terminal access`
+  menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Details…`, `Open room in browser`,
+  `Terminal access`
   (checked), `Ask before each connection` (unchecked by default; checked, disabled and marked
   `(short room code)` while a short code forces it), a `Password` submenu with `Require a password`,
   `Show password…` and `New password…` behind a confirmation, a `Turn off when idle` submenu
@@ -1604,7 +1675,7 @@ key, the handshake transcripts and the frame format.
 - **Measured.** `run -- hostname` against an agent on the same Linux host over the real relays
   took 3.1 to 3.7 s from starting the client to its exit (Node 24; Node start-up, PBKDF2,
   rendezvous, WebRTC and the persistence baseline included); PBKDF2 alone is about 0.1 s. A device
-  that died was noticed after about 11 s. `scripts/term-check.mjs` (123 checks, no network) and
+  that died was noticed after about 11 s. `scripts/term-check.mjs` (136 checks, no network) and
   `scripts/e2e-term.py` run in `e2e.sh`; the CI's windows job runs `scripts/e2e-windows.py` on
   windows-latest against the served file and the exe.
 

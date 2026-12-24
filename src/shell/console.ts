@@ -4219,8 +4219,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     ]),
   ])
   const composerWrap = el('div', { class: 'composer-wrap' }, [composer, fileInput, imgInput])
-  // Toasts sit above it (tokens.css).
-  if ('ResizeObserver' in window) new ResizeObserver(() => document.documentElement.style.setProperty('--composer-h', `${composerWrap.offsetHeight}px`)).observe(composerWrap)
+  // Notices sit above it (tokens.css), or in the corner where that is clear of it.
+  const TOASTS_W = 352 // px, with their margins
+  if ('ResizeObserver' in window)
+    new ResizeObserver(() => {
+      const beside = window.innerWidth - composer.getBoundingClientRect().right >= TOASTS_W
+      document.documentElement.style.setProperty('--composer-h', beside ? '0px' : `${composerWrap.offsetHeight}px`)
+    }).observe(composerWrap)
   function applyComposerCollapsed() {
     composerWrap.classList.toggle('composer-collapsed', composerCollapsed)
     setLabel(composerCollapseBtn, icon(composerCollapsed ? ChevronUp : ChevronDown))

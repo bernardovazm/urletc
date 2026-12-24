@@ -8321,30 +8321,32 @@ with sync_playwright() as p:
     # alone, each in a code room of its own, do not share it.
     #
     # LOOKUPS counts the page's lookups of its public address (probeOnce in discovery.ts, the
-    # one connection whose first server lists its URLs in an array), notes what each found and
-    # gives its first `miss` ones the answer `address`, or none.
+    # one connection whose first server lists its URLs in an array) and notes what each found.
+    # With `answers`, none asks a server: they get these one after the other, the last one from
+    # then on, and null is no answer.
     LOOKUPS = '''
-      (([miss, address]) => {
+      ((answers) => {
         const real = window.RTCPeerConnection
         window.__lookups = []
         window.RTCPeerConnection = class extends real {
           constructor(c) {
             const lookup = Array.isArray(c?.iceServers?.[0]?.urls)
-            const lost = lookup && window.__lookups.length < miss
-            super(lost ? { iceServers: [] } : c)
+            const given = lookup && answers.length > 0
+            super(given ? { iceServers: [] } : c)
             if (!lookup) return
-            const found = lost ? ['lost'] : []
+            const address = given ? answers[Math.min(window.__lookups.length, answers.length - 1)] : null
+            const found = given ? [address ? 'given' : 'lost'] : []
             window.__lookups.push(found)
             this.addEventListener('icecandidate', (e) => e.candidate?.type === 'srflx' && found.push(e.candidate.address.includes(':') ? 'IPv6' : 'IPv4'))
-            if (lost && address) queueMicrotask(() => this.onicecandidate?.({ candidate: { type: 'srflx', address, candidate: '' } }))
+            if (address) queueMicrotask(() => this.onicecandidate?.({ candidate: { type: 'srflx', address, candidate: '' } }))
           }
         }
       })(%s)
     '''
 
-    def nearby_page(miss=0, address=''):
+    def nearby_page(*answers):
         ctx = browser.new_context()
-        ctx.add_init_script(LOOKUPS % json.dumps([miss, address]))
+        ctx.add_init_script(LOOKUPS % json.dumps(answers))
         pg = ctx.new_page()
         pg.goto(f'{BASE}/#/join/n{os.urandom(3).hex()}')
         pg.wait_for_selector('.composer', timeout=30000)
@@ -8367,9 +8369,12 @@ with sync_playwright() as p:
 
     # --- nearby: a lookup of the public address that comes back empty is made again ---
     # On a busy network two in a row can lose their answers. The page then had no nearby room
-    # until a reload, or sat alone in the one named after its IPv6 address. `na` is there for
-    # each of them to find.
-    nl, ns, nn = nearby_page(2), nearby_page(2, '2001:db8::5'), nearby_page(1, '203.0.113.7')
+    # until a reload, or sat alone in the one named after its IPv6 address. The answers are given:
+    # on a CI runner four in a row, over 90 s, got none from the servers. `nw` is there for each of
+    # them to find.
+    _here, _v6, _elsewhere = '198.51.100.7', '2001:db8::5', '203.0.113.7'
+    nw = nearby_page(_here)
+    nl, ns, nn = nearby_page(None, None, _here), nearby_page(_v6, _v6, _here), nearby_page(_elsewhere, _here)
     check('nearby: with no answer to its first two lookups, a page looks again and meets the others', bool(poll(lambda: met_nearby(nl), 90)),
           f'{lookups(nl)} {bfeed(nl)[-120:]!r}')
     check('nearby: from the room of its IPv6 address it moves to the one the network shares', bool(poll(lambda: met_nearby(ns), 90)),
@@ -8377,15 +8382,15 @@ with sync_playwright() as p:
     _nn_before = met_nearby(nn), lookups(nn)
     nn.evaluate("() => window.dispatchEvent(new Event('online'))")
     check("nearby: on another network a page is in that one's room, and moves here once the connection changes",
-          _nn_before == (False, [['lost']]) and bool(poll(lambda: met_nearby(nn), 90)), f'{_nn_before} {lookups(nn)} {bfeed(nn)[-120:]!r}')
+          _nn_before == (False, [['given']]) and bool(poll(lambda: met_nearby(nn), 90)), f'{_nn_before} {lookups(nn)} {bfeed(nn)[-120:]!r}')
     # Switched off, it stops looking.
-    no = nearby_page(99)
+    no = nearby_page(None)
     _no_looked = poll(lambda: len(lookups(no)) == 2, 20)
     no.wait_for_timeout(500)
     no.evaluate(NEARBY_OFF)
     no.wait_for_timeout(7000)
     check('nearby: switched off while it had no answer, it does not look again', bool(_no_looked) and len(lookups(no)) == 2, str(lookups(no)))
-    for _pg in (na, nl, ns, nn, no):
+    for _pg in (na, nw, nl, ns, nn, no):
         _pg.context.close()
 
     # --- a relay socket that never opens is given up ---

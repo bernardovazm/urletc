@@ -150,8 +150,23 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
     // same).
     override setLocalDescription(description?: RTCLocalSessionDescriptionInit): Promise<void> {
       if (description?.type === 'rollback' && this.signalingState === 'have-local-offer' && !this.remoteDescription) return Promise.resolve()
-      return super.setLocalDescription(description)
+      if (description || this.localDescription) return super.setLocalDescription(description)
+      if (this.signalingState !== 'stable') return super.createAnswer().then((d) => super.setLocalDescription(d))
+      this.offering ??= super
+        .createOffer()
+        .then((d) => super.setLocalDescription(d))
+        .finally(() => (this.offering = null))
+      return this.offering
     }
+
+    // A connection's first description is made in one step and set in another. Chromium 159 can
+    // make and set it at once, which is what Trystero asks for, before the certificate has reached
+    // the transport: "Fingerprint provided but no identity available", 47 times in 5,000 on a busy
+    // computer and 0 in 5,000 in two steps. Such a connection never makes an offer again, and
+    // Trystero waits for that offer for as long as the page is open: the device it was meant for
+    // is not connected again until a reload. Asked twice, the second time by the browser's own
+    // negotiationneeded, it is still one offer.
+    private offering: Promise<void> | null = null
   }
   return trackedPc
 }

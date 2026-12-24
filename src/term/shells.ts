@@ -28,6 +28,9 @@ export interface ShellAgent {
   os: string
   pw: boolean
   ask: boolean
+  /** Whether it answers the AI chat, as it says itself: 'no-browser' when it has none to ask in,
+   *  absent from a version that does not say. */
+  answers?: 'on' | 'off' | 'no-browser'
   peerId: string
 }
 
@@ -351,7 +354,10 @@ function openWatch(code: string, relayOnly: boolean, kind: Kind): Watch {
         box.has = false
         const h = await readHello(d, use.peers()[peerId], roomId, kind)
         if (!h || closed || inbox.get(peerId) !== box) continue
-        byPeer.set(peerId, { id: h.id, name: h.name, os: h.os, pw: h.pw, ask: h.ask, peerId })
+        // Unsigned: it words why no answer comes, and nothing else goes by it.
+        const { ai } = d as { ai?: unknown }
+        const answers = ai === 1 ? 'on' : ai === 0 ? 'off' : ai === 2 ? 'no-browser' : undefined
+        byPeer.set(peerId, { id: h.id, name: h.name, os: h.os, pw: h.pw, ask: h.ask, answers, peerId })
         update()
       }
     } finally {

@@ -1980,7 +1980,8 @@ async function agent(o) {
    * Signs and sends a hello with the name, OS, password flag and ask flag as they are now, with
    * a fresh ephemeral key. Each call supersedes the ones before on that connection (gen): only
    * the latest is answered, so a join made against a hello sent before a password change never
-   * gets a channel under the key it named.
+   * gets a channel under the key it named. `ai` is outside the signature and only words why no
+   * answer comes from here: 1 answers the AI chat, 0 does not, 2 has no browser to ask in.
    */
   async function sendHello(p) {
     const gen = ++p.gen
@@ -1991,7 +1992,8 @@ async function agent(o) {
     const made = await core.makeHello({ kind: core.TERM_KIND, roomId: r.roomId, keys, fps: p.fps, name: cfg.name, os: OS, pw: !!password, ask: asking() })
     if (p.gone || p.gen !== gen) return
     Object.assign(p, { made, psk, pw: !!password })
-    await r.th.send(made.message, { target: p.peerId }).catch(() => drop(p, 'send failed'))
+    const ai = browser ? Number(cfg.ai) : 2
+    await r.th.send({ ...made.message, ai }, { target: p.peerId }).catch(() => drop(p, 'send failed'))
   }
   /** A fresh hello on every connection still before its join, so lists watching the room show
    *  a new name, password flag or ask flag by agent id. Connections with a channel keep theirs.
@@ -2343,6 +2345,7 @@ async function agent(o) {
         persist({ ai: on })
         cfg.ai = on
         audit(on ? 'ai-on' : 'ai-off')
+        rehello()
         void answers.sync()
       }
       showState()

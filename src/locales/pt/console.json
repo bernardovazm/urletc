@@ -176,9 +176,6 @@
   "Reading text (OCR)...": "Lendo texto (OCR)...",
   "Recognizing... {percent}%": "Reconhecendo... {percent}%",
   "OCR failed: {error}": "Falha no OCR: {error}",
-  "Pasted image": "Imagem colada",
-  "Stripped to text": "Convertido para texto",
-  "{words} words, {chars} chars": "{words} palavras, {chars} caracteres",
   "screen": "tela",
   "mic": "microfone",
   "Grid: every source the same size": "Grade: todas as fontes no mesmo tamanho",
@@ -617,5 +614,7 @@
   "{name}, to {ai}": "{name}, para {ai}",
   "Turn the AI chat off": "Desligar o chat com IA",
   "Message {names}": "Mensagem para {names}",
-  "They are in the AI chat's card.": "Elas estão no card do chat de IA."
+  "They are in the AI chat's card.": "Elas estão no card do chat de IA.",
+  "Send again": "Enviar de novo",
+  "The Clipboard card stays closed now. Open it under Tools to have it back.": "O card Área de transferência fica fechado agora. Abra-o em Ferramentas para tê-lo de volta."
 }

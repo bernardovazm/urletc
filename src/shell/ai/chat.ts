@@ -1332,13 +1332,13 @@ export function mountAiChat(host: AiHost): AiChat {
 
   /** A file as the model reads it, filled in as that is read: `seen` once its picture is there,
    *  `read` once its text is, both also when there is none to be had. */
-  const readFile = ({ file, text }: Attachment): { sent: Sent; seen: Promise<void>; read: Promise<void> } => {
+  const readFile = ({ file }: Attachment): { sent: Sent; seen: Promise<void>; read: Promise<void> } => {
     const { name, type } = file
     const sent: Sent = { name, kind: type.startsWith('image/') ? 'image' : 'file', text: '' }
     const readable = /^text\/|json|xml|javascript|csv|yaml|toml/.test(type) || /\.(?:txt|md|log|csv|json|ya?ml|toml|ini|conf|env|sh|ps1|py|ts|js|html|css|sql|xml)$/i.test(name)
     const picture = async () => void (sent.picture = await shrink(file))
     const words = async () => {
-      if (sent.kind === 'image') sent.text = (await (text ?? import('../../tools/ocr').then((m) => m.recognizeImage(file)).then((r) => r.text))).trim()
+      if (sent.kind === 'image') sent.text = (await (await import('../../tools/ocr')).recognizeImage(file)).text.trim()
       else if (readable) sent.text = clip(await file.slice(0, FILE_CHARS * 8).text(), FILE_CHARS)
     }
     const quiet = (p: Promise<void>) => p.catch(() => {})

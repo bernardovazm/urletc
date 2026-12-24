@@ -86,7 +86,6 @@
   "Passphrase lock disabled": "Bloqueo con frase de contraseña desactivado",
   "Lock now": "Bloquear ahora",
   "Disable passphrase lock": "Desactivar bloqueo con frase de contraseña",
-  "Whether text in an image you paste or attach is read by OCR, and whether that text is copied to your clipboard automatically": "Si el texto de una imagen que pegas o adjuntas se lee con OCR y si ese texto se copia automáticamente a tu portapapeles",
   "read it and copy it to my clipboard automatically": "leerlo y copiarlo a mi portapapeles automáticamente",
   "read it, but never copy to my clipboard": "leerlo, pero nunca copiarlo a mi portapapeles",
   "do not read it; give me a Run OCR button": "no leerlo; darme un botón Ejecutar OCR",
@@ -153,5 +152,6 @@
   "crypto bitcoin dollar euro currency exchange": "cripto bitcoin dólar euro moneda cambio cotización",
   "forecast temperature rain": "pronóstico tiempo temperatura lluvia",
   "captions video": "subtítulos vídeo",
-  "language theme dark light privacy passphrase nearby offline": "idioma tema oscuro claro privacidad contraseña cerca sin conexión"
+  "language theme dark light privacy passphrase nearby offline": "idioma tema oscuro claro privacidad contraseña cerca sin conexión",
+  "Whether text in an image you paste is read by OCR, and whether that text is copied to your clipboard automatically": "Si el texto de una imagen que pegas se lee con OCR y si ese texto se copia automáticamente a tu portapapeles"
 }

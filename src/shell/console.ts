@@ -67,12 +67,11 @@ import {
   X,
 } from 'lucide'
 import type { CryptoCaps } from '../core/crypto'
-import { detectItems, detectText, kindIcon, kindLabel, type Detected } from '../core/clipboard'
+import { detectItems, detectPaste, handPasted, isTextField, type Detected } from '../core/clipboard'
 import { t as tr, tp as trp, locale } from '../core/i18n'
 import { CryptoUnsupportedError, loadOrCreateIdentity } from '../core/identity'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../core/key-links'
 import { randomNickname } from '../core/nickname'
-import { getOcrMode } from '../core/prefs'
 import { getItem, removeItem, setItem } from '../core/store'
 import { CODE_LENGTH, abortProbes, codeRoom, generateJoinCode, nearbyRoom, normalizeJoinCode, publicIp } from '../p2p/discovery'
 import { noteRelayOnlyAtLoad } from '../p2p/policy'
@@ -199,6 +198,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     void setItem('display-name', displayName)
   }
   let autoShare = (await getItem<boolean>('auto-share')) ?? false
+  let clipboardClosed = (await getItem<boolean>('clipboard-closed').catch(() => undefined)) ?? false
   const verified = new Set<string>((await getItem<string[]>('verified')) ?? [])
   // Video from anyone outside your own paired devices starts covered (see coverTile). On by
   // default: a room link shown on a stream lets anyone watching join, and their first share
@@ -633,8 +633,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   // Every feed item (card, message, even system lines) can be removed with its own delete
   // button, revealed on hover where there is one and always visible where there is not;
-  // `onRemove` lets tool cards deactivate cleanly first.
-  const removers = new WeakMap<Element, () => void>()
+  // `onRemove` lets tool cards deactivate cleanly first, told whether it was their own button.
+  const removers = new WeakMap<Element, (closed?: boolean) => void>()
   // Touch has no hover to reveal the per-card delete control with. Revealing it for every
   // card wherever hover was absent put a delete icon on every row of a full feed, so a tap
   // on a card reveals that card's controls, exactly one at a time, and a tap anywhere else
@@ -808,7 +808,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   // 'quiet' is for lines nobody asked for, such as a device coming or going: they do not scroll
   // the start screen away, whose buttons they pushed out of a short window.
-  const addCard = (node: HTMLElement, onRemove?: () => void, place: 'top' | 'bottom' | 'quiet' = 'bottom'): HTMLElement => {
+  const addCard = (node: HTMLElement, onRemove?: (closed?: boolean) => void, place: 'top' | 'bottom' | 'quiet' = 'bottom'): HTMLElement => {
     // System lines ("Your room is open.") arrive on every load, and removing the hint for
     // them meant nobody ever saw it.
     if (!node.classList.contains('sys')) empty.remove()
@@ -868,7 +868,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         }
         hide() // every timer of this card goes with it
         try {
-          onRemove?.()
+          onRemove?.(true)
         } catch {
           /* ignore */
         }
@@ -2048,31 +2048,28 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   const copyBtn = (get: () => string) => button(tr('Copy'), () => void copyText(get()), 'ghost')
 
-  // Offered whether or not anyone is connected: snapshotting connectivity at render time
-  // leaves a card made before a peer joined unable to ever send.
-  const sendTextBtn = (get: () => string) =>
-    p2pReady
-      ? button(
-          tr('Send to devices'),
-          () => {
-            void sendChatAll(get(), crypto.randomUUID()).then((keys) => toast(keys.length ? tr('Sent to {names}', { names: namesOf(keys) }) : tr('No one connected')))
-          },
-          'ghost',
-        )
-      : null
+  // The Clipboard card's Send to devices.
+  window.addEventListener('wt:send-text', (e) => {
+    const text = (e as CustomEvent<unknown>).detail
+    if (typeof text !== 'string' || !text) return
+    void sendChatAll(text, crypto.randomUUID()).then((keys) => toast(keys.length ? tr('Sent to {names}', { names: namesOf(keys) }) : tr('No one connected')))
+  })
 
   // What was attached and has not gone anywhere yet is shown over the message box, where Enter
-  // or Send sends it, as well as on its card, whose line says it is only on this device: people
-  // took a card in their own feed for a message the others had received.
+  // or Send sends it. A picture enters the feed as it is sent. A file has its card at once, whose
+  // line says it is only on this device: people took a card in their own feed for a message the
+  // others had received.
   interface Held {
     file: File
     name: string
-    card: HTMLElement
+    /** A file's card, or a picture's message while it is being sent. */
+    card?: HTMLElement
     press: (() => Promise<void>) | null
-    /** The text being read in a picture, for the AI chat. */
-    text?: Promise<string>
+    /** Its button and the line saying where it went. */
+    sent?: HTMLElement
     line?: HTMLElement
   }
+  const isPicture = (f: File) => f.type.startsWith('image/')
   const waiting = new Set<Held>()
   /** Sent with Enter, and not its turn yet. */
   const queued = new Set<Held>()
@@ -2083,7 +2080,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     tray.replaceChildren(
       ...[...waiting].map((w) => {
         let sign: Element = icon(isAudioFile(w.file) ? AudioLines : FileText)
-        if (w.file.type.startsWith('image/')) {
+        if (isPicture(w.file)) {
           const u = URL.createObjectURL(w.file)
           sign = el('img', { class: 'preview', alt: w.name, src: u, title: tr('Show at full size'), tabindex: '0', role: 'button' })
           for (const done of ['load', 'error']) sign.addEventListener(done, () => URL.revokeObjectURL(u))
@@ -2106,7 +2103,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     syncSend()
   }
   const hold = (w: Held) => {
-    if (!w.card.isConnected) return
+    if (isPicture(w.file)) {
+      w.card?.remove() // not sent after all
+      w.card = undefined
+    } else if (!w.card?.isConnected) return
     waiting.add(w)
     renderTray()
   }
@@ -2120,14 +2120,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   /** Sends what waits one after another: a room takes a limited number of files at a time. They
    *  leave the tray at once, so nothing sent or asked meanwhile takes them along; one whose card
-   *  sent it on its own is skipped, and one whose room was left meanwhile waits again. */
+   *  sent it on its own is skipped, and one whose room was left meanwhile waits again. `shown` when
+   *  the pictures are in the feed already, in a question to the AI. */
   let sendingHeld: Promise<void> = Promise.resolve()
-  const sendHeld = (held: Held[]) => {
+  const sendHeld = (held: Held[], shown = false) => {
     const rooms = openRooms().join()
     for (const w of held) {
       letGo(w)
       queued.add(w)
       if (w.line) w.line.textContent = tr('Sending...')
+      if (isPicture(w.file) && !shown) w.card = addCard(pictureMsg(w.file, w.name, w.sent ?? null), () => dropHeld(w))
     }
     sendingHeld = sendingHeld.then(async () => {
       for (const w of held) {
@@ -2188,115 +2190,53 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
             })
         })
     }
-    if (held) Object.assign(held, { press, line })
-    return el('span', { class: 'row send-file' }, [button(tr('Send to devices'), () => void press(), 'ghost'), line])
+    const sent = el('span', { class: 'row send-file' }, [
+      isPicture(file()) ? button(tr('Send again'), () => void press(), 'ghost small') : button(tr('Send to devices'), () => void press(), 'ghost'),
+      line,
+    ])
+    if (held) Object.assign(held, { press, line, sent })
+    return sent
   }
 
-  // Images that land in the feed are usually here for their text (screenshots of
-  // errors, receipts, slides), so OCR runs proactively and, by default, the result
-  // is already on the clipboard. Settings tunes it: copy / show / off.
-  const ocrMode = getOcrMode
-  async function runOcrInto(blob: Blob, out: HTMLElement, copyAfter: boolean): Promise<string> {
-    out.classList.remove('hidden', 'ocr-out')
-    out.textContent = tr('Reading text (OCR)...')
-    try {
-      const { recognizeImage, offerTranslation } = await import('../tools/ocr')
-      const { text, confidence } = await recognizeImage(blob, (p) => {
-        out.textContent = tr('Recognizing... {percent}%', { percent: Math.round(p * 100) })
-      })
-      const clean = text.trim()
-      out.textContent = clean || tr('(no text found)')
-      if (clean) out.classList.add('ocr-out') // what Copy on the card takes as the image's text
-      offerTranslation(out, clean, confidence)
-      if (clean && copyAfter) {
-        try {
-          await navigator.clipboard.writeText(clean)
-          toast(tr('Image text copied'))
-        } catch {
-          /* clipboard blocked; the text is on the card anyway */
-        }
-      }
-      return clean
-    } catch (e) {
-      out.textContent = tr('OCR failed: {error}', { error: (e as Error).message })
-      return ''
-    }
-  }
-  const ocrButton = (blob: () => Blob, out: HTMLElement) => button(tr('Run OCR'), () => void runOcrInto(blob(), out, false), 'ghost')
-
-  async function clipboardCard(d: Detected): Promise<HTMLElement> {
-    const { card, body } = collapsibleCard([el('span', { class: 'badge' }, [icon(kindIcon(d.kind), 'xs'), kindLabel(d.kind)])])
-    const actions = el('div', { class: 'row' })
-
-    if (d.kind === 'image') {
-      const img = el('img', { class: 'preview', alt: tr('Pasted image') }) as HTMLImageElement
-      if (d.blob) {
-        const u = URL.createObjectURL(d.blob)
-        img.src = u
-        img.onload = () => URL.revokeObjectURL(u)
-        img.onerror = () => URL.revokeObjectURL(u) // revoke even if the image fails to decode
-      }
-      const out = el('pre', { class: 'muted hidden' })
-      const mode = d.blob ? await ocrMode() : 'off'
-      if (mode === 'off') actions.append(ocrButton(() => d.blob as Blob, out))
-      else {
-        void runOcrInto(d.blob as Blob, out, mode === 'copy')
-        actions.append(copyBtn(() => out.textContent ?? ''))
-      }
-      const sf = sendFileBtn(() => new File([d.blob as Blob], 'clipboard-image.png', { type: (d.blob as Blob).type || 'image/png' }))
-      if (sf) actions.append(sf)
-      body.append(img, actions, out)
-    } else if (d.kind === 'html') {
-      const { stripHtml } = await import('../tools/html-strip')
-      const out = el('pre', { text: stripHtml(d.text ?? '') })
-      actions.append(copyBtn(() => out.textContent ?? ''))
-      const st = sendTextBtn(() => out.textContent ?? '')
-      if (st) actions.append(st)
-      body.append(el('div', { class: 'muted small', text: tr('Stripped to text') }), out, actions)
-    } else if (d.kind === 'json') {
-      let formatted = d.text ?? ''
+  /** Reads the text in a picture under it, once asked to. */
+  const ocrButton = (blob: Blob): HTMLElement => {
+    const out = el('pre', { class: 'muted hidden' })
+    const read = async () => {
+      go.remove()
+      out.classList.remove('hidden')
+      out.textContent = tr('Reading text (OCR)...')
       try {
-        // Lossless: JSON.parse would print an integer above 2^53 as another number.
-        const { parseJson } = await import('../tools/json-lossless')
-        formatted = JSON.stringify(parseJson(d.text ?? ''), null, 2)
-      } catch {
-        /* leave it as pasted, including when it cannot be reformatted exactly */
+        const { recognizeImage, offerTranslation } = await import('../tools/ocr')
+        const { text, confidence } = await recognizeImage(blob, (p) => {
+          out.textContent = tr('Recognizing... {percent}%', { percent: Math.round(p * 100) })
+        })
+        const clean = text.trim()
+        out.textContent = clean || tr('(no text found)')
+        if (clean) out.classList.add('ocr-out') // what Copy on the card takes as the image's text
+        offerTranslation(out, clean, confidence)
+      } catch (e) {
+        out.textContent = tr('OCR failed: {error}', { error: (e as Error).message })
       }
-      const out = el('pre', { text: formatted })
-      actions.append(copyBtn(() => out.textContent ?? ''))
-      const st = sendTextBtn(() => d.text ?? '')
-      if (st) actions.append(st)
-      body.append(out, actions)
-    } else if (d.kind === 'url') {
-      // The verdict is what this card is for, so it leads: the link, then a one-line answer
-      // about whether it is listed and by which feed of what age. The host/path/query
-      // breakdown the URL Info tool also gives stays underneath as the secondary layer
-      // (renderPasteVerdict paints the feed answer above the findings).
-      const verdict = el('div', { class: 'stack url-check-card' }, [el('div', { class: 'muted small', text: tr('Checking blocklist feeds...') })])
-      actions.append(copyBtn(() => d.text ?? ''))
-      const st = sendTextBtn(() => d.text ?? '')
-      if (st) actions.append(st)
-      body.append(el('div', { class: 'url-paste-link', text: d.text ?? '' }), verdict, actions)
-      void import('../tools/url-safety').then((m) => m.renderPasteVerdict(d.text ?? '', verdict))
-    } else {
-      const { textStats } = await import('../tools/text-utils')
-      const s = textStats(d.text ?? '')
-      const out = el('pre', { text: d.text ?? '' })
-      actions.append(copyBtn(() => d.text ?? ''))
-      const st = sendTextBtn(() => d.text ?? '')
-      if (st) actions.append(st)
-      // The text leads and the "N words, N chars" count sits under it, so a copied paragraph
-      // opens with the paragraph rather than with a measurement of it.
-      body.append(out, el('div', { class: 'muted small', text: tr('{words} words, {chars} chars', { words: s.words, chars: s.chars }) }), actions)
     }
-
-    // Auto-share goes to this account's paired devices only, never to nearby/code peers.
-    const personal = sessions.get('personal')
-    if (autoShare && personal && personal.peerCount() > 0) {
-      if (d.kind === 'image' && d.blob) void personal.sendFile(new File([d.blob], 'clipboard-image.png', { type: d.blob.type || 'image/png' }))
-      else if (d.text) void personal.sendChat(d.text)
-    }
-    return card
+    const go = button(tr('Run OCR'), () => void read(), 'ghost small')
+    return el('div', { class: 'stack' }, [go, out])
+  }
+  /** A picture sent from here, as a message of its own. */
+  const pictureMsg = (file: File, name: string, sent: HTMLElement | null): HTMLElement => {
+    const u = URL.createObjectURL(file)
+    // Shown once it has its size, or it would push the end of the feed out of view.
+    const img = el('img', { class: 'preview hidden', alt: name, src: u })
+    for (const done of ['load', 'error'])
+      img.addEventListener(done, () => {
+        URL.revokeObjectURL(u)
+        keepBottom(() => img.classList.remove('hidden'))
+      })
+    return el('div', { class: 'msg me', title: new Date().toLocaleString(locale()), 'data-tier': 'me' }, [
+      el('div', { class: 'who' }, [el('span', { class: 'said-by', text: tr('{name} (you)', { name: displayName }) })]),
+      img,
+      ...(sent ? [sent] : []),
+      ocrButton(file),
+    ])
   }
 
   // ---------- media / stage (VDO.ninja-style multi-source A/V) ----------
@@ -3815,15 +3755,58 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return b
   }
 
+  // ---------- the Clipboard card ----------
+  // One card shows whatever is pasted and, where the browser lets a page read the clipboard, what
+  // was copied elsewhere. Closed by the person, it stays closed until they open it again.
+  const clipboardTool = registry.get('clipboard')
+  const clipboardCardOpen = () => feedInner.querySelector<HTMLDetailsElement>('details.card[data-tool="clipboard"]')
+  const keepClipboardClosed = (closed: boolean) => {
+    if (closed === clipboardClosed) return
+    clipboardClosed = closed
+    void setItem('clipboard-closed', closed).catch(() => {})
+  }
+  /** The app's own link (a room invite, Download App's link, a page link) just copied from
+   *  here: opening the Clipboard card for it ran a phishing check on urletc's own address. */
+  const ownLink = (items: Detected[]) => {
+    const text = items.length === 1 ? items[0].text?.trim() : undefined
+    if (!text || /\s/.test(text)) return false
+    try {
+      return new URL(text).origin === location.origin
+    } catch {
+      return false
+    }
+  }
+  /** Shows `items` in the card, opened for them unless the person closed it. */
+  async function toClipboardCard(items: Detected[]): Promise<void> {
+    if (!items.length) return
+    if (clipboardCardOpen()) handPasted(items)
+    else if (clipboardTool && !clipboardClosed) {
+      handPasted(items)
+      await launchTool(clipboardTool, false, true)
+    }
+  }
+
   /** Open a tool's card. `focus` puts keyboard focus on it, for a launch from the launcher,
    *  whose entry goes away with the launcher and would otherwise drop focus to the body. */
   // Each live tool card's module and container, for the AI chat to call its context hook.
   const toolCards = new WeakMap<HTMLElement, { mod: ToolModule; container: HTMLElement }>()
-  async function launchTool(m: ToolManifest, focus = false) {
+  /** `byItself` when nobody asked for the card: one the page opened over a paste. */
+  async function launchTool(m: ToolManifest, focus = false, byItself = false) {
     // Built-in tools only: a Workshop tool's id is whatever its author typed.
-    if (m.source === 'builtin') countView(m.id)
+    if (m.source === 'builtin' && !byItself) countView(m.id)
     // The AI chat is on or off: its links, pins and launcher entry turn it on.
     if (m.id === 'ask-ai' && m.source === 'builtin') return setAiOpen(true)
+    const isClipboard = m.id === 'clipboard' && m.source === 'builtin'
+    if (isClipboard && !byItself) {
+      keepClipboardClosed(false)
+      const open = clipboardCardOpen()
+      if (open) {
+        open.open = true
+        open.scrollIntoView({ block: 'nearest' })
+        if (focus) open.querySelector('summary')?.focus()
+        return
+      }
+    }
     let mod: ToolModule | null = null
     const container = el('div')
     // No copy-link button: on a phone it landed on top of the card's delete control, and
@@ -3838,8 +3821,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // yet, so the module is held only once it is live, and a late removal is caught after.
     // Activating regardless left the Whiteboard subscribed and polling on a detached card.
     let removed = false
-    addCard(card, () => {
+    addCard(card, (closed) => {
       removed = true
+      if (closed && isClipboard) {
+        if (!clipboardClosed) toast(tr('The Clipboard card stays closed now. Open it under Tools to have it back.'), 5000)
+        keepClipboardClosed(true)
+      }
       mod?.deactivate?.(container)
     })
     if (focus) card.querySelector('summary')?.focus()
@@ -3997,7 +3984,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (!text && !held.length) return void (e && aiChat?.busy() && aiChat.stop())
       // Pressed while the chat is still opening: asked once it is, if the box still says this.
       if (!aiChat?.send(text, held)) return void (asked = text)
-      if (aiChat.shares() && reachableCount()) sendHeld(held)
+      if (aiChat.shares() && reachableCount()) sendHeld(held, true)
       else for (const w of held) letGo(w)
       ta.value = ''
       autosize()
@@ -4095,27 +4082,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   async function handleAttach(file: File | null | undefined) {
     if (!file) return
     const name = shownName(file) // as the other side will read it
+    if (isPicture(file)) {
+      const held: Held = { file, name: name || tr('the file'), press: null }
+      sendFileBtn(() => file, held)
+      if (p2pReady || aiOpen) hold(held)
+      else addCard(pictureMsg(file, held.name, null))
+      return
+    }
     const { card, body } = collapsibleCard([el('strong', { text: name }), el('span', { class: 'muted small card-size', text: sizeText(file.size) })])
     const actions = el('div', { class: 'row' })
     const held: Held = { file, name: name || tr('the file'), card, press: null }
-    if (file.type.startsWith('image/')) {
-      const u = URL.createObjectURL(file)
-      const img = el('img', { class: 'preview', alt: name }) as HTMLImageElement
-      img.src = u
-      img.onload = () => URL.revokeObjectURL(u)
-      img.onerror = () => URL.revokeObjectURL(u) // revoke even if the image fails to decode
-      body.append(img)
-      const out = el('pre', { class: 'muted hidden' })
-      const mode = await ocrMode()
-      if (mode === 'off') actions.append(ocrButton(() => file, out))
-      else {
-        held.text = runOcrInto(file, out, mode === 'copy')
-        actions.append(copyBtn(() => out.textContent ?? ''))
-      }
-      const sf = sendFileBtn(() => file, held)
-      if (sf) actions.append(sf)
-      body.append(actions, out)
-    } else if (isAudioFile(file)) {
+    if (isAudioFile(file)) {
       // A voice note or other audio file transcribes on arrival, on this device. The first
       // one asks for the model download; once allowed, later ones start at once.
       const u = URL.createObjectURL(file)
@@ -6235,8 +6212,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // Never hijack a paste aimed at another text field (the Connect modal's inputs,
     // a tool's textarea...). Those pastes belong to the browser rather than the feed.
     const ae = document.activeElement as HTMLElement | null
-    const editingElsewhere = !!ae && ae !== ta && (ae instanceof HTMLInputElement || ae instanceof HTMLTextAreaElement || ae.isContentEditable)
-    if (editingElsewhere) return
+    if (ae !== ta && isTextField(ae)) return
     // Images can arrive via .files or only via .items depending on the source app.
     const files: File[] = [...dt.files]
     for (const it of dt.items) {
@@ -6254,6 +6230,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // Enter sends it. A phone's keyboard would cover what was pasted.
         if (document.activeElement === document.body && !matchMedia('(pointer: coarse)').matches) ta.focus()
       })
+      if (isPicture(file)) void toClipboardCard(detectPaste(dt, [file]))
       return
     }
     // A file copied in a Linux file manager (and some others) reaches the page as its
@@ -6265,13 +6242,22 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       addCard(fileLocationCard(located))
       return
     }
-    if (document.activeElement !== ta) {
-      const text = dt.getData('text/plain')
-      if (text) {
-        e.preventDefault()
-        for (const d of detectText(text)) void clipboardCard(d).then(addCard)
+    const items = detectPaste(dt, [])
+    if (!items.length) return
+    // Typed into the message box as well, where that has the focus; pasted anywhere else, it is on
+    // the card, or in the box once the card was closed for good.
+    if (ae !== ta) {
+      e.preventDefault()
+      if (clipboardClosed && !clipboardCardOpen()) {
+        ta.focus()
+        document.execCommand('insertText', false, items[0].text ?? '')
+        return
       }
-    }
+      // Auto-share goes to this account's paired devices only, never to nearby/code peers.
+      const personal = sessions.get('personal')
+      if (autoShare && personal && personal.peerCount() > 0 && items[0].text) void personal.sendChat(items[0].text)
+    } else if (chatCodeCandidate(items[0].text ?? '')?.auto || ownLink(items)) return
+    void toClipboardCard(items)
   })
 
   // ---------- auto-pilot ----------
@@ -6339,7 +6325,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   //    What opens is the Clipboard tool card. The tool re-scans on focus (on by default), so
   //    it keeps itself current, while a per-item detection card is a snapshot of one moment
   //    that goes stale as soon as anything else is copied.
-  const clipboardTool = registry.get('clipboard')
   /** Detected clipboard content, but only where clipboard-read is already granted. Every
    *  other outcome is an empty array and never a throw: no Permissions API, state 'prompt' or
    *  'denied', a rejected read, an empty clipboard.
@@ -6363,26 +6348,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  been a duplicate anyway and never opens the wrong one. */
   const clipboardSignature = (items: Detected[]) => JSON.stringify(items.map((d) => [d.kind, d.text ?? '', d.blob ? `${d.blob.size}/${d.blob.type}` : '']))
   let lastClipboardSig = ''
-  /** One owner, deliberately: the tool owns keeping an open card current (its own
-   *  re-scan-on-focus switch, on by default), and this owns whether there is a card at all.
-   *  Split any other way, a tab collects a fresh card on every focus while an older card
-   *  updates itself underneath it. */
-  /** The app's own link (a room invite, Download App's link, a page link) just copied from
-   *  here: opening the Clipboard card for it ran a phishing check on urletc's own address. */
-  const ownLink = (items: Detected[]) => {
-    const text = items.length === 1 ? items[0].text?.trim() : undefined
-    if (!text || /\s/.test(text)) return false
-    try {
-      return new URL(text).origin === location.origin
-    } catch {
-      return false
-    }
-  }
+  /** The tool owns keeping an open card current (its own re-scan-on-focus switch, on by default),
+   *  so this only opens one where there is none. */
   const openClipboardTool = async (items: Detected[]) => {
     lastClipboardSig = clipboardSignature(items)
-    if (ownLink(items)) return
-    if (!clipboardTool || feedInner.querySelector('details.card[data-tool="clipboard"]')) return
-    await launchTool(clipboardTool)
+    if (!clipboardCardOpen() && !ownLink(items)) await toClipboardCard(items)
   }
   const bootClipboard = await readClipboardIfGranted()
   if (bootClipboard.length) void openClipboardTool(bootClipboard)

@@ -190,6 +190,13 @@ def ocr_settle(page, pre, tries=45):
     return t
 
 
+def send_picture(pg, path):
+    """Picks a picture and sends it from the message box."""
+    pg.locator('input[type=file][accept="image/*"]').set_input_files(path)
+    pg.locator('.composer .tray-item').wait_for(timeout=20000)
+    pg.locator('.composer textarea').press('Enter')
+
+
 def cpf_valid(s):
     d = [int(c) for c in re.sub(r'\D', '', s)]
     if len(d) != 11:
@@ -1084,79 +1091,63 @@ with sync_playwright() as p:
     page.wait_for_timeout(200)
     check('sidebar collapses again', not page.locator('.sidebar').is_visible())
 
-    # --- 13g. image paste makes a preview card with an always-available send button ---
+    # --- 13g. a pasted picture waits in the message box, and the one Clipboard card reads it ---
+    _ccard = page.locator('.feed-item details.card[data-tool="clipboard"]')
+    page.evaluate("() => navigator.clipboard.writeText('left alone 7731')")
     page.locator('.composer textarea').click()  # composer focus must not block image paste
-    cards_before = page.locator('.feed-item').count()
     page.evaluate(PASTE_IMAGE_JS)
-    try:
-        page.wait_for_function('n => document.querySelectorAll(".feed-item").length > n', arg=cards_before,
-                               timeout=10000)
-    except Exception:
-        pass
-    check('image paste creates a card', page.locator('.feed-item').count() == cards_before + 1)
-    # Located by content rather than by feed position. Playwright locators re-resolve on
-    # every use and this feed is live, so a peer connecting mid-block appends a sys line
-    # and a bare `.last` then points at that line instead, leaving the OCR assertion below
-    # waiting 30s for a <pre> inside a system message. Filtering to cards that hold an
-    # image preview keeps the block on its own card however many peers arrive.
-    last_card = page.locator('.feed-item').filter(has=page.locator('img.preview')).last
-    check('image card has preview', last_card.locator('img.preview').count() == 1)
-    sendbtn = last_card.locator('button', has_text='Send to devices')
-    check('send button is offered whether or not anyone is connected', sendbtn.count() == 1)
-    _fline = last_card.locator('.send-file .sent-to')
-    check('a pasted image says it is only on this device until it is sent',
-          _fline.count() == 1 and _fline.inner_text() == 'Only on this device', _fline.inner_text() if _fline.count() else 'no line')
+    check('a pasted picture shows on the one Clipboard card, and enters the feed nowhere else',
+          bool(poll_page(page, lambda: _ccard.count() == 1 and _ccard.locator('img.preview').count() == 1, 15))
+          and page.locator('.feed img.preview').count() == 1, f"{_ccard.count()} cards, {page.locator('.feed img.preview').count()} pictures")
     _tray = page.locator('.composer .tray-item')
-    check('a pasted image also waits in the message box, with its picture and name, where Enter sends it',
+    check('a pasted picture waits in the message box, with its picture and name, where Enter sends it',
           _tray.count() == 1 and _tray.locator('img').count() == 1 and 'shot.png' in _tray.inner_text()
           and page.evaluate("document.activeElement === document.querySelector('.composer textarea')"), str(_tray.all_inner_texts()))
     _tray.locator('img').click()
     check('its picture there opens at full size', poll_page(page, lambda: page.locator('.lightbox canvas').count() == 1, 3))
     page.keyboard.press('Escape')
-    _tray.locator('button').click()
-    check('and its remove button takes it out of the message box, leaving the card',
-          _tray.count() == 0 and not page.locator('.composer .tray').is_visible() and last_card.count() == 1)
-    sendbtn.click()
-    page.wait_for_timeout(600)
-    # Same non-hermetic nearby tier as above, so the assertion is that the button never
-    # goes silent: it either reports where the file went or reports that there was nowhere
-    # to send it. An unhandled rejection, which a peer dropping mid-file produces, shows
-    # up here as neither.
-    toasts = page.locator('.toast').all_inner_texts()
-    check('sending a file always answers, with a destination or with "no one connected"',
-          any(w in t for t in toasts for w in ('No one connected', 'Sending to', 'Could not send', 'Waiting for')),
-          str(toasts)[:200] or 'no toast at all')
-    _ftext = _fline.inner_text() if _fline.count() else ''
-    check('and the line under it says where it went, or that it stayed here',
-          _ftext.startswith(('Sent to ', 'Offered to ')) or _ftext == 'Only on this device: no device is connected.' or _ftext == 'Sending...', _ftext)
-    # Proactive OCR, default "copy": no manual button, the output area is revealed at once.
-    pre = last_card.locator('pre')
-    check('proactive OCR replaces manual button', last_card.locator('button', has_text='Run OCR').count() == 0)
-    check('proactive OCR output area revealed', pre.count() == 1 and 'hidden' not in (pre.get_attribute('class') or ''))
     # The pasted image carries real rendered text, so reading it back exercises the whole
     # pipeline: worker construction under Trusted Types, WASM core load, and recognition.
     # A card that merely rendered would pass with OCR completely dead.
-    ocr_text = ocr_settle(page, pre)
+    ocr_text = ocr_settle(page, _ccard.locator('pre').first)
+    check('proactive OCR replaces manual button', _ccard.locator('button', has_text='Run OCR').count() == 0)
     check('OCR worker starts under Trusted Types',
           'TrustedScriptURL' not in ocr_text and 'Failed to construct' not in ocr_text, ocr_text[:160])
     check('OCR actually reads the pasted image', 'urletc' in ocr_text.lower(), ocr_text[:160])
-    # The mode is still the default 'copy', which has to mean the system clipboard rather
-    # than a button on the card. The clipboard held 'HELLO WORLD' from the transform tool
-    # until now, so finding the OCR text here is a real transition.
-    check('OCR auto-copy actually writes the recognised text to the clipboard',
-          'urletc' in page.evaluate('navigator.clipboard.readText()').lower(),
-          repr(page.evaluate('navigator.clipboard.readText()')[:80]))
+    page.wait_for_timeout(500)
+    _kept = page.evaluate('navigator.clipboard.readText()')
+    check('and leaves the clipboard as it was', _kept == 'left alone 7731', repr(_kept[:80]))
+    _tray.locator('button').click()
+    check('its remove button takes it out of the message box, leaving the Clipboard card',
+          _tray.count() == 0 and not page.locator('.composer .tray').is_visible() and _ccard.count() == 1)
+    page.evaluate(PASTE_IMAGE_JS)
+    poll_page(page, lambda: _tray.count() == 1, 5)
+    page.wait_for_timeout(500)
+    check('pasted again, it waits again and is not read again', _tray.count() == 1 and _ccard.count() == 1
+          and _ccard.locator('pre').first.inner_text().strip() == ocr_text, _ccard.locator('pre').first.inner_text()[:80])
+    page.keyboard.press('Enter')
+    page.wait_for_timeout(600)
+    # Same non-hermetic nearby tier as above, so the assertion is that Enter never goes
+    # silent: the picture went out as a message, or it waits on and the page says why. An
+    # unhandled rejection, which a peer dropping mid-file produces, shows up here as neither.
+    _pmsg = page.locator('.feed-item .msg.me', has=page.locator('img.preview'))
+    toasts = page.locator('.toast').all_inner_texts()
+    check('sending a picture always answers: as a message, or with "no one connected"',
+          any('No one connected' in t for t in toasts) and _tray.count() == 1 or _pmsg.count() == 1
+          and _pmsg.locator('.sent-to').inner_text().startswith(('Sent to ', 'Offered to ', 'Sending', 'Only on this device: no device')),
+          f"{_pmsg.count()} messages, {_tray.count()} waiting, {str(toasts)[:200]}")
+    if _tray.count():
+        _tray.locator('button').click()
 
     # The copy control beside delete puts the image itself on the clipboard, with the text
     # read from it as the plain-text alternative.
-    last_card.hover()
-    last_card.locator('button.copy').click()
+    _ccard.hover()
+    page.locator('.feed-item:has(details.card[data-tool="clipboard"]) > button.copy').click()
     _CTYPES = "navigator.clipboard.read().then((items) => items.flatMap((i) => i.types))"
     _ctypes = poll_page(page, lambda: (lambda t: t if 'image/png' in t else None)(page.evaluate(_CTYPES)), 5) or page.evaluate(_CTYPES)
-    check('copy control: an image card copies the image and its text',
+    check('copy control: a card with an image copies the image and its text',
           'image/png' in _ctypes and 'text/plain' in _ctypes, str(_ctypes))
-    # The text alternative is what OCR read, not the card's labels: the OCR output is styled
-    # muted, and the muted filter that keeps progress lines out once dropped it.
+    # The text alternative is what OCR read, not the card's labels.
     _calt = page.evaluate("""navigator.clipboard.read().then(async (items) => {
         const i = items.find((x) => x.types.includes('text/plain'))
         return i ? (await i.getType('text/plain')).text() : '' })""")
@@ -1324,7 +1315,7 @@ with sync_playwright() as p:
     check("ai: what was asked in another room is among the earlier messages, and does not go with this room's questions",
           'Who is in this room?' in _other and 'What is on this page?' not in _other and 'Who is in this room?' not in _clip, f"{_other[-200:]!r} {'Who is in this room?' in _clip}")
     page.evaluate(_DROP_STORED)
-    check('ai: only the turns before those called the model', len(_ai_bodies) == 3, str(len(_ai_bodies)))
+    check('ai: only the turns before those called the model', len(_ai_bodies) == _ai_calls == 6, str(len(_ai_bodies)))
     # An answer folds to its first line, and is found folded after a reload with the chat still on:
     # its card comes back alone, without the start of the page's other earlier messages.
     _last_a = page.locator('.ai-assistant').last
@@ -1841,8 +1832,8 @@ with sync_playwright() as p:
     page.evaluate("location.hash = '#/t/settings'")
     page.wait_for_timeout(800)
     st = page.locator('details.card').last
-    check('settings: OCR default is auto-copy',
-          st.locator('select.ocr-select').input_value() == 'copy', st.locator('select.ocr-select').input_value())
+    check('settings: by default OCR reads and never copies',
+          st.locator('select.ocr-select').input_value() == 'show', st.locator('select.ocr-select').input_value())
     check('settings: captions toggle present', st.locator('input[type=checkbox]').count() >= 1)
     # The presence ("online list") tier announces you to everyone else, so unlike nearby
     # it must be opt-in, start off, and NEVER carry traffic.
@@ -1869,7 +1860,7 @@ with sync_playwright() as p:
               ['Sponsor', 'https://github.com/sponsors/bernardovazm', '_blank', 'noopener noreferrer'],
           ] and about.evaluate('p => p === p.parentElement.lastElementChild'),
           str(about_links))
-    st2.locator('select.ocr-select').select_option('copy')  # restore the default for reruns
+    st2.locator('select.ocr-select').select_option('show')  # restore the default for reruns
     page.wait_for_timeout(200)
 
     # --- 13m2. Connect's online list, top-bar icons and the tile's bottom bar ---
@@ -2652,15 +2643,15 @@ with sync_playwright() as p:
     rpoll(rp, lambda: '1234567890123456' in rcb.inner_text(), 5)
     check('clipboard card: the JSON view keeps an integer above 2^53',
           '"id": 1234567890123456789' in rcb.inner_text(), rcb.inner_text()[-160:])
-    # The feed's own JSON card, from a paste with no tool open.
+    # The same from a paste with no tool open.
     fjc, fjp = rf_open(['clipboard-write'])
     fjp.evaluate(f'navigator.clipboard.writeText({RJSON!r})')
     fjp.evaluate('document.activeElement.blur()')
     fjp.keyboard.press('Control+V')
-    fj_card = fjp.locator('.feed details.card', has=fjp.locator('.badge', has_text='JSON'))
-    rpoll(fjp, lambda: fj_card.count() > 0, 5)
-    fj_txt = fj_card.last.locator('pre').first.inner_text() if fj_card.count() else ''
-    check('feed: a pasted JSON card keeps an integer above 2^53 and a decimal as written',
+    fj_out = fjp.locator('details.card[data-tool="clipboard"] pre')
+    rpoll(fjp, lambda: fj_out.count() > 0, 10)
+    fj_txt = fj_out.first.inner_text() if fj_out.count() else ''
+    check('clipboard card: opened by a paste, it keeps an integer above 2^53 and a decimal as written',
           '"id": 1234567890123456789' in fj_txt and '"b": 1.50' in fj_txt, repr(fj_txt))
     fjc.close()
     rp.evaluate("location.hash = '#/t/workshop'")
@@ -3432,10 +3423,11 @@ with sync_playwright() as p:
         before = len(logs)
         cards_before = page.locator('details.card').count()
         try:
-            # cards accumulate in the feed, so mounting is "one more card", not "any card"
+            # cards accumulate in the feed, so mounting is "one more card", not "any card". The
+            # Clipboard card is one, and what was pasted above opened it.
             page.evaluate(f"location.hash = '#/t/{tid}'")
             page.wait_for_timeout(1200)
-            if page.locator('details.card').count() <= cards_before:
+            if page.locator('details.card').count() <= cards_before - (tid == 'clipboard' and page.locator(f'details.card[data-tool="{tid}"]').count() == 1):
                 mount_failures.append(f'{tid}: card did not render')
                 continue
             if tid == 'ask-ai':  # off again, or it would take what is typed after this
@@ -3695,29 +3687,25 @@ with sync_playwright() as p:
       document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
     }'''
 
+    _pcard = page.locator('.feed-item details.card[data-tool="clipboard"]')
+
     def paste_verdict(url):
-        # Peers in the code room push their own cards while this runs, so `.feed-item`
-        # .last need not be the pasted one. Address the verdict element directly.
+        """Pastes a link and returns where its verdict goes on the Clipboard card."""
         page.evaluate("location.hash = '#/'")
         page.wait_for_timeout(400)
-        before = page.locator('.url-check-card').count()
         page.evaluate(PASTE_JS, url)
-        # The card is built behind two dynamic imports, so poll rather than guess a
-        # delay; a fixed wait turns a slow chunk load into a phantom failure.
-        for _ in range(40):
-            page.wait_for_timeout(250)
-            if page.locator('.url-check-card').count() > before:
-                break
-        return before, page.locator('.url-check-card').last
+        # Drawn behind two dynamic imports, so poll rather than guess a delay; a fixed wait
+        # turns a slow chunk load into a phantom failure.
+        poll_page(page, lambda: _pcard.locator('.url-paste-link').all_inner_texts() == [url], 10)
+        return _pcard.locator('.url-check-card')
 
     # With the switch off a pasted link must get a button and nothing else, and that
-    # button must still produce the full verdict. The mount-all pass above already left a
-    # URL Check card in the feed, so scope this to the card this block opened.
+    # button must still produce the full verdict.
     auto = page.locator('.url-check-auto input[type="checkbox"]').last
     check('url-check: pasted links are checked by default', auto.is_checked())
     auto.uncheck()
     page.wait_for_timeout(300)
-    _, offv = paste_verdict('https://example.org/quiet')
+    offv = paste_verdict('https://example.org/quiet')
     check('url-check: with the switch off a pasted link is not checked automatically',
           offv.locator('.url-check-structural').count() == 0
           and offv.locator('button', has_text='Check this link').count() == 1,
@@ -3735,15 +3723,15 @@ with sync_playwright() as p:
     auto.check()
     page.wait_for_timeout(300)
 
-    _, ovc = paste_verdict(f'{BASE}/#/t/qr')
+    ovc = paste_verdict(f'{BASE}/#/t/qr')
     _own = poll_page(page, lambda: ovc.locator('.url-check-structural, .muted').count() and ovc.inner_text(), 5) or ''
     check('a pasted link to this app says so, and is not judged as a stranger\'s site',
           'A link to urletc itself.' in _own and ovc.locator('.url-check-structural').count() == 0, _own[:160])
 
     if sample:
-        before, vc = paste_verdict(sample)
-        check('pasted link is checked without opening the tool',
-              page.locator('.url-check-card').count() == before + 1, f'{before} verdict cards before')
+        vc = paste_verdict(sample)
+        check('pasted link is checked without opening the tool, on the one Clipboard card',
+              vc.count() == 1 and _pcard.count() == 1, f'{vc.count()} verdicts on {_pcard.count()} cards')
         # The local layer paints before the network answers, which is why the paste is
         # not blocked. Asserted while the feed answer may still be pending.
         check('pasted link shows the instant local verdict first',
@@ -3759,14 +3747,10 @@ with sync_playwright() as p:
         check('pasted verdict names the strength of the match',
               'this exact url is listed' in verdict, verdict[:200])
 
-    before, cvc = paste_verdict('https://example.com/pricing')
-    check('clean url paste is checked on the card too',
-          page.locator('.url-check-card').count() == before + 1, f'{before} verdict cards before')
-    # The pasted card deliberately omits the component breakdown the tool now shows,
-    # because it pushed the verdict below the fold. Merging URL Inspector into the tool
-    # must not quietly bring it back here.
-    check('a pasted link stays verdict-first, with no component breakdown',
-          cvc.locator('.url-check-parts').count() == 0)
+    cvc = paste_verdict('https://example.com/pricing')
+    check('clean url paste is checked on the card too', cvc.count() == 1 and _pcard.count() == 1, f'{cvc.count()} verdicts on {_pcard.count()} cards')
+    check('a pasted link stays verdict-first, with what the link is made of under it',
+          _pcard.locator('.url-check-card ~ .url-check-parts').count() == 1)
     cverdict = ''
     for _ in range(30):
         if cvc.locator('.url-check-feedresult').count() == 1:
@@ -3775,15 +3759,8 @@ with sync_playwright() as p:
         page.wait_for_timeout(500)
     check('pasted clean link is not reported as listed',
           bool(cverdict) and 'listed by' not in cverdict, cverdict[:200] or 'no verdict rendered')
-    # The verdict is the whole card. A host/path/query breakdown duplicating the URL Info
-    # tool pushes the question a pasted link actually asks (is this listed, by whom, how
-    # old is that answer) below the fold, so the link itself is asserted here.
-    cpaste = page.locator('.feed-item', has=page.locator('.url-check-card')).last
-    check('a pasted link card shows the link itself',
-          cpaste.locator('.url-paste-link').count() == 1 and 'example.com/pricing' in cpaste.locator('.url-paste-link').inner_text(),
-          cpaste.inner_text()[:160])
-    check('a pasted link card no longer repeats the URL Info breakdown',
-          'Parsed (never auto-fetched)' not in cpaste.inner_text(), cpaste.inner_text()[:200])
+    check('a pasted link card shows the link itself', _pcard.locator('.url-paste-link').all_inner_texts() == ['https://example.com/pricing'],
+          _pcard.inner_text()[:160])
     check('the feed answer is the first thing on a pasted link card, findings below it',
           'url-check-feedresult' in (cvc.evaluate('e => e.firstElementChild ? e.firstElementChild.className : ""') or ''),
           cvc.evaluate('e => e.firstElementChild ? e.firstElementChild.className : "(empty)"'))
@@ -4252,9 +4229,11 @@ with sync_playwright() as p:
                 f"A feed={feed_text(pg_a)[-200:]!r} B feed={feed_text(pg_b)[-200:]!r}")
 
     if paired and reachable_a:
-        pg_a.locator('input[type=file][accept="image/*"]').set_input_files(SEND_PNG)
-        pg_a.wait_for_selector('.card button:has-text("Send to devices")', timeout=20000)
-        pg_a.locator('.card button', has_text='Send to devices').last.click()
+        send_picture(pg_a, SEND_PNG)
+        sent_a = pg_a.locator('.feed-item .msg.me', has=pg_a.locator('img.preview'))
+        check('a picture enters the feed as a message as it is sent, and leaves the message box',
+              bool(poll(lambda: sent_a.count() == 1, 5)) and pg_a.locator('.composer .tray-item').count() == 0
+              and sent_a.locator('button', has_text='Send again').count() == 1 and sent_a.locator('button', has_text='Run OCR').count() == 1, transfer_diag())
         offered = poll(lambda: 'Incoming file' in feed_text(pg_b), 90)
         check('the receiving device is told a file is coming', bool(offered), transfer_diag())
         landed = poll(lambda: pg_b.locator('.card img.preview').count() > 0, 180)
@@ -4271,6 +4250,11 @@ with sync_playwright() as p:
             size_line = pg_b.locator('.card', has=pg_b.locator('img.preview')).last.inner_text()
             check('the received file is reported at its real size',
                   f'{round(send_bytes / 1024)} KB' in size_line, size_line[:120])
+        said_a = poll(lambda: (lambda t: t if t.startswith(('Sent to ', 'Offered to ')) else None)(sent_a.locator('.sent-to').inner_text()), 20)
+        check('and the line under it says who it went to', bool(said_a), sent_a.inner_text()[:200])
+        check('and all of it is in view', pg_a.evaluate("() => { const f = document.querySelector('.feed'); return f.scrollHeight - f.scrollTop - f.clientHeight < 60 }"))
+        ratio_a = sent_a.locator('img.preview').evaluate('i => { const r = i.getBoundingClientRect(); return r.width / r.height / (i.naturalWidth / i.naturalHeight) }')
+        check('and it keeps its aspect ratio', abs(ratio_a - 1) < 0.04, str(ratio_a))
         b_errs = poll(lambda: 'Failed to decrypt' in feed_text(pg_b), 1)
         check('no chunk failed to decrypt on the way', not b_errs, feed_text(pg_b)[-160:])
 
@@ -4282,9 +4266,7 @@ with sync_playwright() as p:
         check('a third device joins the same room', bool(met), feed_text(pg_c)[-120:])
         if met:
             drop_name = os.path.basename(DROP_PNG)
-            pg_c.locator('input[type=file][accept="image/*"]').set_input_files(DROP_PNG)
-            pg_c.wait_for_selector('.card button:has-text("Send to devices")', timeout=20000)
-            pg_c.locator('.card button', has_text='Send to devices').last.click()
+            send_picture(pg_c, DROP_PNG)
             # Wait for this file's offer by name. Waiting for the words "Incoming file"
             # matches the transfer that already succeeded above and would cut the sender
             # before it had sent anything.
@@ -5689,8 +5671,7 @@ with sync_playwright() as p:
     fl_reach = poll(lambda: fl_a.evaluate(CODE_PEERS) >= 1
                     and 'connected' in (fl_a.locator('.topbar .badge').inner_text() or ''), 150)
     check('the file contexts share a code room', bool(fl_reach), fl_a.locator('.feed').inner_text()[-160:])
-    fl_a.locator('input[type=file][accept="image/*"]').set_input_files(FL_PNG)
-    fl_a.locator('.card button', has_text='Send to devices').last.click()
+    send_picture(fl_a, FL_PNG)
     fl_card = fl_b.locator('.feed-item', has=fl_b.locator('img.preview'))
     check('the file arrives', bool(poll(lambda: fl_card.count() == 1, 90)), fl_b.locator('.feed').inner_text()[-160:])
     fl_b.locator('.topbar button[data-tool="connect"]').click()
@@ -7930,13 +7911,20 @@ with sync_playwright() as p:
     ipg = ictx.new_page()
     ipg.goto(BASE)
     ipg.wait_for_selector('.composer', timeout=30000)
-    for _name, _w, _h in (('wide', 1600, 400), ('tall', 300, 900)):
-        make_png(os.path.join(SNAP, f'e2e-aspect-{_name}.png'), _w, _h)
-        ipg.locator('input[type=file][accept="image/*"]').set_input_files(os.path.join(SNAP, f'e2e-aspect-{_name}.png'))
-    IMG_RATIOS = ("() => [...document.querySelectorAll('.feed img.preview')].filter(i => i.complete && i.naturalWidth)"
-                  ".map(i => { const r = i.getBoundingClientRect(); return { nat: i.naturalWidth / i.naturalHeight, shown: r.width / r.height } })")
-    i_ratios = poll(lambda: (lambda r: r if len(r) >= 2 else None)(ipg.evaluate(IMG_RATIOS)), 15) or []
-    check('feed images: both previews render', len(i_ratios) >= 2, str(i_ratios))
+    PASTE_SIZE = """async ([w, h]) => {
+      const c = document.createElement('canvas'); c.width = w; c.height = h
+      const g = c.getContext('2d'); g.fillStyle = '#357'; g.fillRect(0, 0, w, h)
+      const dt = new DataTransfer()
+      dt.items.add(new File([await new Promise(r => c.toBlob(r, 'image/png'))], 'p.png', { type: 'image/png' }))
+      document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })) }"""
+    IMG_RATIO = ("(w) => { const i = document.querySelector('.feed img.preview'); if (!i || !i.complete || i.naturalWidth !== w) return null;"
+                 " const r = i.getBoundingClientRect(); return { nat: i.naturalWidth / i.naturalHeight, shown: r.width / r.height } }")
+    i_ratios = []
+    for _w, _h in ((300, 900), (1600, 400)):
+        ipg.evaluate(PASTE_SIZE, [_w, _h])
+        _r = poll(lambda: ipg.evaluate(IMG_RATIO, _w), 15)
+        i_ratios += [_r] if _r else []
+    check('feed images: both previews render', len(i_ratios) == 2, str(i_ratios))
     check('feed images: each preview keeps its aspect ratio',
           bool(i_ratios) and all(abs(r['shown'] / r['nat'] - 1) < 0.04 for r in i_ratios), str(i_ratios))
     ipg.locator('.feed img.preview').first.click()
@@ -9351,8 +9339,8 @@ with sync_playwright() as p:
           f'feed={feed_text(gpg)[:200]!r}')
     # Mounting a preview is not reading the image. This branch rendered a manual Run OCR
     # button and ignored the auto-OCR mode, so an image on the clipboard was read
-    # automatically in the feed and left untouched here. Default mode is 'copy', so assert
-    # no button and the recognised text, not the presence of the card.
+    # automatically in the feed and left untouched here. Assert no button and the recognised
+    # text, not the presence of the card.
     _runocr = gpg.locator(CLIP_TOOL).locator('button', has_text='Run OCR')
     check('clipboard: the image card needs no Run OCR button in the default mode',
           _runocr.count() == 0, f'{_runocr.count()} buttons')
@@ -9360,6 +9348,8 @@ with sync_playwright() as p:
     _gocr = ocr_settle(gpg, _gpre.last) if _gpre.count() else '(no output area)'
     check('clipboard: the image card reads the text out of the image',
           'clip' in _gocr.lower(), _gocr[:140])
+    _held = gpg.evaluate("navigator.clipboard.read().then((items) => items.flatMap((i) => i.types))")
+    check('clipboard: reading the image leaves it on the clipboard', _held == ['image/png'], str(_held))
     check('clipboard: refocus re-read the clipboard instead of reusing the boot read',
           (gpg.evaluate('window.__clipReads') or 0) > greads,
           f'{greads} reads before, {gpg.evaluate("window.__clipReads")} after')
@@ -9377,8 +9367,7 @@ with sync_playwright() as p:
     _hist = gpg.locator(CLIP_TOOL + ' .clip-history')
     _hentries = _hist.locator('.clip-entry')
     _htext = _hentries.filter(has_text=CLIP_TEXT)
-    # Newest first: the boot text is the oldest read. In the default OCR mode the image's text
-    # was copied and read back on a later focus, so it may sit above the image.
+    # Newest first: the boot text is the oldest read.
     check('clipboard history: the text and the image it read are both kept, the boot text last',
           bool(poll_page(gpg, lambda: _hentries.count() >= 2 and _htext.count() == 1, 10))
           and _hist.locator('img.clip-thumb').count() == 1 and CLIP_TEXT in _hentries.last.inner_text(),
@@ -9419,6 +9408,12 @@ with sync_playwright() as p:
     check('clipboard history: off stays off across a reload, with nothing recorded',
           not _keep.is_checked() and _hentries.count() == 0, f'checked={_keep.is_checked()} entries={_hentries.count()}')
     _keep.check()
+    # The choice that copies: what was found in the picture replaces it on the clipboard.
+    gpg.evaluate(WRITE_IMAGE)
+    gpg.locator(CLIP_TOOL + ' select.ocr-select').select_option('copy')
+    gpg.locator(CLIP_TOOL + ' button', has_text='Scan clipboard').click()
+    _copied = poll_page(gpg, lambda: (lambda t: t if 'clip' in t.lower() else None)(gpg.evaluate("navigator.clipboard.readText().catch(() => '')")), 30)
+    check('clipboard: set to copy, the text read in an image goes on the clipboard', bool(_copied), repr(_copied))
     check('clipboard: no page error on the granted path', not gerrs, ' | '.join(gerrs)[:200])
     check('clipboard: loading and refocusing raised no dialog', not gdialogs, str(gdialogs))
     gctx.close()
@@ -9460,6 +9455,62 @@ with sync_playwright() as p:
           f'{rpg.locator(CLIP_TOOL).count()} tool cards, {card_count(rpg)} cards (was {rcards})')
     check('clipboard: no page error on the refocus path', not rerrs, ' | '.join(rerrs)[:200])
     rctx.close()
+
+    # What is pasted: one card, and none again once the person closed it.
+    PASTE_IN = """([text, box]) => {
+      if (box) document.querySelector('.composer textarea').focus()
+      else if (document.activeElement) document.activeElement.blur()
+      const dt = new DataTransfer(); dt.setData('text/plain', text)
+      document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })) }"""
+    ectx = browser.new_context(viewport={'width': 900, 'height': 820}, permissions=['clipboard-read', 'clipboard-write'])
+    epg = ectx.new_page()
+    eerrs = []
+    epg.on('pageerror', lambda e: eerrs.append(str(e)))
+    epg.goto(f'{BASE}/llms.txt')
+    epg.evaluate("() => navigator.clipboard.writeText(' ')")
+    epg.goto(BASE)
+    epg.wait_for_selector('.composer', timeout=30000)
+    ecard = epg.locator(CLIP_TOOL)
+    ebox = epg.locator('.composer textarea')
+    for _t in ('a7k2m9x4', f'{BASE}/#/t/qr'):
+        epg.evaluate(PASTE_IN, [_t, True])
+    epg.wait_for_timeout(1000)
+    check("clipboard: a room's code or urletc's own link pasted into the message box opens no card", ecard.count() == 0)
+    epg.evaluate(PASTE_IN, ['pasted into the box', True])
+    check('clipboard: text pasted into the message box shows on the Clipboard card too',
+          bool(poll(lambda: ecard.count() == 1 and 'pasted into the box' in ecard.inner_text(), 10)), feed_text(epg)[-200:])
+    epg.evaluate(PASTE_IN, ['pasted on the page', False])
+    check('clipboard: the next paste shows on that card, not on one more',
+          bool(poll(lambda: ecard.count() == 1 and 'pasted on the page' in ecard.locator('pre').first.inner_text(), 10)) and ebox.input_value() == '', feed_text(epg)[-200:])
+    ecard.hover()
+    for _ in range(2):
+        epg.locator('.feed-item:has(details.card[data-tool="clipboard"]) > button.del').click()
+    check('clipboard: closing the card says that it stays closed and where it is',
+          bool(poll(lambda: ecard.count() == 0 and epg.locator('.toast', has_text='stays closed').count() == 1, 5)), str(epg.locator('.toast').all_inner_texts()))
+    epg.evaluate(PASTE_IMAGE_JS)
+    poll(lambda: epg.locator('.composer .tray-item').count() == 1, 5)
+    epg.evaluate(PASTE_IN, ['typed instead', False])
+    epg.evaluate('t => navigator.clipboard.writeText(t)', CLIP_TEXT)
+    epg.evaluate("() => window.dispatchEvent(new Event('focus'))")
+    epg.wait_for_timeout(1500)
+    check('clipboard: closed, no paste nor copied text opens it, and what is pasted goes to the message box',
+          ecard.count() == 0 and epg.locator('.composer .tray-item').count() == 1 and ebox.input_value() == 'typed instead', f'{ecard.count()} {ebox.input_value()!r}')
+    epg.reload()
+    epg.wait_for_selector('.composer', timeout=30000)
+    epg.wait_for_timeout(2500)
+    check('clipboard: closed stays closed across a reload', ecard.count() == 0, feed_text(epg)[-200:])
+    for _ in range(2):
+        epg.evaluate("location.hash = '#/'")
+        epg.wait_for_timeout(200)
+        epg.evaluate("location.hash = '#/t/clipboard'")
+        poll(lambda: ecard.count() >= 1, 10)
+    epg.wait_for_timeout(500)
+    check('clipboard: opened from Tools it is back, and opened twice it is still one', ecard.count() == 1, f'{ecard.count()} cards')
+    epg.reload()
+    epg.wait_for_selector('.composer', timeout=30000)
+    check('clipboard: and it opens by itself again', bool(poll(lambda: ecard.count() == 1, 15)), feed_text(epg)[-200:])
+    check('clipboard: no page error over pasting and closing', not eerrs, ' | '.join(eerrs)[:200])
+    ectx.close()
 
     # The gate itself: without the permission nothing may be read, at boot or on refocus,
     # so neither loading the page nor returning to the tab can raise a prompt.
@@ -9538,9 +9589,9 @@ with sync_playwright() as p:
     check('clipboard: the OCR choice is on the clipboard card itself',
           _ac.count() == 1, f'{_ac.count()} matching selects')
     if _ac.count() == 1:
-        check('clipboard: it starts on read and copy, the shipped default', _ac.input_value() == 'copy', _ac.input_value())
+        check('clipboard: it starts on read and never copy, the default', _ac.input_value() == 'show', _ac.input_value())
         _opts = _ac.evaluate('s => [...s.options].map(o => o.value)')
-        check('clipboard: it offers copy, show and off', _opts == ['copy', 'show', 'off'], str(_opts))
+        check('clipboard: it offers show, copy and off', _opts == ['show', 'copy', 'off'], str(_opts))
         _ac.select_option('off')
         lpg.wait_for_timeout(600)
         lpg.evaluate("location.hash = '#/t/settings'")
@@ -10311,7 +10362,7 @@ with sync_playwright() as p:
         wpg.wait_for_timeout(600)
         check('wipe: wt-data is cleared, so saved preferences are back to their defaults',
               'image-ocr' not in wpg.evaluate(KV, ['wt-data', None])
-              and wpg.locator('details.card').last.locator('select.ocr-select').input_value() == 'copy')
+              and wpg.locator('details.card').last.locator('select.ocr-select').input_value() == 'show')
     check('wipe: no page error on the factory reset path', not werrs, ' | '.join(werrs)[:200])
     wctx.close()
 

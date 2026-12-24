@@ -18,7 +18,6 @@ export type FeedItem =
  *  reads it. */
 export interface Attachment {
   file: File
-  text?: Promise<string>
 }
 
 /** A card of the chat in the feed. */

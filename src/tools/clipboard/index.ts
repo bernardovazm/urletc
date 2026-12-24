@@ -1,5 +1,5 @@
 import { Copy, Trash } from 'lucide'
-import { detectItems, detectText, kindIcon, kindLabel, type Detected } from '../../core/clipboard'
+import { detectItems, kindIcon, kindLabel, PASTED_EVENT, takePasted, type Detected } from '../../core/clipboard'
 import { toHex } from '../../core/crypto'
 import { locale, t, tp } from '../../core/i18n'
 import { OCR_MODE_EVENT, getOcrMode, setOcrMode, type OcrMode } from '../../core/prefs'
@@ -20,11 +20,11 @@ import {
   type HistoryKind,
 } from './history'
 
-// The clipboard router (ARCHITECTURE section 4.1). On activation it tries a
-// permission-gated read, which succeeds on Chromium once granted; it always registers a
-// paste listener as the zero-prompt fallback, and offers a Scan clipboard button. Detected
-// content is routed to type-appropriate actions. Focus re-scan defaults on and the choice
-// persists in the tool's own storage namespace. URLs are never auto-fetched.
+// The clipboard router (ARCHITECTURE section 4.1). On activation it shows what was just pasted
+// on the page (console.ts hands it over), or tries a permission-gated read, which succeeds on
+// Chromium once granted, and it offers a Scan clipboard button. Detected content is routed to
+// type-appropriate actions. Focus re-scan defaults on and the choice persists in the tool's own
+// storage namespace. URLs are never auto-fetched.
 
 // Per-card listener cleanup, keyed by container. launchTool shares one cached module
 // across open cards, so a module-level array would let one card's deactivate remove
@@ -87,14 +87,12 @@ const tool: ToolModule = {
       void ctx.storage.set(WATCH_KEY, watch.checked).catch(() => ctx.toast(t('Could not save that preference')))
     })
 
-    // Auto-OCR is the same three-way choice Settings holds (read and copy / read / off),
-    // repeated here because this card is what refocusing the tab opens, and 'copy' replaces
-    // whatever was held with the text found in an image. All three are offered: a checkbox
-    // that only switched the copy left no way to stop images being read from here.
+    // Auto-OCR is the same three-way choice Settings holds, repeated here because this card is
+    // what a paste opens. 'copy' replaces what was copied with the text found in an image.
     const ocrSel = el('select', { class: 'ocr-select', 'aria-label': t('Text in images (OCR)') }) as HTMLSelectElement
     ocrSel.append(
-      el('option', { value: 'copy', text: t('Read it and copy it') }),
       el('option', { value: 'show', text: t('Read it, never copy') }),
+      el('option', { value: 'copy', text: t('Read it and copy it') }),
       el('option', { value: 'off', text: t('Off: a Run OCR button instead') }),
     )
     ocrSel.value = await getOcrMode()
@@ -245,18 +243,11 @@ const tool: ToolModule = {
       }
     }
 
-    // A paste aimed at a text field (the composer, another tool's textarea, the Connect
-    // modal) belongs to that field. The listener is document-wide and this card opens by
-    // itself whenever clipboard-read is granted, so cancelling every paste would stop
-    // Ctrl/Cmd+V from working anywhere in the app while the card is open.
-    const onPaste = (e: ClipboardEvent) => {
-      if (!e.clipboardData || isTextField(document.activeElement)) return
-      // A picture or a file is also the console's, which puts it by the message box to send.
-      if (!e.clipboardData.files.length) e.preventDefault()
-      void handlePaste(e.clipboardData).then(render)
+    /** Shows `items` unless they are on screen already. */
+    const renderNew = async (items: Detected[]) => {
+      if (items.length && (await signature(items)) !== shown) render(items)
     }
-    document.addEventListener('paste', onPaste)
-    local.push(() => document.removeEventListener('paste', onPaste))
+    const onPasted = () => void renderNew(takePasted() ?? [])
 
     // Focus re-scan is unattended, so it takes the same permission gate as the boot
     // pre-read. With it on by default, an ungranted browser must not paint "Clipboard read
@@ -265,9 +256,7 @@ const tool: ToolModule = {
     // leaves the routed results alone instead of wiping them.
     const onFocus = () => {
       if (!watch.checked) return
-      void readClipboardIfGranted(ctx.clipboard.read).then(async (items) => {
-        if (items.length && (await signature(items)) !== shown) render(items)
-      })
+      void readClipboardIfGranted(ctx.clipboard.read).then(renderNew)
     }
     window.addEventListener('focus', onFocus)
     local.push(() => window.removeEventListener('focus', onFocus))
@@ -295,9 +284,13 @@ const tool: ToolModule = {
     // granted, because opening a card must never raise a permission prompt. No grant, no
     // Permissions API or an empty clipboard all fall through in silence to the paste
     // listener and the Scan button. Nothing is reported as blocked because nothing was
-    // attempted; the Scan button is the one that may ask, since a click is the asking.
-    const preread = await readClipboardIfGranted(ctx.clipboard.read)
-    if (preread.length) render(preread)
+    // attempted; the Scan button is the one that may ask, since a click is the asking. What was
+    // just pasted needs no read, and one of the same content would read an image twice.
+    const preread = takePasted() ?? (await readClipboardIfGranted(ctx.clipboard.read))
+    window.addEventListener(PASTED_EVENT, onPasted)
+    local.push(() => window.removeEventListener(PASTED_EVENT, onPasted))
+    const newer = takePasted()
+    if (newer ?? preread.length) render(newer ?? preread)
     else status.textContent = t('Press Ctrl/Cmd+V to paste here, or click Scan clipboard.')
   },
 
@@ -307,25 +300,13 @@ const tool: ToolModule = {
   },
 }
 
-/** Whether a focused element takes typed text. Checkboxes and buttons take focus too, and
- *  a paste made while one of those is focused has nowhere else to go, so they do not count. */
-function isTextField(n: Element | null): boolean {
-  if (n instanceof HTMLTextAreaElement) return true
-  if (n instanceof HTMLInputElement) return !/^(checkbox|radio|button|submit|reset|range|color|file|image|hidden)$/.test(n.type)
-  return n instanceof HTMLElement && n.isContentEditable
-}
-
-async function handlePaste(dt: DataTransfer): Promise<Detected[]> {
-  const out: Detected[] = []
-  for (let i = 0; i < dt.files.length; i++) {
-    const f = dt.files[i]
-    if (f && f.type.startsWith('image/')) out.push({ kind: 'image', mime: f.type, blob: f })
-  }
-  if (out.length) return out
-  const html = dt.getData('text/html')
-  if (html) return [{ kind: 'html', mime: 'text/html', text: html }]
-  return detectText(dt.getData('text/plain'))
-}
+/** Copies or sends the text a card came to. The console sends it (its `wt:send-text`): a tool
+ *  reaches no device by itself. */
+const textActions = (get: () => string, ctx: ToolContext) =>
+  el('div', { class: 'row' }, [
+    copyButton(get, ctx.clipboard.write),
+    button(t('Send to devices'), () => window.dispatchEvent(new CustomEvent('wt:send-text', { detail: get() })), 'ghost'),
+  ])
 
 function renderItem(d: Detected, ctx: ToolContext, failed: () => void): HTMLElement {
   const card = el('div', { class: 'card stack' }, [el('strong', { class: 'with-icon' }, [icon(kindIcon(d.kind)), kindLabel(d.kind)])])
@@ -371,9 +352,6 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
           failed()
         }
       }
-      // Same three modes the feed's image cards use, read from the one preference owner.
-      // This branch used to ignore it and always render a Run OCR button, so an image on
-      // the clipboard was read automatically in the feed but not here.
       const mode = await getOcrMode()
       const actions = el('div', { class: 'row' }, [copyButton(() => out.textContent ?? '', ctx.clipboard.write)])
       if (mode === 'off') {
@@ -387,7 +365,11 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
     case 'html': {
       const { stripHtml } = await import('../html-strip')
       const out = el('pre', { text: stripHtml(d.text ?? '') })
-      body.append(el('div', { class: 'muted', text: t('Tags stripped:') }), out, el('div', { class: 'row' }, [copyButton(() => out.textContent ?? '', ctx.clipboard.write)]))
+      body.append(
+        el('div', { class: 'muted', text: t('Tags stripped:') }),
+        out,
+        textActions(() => out.textContent ?? '', ctx),
+      )
       break
     }
     case 'json': {
@@ -399,7 +381,10 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
         /* leave as-is, including when reformatting would change a number */
       }
       const out = el('pre', { text: formatted })
-      body.append(out, el('div', { class: 'row' }, [copyButton(() => out.textContent ?? '', ctx.clipboard.write)]))
+      body.append(
+        out,
+        textActions(() => out.textContent ?? '', ctx),
+      )
       break
     }
     case 'url': {
@@ -411,7 +396,12 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
       const raw = d.text ?? ''
       const verdict = el('div', { class: 'stack url-check-card' }, [el('div', { class: 'muted small', text: t('Checking blocklist feeds...') })])
       const parts = parseUrl(raw)
-      body.append(verdict, ...(parts ? [partsBlock(parts)] : []), el('div', { class: 'row' }, [copyButton(() => raw, ctx.clipboard.write)]))
+      body.append(
+        el('div', { class: 'url-paste-link', text: raw }),
+        verdict,
+        ...(parts ? [partsBlock(parts)] : []),
+        textActions(() => raw, ctx),
+      )
       // Never fetches the URL itself; the feeds are downloaded and matched locally.
       void renderPasteVerdict(raw, verdict)
       break
@@ -432,7 +422,7 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
             tp(s.lines, '{n} line', '{n} lines'),
           ]),
         }),
-        el('div', { class: 'row' }, [copyButton(() => d.text ?? '', ctx.clipboard.write)]),
+        textActions(() => d.text ?? '', ctx),
       )
       break
     }

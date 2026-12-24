@@ -126,17 +126,15 @@ const tool: ToolModule = {
         )
       }
 
-      // Console proactivity: how much the surface does unprompted. Auto-OCR defaults to
-      // "copy", since an image that lands is usually wanted as text. 'show' is the off
-      // switch for the automatic copy, so there is no second control for it, and each
-      // option names the thing it turns off.
+      // Console proactivity: how much the surface does unprompted. The text read in a picture
+      // replaces what is on the clipboard only where that was chosen.
       const ocrSel = el('select', {
         class: 'ocr-select',
-        title: t('Whether text in an image you paste or attach is read by OCR, and whether that text is copied to your clipboard automatically'),
+        title: t('Whether text in an image you paste is read by OCR, and whether that text is copied to your clipboard automatically'),
       }) as HTMLSelectElement
       ocrSel.append(
-        el('option', { value: 'copy', text: t('read it and copy it to my clipboard automatically') }),
         el('option', { value: 'show', text: t('read it, but never copy to my clipboard') }),
+        el('option', { value: 'copy', text: t('read it and copy it to my clipboard automatically') }),
         el('option', { value: 'off', text: t('do not read it; give me a Run OCR button') }),
       )
       ocrSel.value = await getOcrMode()

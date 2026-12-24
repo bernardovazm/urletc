@@ -15,6 +15,21 @@ export interface Detected {
   blob?: Blob
 }
 
+/** Says that something was pasted on the page, to a Clipboard card already open. */
+export const PASTED_EVENT = 'wt:pasted'
+let pasted: Detected[] | null = null
+/** Hands what was pasted to the Clipboard card: the open one, or the one about to open. */
+export function handPasted(items: Detected[]): void {
+  pasted = items
+  window.dispatchEvent(new Event(PASTED_EVENT))
+}
+/** What was handed over and not taken yet. */
+export function takePasted(): Detected[] | null {
+  const items = pasted
+  pasted = null
+  return items
+}
+
 const TEXT_CAP = 10_240
 const JSON_CAP = 2_000_000
 
@@ -47,6 +62,21 @@ export function detectText(full: string): Detected[] {
     return [{ kind: 'html', mime: 'text/plain', text: full }]
   }
   return [{ kind: 'text', mime: 'text/plain', text: full }]
+}
+
+/** What a paste holds: its images, else its text, which counts as HTML only where it came as such. */
+export function detectPaste(dt: DataTransfer, files: File[]): Detected[] {
+  const images = files.filter((f) => f.type.startsWith('image/'))
+  if (images.length) return images.map((f) => ({ kind: 'image', mime: f.type, blob: f }))
+  return detectText(dt.getData('text/plain') || dt.getData('text/html'))
+}
+
+/** Whether a focused element takes typed text. Checkboxes and buttons take focus too, and
+ *  a paste made while one of those is focused has nowhere else to go, so they do not count. */
+export function isTextField(n: Element | null): boolean {
+  if (n instanceof HTMLTextAreaElement) return true
+  if (n instanceof HTMLInputElement) return !/^(checkbox|radio|button|submit|reset|range|color|file|image|hidden)$/.test(n.type)
+  return n instanceof HTMLElement && n.isContentEditable
 }
 
 function isUrl(s: string): boolean {

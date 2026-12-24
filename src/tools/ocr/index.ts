@@ -190,7 +190,19 @@ async function read(worker: Awaited<ReturnType<typeof getWorker>>, image: Parame
   return { text: data.text, confidence: data.confidence, mass }
 }
 
-export async function recognizeImage(image: Blob | string, onProgress?: (p: number) => void): Promise<OcrResult> {
+export function recognizeImage(image: Blob | string, onProgress?: (p: number) => void): Promise<OcrResult> {
+  if (typeof image === 'string') return recognize(image, onProgress)
+  // The Clipboard card and the AI chat both want the text of a picture just pasted.
+  const known = results.get(image)
+  if (known) return known
+  const result = recognize(image, onProgress)
+  results.set(image, result)
+  result.catch(() => results.delete(image))
+  return result
+}
+const results = new WeakMap<Blob, Promise<OcrResult>>()
+
+async function recognize(image: Blob | string, onProgress?: (p: number) => void): Promise<OcrResult> {
   inFlight++
   try {
     const worker = await getWorker()

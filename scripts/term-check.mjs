@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
 import * as core from '../src/p2p/term-core.mjs'
 import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
-import { cleanWinEnv, execScript, OWN_RUN_LABEL, questionAnswer, questionArgs, splitOwnRun, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
+import { questionTexts as linuxQuestion } from './term-linux.mjs'
+import { cleanWinEnv, execScript, OWN_RUN_LABEL, questionAnswer, questionArgs, questionTexts, splitOwnRun, traySource, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
 import { detachedManifest, FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
 import {
   ACCESS_DEFAULT,
@@ -649,7 +650,7 @@ check(
 {
   // Every way start and the agent can meet such an account.
   const why = 'the account is an administrator that Windows elevates without asking'
-  const act = (o) => rootAction({ why, allowRoot: false, cmd: 'start', win: false, tray: true, tty: false, noAsk: false, ...o })
+  const act = (o) => rootAction({ why, allowRoot: false, cmd: 'start', win: false, tray: false, tty: false, window: false, noAsk: false, ...o })
   check(
     'root: an account that is not root-equivalent, or allowRoot, runs whatever can answer',
     [null, ''].every((w) => act({ why: w, win: true }) === 'run' && act({ why: w, cmd: 'agent', tray: false }) === 'run') &&
@@ -657,19 +658,19 @@ check(
       act({ allowRoot: true, noAsk: true, cmd: 'agent', tray: false }) === 'run',
   )
   check(
-    'root: start asks on Windows, with or without a console, and on Linux only on a terminal',
-    act({ win: true }) === 'ask' && act({ win: true, tty: true }) === 'ask' && act({ tty: true }) === 'ask' && act({}) === 'refuse',
+    'root: start asks on Windows, with or without a console, and on Linux on a terminal or when the desktop started it',
+    act({ win: true }) === 'ask' && act({ win: true, tty: true }) === 'ask' && act({ tty: true }) === 'ask' && act({ window: true }) === 'ask' && act({}) === 'refuse',
   )
   check(
-    'root: the agent asks only on Windows with its tray; --no-tray and Linux refuse',
-    act({ cmd: 'agent', win: true }) === 'ask' &&
-      act({ cmd: 'agent', win: true, tray: false }) === 'refuse' &&
-      act({ cmd: 'agent', tty: true }) === 'refuse' &&
-      act({ cmd: 'agent', tty: true, tray: false }) === 'refuse',
+    'root: the agent asks only with its tray',
+    [true, false].every(
+      (win) =>
+        act({ cmd: 'agent', win, tray: true }) === 'ask' && act({ cmd: 'agent', win }) === 'refuse' && act({ cmd: 'agent', win, tty: true, window: true }) === 'refuse',
+    ),
   )
   check(
     'root: the agent start spawned refuses rather than asking while start waits',
-    act({ cmd: 'agent', win: true, noAsk: true }) === 'refuse' && act({ win: true, noAsk: true }) === 'refuse',
+    [true, false].every((win) => act({ cmd: 'agent', win, tray: true, noAsk: true }) === 'refuse') && act({ win: true, noAsk: true }) === 'refuse',
   )
   const dialog = rootQuestion(why)
   const typed = rootQuestion('sudo works without a password right now', true)
@@ -682,6 +683,16 @@ check(
       typed.endsWith('not just this account.\nStart anyway? [y/N] ') &&
       accessOn.endsWith('not just this account.\nTurn terminal access on anyway? [y/N] '),
     JSON.stringify([dialog, typed, accessOn]),
+  )
+  const inThree = (t, ends) => t.en === dialog && [t.pt, t.es].every((x, i) => /^[A-ZÀ-Ú]/.test(x) && x.endsWith(`\n\n${ends[i]}`))
+  check(
+    'root: the dialog asks in Portuguese and Spanish too, and in English alone about an account whose reason it has no words for',
+    inThree(questionTexts(why, 'Start anyway?', dialog), ['Iniciar mesmo assim?', '¿Iniciar de todos modos?']) &&
+      ['this account is root', 'sudo works without a password right now', 'the account is in the docker group', 'the account is in the docker, lxd groups'].every((w) =>
+        inThree(linuxQuestion(w, 'Turn terminal access on anyway?', dialog), ['Ligar o acesso ao terminal mesmo assim?', '¿Activar el acceso a la terminal de todos modos?']),
+      ) &&
+      [questionTexts, linuxQuestion].every((f) => JSON.stringify(f('something new', 'Start anyway?', dialog)) === JSON.stringify({ en: dialog })),
+    JSON.stringify(linuxQuestion('the account is in the docker group', 'Start anyway?', dialog)),
   )
   check(
     'root: y or yes in any case is yes; anything else, an empty line or end of input, is No',
@@ -741,6 +752,8 @@ check(
   // CommandLineToArgvW: backslashes are literal unless they precede a quote.
   // Windows PowerShell ends a quoted text at a typographic quote as well.
   check('exec script: the command is one quoted text, whatever quotes it holds', execScript("a 'b' \u2018c\u2019").includes("(Split-UrletcOutput 'a ''b'' \u2018\u2018c\u2019\u2019')"))
+  const source = traySource()
+  check('windows: the source of the icon carries its texts in the three languages', !source.includes('//TEXTS') && ['en', 'pt', 'es'].every((l) => source.includes(`static Text Text_${l}()`)))
   const line = windowsCommandLine(['C:\\Program Files\\x.exe', 'plain', 'a b', 'say "hi"', 'C:\\dir\\', ''])
   check('windows: arguments are quoted the way CommandLineToArgvW reads them back', line === '"C:\\Program Files\\x.exe" plain "a b" "say \\"hi\\"" C:\\dir\\ ""', line)
   const wenv = cleanWinEnv(

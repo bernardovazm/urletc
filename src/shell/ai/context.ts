@@ -167,14 +167,14 @@ const WHO_RUNS: Record<Asks, string> = {
   never:
     'It runs there at once, with nobody reading it first, and its output comes back to you in <command_output>. Look at what is there before you delete or overwrite it. Go on step by step until the request is done, without asking whether to continue. After a command that fails, the rest of the answer does not run. A command you only mention goes in `inline code`, never in a block.',
 }
-/** Turns terminal access on at a computer without the icon. */
+/** Turns terminal access on where no icon shows. */
 export const ACCESS_ON = 'node urletc.mjs access on'
 /** What it can do on the person's computers: part of the page, since both change with it. `off`
  *  is the picked one while it runs no commands. */
 export function commandRules(o: { computer: Computer | null; computers: Computer[]; asks: Asks; off?: Computer | null }): string {
   const { computer: c, off } = o
   if (off)
-    return `The person's computer "${attr(off.name)}" (${off.os}) runs no commands now, so none can be run from here. If one would help, give it in a fenced code block, and say that ${off.os === 'windows' ? 'the urletc icon' : `\`${ACCESS_ON}\``} on that computer turns terminal access on if it is off there.`
+    return `The person's computer "${attr(off.name)}" (${off.os}) runs no commands now, so none can be run from here. If one would help, give it in a fenced code block, and say that the urletc icon${off.os === 'windows' ? '' : ` or \`${ACCESS_ON}\``} on that computer turns terminal access on if it is off there.`
   if (!c)
     return o.computers.length
       ? 'No computer is selected in the chat, so commands cannot be run from here yet. If one would help, give it in a fenced code block and suggest picking the computer at the top of the chat.'

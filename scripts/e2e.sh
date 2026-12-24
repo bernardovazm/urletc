@@ -11,6 +11,7 @@
 #   E2E_WITH_DEPS  =1 to `playwright install --with-deps` (CI; needs root)
 #   E2E_NO_HISTORY =1 to skip the slow two-context history replay harness
 #   E2E_NO_TERM    =1 to skip the terminal harness (agent, browsers and command-line clients)
+#                  and the program's Linux desktop part
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -120,5 +121,6 @@ fi
 # 7. Terminal access: the agent, browser contexts and command-line clients meeting it over
 #    the real relays, under the build's namespace.
 if [ "${E2E_NO_TERM:-0}" != "1" ]; then
+  run_suite node scripts/linux-check.mjs
   run_suite "$PY" scripts/e2e-term.py
 fi

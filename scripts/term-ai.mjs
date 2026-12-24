@@ -135,9 +135,10 @@ function unpack(dir, files) {
  * A browser that asks chat sites, started when it is first needed and closed after `idle` ms
  * without a question. `ask` puts a question to `site` in the chat of `chat` (a device), and
  * `hear` gets what extension/background.js tells a page: opened, sent, text, then done or error.
- * `key` names the question for stop, and for left, when nobody waits for it any more.
+ * `key` names the question for stop, and for left, when nobody waits for it any more. `env` gives
+ * the environment it starts with.
  */
-export function chatBrowser({ dir, files, browser, idle = IDLE_MS }) {
+export function chatBrowser({ dir, files, browser, idle = IDLE_MS, env = () => process.env }) {
   // The browser in use: {ready, a promise of how to reach its worker; hearing, who waits for its
   // answers; gone, once its process has ended}. One that is closing is no longer it.
   let now = null
@@ -179,7 +180,7 @@ export function chatBrowser({ dir, files, browser, idle = IDLE_MS }) {
         '--no-default-browser-check',
         '--hide-crash-restore-bubble',
       ],
-      { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
+      { env: env(), stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
     )
     me.child = child
     child.on('error', (e) => me.end(`The browser did not start: ${e.message}`))

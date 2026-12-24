@@ -1,8 +1,9 @@
 // Windows support for the terminal agent (ARCHITECTURE section 5.8): runs the C# helper in
 // scripts/term-win.cs inside Windows PowerShell and speaks its framed protocol, runs the
-// notification-area icon in scripts/term-tray.cs, reads the room link a fresh install finds on
-// the clipboard, and holds the Windows versions of the agent's host rules (environment,
-// administrator accounts, persistence points, start with Windows).
+// notification-area icon in scripts/term-tray.cs with the texts of scripts/term-texts.mjs,
+// reads the room link a fresh install finds on the clipboard, and holds the Windows versions of
+// the agent's host rules (environment, administrator accounts, persistence points, start with
+// Windows).
 //
 // Both C# sources are compiled on this computer by Add-Type each time, from source carried
 // inside this program (__URLETC_WIN_HELPER__ and __URLETC_WIN_TRAY__ in the single file,
@@ -18,10 +19,11 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { csTexts, question } from './term-texts.mjs'
 
 const checkout = (name) => readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), name), 'utf8')
 const helperSource = () => (typeof __URLETC_WIN_HELPER__ === 'string' ? __URLETC_WIN_HELPER__ : checkout('term-win.cs'))
-const traySource = () => (typeof __URLETC_WIN_TRAY__ === 'string' ? __URLETC_WIN_TRAY__ : checkout('term-tray.cs'))
+export const traySource = () => (typeof __URLETC_WIN_TRAY__ === 'string' ? __URLETC_WIN_TRAY__ : checkout('term-tray.cs')).replace('//TEXTS', () => csTexts())
 
 // System tools by full path: PATH search finds Git for Windows' coreutils first in a Git Bash
 // window, and its whoami prints a user name and ignores /groups, which read as no
@@ -162,8 +164,8 @@ const QUESTION = [
   'exit 7',
 ].join('; ')
 
-// The question in Brazilian Portuguese and Spanish: the reasons windowsRootEquivalence gives, the
-// risk, and what Yes does. A reason not listed leaves that language in English.
+// The reasons windowsRootEquivalence gives, in Brazilian Portuguese and Spanish. One not listed
+// leaves the question in English.
 const WHY = {
   'this window runs as administrator': { pt: 'esta janela está rodando como administrador', es: 'esta ventana se ejecuta como administrador' },
   'the account is an administrator that Windows elevates without asking': {
@@ -175,27 +177,8 @@ const WHY = {
     es: 'no se pudo saber si esta cuenta es de administrador (whoami /groups no mostró grupos)',
   },
 }
-const RISK = {
-  pt: (why) => `${why}, então qualquer pessoa na sala em que este computador entrar poderia controlar o computador inteiro, não só esta conta.`,
-  es: (why) => `${why}, así que cualquiera en la sala a la que se una esta computadora podría controlar toda la computadora, no solo esta cuenta.`,
-}
-const ACT = {
-  'Start anyway?': { pt: 'Iniciar mesmo assim?', es: '¿Iniciar de todos modos?' },
-  'Turn terminal access on anyway?': { pt: 'Ligar o acesso ao terminal mesmo assim?', es: '¿Activar el acceso a la terminal de todos modos?' },
-}
-
 /** {en, pt, es} for ask(): `english` is rootQuestion's text for `why` and `act`. */
-export function questionTexts(why, act, english) {
-  const out = { en: english }
-  for (const lang of ['pt', 'es']) {
-    const w = WHY[why]?.[lang]
-    const a = ACT[act]?.[lang]
-    if (!w || !a) continue
-    const risk = RISK[lang](w)
-    out[lang] = `${risk[0].toUpperCase()}${risk.slice(1)}\n\n${a}`
-  }
-  return out
-}
+export const questionTexts = (why, act, english) => question(english, WHY[why], act)
 
 /** Windows PowerShell's arguments for the question. */
 export const questionArgs = () => ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', QUESTION]

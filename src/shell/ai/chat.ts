@@ -301,12 +301,12 @@ export function mountAiChat(host: AiHost): AiChat {
   /** Whether the picked one is there and runs none. */
   const answersOnly = () => !selected() && answerers.some((c) => c.id === wanted.id)
   /** Why the picked one runs none: from here, access that is off looks like a connection still
-   *  missing. Only Windows has the icon. */
+   *  missing. Not every Linux desktop shows the icon. */
   const accessOff = () => {
     const { name } = wanted
     return answerers.find((c) => c.id === wanted.id)?.os === 'windows'
       ? t('{name} runs no commands now. If terminal access is off there, the urletc icon on that computer turns it on.', { name })
-      : t('{name} runs no commands now. If terminal access is off there, {command} on that computer turns it on.', { name, command: ACCESS_ON })
+      : t('{name} runs no commands now. If terminal access is off there, the urletc icon or {command} on that computer turns it on.', { name, command: ACCESS_ON })
   }
   /** Until the person picks one: the only one that runs commands, or the only one there is. */
   const pickOnly = () => {
@@ -338,7 +338,7 @@ export function mountAiChat(host: AiHost): AiChat {
       return [
         c.os === 'windows'
           ? t('Answering the AI chat is off on {name}. The urletc icon on that computer turns it on.', { name })
-          : t('Answering the AI chat is off on {name}. {command} on that computer turns it on.', { name, command: 'node urletc.mjs ai on' }),
+          : t('Answering the AI chat is off on {name}. The urletc icon or {command} on that computer turns it on.', { name, command: 'node urletc.mjs ai on' }),
       ]
     if (c.answers === 'no-browser') return [t('{name} has no Chrome or Edge to ask {site} in.', { name, site: state.site })]
     return [t('{name} is not connected to answer yet. Your question goes to it as soon as it is.', { name })]

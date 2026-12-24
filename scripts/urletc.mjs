@@ -15,13 +15,14 @@
 //   urletc open | ai on|off                       its room in the browser; answering the AI chat
 //
 // `start` runs `agent` in the background. The agent sits in the shell room of an app room's
-// join code under this computer's name, and the room's Tools > Shells lists it. On Windows it
-// shows an icon in the notification area (scripts/term-tray.cs). A room's 8-character code
+// join code under this computer's name, and the room's Tools > Shells lists it. On a desktop it
+// shows an icon, "the tray" below: scripts/term-tray.cs on Windows, scripts/term-linux.mjs on
+// Linux. A room's 8-character code
 // behind one fixed-salt PBKDF2 can be tabled once for every room, so the code alone is weak
 // protection. Every option below is off by default, which leaves the code as the only key
 // until one is turned on:
 //   - Before a device's first shell or command, someone at this computer allows that device
-//     (ask): the tray asks on Windows, `allow` and `deny` answer anywhere. A key
+//     (ask): the tray asks, `allow` and `deny` answer anywhere. A key
 //     allowed stays allowed until access turns off, the room or password changes, or the agent
 //     stops.
 //   - An optional generated password salts the channel key, so a holder of the code without it
@@ -45,8 +46,8 @@
 //     them (few routers loop a connection back to their own public address); --no-lan keeps
 //     them back, leaving the addresses the STUN servers saw.
 //   - On an account that can become root or administrator without a password, start, `access
-//     on` and on Windows the agent with its tray ask before going on, and a yes is saved; where
-//     nobody can answer, it is refused unless --allow-root.
+//     on` and the agent with its tray ask before going on, and a yes is saved; where nobody can
+//     answer, it is refused unless --allow-root.
 //
 // Write access is everything this account can do, and whoever has it can hide their tracks from
 // this process; the checks above catch the common cases, not a determined one.
@@ -78,9 +79,10 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { syncClock } from '../src/p2p/clock-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
-// A namespace import: on Linux none of it is called.
 import { appExtension, browserName, chatBrowser, findBrowser } from './term-ai.mjs'
 import { answersRoom } from './term-answers.mjs'
+// Namespace imports: each is called only on its own system.
+import * as linux from './term-linux.mjs'
 import * as win from './term-win.mjs'
 
 const ORIGIN = process.env.URLETC_ORIGIN || 'https://urletc.vercel.app'
@@ -95,6 +97,8 @@ const BUILD = typeof __URLETC_BUILD__ === 'string' ? __URLETC_BUILD__ : ''
 // What status and the tray's Details show as the version: the commit, short.
 const VERSION = /^[0-9a-f]{40}$/.test(BUILD) ? BUILD.slice(0, 7) : BUILD || 'checkout'
 const WIN = process.platform === 'win32'
+// The icon, the questions and the start with the session, by the same names on both.
+const host = WIN ? win : linux
 
 // Windows gives a console program it starts from Explorer or the Run key a console window of its
 // own (on Windows 11, a Windows Terminal window), and start used to keep it on screen, blank, for
@@ -198,7 +202,7 @@ export const DECLINED = 4
 // Set on the agent start spawns: start asked already, before its wait began, so the agent
 // refuses instead of asking while start waits.
 const NO_ASK = 'URLETC_TERM_NO_ASK'
-const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--no-lan] [--allow-root]${WIN ? ' [--hidden]' : ''}
+const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--no-lan] [--allow-root] [--hidden]
        ${RUN} status | stop | access on|off | room <code|link|->
        ${RUN} ask on|off | password on|off|new|show | idle <minutes>|never | name <name>
        ${RUN} allow <device> | deny <device>
@@ -208,12 +212,20 @@ const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--no-lan] 
        ${RUN} open | ai on|off
 
 start keeps this computer's terminal reachable in the background, in the room whose code or
-link --room gives, under this computer's name${WIN ? ', with an icon in the notification area' : ''}. While terminal access is on,
-devices in that room find it under Tools > Shells and can run commands here as this account;
-access off cuts everyone off, and room moves it to another room. Options given to start are
-saved; agent's apply to that run only.${WIN ? ' --hidden starts it without a word, as Windows does at sign-in.' : ''}
-With ask on, someone here allows each device before its first shell or command:${WIN ? ' the tray asks, and' : ''}
-allow or deny answers the device code status lists. password on makes devices give this
+link --room gives, under this computer's name, with an icon in the ${WIN ? 'notification area' : "desktop's panel"}. While
+terminal access is on, devices in that room find it under Tools > Shells and can run commands
+here as this account; access off cuts everyone off, and room moves it to another room. Options
+given to start are saved; agent's apply to that run only. --hidden starts it without a word, as
+${WIN ? 'Windows does at sign-in' : 'the desktop does at login once its menu says so'}.${
+  WIN
+    ? ''
+    : `
+On a desktop start also puts urletc in the applications menu, with a copy of this file in
+~/.local/share/urletc: deleting that folder and ~/.local/share/applications/urletc.desktop
+takes it out again.`
+}
+With ask on, someone here allows each device before its first shell or command: the icon asks,
+and allow or deny answers the device code status lists. password on makes devices give this
 computer's password too; show prints it, new replaces it. idle turns terminal access off after
 that many minutes with nothing running. All three are off by default, and each is saved.
 On an account that can become root or administrator without a password, start and access on
@@ -258,6 +270,7 @@ export function parseArgs(argv) {
     allowRoot: false,
     tray: true,
     hidden: false,
+    window: false,
     link: '',
     timeout: 60_000,
     command: [],
@@ -315,6 +328,7 @@ export function parseArgs(argv) {
       if (!o.name) return { error: '--name takes 1 to 32 letters, digits and dashes' }
     } else if (cmd === 'agent' && a === '--no-tray') o.tray = false
     else if (cmd === 'start' && a === '--hidden') o.hidden = true
+    else if (cmd === 'start' && a === '--window' && !WIN) o.window = true // as the applications menu starts it
     else if (client && a === '--timeout') {
       const s = Number(argv[++i])
       if (!(s >= 1 && s <= 3600)) return { error: '--timeout takes 1 to 3600 seconds' }
@@ -369,15 +383,16 @@ export function rootEquivalence({ uid, groups, sudoOk }) {
 /**
  * What start or the agent does when the account can become root or administrator without a
  * password (`why`, rootRefusal) and allowRoot is not set: 'ask' where someone can answer, else
- * 'refuse'. start asks on Windows with a dialog, at sign-in too, and on Linux on a terminal;
- * the agent asks only on Windows with its tray, since --no-tray is how services and tests run
- * it. The agent start spawned (noAsk) never asks: start already did, before its wait began.
+ * 'refuse'. start asks with a dialog on Windows, at sign-in too, and on Linux when the desktop
+ * started it (`window`), else on a terminal; the agent asks only with its tray, since --no-tray
+ * is how services and tests run it. The agent start spawned (noAsk) never asks: start already
+ * did, before its wait began.
  */
-export function rootAction({ why, allowRoot, cmd, win, tray, tty, noAsk }) {
+export function rootAction({ why, allowRoot, cmd, win, tray, tty, window, noAsk }) {
   if (!why || allowRoot) return 'run'
   if (noAsk) return 'refuse'
-  if (cmd === 'start') return win || tty ? 'ask' : 'refuse'
-  return cmd === 'agent' && win && tray ? 'ask' : 'refuse'
+  if (cmd === 'start') return win || tty || window ? 'ask' : 'refuse'
+  return cmd === 'agent' && tray ? 'ask' : 'refuse'
 }
 
 /** What terminal access gives on such an account: one sentence, after the reason. */
@@ -819,7 +834,7 @@ async function persistenceSnapshot() {
     }
   }
   if (WIN) await win.windowsPersistence(snap, file, sha)
-  else
+  else {
     for (const f of [
       '.bashrc',
       '.bash_profile',
@@ -831,10 +846,15 @@ async function persistenceSnapshot() {
       '.config/fish/config.fish',
       '.ssh/authorized_keys',
       '.ssh/config',
-      '.config/autostart',
       '.config/systemd/user',
     ])
       file(path.join(home, f), `~/${f}`)
+    // What Start with the computer writes has a label of its own, by which the report tells the
+    // tray's change from a device's. The folder comes with the first entry, and alone starts nothing.
+    if (existsSync(linux.autostartDir())) file(linux.autostartDir(), '~/.config/autostart')
+    snap.delete('~/.config/autostart/urletc.desktop')
+    snap.set(linux.OWN_RUN_LABEL, await linux.ownRunEntry(sha))
+  }
   // Whoever edits this program owns the next session too. The single file or the exe is all of
   // it; a checkout runs scripts/ plus the shared core and whatever npm installs.
   if (BUILD) file(SELF, 'this program')
@@ -850,11 +870,12 @@ async function persistenceSnapshot() {
   cmd('crontab', 'crontab', ['-l'])
   // Without scopes: every terminal tab, tmux pane, snap or desktop app launch anywhere in the
   // session adds a transient one for the processes it already started, and a scope starts
-  // nothing. A transient service, timer, path or socket is still listed here and below.
+  // nothing. A transient service, timer, path or socket is still listed here and below. Nor the
+  // unit systemd generates from this program's own autostart entry, which has its label above.
   cmd('systemd user unit files', 'systemctl', ['--user', 'list-unit-files', '--no-legend', '--no-pager'], (s) =>
     s
       .split('\n')
-      .filter((l) => !/^\S+\.scope\s/.test(l))
+      .filter((l) => !/^(\S+\.scope|app-urletc@autostart\.service\s+generated)\s/.test(l))
       .join('\n'),
   )
   // Names only, of the kinds that start something: a transient `systemd-run --user` service
@@ -1216,11 +1237,14 @@ function rootRefusal() {
 }
 
 const trayIcon = () => (typeof __URLETC_ICON__ === 'string' ? Buffer.from(__URLETC_ICON__, 'base64') : readFileSync(path.join(path.dirname(SELF), 'urletc.ico')))
-const autostartCommand = () => `${[process.execPath, ...SELF_ARGV].map((a) => `"${a}"`).join(' ')} start --hidden`
+/** What starts this program with the session: a command line on Windows, arguments on Linux, where
+ *  the copy in the applications menu outlives the download. */
+const autostartCommand = () =>
+  WIN ? `${[process.execPath, ...SELF_ARGV].map((a) => `"${a}"`).join(' ')} start --hidden` : [process.execPath, linux.installed() || SELF, 'start', '--hidden']
 
-/** The Windows dialog for rootQuestion, worded in the language Windows shows (term-win.mjs
- *  carries the Portuguese and Spanish). */
-const winQuestion = (why, act = START_ANYWAY) => win.ask(win.questionTexts(why, act, rootQuestion(why, false, act)))
+/** The dialog for rootQuestion, worded in the language the computer shows (term-win.mjs and
+ *  term-linux.mjs carry the Portuguese and Spanish). `env` is the Linux desktop session's. */
+const askWindow = (why, act = START_ANYWAY, env = process.env) => host.ask(host.questionTexts(why, act, rootQuestion(why, false, act)), env)
 
 /** The answer to `prompt` on this terminal: 'yes' for y or yes, else 'no', end of input too. */
 async function askTerminal(prompt) {
@@ -1231,19 +1255,19 @@ async function askTerminal(prompt) {
 /**
  * Resolves to null when this run may go on, else to its exit code. On an account that can
  * become root or administrator without a password, with allowRoot not set, it asks once where
- * someone can answer (rootAction): Yes calls `saveYes`, so later starts and Start with Windows
- * go on without asking, and No resolves to DECLINED with nothing printed. A Windows session
- * with no desktop to show the dialog on, and every case where nobody can answer, refuse with
- * the reason and --allow-root.
+ * someone can answer (rootAction): Yes calls `saveYes`, so later starts and those with the
+ * computer go on without asking, and No resolves to DECLINED with nothing printed. A session
+ * with nothing to show the dialog with, and every case where nobody can answer, refuse with the
+ * reason and --allow-root.
  */
 async function rootGate(o, allowRoot, saveYes) {
   if (allowRoot) return null
   const why = rootRefusal()
   const tty = !!(process.stdin.isTTY && process.stderr.isTTY)
-  const action = rootAction({ why, allowRoot, cmd: o.cmd, win: WIN, tray: o.tray, tty, noAsk: !!process.env[NO_ASK] })
+  const action = rootAction({ why, allowRoot, cmd: o.cmd, win: WIN, tray: o.tray, tty, window: o.window || o.hidden, noAsk: !!process.env[NO_ASK] })
   if (action === 'run') return null
   if (action === 'ask') {
-    const answer = WIN ? await winQuestion(why) : await askTerminal(rootQuestion(why, true))
+    const answer = WIN || !tty ? await askWindow(why) : await askTerminal(rootQuestion(why, true))
     if (answer === 'yes') {
       saveYes()
       return null
@@ -1260,7 +1284,7 @@ async function agent(o) {
   if (problem) return fail(problem, 1)
   let saved = await loadConfig()
   const cfg = { ...saved, code: o.room || saved.code, name: o.name || saved.name, lan: o.lan ?? saved.lan, allowRoot: o.allowRoot || saved.allowRoot }
-  const useTray = WIN && o.tray
+  const useTray = o.tray && (WIN || linux.desktop())
   // Only the tray can ask for a room once running; elsewhere a room has to be known up front.
   if (!cfg.code && !useTray) return fail(NO_ROOM(), 2)
   /** Writes `patch` into agent.json over what is on disk now, so a value this run took from its
@@ -1272,7 +1296,7 @@ async function agent(o) {
   // Asked only while access is on: an agent with access off holds no room, and turning access
   // on asks then.
   if (cfg.access) {
-    const refused = await rootGate(o, cfg.allowRoot, () => {
+    const refused = await rootGate({ ...o, tray: useTray }, cfg.allowRoot, () => {
       persist({ allowRoot: true })
       cfg.allowRoot = true
     })
@@ -1285,7 +1309,8 @@ async function agent(o) {
   const audit = auditLog()
   const OS = WIN ? 'windows' : 'linux'
   const account = os.userInfo().username
-  const [{ joinRoom, getRelaySockets }, { RTCPeerConnection }, browser] = await Promise.all([import('trystero/nostr'), import('werift'), findBrowser(), syncClock(fetch, CLOCK_URL)])
+  const [{ joinRoom, getRelaySockets }, { RTCPeerConnection }, found] = await Promise.all([import('trystero/nostr'), import('werift'), findBrowser(), syncClock(fetch, CLOCK_URL)])
+  let browser = found // the one that answers the AI chat
   setInterval(() => void syncClock(fetch, CLOCK_URL), CLOCK_RESYNC_MS).unref()
   await watchRoute()
   const PC = peerConnection(RTCPeerConnection, cfg.lan, true)
@@ -1304,7 +1329,8 @@ async function agent(o) {
   let roomQ = Promise.resolve()
   let ending = false
   let tray = null
-  let autostart = WIN && win.autostartOn()
+  let session = process.env // Linux: names the desktop session the tray is in
+  let autostart = host.autostartOn()
   let stopControl = () => {}
   let checkTimer = null
   let idleTimer = null
@@ -1397,11 +1423,12 @@ async function agent(o) {
       VERSION,
     ])
   }
-  /** What the person at a Linux computer is told: the agent's output, and a desktop
-   *  notification when notify-send is there. */
-  const announce = (text, summary = '') => {
+  /** Tells the person at this computer: the tray gets `line`, the agent's output `text`, and a
+   *  Linux computer with no tray a desktop notification when notify-send is there. */
+  const announce = (line, text, summary = '') => {
+    tray?.send(line)
     process.stdout.write(`${text}\n`)
-    if (WIN || !summary) return
+    if (WIN || tray || !summary) return
     try {
       const n = spawn('notify-send', [summary, text], { stdio: 'ignore', detached: true })
       n.on('error', () => {})
@@ -1457,12 +1484,12 @@ async function agent(o) {
     if (WIN && !watch && !early) early = { at: Date.now(), base: next }
     const after = await next
     if (!before || !after) return audit('changed', { error: 'the persistence points could not be read' })
-    // The Start with Windows value is left out only when the tray changed it in this interval and
-    // it still holds what that change left; a device that writes it, even with the agent's own
+    // This program's own entry is left out only when the tray changed it in this interval and it
+    // still holds what that change left; a device that writes it, even with the agent's own
     // command, is reported.
-    const own = after.get(win.OWN_RUN_LABEL)
-    const items = persistenceDiff(before, after).filter((k) => !(k === win.OWN_RUN_LABEL && w.ownEntry !== undefined && own === w.ownEntry))
-    if (WIN && tray && own && own !== 'unavailable') {
+    const own = after.get(host.OWN_RUN_LABEL)
+    const items = persistenceDiff(before, after).filter((k) => !(k === host.OWN_RUN_LABEL && w.ownEntry !== undefined && own === w.ownEntry))
+    if (tray && own && own !== 'unavailable') {
       autostart = own !== 'absent'
       showState()
     }
@@ -1493,8 +1520,7 @@ async function agent(o) {
     void inTurn(() => (cfg.access && !busy() ? accessOff('idle') : null)).then(
       (r) => {
         if (!r || cfg.access) return
-        if (tray) tray.send(['notify', 'idle', String(minutes)])
-        else announce(`Terminal access turned off after ${minutes} minute${minutes === 1 ? '' : 's'} unused. \`${RUN} access on\` turns it on.`)
+        announce(['notify', 'idle', String(minutes)], `Terminal access turned off after ${minutes} minute${minutes === 1 ? '' : 's'} unused. \`${RUN} access on\` turns it on.`)
       },
       (e) => process.stderr.write(`${e?.stack ?? e}\n`),
     )
@@ -1570,8 +1596,7 @@ async function agent(o) {
     if (!locked) return
     pwFails = []
     lockUntil = now + PW_LOCK_MS
-    if (tray) tray.send(['notify', 'wrongpw'])
-    else announce('Several wrong passwords for this computer: every device is refused for a minute.', 'urletc')
+    announce(['notify', 'wrongpw'], 'Several wrong passwords for this computer: every device is refused for a minute.', 'urletc')
   }
 
   // ----- questions: someone at this computer allows each device key once per run -----
@@ -1592,12 +1617,11 @@ async function agent(o) {
       q = { dev: p.dev, code: p.code, peers: new Set(), since: Date.now(), timer: null }
       q.timer = setTimeout(() => decide(q, false, 'no answer'), ASK_MS)
       questions.set(p.dev, q)
-      if (tray) tray.send(['ask', p.code.toUpperCase(), account])
-      else
-        announce(
-          `Device ${p.code} wants this computer's terminal as ${account}: \`${RUN} allow ${p.code}\` lets it in, \`${RUN} deny ${p.code}\` refuses. It waits ${ASK_MS / 60_000} minutes.`,
-          `urletc: device ${p.code} wants this computer's terminal. Run: ${RUN} allow ${p.code}`,
-        )
+      announce(
+        ['ask', p.code.toUpperCase(), account],
+        `Device ${p.code} wants this computer's terminal as ${account}: \`${RUN} allow ${p.code}\` lets it in, \`${RUN} deny ${p.code}\` refuses. It waits ${ASK_MS / 60_000} minutes.`,
+        `urletc: device ${p.code} wants this computer's terminal. Run: ${RUN} allow ${p.code}`,
+      )
     } else if (q.peers.size >= MAX_SHELLS) return drop(p, 'busy', 'busy')
     p.held = { ...req, input: [], inputBytes: 0 }
     p.question = q
@@ -1614,8 +1638,7 @@ async function agent(o) {
     if (new Set(asksRefused.map((a) => a.dev)).size < ASK_TRIES) return
     asksRefused = []
     asksLockedUntil = now + REFUSED_MS
-    if (tray) tray.send(['notify', 'refused'])
-    else announce(`Several devices asked for this computer's terminal and none was allowed: new ones are refused for ${REFUSED_MS / 60_000} minutes.`, 'urletc')
+    announce(['notify', 'refused'], `Several devices asked for this computer's terminal and none was allowed: new ones are refused for ${REFUSED_MS / 60_000} minutes.`, 'urletc')
   }
   /** Answers a question: yes lets its held requests through and, unless `why` says the setting
    *  did it, allows the key until access turns off; no ends them with the reason. */
@@ -2121,6 +2144,14 @@ async function agent(o) {
     }
   }
 
+  const answering = () =>
+    browser &&
+    chatBrowser({
+      dir: statePath('ai'),
+      files: typeof __URLETC_EXTENSION__ === 'object' ? __URLETC_EXTENSION__ : appExtension(),
+      browser,
+      env: () => (WIN ? process.env : linux.inSession(session)),
+    })
   const answers = answersRoom({
     cfg,
     keys,
@@ -2130,7 +2161,7 @@ async function agent(o) {
     channelRoom,
     asking,
     allowed: (dev) => allowed.has(dev),
-    browser: browser && chatBrowser({ dir: statePath('ai'), files: typeof __URLETC_EXTENSION__ === 'object' ? __URLETC_EXTENSION__ : appExtension(), browser }),
+    browser: answering(),
     audit,
   })
 
@@ -2210,9 +2241,9 @@ async function agent(o) {
     if (!cfg.allowRoot && savedConfig(saved)?.allowRoot === true) cfg.allowRoot = true
     if (!cfg.allowRoot) {
       const why = rootRefusal()
-      const action = rootAction({ why, allowRoot: false, cmd: 'agent', win: WIN, tray: useTray, tty: false, noAsk: false })
+      const action = rootAction({ why, allowRoot: false, cmd: 'agent', win: WIN, tray: !!tray, tty: false, window: false, noAsk: false })
       if (action === 'ask') {
-        const answer = await winQuestion(why, ACCESS_ANYWAY)
+        const answer = await askWindow(why, ACCESS_ANYWAY, session)
         if (answer === 'no') return info()
         if (answer === 'yes') {
           cfg.allowRoot = true
@@ -2415,15 +2446,18 @@ async function agent(o) {
       if (op === 'status') return info()
       if (op === 'show') {
         await trayUp
+        if (!WIN && o.tray) await (trayQ = trayQ.then(() => follow(req)))
         if (tray) {
-          autostart = win.autostartOn()
+          autostart = host.autostartOn()
           showState()
           // With no room the one thing to show is where to give one. A start with nothing to
-          // change, as a second launch of the program, opens Details; one that changed
-          // something says so in a balloon.
+          // change, as a second launch of the program, opens Details, on Linux the menu; one that
+          // changed something says so in a balloon. A terminal has its own answer (quiet).
+          if (req.quiet === true) return { ok: true }
           if (!cfg.code) tray.send(['join'])
-          else if (req.details === true) sendDetails(true)
-          else tray.send(['show'])
+          else if (req.details !== true) tray.send(['show'])
+          else if (WIN) sendDetails(true)
+          else tray.send(['again'])
         }
         return trayFailed ? { error: trayFailed } : { ok: true }
       }
@@ -2457,83 +2491,119 @@ async function agent(o) {
     audit.close()
     return fail(String(e?.message ?? e), 1)
   }
-  if (useTray) {
-    // A Run value left by another copy of this program (an earlier download, another folder)
-    // would start that copy at sign-in; the copy running now takes it over.
-    try {
-      win.takeOverAutostart(autostartCommand())
-    } catch (e) {
-      process.stderr.write(`Start with Windows was not taken over: ${e?.message ?? e}\n`)
+  /** A change asked for from the tray; a refusal or failure shows as a balloon. */
+  const fromTray = (what, pr) =>
+    void pr.then(
+      (r) => {
+        if (r?.error) tray?.send(['notify', 'error', what, r.error])
+        showState()
+      },
+      (e) => {
+        tray?.send(['notify', 'error', what, e?.message ?? String(e)])
+        showState()
+      },
+    )
+  /** What the person pressed in the tray. */
+  const onTray = (f) => {
+    if (f[0] === 'quit') void shutdown('quit from the tray')
+    else if (f[0] === 'details') sendDetails(f[1] === '1')
+    else if (f[0] === 'access') fromTray('access', setAccess(f[1] === '1'))
+    else if (f[0] === 'ask') fromTray('setting', setAsk(f[1] === '1'))
+    else if (f[0] === 'password') fromTray('setting', setPassword(f[1]))
+    else if (f[0] === 'idle') fromTray('setting', setIdle(Number(f[1])))
+    else if (f[0] === 'allow') {
+      const r = answerDevice(f[1], f[2] === '1')
+      if (r.error) showState()
+    } else if (f[0] === 'name') {
+      // The tray checks the name too; this is the check that counts, and a refusal reopens the
+      // Rename window with the reason.
+      if (!core.normName(f[1])) tray?.send(['rename', 'bad'])
+      else fromTray('setting', setName(f[1]))
+    } else if (f[0] === 'room') {
+      // The tray checks what was typed too; this is the check that counts. The Join window hid
+      // when it sent the room, so a refusal reopens it with the reason under the entry.
+      const code = core.parseRoomInput(f[1])
+      if (!code) tray?.send(['join', 'bad'])
+      else
+        void setRoom(code).then(
+          () => tray?.send(['show']),
+          (e) => tray?.send(['join', 'failed', e?.message ?? String(e)]),
+        )
+    } else if (f[0] === 'ai') {
+      fromTray('setting', setAi(f[1] === '1'))
+    } else if (f[0] === 'autostart') {
+      try {
+        host.setAutostart(f[1] === '1', autostartCommand())
+        autostart = f[1] === '1'
+      } catch (e) {
+        tray?.send(['notify', 'error', 'autostart', e?.message ?? String(e)])
+        autostart = host.autostartOn()
+      }
+      // What this change left there, so the persistence report can tell it from a device's write.
+      const w = watch
+      if (w) void host.ownRunEntry(sha).then((e) => (w.ownEntry = e))
+      showState()
     }
-    autostart = win.autostartOn()
-    /** A change asked for from the tray; a refusal or failure shows as a balloon. */
-    const fromTray = (what, pr) =>
-      void pr.then(
-        (r) => {
-          if (r?.error) tray?.send(['notify', 'error', what, r.error])
-          showState()
-        },
-        (e) => {
-          tray?.send(['notify', 'error', what, e?.message ?? String(e)])
-          showState()
-        },
-      )
+  }
+  /** Puts the tray up. On Linux it leaves with the desktop session of `env` and the agent goes on,
+   *  unless it has no room to be in either: a start in the next session puts it back. */
+  async function putTray(env) {
+    const before = tray
+    const next = await host.startTray({
+      dir: stateDir(),
+      icon: trayIcon(),
+      onLine: onTray,
+      open: (url) => openPage(url, linux.inSession(env)),
+      command: linux.installed() ? `node ${linux.installed()}` : RUN,
+      env,
+    })
+    tray = next
+    session = env
+    before?.close()
+    void next.exited.then(() => {
+      if (WIN) return shutdown('the tray closed')
+      if (tray !== next) return
+      tray = null
+      if (!cfg.code) void shutdown('its desktop session ended')
+    })
+  }
+  let trayQ = Promise.resolve()
+  /** Takes the tray to the desktop session a start came from: when there is none yet, or when the
+   *  session itself made that start (its menu or login) and it is another one than before. */
+  async function follow(req) {
+    const env = linux.sessionEnv(req.env)
+    if (!linux.desktop(env) || (tray && (req.own !== true || JSON.stringify(env) === JSON.stringify(linux.sessionEnv(session))))) return
     try {
-      tray = await win.startTray({
-        dir: stateDir(),
-        icon: trayIcon(),
-        onLine: (f) => {
-          if (f[0] === 'quit') void shutdown('quit from the tray')
-          else if (f[0] === 'details') sendDetails(f[1] === '1')
-          else if (f[0] === 'access') fromTray('access', setAccess(f[1] === '1'))
-          else if (f[0] === 'ask') fromTray('setting', setAsk(f[1] === '1'))
-          else if (f[0] === 'password') fromTray('setting', setPassword(f[1]))
-          else if (f[0] === 'idle') fromTray('setting', setIdle(Number(f[1])))
-          else if (f[0] === 'allow') {
-            const r = answerDevice(f[1], f[2] === '1')
-            if (r.error) showState()
-          } else if (f[0] === 'name') {
-            // The tray checks the name too; this is the check that counts, and a refusal
-            // reopens the Rename window with the reason.
-            if (!core.normName(f[1])) tray?.send(['rename', 'bad'])
-            else fromTray('setting', setName(f[1]))
-          } else if (f[0] === 'room') {
-            // The tray checks what was typed too; this is the check that counts. The Join window
-            // hid when it sent the room, so a refusal reopens it with the reason under the entry.
-            const code = core.parseRoomInput(f[1])
-            if (!code) tray?.send(['join', 'bad'])
-            else
-              void setRoom(code).then(
-                () => tray?.send(['show']),
-                (e) => tray?.send(['join', 'failed', e?.message ?? String(e)]),
-              )
-          } else if (f[0] === 'ai') {
-            fromTray('setting', setAi(f[1] === '1'))
-          } else if (f[0] === 'autostart') {
-            try {
-              win.setAutostart(f[1] === '1', autostartCommand())
-              autostart = f[1] === '1'
-            } catch (e) {
-              tray?.send(['notify', 'error', 'autostart', e?.message ?? String(e)])
-              autostart = win.autostartOn()
-            }
-            // What this change left in the Run value, so the persistence report can tell it from
-            // a device's write.
-            const w = watch
-            if (w) void win.ownRunEntry(sha).then((e) => (w.ownEntry = e))
-            showState()
-          }
-        },
-      })
+      await putTray(env)
+      if (!browser && (browser = await findBrowser(linux.inSession(env)))) void answers.use(answering())
+      showState()
+      for (const q of questions.values()) tray.send(['ask', q.code.toUpperCase(), account])
+    } catch (e) {
+      process.stderr.write(`No icon: ${e?.message ?? e}\n`)
+    }
+  }
+  if (useTray) {
+    // An entry left by another copy of this program (an earlier download, another folder) would
+    // start that copy with the session; the copy running now takes it over.
+    try {
+      host.takeOverAutostart(autostartCommand())
+    } catch (e) {
+      process.stderr.write(`The start with the computer was not taken over: ${e?.message ?? e}\n`)
+    }
+    autostart = host.autostartOn()
+    try {
+      await putTray(process.env)
     } catch (e) {
       trayFailed = String(e?.message ?? e)
-      stopControl()
-      audit.close()
-      return fail(trayFailed, 1)
+      if (WIN || !cfg.code) {
+        stopControl()
+        audit.close()
+        return fail(WIN ? trayFailed : `No icon: ${trayFailed}\n${NO_ROOM()}`, 1)
+      }
+      process.stderr.write(`No icon: ${trayFailed}\n`)
     } finally {
       trayReady()
     }
-    void tray.exited.then(() => shutdown('the tray closed'))
   } else trayReady()
   audit('start', {
     pid: process.pid,
@@ -2689,11 +2759,13 @@ async function stopRunning(i) {
 /**
  * The room start puts this computer in when --room gives none, first that applies: the saved
  * code, on Windows the room link Download App copied, else on a Linux terminal a typed answer.
- * Resolves to {code} ('' on Windows, whose tray then asks) or {exit} when there is none.
+ * Resolves to {code}, '' where the tray then asks (Windows, or started by a Linux desktop), or
+ * {exit} when there is none.
  */
-async function startRoom(cfg) {
+async function startRoom(o, cfg) {
   if (cfg.code) return { code: cfg.code }
   if (WIN) return { code: clipboardRoom(await win.readClipboard()) ?? '' }
+  if (o.window || o.hidden) return { code: '' }
   if (!(process.stdin.isTTY && process.stderr.isTTY)) return { exit: fail(NO_ROOM(), 2) }
   process.stderr.write('Room link or code: ')
   const answer = (await nextLine())?.trim() ?? ''
@@ -2717,6 +2789,19 @@ async function releasedBuild() {
     return ''
   }
 }
+
+/** Puts this file in the applications menu of a Linux desktop, and gives the arguments that run it:
+ *  its copy there, or itself where that is not done. */
+function inMenu() {
+  if (WIN || SEA || !BUILD || !linux.desktop()) return SELF_ARGV
+  try {
+    return [linux.install(SELF, process.execPath, trayIcon())]
+  } catch (e) {
+    process.stderr.write(`urletc could not be put in the applications menu: ${e?.message ?? e}\n`)
+    return SELF_ARGV
+  }
+}
+const MENU_HINT = 'urletc is in the applications menu: opening it there shows its options, as its icon in the panel does.'
 
 async function start(o) {
   const problem = platformProblem()
@@ -2750,9 +2835,18 @@ async function start(o) {
     }
     running = null
   }
+  // The icon speaks for a start with no terminal of its own: any on Windows, on Linux the desktop's.
+  // One at sign-in says something only when there is no room to be in.
+  const speaks = (code) => (o.hidden ? !code : WIN || o.window)
+  const show = (code, details = false) => control('show', TRAY_WAIT_MS, { details, ...(WIN ? {} : { quiet: !speaks(code), own: o.window || o.hidden, env: linux.sessionEnv() }) })
+  const say = (i, program) => {
+    if (!WIN && !o.window && !o.hidden) printInfo(i, [SHELLS_HINT, ...(program === SELF_ARGV ? [] : [MENU_HINT])])
+  }
   if (running) {
-    // An agent still without a room takes the link Download App copied, as a first start would.
-    const code = o.room || (WIN && !running.code ? (clipboardRoom(await win.readClipboard()) ?? '') : '')
+    // An agent still without a room is given one as a first start would be.
+    const room = o.room || running.code ? { code: o.room } : await startRoom(o, cfg)
+    if (room.exit !== undefined) return room.exit
+    const { code } = room
     if (code && code !== running.code) {
       const moved = await control('room', 60_000, { code })
       if (!current3(moved)) {
@@ -2768,11 +2862,12 @@ async function start(o) {
     }
     if (o.lan !== null && o.lan !== lanBefore)
       process.stderr.write(`Saved. The running agent ${lanBefore ? 'shares' : 'keeps back'} its local addresses until it starts again: \`${RUN} stop\`, then \`${RUN} start\`.\n`)
-    if (WIN && (!o.hidden || !running.code)) await control('show', TRAY_WAIT_MS, { details: !o.room && !o.name && o.lan === null })
-    else if (!WIN) printInfo(running, [SHELLS_HINT])
+    const program = running.build === VERSION ? inMenu() : SELF_ARGV
+    if (WIN ? speaks(running.code) : linux.desktop()) await show(running.code, !o.room && !o.name && o.lan === null)
+    say(running, program)
     return 0
   }
-  const room = o.room ? { code: o.room } : await startRoom(cfg)
+  const room = o.room ? { code: o.room } : await startRoom(o, cfg)
   if (room.exit !== undefined) return room.exit
   if (room.code !== cfg.code) {
     cfg = { ...cfg, code: room.code }
@@ -2788,10 +2883,11 @@ async function start(o) {
       return refused
     }
   }
+  const program = inMenu()
   const log = statePath('agent.log')
   const fd = openSync(log, 'w', 0o600)
   chmodSync(log, 0o600)
-  const child = spawn(process.execPath, [...SELF_ARGV, 'agent'], { detached: true, windowsHide: true, stdio: ['ignore', fd, fd], env: { ...process.env, [NO_ASK]: '1' } })
+  const child = spawn(process.execPath, [...program, 'agent'], { detached: true, windowsHide: true, stdio: ['ignore', fd, fd], env: { ...process.env, [NO_ASK]: '1' } })
   closeSync(fd)
   let exited = false
   child.on('exit', () => (exited = true))
@@ -2816,18 +2912,19 @@ async function start(o) {
     await holdWindow()
     return 1
   }
-  // Windows says nothing at sign-in (--hidden) unless there is no room to be in. The icon is
-  // compiled after the control channel answers: an agent that could not make it (Constrained
-  // Language Mode, a refused compile) exits, and its reason is shown here rather than only
-  // in agent.log. A show that timed out while the compile is still running is not a failure.
-  if (WIN && (!o.hidden || !info.code)) {
-    const shown = await control('show', TRAY_WAIT_MS)
+  // The Windows icon is compiled after the control channel answers: an agent that could not make
+  // it (Constrained Language Mode, a refused compile) exits, and its reason is shown here rather
+  // than only in agent.log. A show that timed out while the compile is still running is not a
+  // failure.
+  if (speaks(info.code)) {
+    const shown = await show(info.code)
     if (!shown?.ok && !(await control('status', 2000))) {
       process.stderr.write(`urletc stopped: ${shown?.error ?? 'its icon could not start.'}\n${shown?.error ? '' : `${logTail()}\n`}`)
       await holdWindow()
       return 1
     }
-  } else if (!WIN) printInfo(info, [SHELLS_HINT])
+  }
+  say(info, program)
   return 0
 }
 
@@ -2859,7 +2956,7 @@ async function accessCommand(o) {
     const cfg = await loadConfig()
     const why = cfg.allowRoot ? null : rootRefusal()
     if (why && (WIN || (process.stdin.isTTY && process.stderr.isTTY))) {
-      const answer = WIN ? await winQuestion(why, ACCESS_ANYWAY) : await askTerminal(rootQuestion(why, true, ACCESS_ANYWAY))
+      const answer = WIN ? await askWindow(why, ACCESS_ANYWAY) : await askTerminal(rootQuestion(why, true, ACCESS_ANYWAY))
       if (answer === 'no') return DECLINED
       if (answer === 'yes') saveConfig({ ...(await loadConfig()), allowRoot: true })
     }
@@ -3397,39 +3494,49 @@ async function openRoom() {
   const code = core.normCode((await control('status'))?.code || readJson(statePath('agent.json'))?.code)
   if (!code) return fail(NO_ROOM(), 2)
   const url = `${roomLink(code)}?app`
-  const none = () => fail(`No browser opened. The room is at ${url}`, 1)
+  return openPage(url).then(
+    () => 0,
+    (e) => fail(`${e.message} The room is at ${url}`, 1),
+  )
+}
+
+/** Opens `url` in the person's browser; rejects when none did. `env` is the environment a Linux
+ *  browser starts with. */
+function openPage(url, env = process.env) {
+  const none = () => new Error('No browser opened.')
   if (WIN)
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const child = spawn(win.sys32('rundll32.exe'), ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore' })
-      child.on('error', () => resolve(none()))
+      child.on('error', () => reject(none()))
       child.on('spawn', () => {
         child.unref()
-        resolve(0)
+        resolve()
       })
     })
   // Every account of a Linux computer can read a command line, and a browser keeps the address
   // it was started with on its own for as long as it runs. It gets a local one that leads to
   // the room, once, and only for a program of this account.
   const token = randomBytes(16).toString('hex')
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let late
-    const done = (code) => {
+    const done = (end) => {
       clearTimeout(late)
       server.close()
       server.closeAllConnections()
-      resolve(code)
+      end()
     }
+    const failed = () => done(() => reject(none()))
     const server = http.createServer((q, r) => {
       if (q.url !== `/${token}` || peerUid(q.socket) !== process.getuid()) return void r.writeHead(404).end()
-      r.writeHead(302, { location: url, 'cache-control': 'no-store', connection: 'close' }).end(() => done(0))
+      r.writeHead(302, { location: url, 'cache-control': 'no-store', connection: 'close' }).end(() => done(resolve))
     })
-    server.on('error', () => resolve(none()))
+    server.on('error', failed)
     server.listen(0, '127.0.0.1', () => {
-      const child = spawn('xdg-open', [`http://127.0.0.1:${server.address().port}/${token}`], { detached: true, stdio: 'ignore' })
-      child.on('error', () => done(none()))
-      child.on('exit', (code) => code && done(none()))
+      const child = spawn('xdg-open', [`http://127.0.0.1:${server.address().port}/${token}`], { detached: true, stdio: 'ignore', env })
+      child.on('error', failed)
+      child.on('exit', (code) => code && failed())
       child.unref()
-      late = setTimeout(() => done(none()), 180_000) // a browser with many tabs to bring back takes a while
+      late = setTimeout(failed, 180_000) // a browser with many tabs to bring back takes a while
     })
   })
 }
@@ -3495,11 +3602,11 @@ export async function main(argv) {
 
 // Inside urletc.exe this file is the entry point, whatever path form started the exe.
 if (SEA || import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  // A start with no console shows why it failed in a message box: what it wrote to standard
-  // error, which nobody would see.
+  // A start with no console, or by a Linux desktop, shows why it failed in a message box: what it
+  // wrote to standard error, which nobody would see.
   let unseen = ''
   const argv = process.argv.slice(2)
-  const quietStart = noConsole() && (!argv.length || argv[0] === 'start' || argv[0].startsWith('-'))
+  const quietStart = WIN ? noConsole() && (!argv.length || argv[0] === 'start' || argv[0].startsWith('-')) : argv[0] === 'start' && (argv.includes('--window') || argv.includes('--hidden'))
   if (quietStart) {
     const write = process.stderr.write.bind(process.stderr)
     process.stderr.write = (chunk, ...rest) => {
@@ -3508,7 +3615,7 @@ if (SEA || import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     }
   }
   const told = async (code) => {
-    if (quietStart && code && code !== DECLINED && unseen.trim()) await win.tell(unseen.trim().split('\n').slice(-24).join('\n'))
+    if (quietStart && code && code !== DECLINED && unseen.trim()) await host.tell(unseen.trim().split('\n').slice(-24).join('\n')).catch(() => {})
   }
   main(argv).then(
     async (code) => {

@@ -12,9 +12,10 @@ import { copyButton, el } from '../shell/ui'
 // link also copies this room's #/shell link, which a fresh install reads from the clipboard
 // when it first starts, so a double-clicked exe needs no room typed in. Linux, and Windows
 // with Node, get the single file the build serves from this origin (scripts/term-bundle.mjs),
-// whose SHA-256 and commit this card states, and a command with the room's code. Asking before
-// each device connects, a password and turning off when unused are all off by default; the
-// card says where they are set: the exe's icon menu, or the commands.
+// whose SHA-256 and commit this card states, and a command with the room's code; on a Linux
+// desktop that command also puts it in the applications menu. Asking before each device
+// connects, a password and turning off when unused are all off by default; the card says where
+// they are set: its icon's menu, or the commands, all there is on a computer with no desktop.
 // scripts/e2e-term.py downloads that file through this card and checks every command here
 // against the program's own usage.
 
@@ -66,7 +67,7 @@ const OPTIONS: Record<'icon' | 'commands', () => string> = {
   icon: () => t("Anyone in this room can use its terminal. Its icon's menu can make it ask you before each device connects, require a password or turn itself off when unused."),
   commands: () =>
     t(
-      'Anyone in this room can use its terminal. The commands under More options can make it ask you before each device connects, require a password or turn itself off when unused.',
+      "Anyone in this room can use its terminal. Its icon's menu, or the commands under More options, can make it ask you before each device connects, require a password or turn itself off when unused.",
     ),
 }
 
@@ -169,8 +170,8 @@ function nodeSteps(ctx: ToolContext, system: System, code: string | null): HTMLE
         ? t('Run it. It joins this room and sits in the notification area.')
         : t("Run it. It asks for the room's link or code, then sits in the notification area.")
       : code
-        ? t('Run it. It joins this room and keeps running in the background.')
-        : t("Run it. It asks for the room's link or code, then keeps running in the background.")
+        ? t('Run it. It joins this room, shows an icon in the panel and adds itself to the applications menu.')
+        : t("Run it. It asks for the room's link or code, shows an icon in the panel and adds itself to the applications menu.")
   return [
     el('div', { class: 'row term-get' }, [
       el('a', { class: 'term-download', href: agentUrl(), download: AGENT, text: t('Download {name}', { name: AGENT }) }),

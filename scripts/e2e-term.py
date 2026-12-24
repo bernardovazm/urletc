@@ -651,7 +651,7 @@ try:
         check('card: the terminal alternative fetches that same URL', f'curl -fsSLO {BASE}/urletc.mjs' in cmds, str(cmds[:3]))
         check('card: the command it gives runs the program in this room', f'node urletc.mjs --room {CODE}' in cmds, str(cmds))
         text = card.inner_text()
-        check('card: on Linux it says the program joins this room and keeps running', 'Run it. It joins this room and keeps running in the background.' in text, text[:400])
+        check('card: on Linux it says the program joins this room and where it is then', 'Run it. It joins this room, shows an icon in the panel and adds itself to the applications menu.' in text, text[:400])
         check(
             "card: the warning line says what terminal access gives the room",
             "While terminal access is on, anyone in this room can use that computer's terminal." in text,
@@ -659,7 +659,7 @@ try:
         )
         check(
             'card: on Linux it says anyone in the room can use it and that its commands turn on asking, a password or turning off',
-            'Anyone in this room can use its terminal. The commands under More options can make it ask you before each device connects, require a password or turn itself off when unused.' in text,
+            "Anyone in this room can use its terminal. Its icon's menu, or the commands under More options, can make it ask you before each device connects, require a password or turn itself off when unused." in text,
             text[:600],
         )
         check('card: on Linux it asks for nothing else and offers no Windows program', not card.locator('.term-elsewhere').count() and not card.locator('a.term-exe').count())

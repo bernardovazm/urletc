@@ -60,7 +60,6 @@
   "One command there, which exits with its exit code:": "Um comando lá, que sai com o código de saída dele:",
   "A link on the command line is visible to other users of the computer and stays in shell history, so connect and run read it from standard input (-) or URLETC_TERM_LINK.": "Um link na linha de comando fica visível para outros usuários do computador e permanece no histórico do shell, então connect e run leem ele da entrada padrão (-) ou de URLETC_TERM_LINK.",
   "Anyone in this room can use its terminal. Its icon's menu can make it ask you before each device connects, require a password or turn itself off when unused.": "Qualquer pessoa nesta sala pode usar o terminal dele. O menu do ícone pode fazê-lo perguntar a você antes de cada dispositivo se conectar, exigir uma senha ou se desligar quando não estiver em uso.",
-  "Anyone in this room can use its terminal. The commands under More options can make it ask you before each device connects, require a password or turn itself off when unused.": "Qualquer pessoa nesta sala pode usar o terminal dele. Os comandos em Mais opções podem fazê-lo perguntar a você antes de cada dispositivo se conectar, exigir uma senha ou se desligar quando não estiver em uso.",
   " · commit ": " · commit ",
   "Download {name}": "Baixar {name}",
   "The download also copies this room's link, which urletc reads when it first starts.": "O download também copia o link desta sala, que o urletc lê quando inicia pela primeira vez.",
@@ -77,8 +76,6 @@
   "Run anyway": "Executar assim mesmo",
   "Run it. It joins this room and sits in the notification area.": "Execute-o. Ele entra nesta sala e fica na área de notificação.",
   "Run it. It asks for the room's link or code, then sits in the notification area.": "Execute-o. Ele pede o link ou o código da sala e depois fica na área de notificação.",
-  "Run it. It joins this room and keeps running in the background.": "Execute-o. Ele entra nesta sala e continua rodando em segundo plano.",
-  "Run it. It asks for the room's link or code, then keeps running in the background.": "Execute-o. Ele pede o link ou o código da sala e depois continua rodando em segundo plano.",
   "Node.js 22 or later": "Node.js 22 ou mais recente",
   "Without the Windows prompt": "Sem o aviso do Windows",
   "A file PowerShell downloads opens without that prompt. In PowerShell:": "Um arquivo baixado pelo PowerShell abre sem esse aviso. No PowerShell:",
@@ -108,5 +105,8 @@
   "Ctrl+] moves here from the terminal": "Ctrl+] traz o foco do terminal para cá",
   "Open its room in the browser:": "Abrir a sala dele no navegador:",
   "Stop answering the AI chat there:": "Parar de responder ao chat com IA dali:",
-  "It also answers the AI chat in the message box, for every device in the room, with no key or account.": "Ele também responde ao chat com IA da caixa de mensagem, para todos os dispositivos da sala, sem chave nem conta."
+  "It also answers the AI chat in the message box, for every device in the room, with no key or account.": "Ele também responde ao chat com IA da caixa de mensagem, para todos os dispositivos da sala, sem chave nem conta.",
+  "Anyone in this room can use its terminal. Its icon's menu, or the commands under More options, can make it ask you before each device connects, require a password or turn itself off when unused.": "Qualquer pessoa nesta sala pode usar o terminal dele. O menu do ícone, ou os comandos em Mais opções, podem fazê-lo perguntar a você antes de cada dispositivo se conectar, exigir uma senha ou se desligar quando não estiver em uso.",
+  "Run it. It joins this room, shows an icon in the panel and adds itself to the applications menu.": "Execute-o. Ele entra nesta sala, mostra um ícone no painel e se adiciona ao menu de aplicativos.",
+  "Run it. It asks for the room's link or code, shows an icon in the panel and adds itself to the applications menu.": "Execute-o. Ele pede o link ou o código da sala, mostra um ícone no painel e se adiciona ao menu de aplicativos."
 }

@@ -239,6 +239,11 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
         else if (!p.taken && !p.agent) void hello(p).catch(() => drop(p))
       }
     },
+    /** Answers through `b` from now on: there was no browser to use when the agent started. */
+    use(b) {
+      browser = b
+      return this.sync()
+    },
     /** Whether a device is connected here now. */
     live: () => [...peers.values()].some((p) => p.channel && current?.room.getPeers()[p.id]?.connectionState === 'connected'),
     async end() {

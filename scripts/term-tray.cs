@@ -99,336 +99,16 @@ public static class UrletcTray
     [DllImport("user32.dll")]
     static extern bool ShowWindow(IntPtr hwnd, int cmd);
 
-    // Every text a person sees in this process lives here. The agent sends keys and data, never
-    // finished sentences, so all three languages stay in one place.
-    sealed class Text
-    {
-        public string Title, NoRoom, RoomHeader, TerminalAccess, AskBefore, Password;
-        public string RequirePassword, ShowPassword, NewPassword, TurnOffIdle, After, Never;
-        public string Rename, CopyLink, ChangeRoom, OpenRoom, AnswerAi, StartWithWindows, Quit;
-        public string WordRoom, NoRoomTip, TipConnected, TipAccessOff;
-        public string RoomStateOn, RoomStateOff, NoRoomState;
-        public string NotifyOpened, NotifyChanged, NotifyIdle, NotifyWrongPw, NotifyRefused, NotifyError;
-        public string ErrorSetting, ErrorRoom;
-        // Reasons the agent gives in English; null keeps its own words.
-        public string StaysOff, OffNotSaved;
-        public string AskPrompt, Allow, Deny, PasswordFor, Copy, Close;
-        public string RenameTitle, RenameHelp, RenameButton, BadName;
-        public string JoinTitle, JoinHelp, RoomBoxName, Cancel, JoinButton, NotARoom;
-        public string NewPasswordConfirm, PasswordOffConfirm, CopyLinkFailed, CopyPasswordFailed;
-        public string Minute, Minutes, Hour, Hours;
-        public string Details, DetailsTitle, AskForcedItem, AskForced, On, Off, None, PasswordOn, PasswordOff;
-        public string LabelRoom, LabelName, LabelAgent, LabelDevices, LabelWaiting;
-        public string LabelRelays, LabelLocal, LabelPublic, LabelConnections, LabelVersion;
-        public string PointStartup, PointProfiles, PointTasks, PointProgram;
-        public string RelaysValue, LocalShared, LocalKept, NoAddress, PublicFound, PublicMissing;
-        public string ConnectionsValue, LastFailure, HintNoRelays, HintAccessOff, HintFailed;
-    }
+    // The class Text and a function per language, from scripts/term-texts.mjs: startTray in
+    // scripts/term-win.mjs puts them in place of the next line before this file is compiled.
+    //TEXTS
 
     static Text ChooseText()
     {
         string lang = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.ToLowerInvariant();
-        if (lang == "pt") return Portuguese();
-        if (lang == "es") return Spanish();
-        return English();
-    }
-
-    static Text English()
-    {
-        return new Text {
-            Title = "urletc",
-            NoRoom = "No room",
-            RoomHeader = "Room {0} \u00b7 {1}",
-            TerminalAccess = "Terminal access",
-            AskBefore = "Ask before each connection",
-            Password = "Password",
-            RequirePassword = "Require a password",
-            ShowPassword = "Show password\u2026",
-            NewPassword = "New password\u2026",
-            TurnOffIdle = "Turn off when idle",
-            After = "After {0}",
-            Never = "Never",
-            Rename = "Rename\u2026",
-            CopyLink = "Copy link",
-            ChangeRoom = "Change room\u2026",
-            OpenRoom = "Open room in browser",
-            AnswerAi = "Answer the AI chat",
-            StartWithWindows = "Start with Windows",
-            Quit = "Quit",
-            WordRoom = "room",
-            NoRoomTip = "no room",
-            TipConnected = "{0} connected",
-            TipAccessOff = "terminal access off",
-            RoomStateOn = "In room {0} as {1}. Terminal access is on.",
-            RoomStateOff = "In room {0} as {1}. Terminal access is off. Turn it on from this icon.",
-            NoRoomState = "No room yet. Choose Change room from this icon.",
-            NotifyOpened = "Device {0} opened a terminal on this computer.",
-            NotifyChanged = "Changed while {0} was connected: {1}",
-            NotifyIdle = "Terminal access turned off after {0} unused.",
-            NotifyWrongPw = "Several wrong passwords for this computer.",
-            NotifyRefused = "Several devices asked to connect and none was allowed. New ones are refused for 5 minutes.",
-            NotifyError = "{0} failed: {1}",
-            ErrorSetting = "Setting",
-            ErrorRoom = "Room",
-            AskPrompt = "Device {0} wants to use this computer's terminal as {1}. Allow?",
-            Allow = "Allow",
-            Deny = "Deny",
-            PasswordFor = "Password for {0}",
-            Copy = "Copy",
-            Close = "Close",
-            RenameTitle = "Name this computer",
-            RenameHelp = "Devices in the room see it by this name.",
-            RenameButton = "Rename",
-            BadName = "Use letters, digits and dashes, up to 32.",
-            JoinTitle = "Join a room",
-            JoinHelp = "Paste the room's link or type its code.",
-            RoomBoxName = "Room link or code",
-            Cancel = "Cancel",
-            JoinButton = "Join",
-            NotARoom = "That is not a room link or code.",
-            NewPasswordConfirm = "A new password ends every terminal on this computer and the old one stops working. Continue?",
-            PasswordOffConfirm = "Turn the password off? Anyone in the room can then ask to connect.",
-            CopyLinkFailed = "The link was not copied: {0}",
-            CopyPasswordFailed = "The password was not copied: {0}",
-            Minute = "minute",
-            Minutes = "minutes",
-            Hour = "hour",
-            Hours = "hours",
-            Details = "Details\u2026",
-            DetailsTitle = "urletc \u00b7 details",
-            AskForcedItem = "Ask before each connection (short room code)",
-            AskForced = "On: the room code is short enough to guess. A password or a code of 8 or more characters lifts this.",
-            On = "On",
-            Off = "Off",
-            None = "None",
-            PasswordOn = "Required",
-            PasswordOff = "Off",
-            LabelRoom = "Room",
-            LabelName = "Name",
-            LabelAgent = "Agent id",
-            LabelDevices = "Connected devices",
-            LabelWaiting = "Waiting for an answer",
-            LabelRelays = "Relays",
-            LabelLocal = "Local address",
-            LabelPublic = "Public address",
-            LabelConnections = "Connections",
-            LabelVersion = "Version",
-            PointStartup = "Startup folder",
-            PointProfiles = "PowerShell profiles",
-            PointTasks = "scheduled tasks",
-            PointProgram = "this program",
-            RelaysValue = "{0} of {1} connected",
-            LocalShared = "{0}, shared with devices",
-            LocalKept = "{0}, kept back",
-            NoAddress = "None found",
-            PublicFound = "Found",
-            PublicMissing = "Not found yet: no STUN server answered",
-            ConnectionsValue = "Tried {0} \u00b7 connected {1} \u00b7 failed {2}",
-            LastFailure = " (last failure at {0})",
-            HintNoRelays = "No relay answers, so devices cannot find this computer. Check the internet connection and any firewall.",
-            HintAccessOff = "Terminal access is off, so devices cannot open this computer's terminal.",
-            HintFailed = "Devices found this computer but could not connect to it. A firewall or a network that blocks direct connections can cause this.",
-        };
-    }
-
-    static Text Portuguese()
-    {
-        return new Text {
-            Title = "urletc",
-            NoRoom = "Sem sala",
-            RoomHeader = "Sala {0} \u00b7 {1}",
-            TerminalAccess = "Acesso ao terminal",
-            AskBefore = "Perguntar antes de cada conex\u00e3o",
-            Password = "Senha",
-            RequirePassword = "Exigir uma senha",
-            ShowPassword = "Mostrar senha\u2026",
-            NewPassword = "Nova senha\u2026",
-            TurnOffIdle = "Desligar quando ocioso",
-            After = "Depois de {0}",
-            Never = "Nunca",
-            Rename = "Renomear\u2026",
-            CopyLink = "Copiar link",
-            ChangeRoom = "Trocar de sala\u2026",
-            OpenRoom = "Abrir a sala no navegador",
-            AnswerAi = "Responder ao chat de IA",
-            StartWithWindows = "Iniciar com o Windows",
-            Quit = "Sair",
-            WordRoom = "sala",
-            NoRoomTip = "sem sala",
-            TipConnected = "{0} conectado(s)",
-            TipAccessOff = "acesso ao terminal desligado",
-            RoomStateOn = "Na sala {0} como {1}. O acesso ao terminal est\u00e1 ligado.",
-            RoomStateOff = "Na sala {0} como {1}. O acesso ao terminal est\u00e1 desligado. Ligue pelo \u00edcone.",
-            NoRoomState = "Ainda n\u00e3o h\u00e1 sala. Escolha Trocar de sala no \u00edcone.",
-            NotifyOpened = "O dispositivo {0} abriu um terminal neste computador.",
-            NotifyChanged = "Alterado enquanto {0} estava conectado: {1}",
-            NotifyIdle = "O acesso ao terminal foi desligado depois de {0} sem uso.",
-            NotifyWrongPw = "V\u00e1rias senhas erradas para este computador.",
-            NotifyRefused = "V\u00e1rios dispositivos pediram para se conectar e nenhum foi permitido. Novos pedidos s\u00e3o recusados por 5 minutos.",
-            StaysOff = "esta conta \u00e9 de administrador, e a pergunta sobre isso n\u00e3o p\u00f4de ser mostrada.",
-            OffNotSaved = "foi desligado, mas isso n\u00e3o p\u00f4de ser salvo: volta ligado na pr\u00f3xima vez que o urletc abrir.",
-            NotifyError = "{0} falhou: {1}",
-            ErrorSetting = "Configura\u00e7\u00e3o",
-            ErrorRoom = "Sala",
-            AskPrompt = "O dispositivo {0} quer usar o terminal deste computador como {1}. Permitir?",
-            Allow = "Permitir",
-            Deny = "Negar",
-            PasswordFor = "Senha de {0}",
-            Copy = "Copiar",
-            Close = "Fechar",
-            RenameTitle = "Nome deste computador",
-            RenameHelp = "Os dispositivos na sala veem este computador por esse nome.",
-            RenameButton = "Renomear",
-            BadName = "Use letras, d\u00edgitos e h\u00edfens, at\u00e9 32.",
-            JoinTitle = "Entrar em uma sala",
-            JoinHelp = "Cole o link da sala ou digite o c\u00f3digo.",
-            RoomBoxName = "Link ou c\u00f3digo da sala",
-            Cancel = "Cancelar",
-            JoinButton = "Entrar",
-            NotARoom = "Isso n\u00e3o \u00e9 um link ou c\u00f3digo de sala.",
-            NewPasswordConfirm = "Uma nova senha encerra todos os terminais neste computador e a senha antiga deixa de funcionar. Continuar?",
-            PasswordOffConfirm = "Desligar a senha? Qualquer pessoa na sala poder\u00e1 pedir para conectar.",
-            CopyLinkFailed = "O link n\u00e3o foi copiado: {0}",
-            CopyPasswordFailed = "A senha n\u00e3o foi copiada: {0}",
-            Minute = "minuto",
-            Minutes = "minutos",
-            Hour = "hora",
-            Hours = "horas",
-            Details = "Detalhes\u2026",
-            DetailsTitle = "urletc \u00b7 detalhes",
-            AskForcedItem = "Perguntar antes de cada conex\u00e3o (c\u00f3digo de sala curto)",
-            AskForced = "Ligado: o c\u00f3digo da sala \u00e9 curto o bastante para ser adivinhado. Uma senha ou um c\u00f3digo de 8 ou mais caracteres dispensa isso.",
-            On = "Ligado",
-            Off = "Desligado",
-            None = "Nenhum",
-            PasswordOn = "Exigida",
-            PasswordOff = "Desligada",
-            LabelRoom = "Sala",
-            LabelName = "Nome",
-            LabelAgent = "Id do agente",
-            LabelDevices = "Dispositivos conectados",
-            LabelWaiting = "Aguardando resposta",
-            LabelRelays = "Relays",
-            LabelLocal = "Endere\u00e7o local",
-            LabelPublic = "Endere\u00e7o p\u00fablico",
-            LabelConnections = "Conex\u00f5es",
-            LabelVersion = "Vers\u00e3o",
-            PointStartup = "Pasta Inicializar",
-            PointProfiles = "perfis do PowerShell",
-            PointTasks = "tarefas agendadas",
-            PointProgram = "este programa",
-            RelaysValue = "{0} de {1} conectados",
-            LocalShared = "{0}, compartilhado com os dispositivos",
-            LocalKept = "{0}, n\u00e3o compartilhado",
-            NoAddress = "Nenhum encontrado",
-            PublicFound = "Encontrado",
-            PublicMissing = "Ainda n\u00e3o encontrado: nenhum servidor STUN respondeu",
-            ConnectionsValue = "Tentadas: {0} \u00b7 conectadas: {1} \u00b7 com falha: {2}",
-            LastFailure = " (\u00faltima falha \u00e0s {0})",
-            HintNoRelays = "Nenhum relay responde, ent\u00e3o os dispositivos n\u00e3o encontram este computador. Verifique a conex\u00e3o com a internet e o firewall.",
-            HintAccessOff = "O acesso ao terminal est\u00e1 desligado, ent\u00e3o os dispositivos n\u00e3o podem abrir o terminal deste computador.",
-            HintFailed = "Dispositivos encontraram este computador, mas n\u00e3o conseguiram se conectar. Um firewall ou uma rede que bloqueia conex\u00f5es diretas pode causar isso.",
-        };
-    }
-
-    static Text Spanish()
-    {
-        return new Text {
-            Title = "urletc",
-            NoRoom = "Sin sala",
-            RoomHeader = "Sala {0} \u00b7 {1}",
-            TerminalAccess = "Acceso a la terminal",
-            AskBefore = "Preguntar antes de cada conexi\u00f3n",
-            Password = "Contrase\u00f1a",
-            RequirePassword = "Exigir una contrase\u00f1a",
-            ShowPassword = "Mostrar contrase\u00f1a\u2026",
-            NewPassword = "Nueva contrase\u00f1a\u2026",
-            TurnOffIdle = "Desactivar si est\u00e1 inactivo",
-            After = "Despu\u00e9s de {0}",
-            Never = "Nunca",
-            Rename = "Cambiar nombre\u2026",
-            CopyLink = "Copiar enlace",
-            ChangeRoom = "Cambiar de sala\u2026",
-            OpenRoom = "Abrir la sala en el navegador",
-            AnswerAi = "Responder al chat de IA",
-            StartWithWindows = "Iniciar con Windows",
-            Quit = "Salir",
-            WordRoom = "sala",
-            NoRoomTip = "sin sala",
-            TipConnected = "{0} conectado(s)",
-            TipAccessOff = "acceso a la terminal desactivado",
-            RoomStateOn = "En la sala {0} como {1}. El acceso a la terminal est\u00e1 activado.",
-            RoomStateOff = "En la sala {0} como {1}. El acceso a la terminal est\u00e1 desactivado. Act\u00edvalo desde este icono.",
-            NoRoomState = "Todav\u00eda no hay sala. Elige Cambiar de sala en este icono.",
-            NotifyOpened = "El dispositivo {0} abri\u00f3 una terminal en este equipo.",
-            NotifyChanged = "Cambiado mientras {0} estaba conectado: {1}",
-            NotifyIdle = "El acceso a la terminal se desactiv\u00f3 despu\u00e9s de {0} sin uso.",
-            NotifyWrongPw = "Varias contrase\u00f1as incorrectas para este equipo.",
-            NotifyRefused = "Varios dispositivos pidieron conectarse y no se permiti\u00f3 ninguno. Los nuevos se rechazan durante 5 minutos.",
-            StaysOff = "esta cuenta es de administrador, y la pregunta sobre eso no se pudo mostrar.",
-            OffNotSaved = "se desactiv\u00f3, pero no se pudo guardar: vuelve activado la pr\u00f3xima vez que se abra urletc.",
-            NotifyError = "{0} fall\u00f3: {1}",
-            ErrorSetting = "Configuraci\u00f3n",
-            ErrorRoom = "Sala",
-            AskPrompt = "El dispositivo {0} quiere usar la terminal de este equipo como {1}. \u00bfPermitir?",
-            Allow = "Permitir",
-            Deny = "Denegar",
-            PasswordFor = "Contrase\u00f1a de {0}",
-            Copy = "Copiar",
-            Close = "Cerrar",
-            RenameTitle = "Nombre de este equipo",
-            RenameHelp = "Los dispositivos en la sala ven este equipo con ese nombre.",
-            RenameButton = "Cambiar nombre",
-            BadName = "Usa letras, d\u00edgitos y guiones, hasta 32.",
-            JoinTitle = "Unirse a una sala",
-            JoinHelp = "Pega el enlace de la sala o escribe el c\u00f3digo.",
-            RoomBoxName = "Enlace o c\u00f3digo de la sala",
-            Cancel = "Cancelar",
-            JoinButton = "Unirse",
-            NotARoom = "Eso no es un enlace ni un c\u00f3digo de sala.",
-            NewPasswordConfirm = "Una nueva contrase\u00f1a cierra todas las terminales de este equipo y la anterior deja de funcionar. \u00bfContinuar?",
-            PasswordOffConfirm = "\u00bfDesactivar la contrase\u00f1a? Cualquier persona en la sala podr\u00e1 pedir conexi\u00f3n.",
-            CopyLinkFailed = "No se copi\u00f3 el enlace: {0}",
-            CopyPasswordFailed = "No se copi\u00f3 la contrase\u00f1a: {0}",
-            Minute = "minuto",
-            Minutes = "minutos",
-            Hour = "hora",
-            Hours = "horas",
-            Details = "Detalles\u2026",
-            DetailsTitle = "urletc \u00b7 detalles",
-            AskForcedItem = "Preguntar antes de cada conexi\u00f3n (c\u00f3digo de sala corto)",
-            AskForced = "Activado: el c\u00f3digo de la sala es lo bastante corto para adivinarlo. Una contrase\u00f1a o un c\u00f3digo de 8 o m\u00e1s caracteres lo evita.",
-            On = "Activado",
-            Off = "Desactivado",
-            None = "Ninguno",
-            PasswordOn = "Exigida",
-            PasswordOff = "Desactivada",
-            LabelRoom = "Sala",
-            LabelName = "Nombre",
-            LabelAgent = "Id del agente",
-            LabelDevices = "Dispositivos conectados",
-            LabelWaiting = "Esperando respuesta",
-            LabelRelays = "Rel\u00e9s",
-            LabelLocal = "Direcci\u00f3n local",
-            LabelPublic = "Direcci\u00f3n p\u00fablica",
-            LabelConnections = "Conexiones",
-            LabelVersion = "Versi\u00f3n",
-            PointStartup = "carpeta Inicio",
-            PointProfiles = "perfiles de PowerShell",
-            PointTasks = "tareas programadas",
-            PointProgram = "este programa",
-            RelaysValue = "{0} de {1} conectados",
-            LocalShared = "{0}, compartida con los dispositivos",
-            LocalKept = "{0}, sin compartir",
-            NoAddress = "Ninguna encontrada",
-            PublicFound = "Encontrada",
-            PublicMissing = "A\u00fan no encontrada: ning\u00fan servidor STUN respondi\u00f3",
-            ConnectionsValue = "Intentadas: {0} \u00b7 conectadas: {1} \u00b7 fallidas: {2}",
-            LastFailure = " (\u00faltimo fallo a las {0})",
-            HintNoRelays = "Ning\u00fan rel\u00e9 responde, as\u00ed que los dispositivos no encuentran este equipo. Revisa la conexi\u00f3n a internet y el firewall.",
-            HintAccessOff = "El acceso a la terminal est\u00e1 desactivado, as\u00ed que los dispositivos no pueden abrir la terminal de este equipo.",
-            HintFailed = "Hay dispositivos que encontraron este equipo pero no pudieron conectarse. Un firewall o una red que bloquea conexiones directas puede causarlo.",
-        };
+        if (lang == "pt") return Text_pt();
+        if (lang == "es") return Text_es();
+        return Text_en();
     }
 
     public static int Run(string iconFile)
@@ -670,9 +350,15 @@ public static class UrletcTray
             (access ? string.Format(L.TipConnected, connected.ToString(CultureInfo.InvariantCulture)) : L.TipAccessOff);
         // NotifyIcon refuses a tooltip longer than 63 characters.
         icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
-        UpdateIcon();
         haveState = true;
+        UpdateIcon();
         FillDetails();
+        // An open password window follows a new password and goes with one turned off.
+        if (passwordWindow != null && passwordWindow.Visible)
+        {
+            if (password.Length == 0) passwordWindow.Hide();
+            else if (passwordBox.Text != password) passwordBox.Text = password;
+        }
         if (showPending)
         {
             showPending = false;
@@ -1129,10 +815,15 @@ public static class UrletcTray
             !haveDetails ? pending : version.Length > 0 ? version : L.None,
         };
         for (int i = 0; i < values.Length; i++) detailValues[i].Text = values[i];
+        // The relays come last: with no room, or nothing that waits in one, none is connected.
         string hint = "";
-        if (haveDetails && relaysOpen == "0") hint = L.HintNoRelays;
-        else if (code.Length > 0 && !access) hint = L.HintAccessOff;
-        else if (failed > 0 && connected == 0) hint = L.HintFailed;
+        if (code.Length > 0)
+        {
+            if (!access && !answerAi.Checked) hint = L.HintAccessOff;
+            else if (haveDetails && relaysOpen == "0") hint = L.HintNoRelays;
+            else if (!access) hint = L.HintAccessOff;
+            else if (failed > 0 && connected == 0) hint = L.HintFailed;
+        }
         detailsHint.Text = hint;
         detailsHint.Visible = hint.Length > 0;
     }

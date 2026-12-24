@@ -8210,13 +8210,42 @@ with sync_playwright() as p:
     # Nearby peers are anyone behind the same public IP. The board hands its document to
     # whoever opens it, so it runs on history tiers only: two contexts that meet on nearby
     # alone, each in a code room of its own, do not share it.
-    nctx_a, nctx_b = browser.new_context(), browser.new_context()
-    na, nb = nctx_a.new_page(), nctx_b.new_page()
-    for _pg in (na, nb):
-        _pg.goto(f'{BASE}/#/join/n{os.urandom(3).hex()}')
-        _pg.wait_for_selector('.composer', timeout=30000)
-    _nmet = poll(lambda: 'Secure channel established' in bfeed(na) and 'Secure channel established' in bfeed(nb), 150)
-    check('board nearby: two contexts meet on nearby only', bool(_nmet), f'{bfeed(na)[-120:]!r}')
+    #
+    # LOOKUPS counts the page's lookups of its public address (probeOnce in discovery.ts, the
+    # one connection whose first server lists its URLs in an array), notes what each found and
+    # gives its first `miss` ones the answer `address`, or none.
+    LOOKUPS = '''
+      (([miss, address]) => {
+        const real = window.RTCPeerConnection
+        window.__lookups = []
+        window.RTCPeerConnection = class extends real {
+          constructor(c) {
+            const lookup = Array.isArray(c?.iceServers?.[0]?.urls)
+            const lost = lookup && window.__lookups.length < miss
+            super(lost ? { iceServers: [] } : c)
+            if (!lookup) return
+            const found = lost ? ['lost'] : []
+            window.__lookups.push(found)
+            this.addEventListener('icecandidate', (e) => e.candidate?.type === 'srflx' && found.push(e.candidate.address.includes(':') ? 'IPv6' : 'IPv4'))
+            if (lost && address) queueMicrotask(() => this.onicecandidate?.({ candidate: { type: 'srflx', address, candidate: '' } }))
+          }
+        }
+      })(%s)
+    '''
+
+    def nearby_page(miss=0, address=''):
+        ctx = browser.new_context()
+        ctx.add_init_script(LOOKUPS % json.dumps([miss, address]))
+        pg = ctx.new_page()
+        pg.goto(f'{BASE}/#/join/n{os.urandom(3).hex()}')
+        pg.wait_for_selector('.composer', timeout=30000)
+        return pg
+
+    met_nearby = lambda pg: 'Secure channel established' in bfeed(pg)
+    lookups = lambda pg: pg.evaluate('() => window.__lookups')
+    na, nb = nearby_page(), nearby_page()
+    _nmet = poll(lambda: met_nearby(na) and met_nearby(nb), 150)
+    check('board nearby: two contexts meet on nearby only', bool(_nmet), f'A {lookups(na)} {bfeed(na)[-120:]!r} B {lookups(nb)} {bfeed(nb)[-120:]!r}')
     bopen(na)
     bdraw(na)
     poll(lambda: bops(na) == '1', 10)
@@ -8225,8 +8254,65 @@ with sync_playwright() as p:
     _nst = bcard(nb).locator('.muted.small').last.inner_text() if bcard(nb).count() else ''
     check('board nearby: the document is not replayed to a nearby peer', bops(nb) == '0' and 'Not connected' in _nst,
           f'B data-ops={bops(nb)!r} status={_nst!r}')
-    nctx_a.close()
-    nctx_b.close()
+    nb.context.close()
+
+    # --- nearby: a lookup of the public address that comes back empty is made again ---
+    # On a busy network two in a row can lose their answers. The page then had no nearby room
+    # until a reload, or sat alone in the one named after its IPv6 address. `na` is there for
+    # each of them to find.
+    nl, ns, nn = nearby_page(2), nearby_page(2, '2001:db8::5'), nearby_page(1, '203.0.113.7')
+    check('nearby: with no answer to its first two lookups, a page looks again and meets the others', bool(poll(lambda: met_nearby(nl), 90)),
+          f'{lookups(nl)} {bfeed(nl)[-120:]!r}')
+    check('nearby: from the room of its IPv6 address it moves to the one the network shares', bool(poll(lambda: met_nearby(ns), 90)),
+          f'{lookups(ns)} {bfeed(ns)[-120:]!r}')
+    _nn_before = met_nearby(nn), lookups(nn)
+    nn.evaluate("() => window.dispatchEvent(new Event('online'))")
+    check("nearby: on another network a page is in that one's room, and moves here once the connection changes",
+          _nn_before == (False, [['lost']]) and bool(poll(lambda: met_nearby(nn), 90)), f'{_nn_before} {lookups(nn)} {bfeed(nn)[-120:]!r}')
+    # Switched off, it stops looking.
+    no = nearby_page(99)
+    _no_looked = poll(lambda: len(lookups(no)) == 2, 20)
+    no.wait_for_timeout(500)
+    no.evaluate(NEARBY_OFF)
+    no.wait_for_timeout(7000)
+    check('nearby: switched off while it had no answer, it does not look again', bool(_no_looked) and len(lookups(no)) == 2, str(lookups(no)))
+    for _pg in (na, nl, ns, nn, no):
+        _pg.context.close()
+
+    # --- a relay socket that never opens is given up ---
+    # A handshake that loses its packets leaves the socket in CONNECTING for a minute and more,
+    # and other tabs' sockets to that server wait behind it. Here the first socket to every
+    # relay stays there for good.
+    HUNG = '''
+      ((hosts) => {
+        const real = window.WebSocket
+        window.__hung = []
+        window.WebSocket = class extends real {
+          constructor(u, p) {
+            const host = new URL(u).host
+            if (!hosts.includes(host) || window.__hung.includes(host)) return void super(u, p)
+            window.__hung.push(host)
+            return { url: `${u}/`, readyState: 0, send() {}, close() { this.readyState = 3; this.onclose?.(new CloseEvent('close')) } }
+          }
+        }
+      })(%s)
+    '''
+    _hroom = 'w' + os.urandom(3).hex()
+    hpages = []
+    for _hosts in (relay_hosts(), []):
+        _hc = browser.new_context()
+        _hc.add_init_script(HUNG % json.dumps(_hosts))
+        _pg = _hc.new_page()
+        _pg.goto(f'{BASE}/#/join/{_hroom}')
+        _pg.wait_for_selector('.composer', timeout=30000)
+        nearby_off(_pg)
+        hpages.append(_pg)
+    _ht = time.time()
+    _hmet = poll(lambda: all(met_nearby(_pg) for _pg in hpages), 60)
+    check('relays: sockets that never open are closed after 15 s and made again, so the device still connects',
+          bool(_hmet) and len(hpages[0].evaluate('() => window.__hung')) == len(relay_hosts()), f'{time.time() - _ht:.0f} s, {bfeed(hpages[0])[-160:]!r}')
+    for _pg in hpages:
+        _pg.context.close()
 
     # --- stage view: a #/stage tab only watches ---
     # Often opened as an OBS browser source in the same profile. Joining its room used to

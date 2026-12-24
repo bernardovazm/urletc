@@ -6256,6 +6256,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   //    announces you to strangers). `nearbyWanted` re-checks after each await so a
   //    quick opt-out can't race the slow join (publicIp alone may take seconds).
   let nearbyWanted = true
+  // A busy or lossy network can lose every answer to the address lookup for longer than its 8 s
+  // (3 of 180 loads with other tabs and tests running). The page then had no nearby room until a
+  // reload, or sat alone in the one named after its IPv6 address, so it asks again, less and less
+  // often, until it knows the IPv4 one. After a change of network it asks at once and moves:
+  // the old network's room would go on showing this device to whoever is there.
+  const NEARBY_AGAIN = [5_000, 15_000, 60_000, 300_000]
+  let nearbyMisses = 0
+  let nearbyTimer = 0
+  let nearbyIn = ''
+  let nearbyRun: Promise<void> | null = null
   /** `announce` is off for the boot pass: a fresh load already says the room is open, and
    *  three more cards announcing tiers is noise. A later Settings toggle does
    *  announce, so turning it back on is acknowledged the same way turning it off is.
@@ -6263,22 +6273,33 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  Relay only keeps it off too: the nearby room is derived from the public IP alone, so a
    *  peer who knows this device's key from any other room finds its IP by computing the
    *  nearby room for candidate addresses and seeing the key there. */
-  const startNearby = async (announce = true) => {
+  const startNearby = (announce = true): Promise<void> => (nearbyRun ??= findNearby(announce).finally(() => (nearbyRun = null)))
+  const stopNearbyRetry = () => {
+    window.clearTimeout(nearbyTimer)
+    nearbyMisses = 0
+  }
+  async function findNearby(announce: boolean): Promise<void> {
+    window.clearTimeout(nearbyTimer)
     if (offline || relayOnly) {
       nearbyState = 'off'
       return // not even the STUN probe for the public address
     }
-    nearbyState = 'searching'
+    if (!sessions.has('nearby')) nearbyState = 'searching'
     const ip = await publicIp()
     if (!nearbyWanted || offline) {
       nearbyState = 'off'
       return
     }
+    if (ip && !ip.includes(':')) nearbyMisses = 0
+    else nearbyTimer = window.setTimeout(() => void startNearby(announce && !ip), NEARBY_AGAIN[Math.min(nearbyMisses++, NEARBY_AGAIN.length - 1)])
     if (!ip) {
-      nearbyState = 'unavailable'
+      if (!sessions.has('nearby')) nearbyState = 'unavailable'
       return
     }
-    if (await joinTier('nearby', await nearbyRoom(ip))) {
+    const room = await nearbyRoom(ip)
+    if (nearbyIn !== room.roomId) await leaveTier('nearby')
+    nearbyIn = room.roomId
+    if (await joinTier('nearby', room)) {
       if (!nearbyWanted) {
         nearbyState = 'off'
         void leaveTier('nearby')
@@ -6290,6 +6311,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       nearbyState = offline ? 'off' : 'unavailable'
     }
   }
+  window.addEventListener('online', () => {
+    if (nearbyWanted) void startNearby(false)
+  })
   void (async () => {
     nearbyWanted = (await getItem<boolean>('nearby-on')) ?? true
     if (nearbyWanted) await startNearby(false)
@@ -6441,6 +6465,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       for (const tier of [...sessions.keys()]) await leaveTier(tier)
       stopLog() // the log relays are relays too: rooms off contacts none
       engine?.disconnectAll()
+      stopNearbyRetry()
       abortProbes() // nearby's STUN request for the public address, if one is still running
       nearbyState = 'off'
       updateCodeChip()
@@ -6486,9 +6511,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     nearbyWanted = !!(e as CustomEvent).detail
     const has = sessions.get('nearby')
     if (nearbyWanted && !has) void startNearby()
-    else if (!nearbyWanted && has) {
+    else if (!nearbyWanted) {
+      stopNearbyRetry()
       nearbyState = 'off'
-      void leaveTier('nearby').then(() => sys(tr('Nearby discovery off. You are invisible outside your rooms.')))
+      if (has) void leaveTier('nearby').then(() => sys(tr('Nearby discovery off. You are invisible outside your rooms.')))
     }
   })
 

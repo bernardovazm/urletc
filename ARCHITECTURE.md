@@ -723,7 +723,10 @@ Trystero v0.25.2 (June 2026) `[v]` is actively maintained and ships scoped `@try
 packages including a self-hostable `ws-relay` `[v]`. The app joins through `trystero/nostr`
 alone, on the three relays in `NOSTR_RELAYS` (`src/p2p/session.ts`). The BitTorrent tracker
 fallback is not built, and no tracker origin is in `connect-src`. Implement establishment
-retry and timeout, since relay latency can stall SDP.
+retry and timeout, since relay latency can stall SDP. A relay socket still connecting after
+15 s is closed so that Trystero makes another: a handshake that loses its packets hangs for
+over a minute, Chromium opens one socket per server at a time, so every other tab waits
+behind it, and two pages left with no working relay in common took 137 s to meet.
 
 Trystero 0.25 keeps one pool of offering connections per page and ICE-restarts a pooled
 offer older than 57 s as it hands it out, rolling back the unanswered offer first. Chromium
@@ -882,7 +885,10 @@ tiers that all derive the room name client-side (implemented in `src/p2p/discove
    srflx candidate, shared by all devices on one NAT, and probes a second time before taking
    the IPv6 one, which is the device's own address: on a network that drops some STUN
    answers, a single 4 s probe put one device in its IPv6 room while the others met in the
-   IPv4 one. Skipped silently when UDP or WebRTC is blocked.
+   IPv4 one. Without an IPv4 answer it asks again after 5 s, 15 s and 60 s, then every 5
+   minutes, and moves rooms if the address differs: in 3 of 180 loads on a busy computer both
+   probes went unanswered, which used to leave the page out of the room until a reload. A
+   change of network asks at once. Skipped silently when UDP or WebRTC is blocked.
    - *Privacy cost, accepted and documented:* relays see `H(publicIP)`, so an observer who
      knows or guesses your IP can link presence. Content stays E2EE behind the authenticated
      handshake.

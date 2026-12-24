@@ -378,6 +378,16 @@ const MAX_PENDING_HISTORY_ASKS = 32 // peers whose unanswered request we remembe
 // Message ids are minted by the sender and are the dedupe key on arrival, so they are
 // bounded and character-restricted like every other inbound string.
 const HISTORY_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/
+/** The AI a message names, by whom it was said or of whom it was asked: a peer's words, bounded as
+ *  its name is. */
+const aiNames = (m: { by?: unknown; to?: unknown }): Pick<ChatMessage, 'by' | 'to'> => {
+  const [by, to] = [m.by, m.to].map((v) => cleanName(v ?? '', MAX_NAME_CHARS))
+  return by ? { by } : to ? { to } : {}
+}
+/** An AI's words travel with its name before them, which is all that says whose they are on a page
+ *  from before `by`. */
+const withBy = (text: string, by?: string) => (by ? `${by}: ${text}` : text)
+const withoutBy = (text: string, by?: string) => (by && text.startsWith(`${by}: `) ? text.slice(by.length + 2) : text)
 
 // --- Uplink adaptation ----------------------------------------------------------------
 // Transport tuning only. It reads this room's own senders and never changes who receives
@@ -443,6 +453,10 @@ export interface ChatMessage {
   text: string
   ts: number
   mine: boolean
+  /** The AI whose words these are, when the sender's AI chat passes them on. */
+  by?: string
+  /** The AI the sender asked with it. */
+  to?: string
 }
 
 export interface ReceivedFile {
@@ -502,6 +516,9 @@ export interface HistoryRecord {
   ts: number
   kind: 'chat' | 'file'
   size?: number
+  /** As in ChatMessage. */
+  by?: string
+  to?: string
 }
 
 /**
@@ -584,7 +601,7 @@ export interface RoomSession {
    * these across tiers (personal/nearby/code) so a device present in two rooms
    * receives each message exactly once. No local echo; the caller renders its own.
    */
-  sendChat(text: string, skipKeys?: ReadonlySet<string>, id?: string): Promise<string[]>
+  sendChat(text: string, skipKeys?: ReadonlySet<string>, id?: string, ai?: Pick<ChatMessage, 'by' | 'to'>): Promise<string[]>
   sendFile(file: File, skipKeys?: ReadonlySet<string>): Promise<string[]>
   /** Rename this device live. Connected peers get a ratcheted announce and future
    *  handshakes carry the new name. Names travel only in the handshake otherwise, so
@@ -676,7 +693,7 @@ type HsPayload = { v?: number; eph: string; idPub: string; sig: string; name: st
 type FileChunk = { fileId: string; i: number; iv: Uint8Array<ArrayBuffer>; ct: Uint8Array<ArrayBuffer> }
 type FileChunkMeta = { fileId: string; i: number; iv: string }
 type Envelope =
-  | { t: 'chat'; id: string; text: string }
+  | { t: 'chat'; id: string; text: string; by?: string; to?: string }
   | { t: 'name'; name: string }
   // `ask`: the sender waits for 'fgo'. Without it the chunks are already on their way.
   | { t: 'file'; fileId: string; name: string; ftype: string; size: number; total: number; key: string; ask?: true }
@@ -1550,7 +1567,8 @@ export async function joinRoomSession(opts: {
       // Cap inbound text like the display name below it. Rendering is textContent, so this
       // is not an XSS control, but without it a peer can push an unbounded string into
       // the feed.
-      const text = String(env.text ?? '').slice(0, MAX_CHAT_CHARS)
+      const ai = aiNames(env)
+      const text = withoutBy(String(env.text ?? ''), ai.by).slice(0, MAX_CHAT_CHARS)
       if (!text) return
       // The id is the sender's, so two peers replaying the same message later agree on
       // what one message is. Bounded like any other inbound string; a peer that sends
@@ -1564,6 +1582,7 @@ export async function joinRoomSession(opts: {
         text,
         ts: Date.now(),
         mine: false,
+        ...ai,
       })
     } else if (env.t === 'name') {
       const name = cleanName(env.name, MAX_NAME_CHARS) || 'anon'
@@ -1734,7 +1753,8 @@ export async function joinRoomSession(opts: {
     const ts = Number(r.ts)
     if (!Number.isFinite(ts) || ts < MIN_HISTORY_TS || ts > Date.now() + MAX_HISTORY_FUTURE_MS) return null
     // A file record is a name, not bytes, so it is capped as a file name would be.
-    const text = kind === 'file' ? cleanFileName(r.text ?? '') : String(r.text ?? '').slice(0, MAX_CHAT_CHARS)
+    const ai = aiNames(r)
+    const text = kind === 'file' ? cleanFileName(r.text ?? '') : withoutBy(String(r.text ?? ''), ai.by).slice(0, MAX_CHAT_CHARS)
     if (!text) return null
     // deviceId is a SHA-256 hex digest in every record we mint. A record without one names no
     // author, and taken in, a forged copy of a known message kept the real one out: the same id
@@ -1750,6 +1770,7 @@ export async function joinRoomSession(opts: {
       ts: Math.floor(ts),
       kind,
       size: Number.isFinite(size) && size >= 0 ? size : 0,
+      ...ai,
     }
   }
 
@@ -1816,7 +1837,7 @@ export async function joinRoomSession(opts: {
     historyPending.delete(peerId)
     const all = records.slice(-MAX_HISTORY_ITEMS)
     for (let i = 0; i < all.length; i += HISTORY_CHUNK) {
-      const items = all.slice(i, i + HISTORY_CHUNK)
+      const items = all.slice(i, i + HISTORY_CHUNK).map((r) => (r.by ? { ...r, text: withBy(r.text, r.by) } : r))
       await hist.send(await st.channel.seal(enc.encode(JSON.stringify({ t: 'hres', items } satisfies HistEnvelope))), { target: peerId })
     }
     return true
@@ -2130,13 +2151,14 @@ export async function joinRoomSession(opts: {
     },
     historyCapable: () => historyOk,
 
-    async sendChat(text: string, skipKeys?: ReadonlySet<string>, id: string = crypto.randomUUID()) {
+    async sendChat(text: string, skipKeys?: ReadonlySet<string>, id: string = crypto.randomUUID(), ai: Pick<ChatMessage, 'by' | 'to'> = {}) {
       if (opts.presenceOnly) return []
       const sent: string[] = []
+      const env = { t: 'chat', id, text: withBy(text, ai.by), ...ai } satisfies Envelope
       for (const [peerId, st] of peers) {
         if (!st.channel || skipKeys?.has(st.info.pubKeyHex)) continue
         try {
-          await msg.send(await st.channel.seal(enc.encode(JSON.stringify({ t: 'chat', id, text } satisfies Envelope))), { target: peerId })
+          await msg.send(await st.channel.seal(enc.encode(JSON.stringify(env))), { target: peerId })
           sent.push(st.info.pubKeyHex)
         } catch {
           // gone mid-send; one peer must not keep the message from everyone after it

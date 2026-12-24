@@ -43,6 +43,7 @@ window.addEventListener('message', (e) => {
     ports.delete(m.id)
     if (!ended) toPage({ id: m.id, ev: 'error', code: 'closed' })
   })
-  port.postMessage({ op: 'ask', site: String(m.site), prompt: m.prompt, fresh: m.fresh === true, own: m.own === true })
+  const images = Array.isArray(m.images) ? m.images.filter((x) => typeof x === 'string') : []
+  port.postMessage({ op: 'ask', site: String(m.site), prompt: m.prompt, images, fresh: m.fresh === true, own: m.own === true })
 })
 toPage({ id: '', ev: 'here' })

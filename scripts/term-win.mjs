@@ -75,6 +75,7 @@ const WIN_ENV = [
   'HOMEPATH',
   'USERNAME',
   'USERDOMAIN',
+  'COMPUTERNAME',
   'APPDATA',
   'LOCALAPPDATA',
   'ProgramData',

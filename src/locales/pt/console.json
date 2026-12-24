@@ -605,12 +605,13 @@
   "Share your microphone with your room and your paired devices, never with nearby ones. It can also caption what you say, on this device": "Compartilhar o microfone com a sua sala e os seus dispositivos pareados, nunca com os que estão por perto. Também pode legendar o que você fala, neste dispositivo",
   "Share your camera and microphone with your room and your paired devices, never with nearby ones": "Compartilhar a câmera e o microfone com a sua sala e os seus dispositivos pareados, nunca com os que estão por perto",
   "Share your screen with your room and your paired devices, never with nearby ones": "Compartilhar a tela com a sua sala e os seus dispositivos pareados, nunca com os que estão por perto",
-  "{names} are still only on this device. Press Send again to send them.": {
-    "one": "{names} ainda está só neste dispositivo. Aperte Enviar de novo para enviar.",
-    "other": "{names} ainda estão só neste dispositivo. Aperte Enviar de novo para enviar."
-  },
   "{name} declined \"{file}\".": "{name} recusou \"{file}\".",
   "Too much is arriving at once. Accept this one when the others finish.": "Muita coisa chegando ao mesmo tempo. Aceite este quando os outros terminarem.",
   "files over 2 GB cannot be sent": "arquivos com mais de 2 GB não podem ser enviados",
-  "Watch a shared screen, talk and chat with a link. No account, nothing to install.": "Veja a tela de alguém, fale e converse com um link. Sem conta, sem instalar nada."
+  "Watch a shared screen, talk and chat with a link. No account, nothing to install.": "Veja a tela de alguém, fale e converse com um link. Sem conta, sem instalar nada.",
+  "Attached, not sent yet": "Anexado, ainda não enviado",
+  "Do not send {name}": "Não enviar {name}",
+  "Ask the AI": "Pergunte à IA",
+  "Ask": "Perguntar",
+  "Ask the AI (Enter)": "Perguntar à IA (Enter)"
 }

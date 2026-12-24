@@ -1,8 +1,10 @@
 // One command on a computer in a room's Shells, run from this page (ARCHITECTURE 5.8, Commands
 // from the page): the EXEC request `urletc run` makes, over the page's join of the shell room
 // (shells.ts) and under this tab's device key (device.ts), so the computer's password and its
-// asking before each device apply as they do to its terminal. The agent closes the connection
-// after EXIT, so each command takes a connection of its own. No xterm here.
+// asking before each device apply as they do to its terminal. Each command makes a join of its
+// own: `again` in the request has the agent say hello anew on the same connection after EXIT. An
+// older agent closes it instead, and Trystero takes seconds to connect the two again. No xterm
+// here.
 //
 // Stopping closes the connection instead of sending BYE: the agent ends a device's shell on a
 // BYE from any of its connections, and this page's terminal there is the same device. A closed
@@ -13,6 +15,7 @@ import { holdUpdateWhile } from '../core/update-hold'
 import * as core from '../p2p/term-core.mjs'
 import type { TermChannel } from '../p2p/term-core.mjs'
 import { deviceKey, touch } from './device'
+import { passwordKey, passwords } from './passwords'
 import { screenOf } from './screens'
 import { readHello, useShellRoom, type Hello } from './shells'
 
@@ -23,6 +26,8 @@ export interface RunResult {
   output: string
   exitCode: number | null
   end: RunEnd
+  /** Whether it was given to the computer. */
+  ran: boolean
   /** Why it ended, in words, when it did not exit. */
   reason: string
   /** Characters cut from the middle of the output. */
@@ -41,6 +46,8 @@ export interface RunOptions {
   maxChars?: number
   /** The computer's password; null gives up. `wrong` after one that did not open. */
   password?: (name: string, wrong: boolean) => Promise<string | null>
+  /** Another command or a terminal of this page has the connection: this one comes after it. */
+  onQueue?: () => void
   /** Someone at the computer is asked to allow this device, shown there as `mark`. */
   onWait?: (mark: string) => void
   onOutput?: (text: string) => void
@@ -53,9 +60,6 @@ const ASK_WAIT = 125_000
 const PASSWORD_WAIT = 300_000
 const HEAD_SHARE = 0.25
 
-// Passwords typed this page, by room and computer, so a second command does not ask again.
-const passwords = new Map<string, string>()
-
 /** Runs `command` on agent `agentId` in `code`'s shell room. Never rejects. */
 export async function runCommand(code: string, agentId: string, command: string, o: RunOptions): Promise<RunResult> {
   const started = performance.now()
@@ -63,6 +67,7 @@ export async function runCommand(code: string, agentId: string, command: string,
   let head = ''
   let tail = ''
   let cut = 0
+  let ran = false
   const keep = (s: string) => {
     const room = Math.floor(max * HEAD_SHARE) - head.length
     if (room > 0) {
@@ -81,14 +86,16 @@ export async function runCommand(code: string, agentId: string, command: string,
     output: output(),
     exitCode,
     end,
+    ran,
     reason,
     cut,
     ms: Math.round(performance.now() - started),
   })
 
-  if (core.encodeJson({ cmd: command }).length > core.MAX_PAYLOAD) return result('too-long', t('The command is too long to send: at most about 16,000 characters.'))
-  if (screenOf(code, agentId))
-    return result('in-use', t("That computer's terminal is open in this page, which holds its connection. Close the terminal, or type the command into it."))
+  const request = core.encodeJson({ cmd: command, again: 1 })
+  if (request.length > core.MAX_PAYLOAD) return result('too-long', t('The command is too long to send: at most about 16,000 characters.'))
+  const inUse = () => t("That computer's terminal is open in this page, which holds its connection. Close the terminal, or type the command into it.")
+  if (screenOf(code, agentId)) return result('in-use', inUse())
 
   let dev: Awaited<ReturnType<typeof deviceKey>>
   try {
@@ -112,13 +119,15 @@ export async function runCommand(code: string, agentId: string, command: string,
     let channel: TermChannel | null = null
     let opened = false
     let joining = false
+    let queued = ''
+    let asked = false
     let sealedPw = ''
     let wrong = false
     let timer = 0
     let frames: Promise<unknown> = Promise.resolve()
     const out = new TextDecoder()
     const err = new TextDecoder()
-    const pwKey = `${code}/${agentId}`
+    const pwKey = passwordKey(code, agentId)
     const unhold = holdUpdateWhile(() => !done)
 
     const arm = (ms: number, end: RunEnd, reason: () => string) => {
@@ -132,12 +141,6 @@ export async function runCommand(code: string, agentId: string, command: string,
       o.signal?.removeEventListener('abort', onAbort)
       const rest = out.decode() + err.decode()
       if (rest) keep(rest)
-      if (peer) {
-        room.unclaim(peer)
-        // The agent closes a connection whose command ended; lists keep the computer until its
-        // next connection says hello.
-        room.spend(peer)
-      }
       unhold()
       void room.release()
       resolve(result(end, reason, exitCode))
@@ -156,10 +159,26 @@ export async function runCommand(code: string, agentId: string, command: string,
         wrong ? t('Wrong password.') : t('The computer did not answer. urletc has to be running there, in this room, with terminal access on.'),
       )
     look()
+    const running = () => {
+      asked = false
+      o.onRunning?.()
+      arm(o.timeout ?? 120_000, 'timeout', () => t('Stopped after {s} s.', { s: Math.round((o.timeout ?? 120_000) / 1000) }))
+    }
 
     const answer = async (h: Hello, id: string) => {
-      if (!room.claim(id)) return
+      // What has it ends by itself: the hello that follows, or its leaving, goes on from there.
+      if (!room.claim(id)) {
+        if (screenOf(code, agentId)) return finish('in-use', inUse())
+        if (!queued) o.onQueue?.()
+        queued = id
+        return clearTimeout(timer)
+      }
+      // Answered already: a fresh hello is on its way.
+      if (room.spent(id)) return room.unclaim(id)
+      if (queued) look()
+      queued = ''
       joining = true
+      const conn = room.peers()[id]
       try {
         let pw = ''
         if (h.pw) {
@@ -173,36 +192,37 @@ export async function runCommand(code: string, agentId: string, command: string,
             pw = (typed && core.normPassword(typed)) || ''
             if (!pw) return stop('stopped', typed === null ? t('No password given.') : t('The password is 12 letters and digits.'))
             passwords.set(pwKey, pw)
+            // The connection came back meanwhile: its hello, passed over then, is the one to answer.
+            if (room.peers()[id] !== conn) return listen()
           }
         }
         const psk = pw ? await core.passwordPsk(derived, h.id, pw) : derived.psk
-        const mine = await core.newEphemeral()
-        const mineRaw = await core.rawPublic(mine)
-        const join = core.joinTranscript(core.TERM_KIND, derived.roomId, mineRaw, h.eph, h.fps[0], h.fps[1])
-        const sig = await core.signWith(dev.privateKey, join)
-        const ch = await core.openTermChannel({ ephPair: mine, theirEph: h.eph, psk, hello: h.transcript, join, agent: false })
+        const { channel: ch, message } = await core.makeJoin({ kind: core.TERM_KIND, roomId: derived.roomId, psk, h, dev })
         if (done || peer || !room.peers()[id]) return
         peer = id
         channel = ch
         sealedPw = pw
-        await room.sendTh({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(dev.pub), sig: core.toB64u(sig) }, id).catch(() => {})
+        room.spend(id)
+        await room.sendTh(message, id).catch(() => {})
       } finally {
         joining = false
         if (peer !== id) room.unclaim(id)
       }
     }
 
-    // The hub hands over the latest hello of each connected peer first. A connection a command
-    // ended is skipped: the agent takes one join per connection and closes it.
-    room.onHello = (data, id) => {
-      if (done || peer || joining || room.spent(id)) return
-      void readHello(data, room.peers()[id], derived.roomId)
-        .then((h) => {
-          if (!h || h.id !== agentId || done || peer || joining) return
-          return answer(h, id)
-        })
-        .catch(() => {})
+    // The hub hands over the latest hello of each connected peer first.
+    const listen = () => {
+      room.onHello = (data, id) => {
+        if (done || peer || joining) return
+        void readHello(data, room.peers()[id], derived.roomId)
+          .then((h) => {
+            if (!h || h.id !== agentId || done || peer || joining) return
+            return answer(h, id)
+          })
+          .catch(() => {})
+      }
     }
+    listen()
 
     const send = async (type: number, payload: Uint8Array) => {
       if (channel && peer) await room.sendTf(await channel.seal(type, payload), peer)
@@ -232,15 +252,16 @@ export async function runCommand(code: string, agentId: string, command: string,
       if (done) return
       if (!opened) {
         if (f.type !== core.F.STATE) return stop('dropped', t('The computer did not answer as expected.'))
-        opened = true
+        opened = ran = true
         wrong = false
         void touch(dev.id).catch(() => {})
         // The agent drops a device that names no request within 15 s.
-        await send(core.F.EXEC, core.encodeJson({ cmd: command }))
-        o.onRunning?.()
-        arm(o.timeout ?? 120_000, 'timeout', () => t('Stopped after {s} s.', { s: Math.round((o.timeout ?? 120_000) / 1000) }))
+        await send(core.F.EXEC, request)
+        running()
         return
       }
+      // STATE again: someone there let this device in, and the command starts only now.
+      if (asked && (f.type === core.F.STATE || f.type === core.F.OUT || f.type === core.F.ERR)) running()
       if (f.type === core.F.OUT || f.type === core.F.ERR) {
         const text = (f.type === core.F.OUT ? out : err).decode(f.payload, { stream: true })
         if (text) {
@@ -249,6 +270,7 @@ export async function runCommand(code: string, agentId: string, command: string,
         }
       } else if (f.type === core.F.WAIT) {
         // Asked at the computer: its answer, not the command's limit, decides the wait.
+        asked = true
         o.onWait?.(mark.toUpperCase())
         arm(ASK_WAIT, 'refused', () => t('Nobody at the computer allowed this device.'))
       } else if (f.type === core.F.EXIT) {
@@ -273,16 +295,24 @@ export async function runCommand(code: string, agentId: string, command: string,
     }
     // One frame at a time, so output keeps its order.
     room.onFrame = (data, id) => {
+      // What it waited for is a terminal, which keeps the connection for as long as it is open.
+      if (id === queued && !done && screenOf(code, agentId)) finish('in-use', inUse())
       if (id !== peer) return
       frames = frames.then(() => receive(data)).catch(() => {})
     }
     room.onLeave = (id) => {
-      if (id !== peer || done) return
-      // Before STATE: a connection that went (a stale one, say), so the next hello is answered.
+      if (done) return
+      if (id === queued) {
+        queued = ''
+        look()
+      }
+      if (id !== peer) return
+      // Before STATE: a connection that went (a stale one, say), so the next hello is answered,
+      // which may be there already.
       if (!opened) {
         peer = ''
         channel = null
-        return
+        return listen()
       }
       finish('dropped', t('The connection dropped before the command ended.'))
     }

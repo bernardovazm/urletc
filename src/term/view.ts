@@ -364,12 +364,15 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   }
   const close = (id: string) => {
     peers.delete(id)
+    room.spend(id)
     room.unclaim(id)
     room.peers()[id]?.close()
   }
   const end = (text: string, hint = '') => {
     if (ended) return
     ended = true
+    // Its hello was used up: a command that waits for the connection answers the next one.
+    if (agentPeer) room.spend(agentPeer)
     unlist()
     say(text, hint)
     term.options.disableStdin = true
@@ -408,13 +411,14 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
 
   // A hello whose key exchange WebCrypto refuses (deriveBits throws on a small-order X25519
   // point) cannot come from a working agent: that peer is closed and the others still heard.
-  room.onHello = (data, id) => {
+  const hear = (data: unknown, id: string) => {
     void answerHello(data, id).catch(() => {
       if (id !== agentPeer) close(id)
     })
   }
+  room.onHello = hear
   const answerHello = async (data: unknown, id: string) => {
-    if (ended || agentPeer || peers.has(id) || answering.has(id) || room.spent(id)) return
+    if (ended || agentPeer || peers.has(id) || answering.has(id)) return
     const h = await readHello(data, room.peers()[id], derived.roomId)
     if (!h || ended || agentPeer || peers.has(id) || answering.has(id)) return
     if (target.id ? h.id !== target.id : h.name !== target.name) return
@@ -445,21 +449,22 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     if (!psk) psks.set(k, (psk = core.passwordPsk(derived, h.id, pw)))
     return psk
   }
+  // A command of this page's has the connection.
+  let behind = false
   const answer = async (h: Hello, id: string, pw: string) => {
-    // A command of this page's (run.ts) holds that connection: the next one is answered.
-    if (!room.claim(id)) return
+    behind = !room.claim(id)
+    // The hello that follows it is the one to answer.
+    if (behind) return say(t('Waiting for what this page already runs on {name}…', { name: label }))
+    // Answered already, or being closed: a fresh one is on its way.
+    if (room.spent(id)) return room.unclaim(id)
     answering.add(id)
     let joined = false
     try {
-      const mine = await core.newEphemeral()
-      const mineRaw = await core.rawPublic(mine)
-      const join = core.joinTranscript(core.TERM_KIND, derived.roomId, mineRaw, h.eph, h.fps[0], h.fps[1])
-      const joinSig = await core.signWith(dev.privateKey, join)
-      const channel = await core.openTermChannel({ ephPair: mine, theirEph: h.eph, psk: await pskFor(h, pw), hello: h.transcript, join, agent: false })
+      const { channel, message } = await core.makeJoin({ kind: core.TERM_KIND, roomId: derived.roomId, psk: await pskFor(h, pw), h, dev })
       if (ended || agentPeer || peers.has(id) || !room.peers()[id]) return
       peers.set(id, { channel, id: h.id, name: h.name, opened: false, pw })
       joined = true
-      await room.sendTh({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(dev.pub), sig: core.toB64u(joinSig) }, id).catch(() => {})
+      await room.sendTh(message, id).catch(() => {})
     } finally {
       answering.delete(id)
       if (!joined) room.unclaim(id)
@@ -528,7 +533,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
       connectedAs = [p.name, '', t('This device shows there as {mark}.', { mark })]
       say(...connectedAs)
       unlist()
-      shown = { code: target.code, id: p.id, name: p.name, read: () => screenText(term), type: (text) => input(new TextEncoder().encode(text)) }
+      shown = { code: target.code, id: p.id, name: p.name, read: () => screenText(term), type }
       openScreens.add(shown)
       // The first frame asks for a shell; the agent replays its output on a reattach.
       sendSize()
@@ -564,10 +569,17 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     agentPeer = ''
     approval = false
     say(looking(), t('The connection dropped. The shell there waits 2 minutes for this tab to come back.'))
+    // A computer whose urletc started again said hello before this one was gone: it is read now.
+    room.onHello = hear
   }
 
   const input = (b: Uint8Array) => {
     for (let i = 0; i < b.length; i += core.MAX_IN) send(core.F.IN, b.subarray(i, i + core.MAX_IN))
+  }
+  function type(text: string): boolean {
+    if (ended || !agentPeer) return false
+    input(new TextEncoder().encode(text))
+    return true
   }
   // A phone keyboard has no Esc, Tab, Ctrl or arrows, which a shell cannot do without, so a
   // touch screen gets a row of them. Ctrl applies to the next key typed.
@@ -641,13 +653,21 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   // does not, so a reload reattaches. The room is left a moment after the BYE is handed over,
   // which leaving at once would drop with the connection.
   onLeave = () => {
+    const back = () => void left.then(() => place.back())
     // Ended already (shell exited, busy, access turned off): nothing is left to tell the agent.
-    if (ended) return void left.then(() => place.back())
+    if (ended) return back()
+    if (!agentPeer) {
+      // A join on its way is taken back, or a shell opens there for nobody.
+      for (const id of [...peers.keys()]) close(id)
+      end(t('Ended'), t('You left.'))
+      return back()
+    }
     send(core.F.BYE, core.encodeJson({ reason: 'left' }))
+    room.spend(agentPeer)
     void sendQ.then(() =>
       setTimeout(() => {
-        end(t('Ended'), agentPeer ? t('You left. The shell there has ended.') : t('You left.'))
-        void left.then(() => place.back())
+        end(t('Ended'), t('You left. The shell there has ended.'))
+        back()
       }, 200),
     )
   }
@@ -656,10 +676,10 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     unlist()
     if (!ended) {
       // No goodbye: the shell there waits for this device, as for a closed tab. This page may
-      // stay in the room for its list, so the agent's connection is closed for it to see the
-      // device go, and a later open gets a fresh hello.
+      // stay in the room for its list, so the connection is closed, also one whose join is still
+      // on its way, for the agent to see the device go and a later open to get a fresh hello.
       ended = true
-      if (agentPeer) room.peers()[agentPeer]?.close()
+      for (const id of [...peers.keys()]) close(id)
     }
     clearTimeout(hint)
     clearTimeout(timer)
@@ -667,8 +687,10 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     void room.release()
     term.dispose()
   }
-  const hint = setTimeout(() => {
-    if (!agentPeer && !ended && !otherKey && !asking)
+  const stillLooking = () => {
+    if (behind) hint = window.setTimeout(stillLooking, HINT_MS)
+    else if (!agentPeer && !ended && !otherKey && !asking)
       say(t('Still looking for {name}.', { name: label }), t('urletc has to be running on that computer, in this room, with terminal access on.'))
-  }, HINT_MS)
+  }
+  let hint = window.setTimeout(stillLooking, HINT_MS)
 }

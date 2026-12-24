@@ -27,6 +27,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -57,13 +59,13 @@ public static class UrletcTray
     static System.Windows.Forms.Timer detailsTimer;
     static TextBox passwordBox;
     static Label passwordHeading;
-    static ToolStripMenuItem header, accessItem, askItem, requirePassword, showPassword, newPassword;
+    static ToolStripMenuItem header, openRoom, answerAi, accessItem, askItem, requirePassword, showPassword, newPassword;
     static ToolStripMenuItem idle15, idle60, idle240, idleNever, copyItem, autostart;
     static IconWindow iconWindow;
     static MethodInfo showMenu;
     static readonly Dictionary<string, AskForm> asks = new Dictionary<string, AskForm>();
     static readonly Text L = ChooseText();
-    static string iconPath = "", code = "", name = "", link = "", password = "", devices = "";
+    static string iconPath = "", code = "", name = "", link = "", roomLink = "", password = "", devices = "";
     static string agentId = "", relaysOpen = "", relaysAll = "", localAddress = "", lastFailed = "", waiting = "", version = "";
     static int idle, tried, connected, failed;
     static bool access, ask, askForced, haveState, haveDetails, showPending, asking, exiting, publicSeen, lanShared;
@@ -103,13 +105,13 @@ public static class UrletcTray
     {
         public string Title, NoRoom, RoomHeader, TerminalAccess, AskBefore, Password;
         public string RequirePassword, ShowPassword, NewPassword, TurnOffIdle, After, Never;
-        public string Rename, CopyLink, ChangeRoom, OpenAi, StartWithWindows, Quit;
+        public string Rename, CopyLink, ChangeRoom, OpenRoom, AnswerAi, StartWithWindows, Quit;
         public string WordRoom, NoRoomTip, TipConnected, TipAccessOff;
         public string RoomStateOn, RoomStateOff, NoRoomState;
         public string NotifyOpened, NotifyChanged, NotifyIdle, NotifyWrongPw, NotifyRefused, NotifyError;
         public string ErrorSetting, ErrorRoom;
         // Reasons the agent gives in English; null keeps its own words.
-        public string NoBrowser, BrowserFailed, BrowserOld, StaysOff, OffNotSaved;
+        public string StaysOff, OffNotSaved;
         public string AskPrompt, Allow, Deny, PasswordFor, Copy, Close;
         public string RenameTitle, RenameHelp, RenameButton, BadName;
         public string JoinTitle, JoinHelp, RoomBoxName, Cancel, JoinButton, NotARoom;
@@ -149,7 +151,8 @@ public static class UrletcTray
             Rename = "Rename\u2026",
             CopyLink = "Copy link",
             ChangeRoom = "Change room\u2026",
-            OpenAi = "Open AI chat",
+            OpenRoom = "Open room in browser",
+            AnswerAi = "Answer the AI chat",
             StartWithWindows = "Start with Windows",
             Quit = "Quit",
             WordRoom = "room",
@@ -246,7 +249,8 @@ public static class UrletcTray
             Rename = "Renomear\u2026",
             CopyLink = "Copiar link",
             ChangeRoom = "Trocar de sala\u2026",
-            OpenAi = "Abrir chat de IA",
+            OpenRoom = "Abrir a sala no navegador",
+            AnswerAi = "Responder ao chat de IA",
             StartWithWindows = "Iniciar com o Windows",
             Quit = "Sair",
             WordRoom = "sala",
@@ -261,9 +265,6 @@ public static class UrletcTray
             NotifyIdle = "O acesso ao terminal foi desligado depois de {0} sem uso.",
             NotifyWrongPw = "V\u00e1rias senhas erradas para este computador.",
             NotifyRefused = "V\u00e1rios dispositivos pediram para se conectar e nenhum foi permitido. Novos pedidos s\u00e3o recusados por 5 minutos.",
-            NoBrowser = "n\u00e3o h\u00e1 Chrome nem Edge neste computador.",
-            BrowserFailed = "o navegador n\u00e3o respondeu. Tente de novo.",
-            BrowserOld = "o navegador \u00e9 antigo demais para a janela do chat de IA. Atualize-o.",
             StaysOff = "esta conta \u00e9 de administrador, e a pergunta sobre isso n\u00e3o p\u00f4de ser mostrada.",
             OffNotSaved = "foi desligado, mas isso n\u00e3o p\u00f4de ser salvo: volta ligado na pr\u00f3xima vez que o urletc abrir.",
             NotifyError = "{0} falhou: {1}",
@@ -348,7 +349,8 @@ public static class UrletcTray
             Rename = "Cambiar nombre\u2026",
             CopyLink = "Copiar enlace",
             ChangeRoom = "Cambiar de sala\u2026",
-            OpenAi = "Abrir chat de IA",
+            OpenRoom = "Abrir la sala en el navegador",
+            AnswerAi = "Responder al chat de IA",
             StartWithWindows = "Iniciar con Windows",
             Quit = "Salir",
             WordRoom = "sala",
@@ -363,9 +365,6 @@ public static class UrletcTray
             NotifyIdle = "El acceso a la terminal se desactiv\u00f3 despu\u00e9s de {0} sin uso.",
             NotifyWrongPw = "Varias contrase\u00f1as incorrectas para este equipo.",
             NotifyRefused = "Varios dispositivos pidieron conectarse y no se permiti\u00f3 ninguno. Los nuevos se rechazan durante 5 minutos.",
-            NoBrowser = "no hay Chrome ni Edge en este equipo.",
-            BrowserFailed = "el navegador no respondi\u00f3. Int\u00e9ntalo otra vez.",
-            BrowserOld = "el navegador es demasiado antiguo para la ventana del chat de IA. Actual\u00edzalo.",
             StaysOff = "esta cuenta es de administrador, y la pregunta sobre eso no se pudo mostrar.",
             OffNotSaved = "se desactiv\u00f3, pero no se pudo guardar: vuelve activado la pr\u00f3xima vez que se abra urletc.",
             NotifyError = "{0} fall\u00f3: {1}",
@@ -643,6 +642,12 @@ public static class UrletcTray
         devices = f[6];
         ask = f[7] == "1";
         askForced = f.Length >= 11 && f[10] == "1";
+        // Empty: this computer has no browser to ask a chat site in.
+        string answers = f.Length >= 12 ? f[11] : "";
+        answerAi.Visible = answers.Length > 0;
+        answerAi.Checked = answers == "1";
+        roomLink = f.Length >= 13 ? f[12] : "";
+        openRoom.Enabled = roomLink.Length > 0;
         password = f[8];
         int minutes;
         idle = int.TryParse(f[9], NumberStyles.Integer, CultureInfo.InvariantCulture, out minutes) && minutes >= 0 ? minutes : 0;
@@ -717,10 +722,7 @@ public static class UrletcTray
     static string Reason(string s)
     {
         string known = null;
-        if (s.StartsWith("Chrome or Edge was not found", StringComparison.Ordinal)) known = L.NoBrowser;
-        else if (s.StartsWith("The browser did not", StringComparison.Ordinal)) known = L.BrowserFailed;
-        else if (s.StartsWith("This browser is too old", StringComparison.Ordinal)) known = L.BrowserOld;
-        else if (s.StartsWith("Terminal access stays off", StringComparison.Ordinal)) known = L.StaysOff;
+        if (s.StartsWith("Terminal access stays off", StringComparison.Ordinal)) known = L.StaysOff;
         else if (s.StartsWith("Terminal access is off, but", StringComparison.Ordinal)) known = L.OffNotSaved;
         return known ?? s;
     }
@@ -730,7 +732,6 @@ public static class UrletcTray
         if (key == "access") return L.TerminalAccess;
         if (key == "autostart") return L.StartWithWindows;
         if (key == "room" || key == "join") return L.ErrorRoom;
-        if (key == "ai") return L.OpenAi;
         return L.ErrorSetting;
     }
 
@@ -927,13 +928,28 @@ public static class UrletcTray
         copyItem.Enabled = false;
         ToolStripMenuItem changeRoom = new ToolStripMenuItem(L.ChangeRoom, null, delegate { OpenJoin(""); });
         autostart = new ToolStripMenuItem(L.StartWithWindows, null, delegate { Say("autostart\t" + (autostart.Checked ? "0" : "1")); });
-        ToolStripMenuItem openAi = new ToolStripMenuItem(L.OpenAi, null, delegate { Say("ai"); });
+        openRoom = new ToolStripMenuItem(L.OpenRoom, null, delegate { OpenInBrowser(); });
+        openRoom.Enabled = false;
+        answerAi = new ToolStripMenuItem(L.AnswerAi, null, delegate { Say("ai\t" + (answerAi.Checked ? "0" : "1")); });
         ToolStripMenuItem quit = new ToolStripMenuItem(L.Quit, null, delegate { Say("quit"); ExitTray(); });
         menu.Items.AddRange(new ToolStripItem[] {
-            header, details, openAi, new ToolStripSeparator(), accessItem, askItem, passwords, idleMenu,
+            header, openRoom, details, new ToolStripSeparator(), accessItem, askItem, passwords, idleMenu, answerAi,
             rename, copyItem, changeRoom, autostart, new ToolStripSeparator(), quit,
         });
         return menu;
+    }
+
+    // This computer's room in the person's own browser.
+    static void OpenInBrowser()
+    {
+        if (!roomLink.StartsWith("https://", StringComparison.Ordinal) && !roomLink.StartsWith("http://", StringComparison.Ordinal)) return;
+        try
+        {
+            ProcessStartInfo open = new ProcessStartInfo(roomLink + "?app");
+            open.UseShellExecute = true;
+            Process.Start(open);
+        }
+        catch (Win32Exception e) { Balloon(L.Title, string.Format(L.NotifyError, L.OpenRoom, e.Message)); }
     }
 
     static ToolStripMenuItem IdleItem(int minutes)

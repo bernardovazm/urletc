@@ -2,9 +2,12 @@
 
 export const TERM_VERSION: number
 export const TERM_KIND: 'shell'
+export const ANSWERS_KIND: 'answers'
+/** The two rooms of a code. */
+export type RoomKind = typeof TERM_KIND | typeof ANSWERS_KIND
 export const TERM_RELAYS: string[]
 export const STUN_SERVERS: RTCIceServer[]
-export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; EXEC: number; ERR: number; EXIT: number; WAIT: number }
+export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; EXEC: number; ERR: number; EXIT: number; WAIT: number; ASK: number }
 export const MAX_IN: number
 export const MAX_PAYLOAD: number
 
@@ -37,7 +40,12 @@ export function shellLink(origin: string, code: string, agent?: string): string
 export function parseShellLink(input: unknown): ShellTarget | null
 export function isOldShellLink(input: unknown): boolean
 export function parseRoomInput(input: unknown): string | null
-export function deriveShellRoom(code: string): Promise<{ roomId: string; password: string; psk: Uint8Array<ArrayBuffer> }>
+export interface DerivedRoom {
+  roomId: string
+  password: string
+  psk: Uint8Array<ArrayBuffer>
+}
+export function deriveShellRoom(code: string): Promise<DerivedRoom & { answers: DerivedRoom }>
 export function deviceCode(pubRaw: Uint8Array): Promise<string>
 export function agentId(pubRaw: Uint8Array): Promise<string>
 export function pinKey(derived: { roomId: string }, name: string): Promise<string>
@@ -50,6 +58,15 @@ export function signWith(privateKey: CryptoKey, data: Uint8Array<ArrayBuffer>): 
 export function verifyWith(pubRaw: Uint8Array<ArrayBuffer>, sig: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Promise<boolean>
 export function newEphemeral(): Promise<CryptoKeyPair>
 export function rawPublic(pair: CryptoKeyPair): Promise<Uint8Array<ArrayBuffer>>
+
+/** A device's join to a verified hello, and the channel it opens. */
+export function makeJoin(o: {
+  kind: RoomKind
+  roomId: string
+  psk: Uint8Array
+  h: { eph: Uint8Array<ArrayBuffer>; transcript: Uint8Array<ArrayBuffer>; fps: [string, string] }
+  dev: { pub: Uint8Array; privateKey: CryptoKey }
+}): Promise<{ channel: TermChannel; message: Record<string, string | number> }>
 
 export class TermChannel {
   static create(shared: ArrayBuffer, psk: Uint8Array, transcriptHash: Uint8Array, agent: boolean): Promise<TermChannel>
@@ -67,6 +84,7 @@ export function openTermChannel(o: {
 }): Promise<TermChannel>
 
 export function encodeJson(v: unknown): Uint8Array<ArrayBuffer>
+export function askParts(text: string): Generator<string>
 export function decodeJson(b: Uint8Array): unknown
 export function encodeSize(cols: number, rows: number): Uint8Array<ArrayBuffer>
 export function decodeSize(b: Uint8Array): { cols: number; rows: number } | null

@@ -25,7 +25,7 @@ function liveMedia(): boolean {
  */
 export function idleForReload(): boolean {
   if (updateHeld() || liveMedia() || document.documentElement.dataset.closeGuard === 'on') return false
-  return document.visibilityState === 'hidden' || !document.querySelector('.peer-state.ok')
+  return document.visibilityState === 'hidden' || !document.querySelector('.peer .dot.ok')
 }
 
 export function updateHeld(): boolean {

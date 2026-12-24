@@ -12,14 +12,18 @@
 
 export const TERM_VERSION = 3
 export const TERM_KIND = 'shell'
+/** The kind of a code's other room, where a computer answers the AI chat (deriveShellRoom's
+ *  `answers`): apart from the shell room, whose connections each take one request. */
+export const ANSWERS_KIND = 'answers'
 // The rendezvous relays of src/p2p/session.ts (NOSTR_RELAYS); scripts/term-check.mjs asserts
 // the two lists agree, since the agent cannot import session.ts.
 export const TERM_RELAYS = ['wss://relay.snort.social', 'wss://bucket.coracle.social', 'wss://purplerelay.com']
 export const STUN_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }]
 
 /** Frame types. OUT, ERR, STATE and EXIT come from the agent; IN, RESIZE and EXEC from the
- *  device; BYE from either. */
-export const F = { OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9 }
+ *  device; BYE from either. ASK, from either, is the answers room's only one between STATE and
+ *  BYE. */
+export const F = { OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9, ASK: 10 }
 export const MAX_IN = 4096 // bytes of keyboard input per frame
 // Plaintext is padded to one of these sizes, so frame length shows a size class and never a
 // keystroke count or a password's length.
@@ -166,15 +170,17 @@ export function parseRoomInput(input) {
 /** The Trystero room, its SDP password and the channel pre-shared key of a code's shell room.
  *  The relays publish a hash of the room id, so anyone watching them can test guesses at the
  *  code offline; PBKDF2 makes each guess cost 200k HMACs, as the app's code rooms do, under
- *  its own salt, so a table built for the app's rooms does not open shell rooms. */
+ *  its own salt, so a table built for the app's rooms does not open shell rooms. `answers` is
+ *  the same for the code's answers room, under labels of its own. */
 export async function deriveShellRoom(code) {
   const base = await crypto.subtle.importKey('raw', enc.encode(code), 'PBKDF2', false, ['deriveBits'])
   const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: SALT, iterations: KDF_ITERATIONS }, base, 256))
-  return {
-    roomId: `shell3-${toB64u(await hkdf(seed, SALT, 'room', 16))}`,
-    password: toB64u(await hkdf(seed, SALT, 'sdp', 16)),
-    psk: await hkdf(seed, SALT, 'psk', 32),
-  }
+  const room = async (prefix, label) => ({
+    roomId: `${prefix}-${toB64u(await hkdf(seed, SALT, `${label}room`, 16))}`,
+    password: toB64u(await hkdf(seed, SALT, `${label}sdp`, 16)),
+    psk: await hkdf(seed, SALT, `${label}psk`, 32),
+  })
+  return { ...(await room('shell3', '')), answers: await room('answers3', 'answers ') }
 }
 
 /** The first 8 hex of SHA-256 of a device's key: what the agent and its notifications call
@@ -242,6 +248,51 @@ export async function verifyWith(pubRaw, sig, data) {
 
 export const newEphemeral = () => crypto.subtle.generateKey({ name: 'X25519' }, false, ['deriveBits'])
 export const rawPublic = async (pair) => new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))
+
+/** An agent's signed hello on one connection: `message` to send, and the ephemeral pair and the
+ *  transcript that acceptJoin needs. `fps` are the connection's DTLS fingerprints, the agent's
+ *  first; `keys` is {id, pub, privateKey}. */
+export async function makeHello({ kind, roomId, keys, fps, name, os, pw, ask }) {
+  const eph = await newEphemeral()
+  const ephRaw = await rawPublic(eph)
+  const hello = helloTranscript(kind, roomId, ephRaw, fps[0], fps[1], name, os, pw, ask)
+  const sig = await signWith(keys.privateKey, hello)
+  const message = { t: 'hello', v: TERM_VERSION, kind, ak: toB64u(keys.pub), eph: toB64u(ephRaw), sig: toB64u(sig), name, os, pw: pw ? 1 : 0, ask: ask ? 1 : 0 }
+  return { eph, ephRaw, hello, message }
+}
+
+const b64 = (s, n) => {
+  try {
+    const b = fromB64u(String(s ?? ''))
+    return b.length === n ? b : null
+  } catch {
+    return null
+  }
+}
+
+/** The channel of a device's join to `made` (makeHello's result), with the device's key as hex,
+ *  or {error}. */
+export async function acceptJoin({ kind, roomId, fps, psk, made, data }) {
+  const eph = b64(data?.eph, 32)
+  const dev = b64(data?.dev, 32)
+  const sig = b64(data?.sig, 64)
+  if (data?.t !== 'join' || data?.v !== TERM_VERSION || !eph || !dev || !sig) return { error: 'bad handshake' }
+  const join = joinTranscript(kind, roomId, eph, made.ephRaw, fps[1], fps[0])
+  if (!(await verifyWith(dev, sig, join))) return { error: 'bad signature' }
+  const channel = await openTermChannel({ ephPair: made.eph, theirEph: eph, psk, hello: made.hello, join, agent: true })
+  return { channel, dev: toHex(dev), code: await deviceCode(dev) }
+}
+
+/** A device's join to a verified hello `h` ({eph, transcript, fps}, this side's fingerprint
+ *  first), and the channel it opens. `dev` is {pub, privateKey}. */
+export async function makeJoin({ kind, roomId, psk, h, dev }) {
+  const pair = await newEphemeral()
+  const eph = await rawPublic(pair)
+  const join = joinTranscript(kind, roomId, eph, h.eph, h.fps[0], h.fps[1])
+  const sig = await signWith(dev.privateKey, join)
+  const channel = await openTermChannel({ ephPair: pair, theirEph: h.eph, psk, hello: h.transcript, join, agent: false })
+  return { channel, message: { t: 'join', v: TERM_VERSION, eph: toB64u(eph), dev: toB64u(dev.pub), sig: toB64u(sig) } }
+}
 
 // ---------- channel ----------
 //
@@ -341,6 +392,17 @@ export async function openTermChannel({ ephPair, theirEph, psk, hello, join, age
 }
 
 export const encodeJson = (v) => enc.encode(JSON.stringify(v))
+/** Text in pieces that each fit an ASK frame, with 300 bytes left for the rest of its message;
+ *  at least one, so an empty text is said too. */
+export function* askParts(text) {
+  let i = 0
+  do {
+    let n = 16_000
+    while (encodeJson(text.slice(i, i + n)).length > MAX_PAYLOAD - 300) n >>= 1
+    yield text.slice(i, i + n)
+    i += n
+  } while (i < text.length)
+}
 export const decodeJson = (b) => JSON.parse(new TextDecoder().decode(b))
 export const encodeSize = (cols, rows) => {
   const b = new Uint8Array(4)

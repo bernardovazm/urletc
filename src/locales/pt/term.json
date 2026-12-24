@@ -105,5 +105,8 @@
   "Down": "Seta para baixo",
   "Up": "Seta para cima",
   "Right": "Seta para a direita",
-  "Ctrl+] moves here from the terminal": "Ctrl+] traz o foco do terminal para cá"
+  "Ctrl+] moves here from the terminal": "Ctrl+] traz o foco do terminal para cá",
+  "Open its room in the browser:": "Abrir a sala dele no navegador:",
+  "Stop answering the AI chat there:": "Parar de responder ao chat com IA dali:",
+  "It also answers the AI chat in the message box, for every device in the room, with no key or account.": "Ele também responde ao chat com IA da caixa de mensagem, para todos os dispositivos da sala, sem chave nem conta."
 }

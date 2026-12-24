@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rolldown } from 'rolldown'
-import { extensionFiles } from './term-ai.mjs'
+import { appExtension } from './term-ai.mjs'
 import { trysteroClock } from './trystero-clock.mjs'
 
 export const TERM_AGENT = 'urletc.mjs'
@@ -46,8 +46,8 @@ export async function bundleTermAgent(commit = buildCommit()) {
         // so the bytes match a Linux build of the same commit.
         __URLETC_WIN_HELPER__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-win.cs'), 'utf8').replace(/\r\n/g, '\n')),
         __URLETC_WIN_TRAY__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-tray.cs'), 'utf8').replace(/\r\n/g, '\n')),
-        // The browser extension `urletc ai` loads.
-        __URLETC_EXTENSION__: JSON.stringify(extensionFiles()),
+        // The browser extension that answers the AI chat (term-ai.mjs).
+        __URLETC_EXTENSION__: JSON.stringify(appExtension()),
         __URLETC_ICON__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'urletc.ico')).toString('base64')),
       },
     },

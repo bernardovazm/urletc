@@ -10,8 +10,8 @@ export interface OpenScreen {
   name: string
   /** The last lines of the screen and its scrollback, up to the cursor. */
   read(): string
-  /** Types `text` into the shell, as keys would. */
-  type(text: string): void
+  /** Types `text` into the shell, as keys would: false while it is not connected. */
+  type(text: string): boolean
 }
 
 export const openScreens = new Set<OpenScreen>()

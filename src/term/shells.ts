@@ -17,6 +17,8 @@ import { icon, namedIcon } from '../shell/icons'
 import { button, copyText, el, waitingText } from '../shell/ui'
 
 type Derived = Awaited<ReturnType<typeof core.deriveShellRoom>>
+/** A code's shell room, or its answers room, where its computers answer the AI chat (ask.ts). */
+type Kind = core.RoomKind
 
 /** One computer whose urletc answered in the room. `id` is its agent id (16 hex); `pw` is
  *  set when it requires a password, `ask` when someone there approves each device. */
@@ -73,7 +75,7 @@ const flag = (v: unknown): boolean | null => (v === undefined || v === 0 ? false
 
 /** The hello that came on connection `pc` in shell room `roomId`, or null when it is not one
  *  or its signature does not cover this connection, name, OS and options. */
-export async function readHello(data: unknown, pc: RTCPeerConnection | undefined, roomId: string): Promise<Hello | null> {
+export async function readHello(data: unknown, pc: RTCPeerConnection | undefined, roomId: string, kind: Kind = core.TERM_KIND): Promise<Hello | null> {
   const h = data as { [k: string]: unknown } | null
   const ak = bytes(h?.ak, 32)
   const eph = bytes(h?.eph, 32)
@@ -82,11 +84,11 @@ export async function readHello(data: unknown, pc: RTCPeerConnection | undefined
   const os = typeof h?.os === 'string' ? h.os : ''
   const pw = flag(h?.pw)
   const ask = flag(h?.ask)
-  if (h?.t !== 'hello' || h.v !== core.TERM_VERSION || h.kind !== core.TERM_KIND || !ak || !eph || !sig || pw === null || ask === null) return null
+  if (h?.t !== 'hello' || h.v !== core.TERM_VERSION || h.kind !== kind || !ak || !eph || !sig || pw === null || ask === null) return null
   if (core.normName(name) !== name || !core.OSES.includes(os)) return null
   const fps = core.dtlsFingerprints(pc)
   if (!fps) return null
-  const transcript = core.helloTranscript(core.TERM_KIND, roomId, eph, fps[1], fps[0], name, os, pw, ask)
+  const transcript = core.helloTranscript(kind, roomId, eph, fps[1], fps[0], name, os, pw, ask)
   if (!(await core.verifyWith(ak, sig, transcript))) return null
   return { ak, eph, id: await core.agentId(ak), name, os, pw, ask, fps, transcript }
 }
@@ -135,21 +137,21 @@ type Th = { [k: string]: string | number }
  *  already, which the agent sent as that connection opened. */
 export interface ShellRoomUse {
   /** Resolves to the derived room once it is joined; rejects with why it could not be. */
-  ready: Promise<Derived>
+  ready: Promise<core.DerivedRoom>
   peers(): Record<string, RTCPeerConnection>
   sendTh(data: Th, target: string): Promise<unknown>
   sendTf(data: Uint8Array<ArrayBuffer>, target: string): Promise<unknown>
   onHello: ((data: unknown, peerId: string) => void) | null
   onFrame: ((data: unknown, peerId: string) => void) | null
   onLeave: ((peerId: string) => void) | null
-  /** Takes connection `peerId` for a join of this user's. The agent takes one join per
-   *  connection, and a frame from it reaches every user, so a terminal and a command must
-   *  never answer the same hello: false when another user of the page holds it. */
+  /** Takes connection `peerId` for a join of this user's. The agent takes one join per hello,
+   *  and a frame from it reaches every user, so a terminal and a command must never answer the
+   *  same one: false when another user of the page holds it. */
   claim(peerId: string): boolean
   unclaim(peerId: string): void
-  /** Marks connection `peerId` as spent: a command's join used it, and the agent takes one
-   *  join per connection and closes it once the command ends. Its next connection's hello
-   *  follows within seconds, so lists keep the computer meanwhile. */
+  /** Marks connection `peerId` as spent: a command's join answered its hello, or this page is
+   *  about to close it. The computer's next hello comes on that connection once the command
+   *  ends, or on a new one within seconds, so lists keep the computer meanwhile. */
   spend(peerId: string): void
   spent(peerId: string): boolean
   /** Stops this user. The room is left once no list or terminal of the page uses it; the
@@ -159,7 +161,7 @@ export interface ShellRoomUse {
 
 interface Joined {
   room: Room
-  derived: Derived
+  derived: core.DerivedRoom
   th: { send(data: Th, o: { target: string }): Promise<unknown> }
   tf: { send(data: Uint8Array<ArrayBuffer>, o: { target: string }): Promise<unknown> }
 }
@@ -176,7 +178,8 @@ interface Hub {
 const hubs = new Map<string, Hub>()
 const leaving = new Map<string, Promise<void>>()
 
-function openHub(code: string, relayOnly: boolean): Hub {
+function openHub(code: string, relayOnly: boolean, kind: Kind): Hub {
+  const key = `${kind}/${code}`
   let closed = false
   const hub: Hub = {
     users: new Set(),
@@ -192,15 +195,17 @@ function openHub(code: string, relayOnly: boolean): Hub {
     },
   }
   hub.ready = (async () => {
-    await leaving.get(code)
+    await leaving.get(key)
     const engine = await import('../p2p/session')
-    const [derived] = await Promise.all([shellRoom(code), engine.clockSynced()])
+    const [both] = await Promise.all([shellRoom(code), engine.clockSynced()])
+    const derived = kind === core.TERM_KIND ? both : both.answers
     if (closed) throw new Error(t('This room could not be joined.'))
     const room = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
     const th = room.makeAction<Th>('th')
     const tf = room.makeAction<Uint8Array<ArrayBuffer>>('tf')
     th.onMessage = (data, ctx) => {
       hub.hellos.set(ctx.peerId, data)
+      hub.spent.delete(ctx.peerId)
       for (const u of [...hub.users]) u.onHello?.(data, ctx.peerId)
     }
     tf.onMessage = (data, ctx) => {
@@ -217,12 +222,14 @@ function openHub(code: string, relayOnly: boolean): Hub {
   return hub
 }
 
-/** Joins `code`'s shell room for one list or terminal, or shares this page's join of it. */
-export function useShellRoom(code: string, relayOnly: boolean): ShellRoomUse {
-  let hub = hubs.get(code)
+/** Joins `code`'s shell room, or its answers room, for one list or terminal, or shares this
+ *  page's join of it. */
+export function useShellRoom(code: string, relayOnly: boolean, kind: Kind = core.TERM_KIND): ShellRoomUse {
+  const key = `${kind}/${code}`
+  let hub = hubs.get(key)
   if (!hub) {
-    hub = openHub(code, relayOnly)
-    hubs.set(code, hub)
+    hub = openHub(code, relayOnly, kind)
+    hubs.set(key, hub)
   }
   const h = hub
   let onHello: ShellRoomUse['onHello'] = null
@@ -255,7 +262,10 @@ export function useShellRoom(code: string, relayOnly: boolean): ShellRoomUse {
       return true
     },
     unclaim(peerId) {
-      if (h.claims.get(peerId) === use) h.claims.delete(peerId)
+      if (h.claims.get(peerId) !== use) return
+      h.claims.delete(peerId)
+      // Its hello was never answered, or another came since: the others passed it over meanwhile.
+      if (h.hellos.has(peerId) && !h.spent.has(peerId)) for (const u of [...h.users]) if (u !== use) u.onHello?.(h.hellos.get(peerId), peerId)
     },
     spend(peerId) {
       h.spent.add(peerId)
@@ -264,16 +274,16 @@ export function useShellRoom(code: string, relayOnly: boolean): ShellRoomUse {
     async release() {
       if (released) return
       released = true
-      for (const [peerId, holder] of [...h.claims]) if (holder === use) h.claims.delete(peerId)
+      for (const peerId of [...h.claims.keys()]) use.unclaim(peerId)
       onHello = null
       use.onFrame = null
       use.onLeave = null
       if (!h.users.delete(use) || h.users.size) return
-      if (hubs.get(code) === h) hubs.delete(code)
+      if (hubs.get(key) === h) hubs.delete(key)
       const done = h.close()
-      leaving.set(code, done)
+      leaving.set(key, done)
       await done
-      if (leaving.get(code) === done) leaving.delete(code)
+      if (leaving.get(key) === done) leaving.delete(key)
     },
   }
   h.users.add(use)
@@ -293,15 +303,17 @@ interface Watch {
   close(): Promise<void>
 }
 
-// How long a list keeps a computer whose connection a finished command closed.
-const REJOIN_MS = 10_000
+// How long a list keeps a computer whose connection this page closed, or a command's agent did. It
+// is back in 1 to 5 s, but one offer in a hundred or so fails, and Trystero makes the next one
+// only 23 s later.
+const REJOIN_MS = 45_000
 
-// Every list of one code in this page shares a watch.
+// Every list of one room in this page shares a watch.
 const watches = new Map<string, Watch>()
 
-function openWatch(code: string, relayOnly: boolean): Watch {
+function openWatch(code: string, relayOnly: boolean, kind: Kind): Watch {
   let closed = false
-  const use = useShellRoom(code, relayOnly)
+  const use = useShellRoom(code, relayOnly, kind)
   const w: Watch = {
     subs: new Set(),
     list: [],
@@ -337,7 +349,7 @@ function openWatch(code: string, relayOnly: boolean): Watch {
       while (box.has && !closed && inbox.get(peerId) === box) {
         const d = box.next
         box.has = false
-        const h = await readHello(d, use.peers()[peerId], roomId)
+        const h = await readHello(d, use.peers()[peerId], roomId, kind)
         if (!h || closed || inbox.get(peerId) !== box) continue
         byPeer.set(peerId, { id: h.id, name: h.name, os: h.os, pw: h.pw, ask: h.ask, peerId })
         update()
@@ -351,10 +363,14 @@ function openWatch(code: string, relayOnly: boolean): Watch {
       use.onHello = (data, peerId) => void hear(data, peerId, derived.roomId).catch(() => {})
       use.onLeave = (peerId) => {
         inbox.delete(peerId)
-        // A connection a command ended comes back within seconds, under a new peer id.
-        if (use.spent(peerId))
+        // The next connection has the same peer id: only an entry no hello has replaced by then
+        // goes.
+        const was = byPeer.get(peerId)
+        if (was && use.spent(peerId))
           setTimeout(() => {
-            if (!closed && byPeer.delete(peerId)) update()
+            if (closed || byPeer.get(peerId) !== was) return
+            byPeer.delete(peerId)
+            update()
           }, REJOIN_MS)
         else if (byPeer.delete(peerId)) update()
       }
@@ -372,19 +388,28 @@ function openWatch(code: string, relayOnly: boolean): Watch {
  * Reports the computers in `code`'s shell room, sorted by name, to `onChange` until the
  * returned stop is called; `onError` gets why the room could not be joined (relay only without
  * a relay, for one). `relayOnly` is the device's setting, as the console and view.ts read it.
- * The stop resolves once the room is left, after which the same page can join it again.
+ * The stop resolves once the room is left, after which the same page can join it again. With
+ * `kind` it is the computers that answer the AI chat.
  */
-export function watchShells(code: string, relayOnly: boolean, onChange: (list: ShellAgent[]) => void, onError: (message: string) => void = () => {}): () => Promise<void> {
-  let w = watches.get(code)
+export function watchShells(
+  code: string,
+  relayOnly: boolean,
+  onChange: (list: ShellAgent[]) => void,
+  onError: (message: string) => void = () => {},
+  kind: Kind = core.TERM_KIND,
+): () => Promise<void> {
+  const key = `${kind}/${code}`
+  let w = watches.get(key)
   if (!w) {
-    w = openWatch(code, relayOnly)
-    watches.set(code, w)
+    w = openWatch(code, relayOnly, kind)
+    watches.set(key, w)
   }
   const watch = w
   const sub: Sub = {
     onChange: (list) => {
       // For the console, which says so where the room's link is copied.
-      if (list.length) window.dispatchEvent(new CustomEvent('wt:computers', { detail: { code, open: list.filter((a) => !a.pw && !a.ask).map((a) => a.name) } }))
+      if (list.length && kind === core.TERM_KIND)
+        window.dispatchEvent(new CustomEvent('wt:computers', { detail: { code, open: list.filter((a) => !a.pw && !a.ask).map((a) => a.name) } }))
       onChange(list)
     },
     onError,
@@ -398,7 +423,7 @@ export function watchShells(code: string, relayOnly: boolean, onChange: (list: S
   })
   return async () => {
     if (!watch.subs.delete(sub) || watch.subs.size) return
-    if (watches.get(code) === watch) watches.delete(code)
+    if (watches.get(key) === watch) watches.delete(key)
     await watch.close()
   }
 }

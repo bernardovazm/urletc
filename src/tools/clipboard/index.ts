@@ -251,7 +251,8 @@ const tool: ToolModule = {
     // Ctrl/Cmd+V from working anywhere in the app while the card is open.
     const onPaste = (e: ClipboardEvent) => {
       if (!e.clipboardData || isTextField(document.activeElement)) return
-      e.preventDefault()
+      // A picture or a file is also the console's, which puts it by the message box to send.
+      if (!e.clipboardData.files.length) e.preventDefault()
       void handlePaste(e.clipboardData).then(render)
     }
     document.addEventListener('paste', onPaste)

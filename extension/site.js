@@ -11,6 +11,7 @@ const DRIVERS = {
     asked: 'user-query',
     answers: 'model-response',
     body: 'message-content',
+    picture: 'input-area-v2 img[src^="blob:"]',
   },
   'chatgpt.com': {
     editor: 'textarea#mobile-composer-prompt, #prompt-textarea[contenteditable="true"]',
@@ -21,10 +22,14 @@ const DRIVERS = {
     asked: '[data-message-role="user"], [data-message-author-role="user"]',
     answers: '[data-message-role="assistant"], [data-message-author-role="assistant"]',
     body: '[data-assistant-markdown-root], .markdown',
+    picture: '[data-composer-image-attachment-preview], form img[src^="blob:"]',
+    uploading: '[data-composer-image-upload-status]',
   },
 }
 const EDITOR_MS = 40_000 // a site that shows no box by then wants a sign-in or a check
 const STEP_MS = 400 // between looks at the page; ticks come faster, for the frames
+const PICTURE_MS = 8_000 // a site that shows no pasted picture by then takes none
+const UPLOAD_MS = 45_000
 const START_MS = 60_000
 const SETTLE_MS = 1_200
 const REFILL_MS = 12_000
@@ -63,6 +68,17 @@ function fill(editor, text) {
   return whole()
 }
 
+/** Pastes pictures, given as data URLs, into the site's box, as a person would. */
+function attach(editor, images) {
+  const data = new DataTransfer()
+  images.forEach((url, i) => {
+    const [head, body] = url.split(',')
+    const type = /^data:(image\/(?:png|jpeg|webp));base64$/.exec(head)?.[1]
+    if (type) data.items.add(new File([Uint8Array.from(atob(body), (c) => c.charCodeAt(0))], `image-${i + 1}.${type.slice(6)}`, { type }))
+  })
+  if (data.items.length) editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'ask' || !site) return
   let step = null // what each tick runs
@@ -87,6 +103,10 @@ chrome.runtime.onConnect.addListener((port) => {
       // A conversation already begun, whose messages are not on the page yet or not any more:
       // the person may have opened another of theirs in this tab, which is not typed into.
       const missing = m.path && !lastNode?.isConnected && (location.pathname !== m.path || !answers().length)
+      // ChatGPT asks a visitor to sign in after a few answers, in a box over a chat that takes
+      // nothing more until it is closed.
+      // Pictures a stopped question left in the box would go with this one.
+      if (editor && m.path && (asking() || one(site.picture))) return fail('lost')
       if (editor && !missing) {
         // Someone signed in is moved to a chat the site does not save before anything is typed;
         // the worker then asks again there. A visitor has no history, and that address would
@@ -101,9 +121,30 @@ chrome.runtime.onConnect.addListener((port) => {
         before = answers().length
         askedBefore = asked()
         if (!fill(editor, m.prompt)) return fail('fill')
-        step = waitSend
+        step = m.images?.length ? attachAll(editor) : waitSend
       } else if (editor && Date.now() - t0 > 8_000) fail('lost')
       else if (Date.now() - t0 > EDITOR_MS) fail('signin')
+    }
+    // A paste into a page still starting is lost, so it is repeated until the pictures show;
+    // then their upload ends before the question goes. ChatGPT gives a visitor a few pictures
+    // and then a box asking to sign in.
+    const attachAll = (editor) => {
+      const from = Date.now()
+      let pasted = 0
+      let whole = 0 // since when they all show with no upload going, which starts a moment later
+      return () => {
+        const now = Date.now()
+        const shown = document.querySelectorAll(site.picture).length
+        if (asking() || (!shown && now - from > PICTURE_MS) || now - from > UPLOAD_MS) return fail('pictures')
+        if (shown) {
+          if (shown < m.images.length || (site.uploading && one(site.uploading))) whole = 0
+          else if (!whole) whole = now
+          else if (now - whole > SETTLE_MS) step = waitSend
+        } else if (now - pasted > 1_000) {
+          pasted = now
+          attach(editor, m.images)
+        }
+      }
     }
     // Sent means the question shows in the conversation.
     const taken = () => {

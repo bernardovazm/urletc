@@ -24,6 +24,8 @@ export interface Preset {
   keyUrl?: string
   /** A server on this computer, which the browser asks before reaching. */
   local?: boolean
+  /** Its models take images. */
+  sees?: boolean
   /** Context budget in characters: a small model's window holds less. */
   budget: number
   /** Who receives what is sent, and on what terms. */
@@ -50,6 +52,7 @@ export const PRESETS: Preset[] = [
     model: 'gemini-3.5-flash-lite',
     models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
     keyUrl: 'https://aistudio.google.com/apikey',
+    sees: true,
     budget: 24_000,
     note: () => t('Free key from Google AI Studio, about 500 answers a day. On the free tier Google may use what is sent to improve its products.'),
   },
@@ -62,6 +65,7 @@ export const PRESETS: Preset[] = [
     model: 'openrouter/free',
     models: ['openrouter/free', 'z-ai/glm-5.3:free', 'google/gemma-4-31b-it:free'],
     keyUrl: 'https://openrouter.ai/settings/keys',
+    sees: true,
     budget: 24_000,
     note: () => t('Many models behind one account; free models allow about 50 answers a day, and some of their providers may train on what is sent.'),
   },
@@ -74,6 +78,7 @@ export const PRESETS: Preset[] = [
     model: 'gpt-5-mini',
     models: ['gpt-5-mini', 'gpt-5'],
     keyUrl: 'https://platform.openai.com/api-keys',
+    sees: true,
     budget: 24_000,
     note: () => t('Paid per use. OpenAI does not train on API requests by default and keeps them up to 30 days.'),
   },
@@ -85,6 +90,7 @@ export const PRESETS: Preset[] = [
     model: 'claude-sonnet-5-6',
     models: ['claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-opus-5-6'],
     keyUrl: 'https://platform.claude.com/settings/keys',
+    sees: true,
     budget: 24_000,
     note: () => t('Paid per use. The key is sent from this page, which Anthropic allows when asked to.'),
   },
@@ -109,6 +115,7 @@ export const PRESETS: Preset[] = [
     model: 'mistral-small-latest',
     models: ['mistral-small-latest', 'mistral-medium-latest'],
     keyUrl: 'https://console.mistral.ai/api-keys',
+    sees: true,
     budget: 24_000,
     note: () => t('The free plan may use what is sent for training unless that is turned off in its settings.'),
   },
@@ -164,7 +171,8 @@ export const preset = (id: string): Preset => PRESETS.find((p) => p.id === id) ?
 /** The ones that need a key, a server of one's own or a model download. */
 export const ADVANCED = PRESETS.filter((p) => p.kind !== 'paste')
 
-export type Msg = { role: 'user' | 'assistant'; content: string }
+/** `images` are data URLs. */
+export type Msg = { role: 'user' | 'assistant'; content: string; images?: string[] }
 
 export interface StreamRequest {
   preset: Preset
@@ -259,13 +267,20 @@ export async function* stream(r: StreamRequest): AsyncGenerator<string> {
     const messages: Msg[] = []
     for (const m of r.messages) {
       const last = messages[messages.length - 1]
-      if (last?.role === m.role) last.content += `\n\n${m.content}`
-      else messages.push({ ...m })
+      if (last?.role === m.role) {
+        last.content += `\n\n${m.content}`
+        last.images = [...(last.images ?? []), ...(m.images ?? [])]
+      } else messages.push({ ...m })
     }
+    const source = (url: string) => ({ type: 'base64', media_type: url.slice(5, url.indexOf(';')), data: url.slice(url.indexOf(',') + 1) })
+    const turns = messages.map(({ role, content, images }) => ({
+      role,
+      content: images?.length ? [...images.map((url) => ({ type: 'image', source: source(url) })), { type: 'text', text: content }] : content,
+    }))
     const res = await call(p, 'https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: headers(p, r.key),
-      body: JSON.stringify({ model: r.model, max_tokens: 8192, system: r.system, messages, stream: true }),
+      body: JSON.stringify({ model: r.model, max_tokens: 8192, system: r.system, messages: turns, stream: true }),
       signal: r.signal,
     })
     for await (const e of events(res)) {
@@ -281,10 +296,14 @@ export async function* stream(r: StreamRequest): AsyncGenerator<string> {
     }
     return
   }
+  const messages = r.messages.map(({ role, content, images }) => ({
+    role,
+    content: images?.length ? [{ type: 'text', text: content }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))] : content,
+  }))
   const res = await call(p, `${p.base}/chat/completions`, {
     method: 'POST',
     headers: headers(p, r.key),
-    body: JSON.stringify({ model: r.model, messages: [{ role: 'system', content: r.system }, ...r.messages], stream: true }),
+    body: JSON.stringify({ model: r.model, messages: [{ role: 'system', content: r.system }, ...messages], stream: true }),
     signal: r.signal,
   })
   // A server that ignores stream answers in one piece.

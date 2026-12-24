@@ -24,15 +24,26 @@ export class SiteError extends Error {
   }
 }
 
-/** What to tell the person about a SiteError. */
-export function siteErrorText(code: string, site: string): string {
+/** What to tell the person about a SiteError. `name` is the computer that was asking, if one was. */
+export function siteErrorText(code: string, site: string, name = ''): string {
+  if (name) {
+    if (code === 'signin') return t('{site} wants something first on {name}, usually a check or signing in. Do it in its window there, then ask again.', { site, name })
+    if (code === 'ask') return t('{name} asks before each device. Open its terminal once under Shells and allow this device there, then ask again.', { name })
+    if (code === 'password') return t('No password given.')
+    if (code === 'wrong') return t('Wrong password.')
+    if (code === 'browser') return t('The browser on {name} did not start.', { name })
+    if (code === 'full') return t('{name} is answering several questions already. Try again in a moment.', { name })
+    if (code === 'away' || code === 'closed') return t('{name} went away before the answer ended.', { name })
+    if (code === 'load') return t('{site} did not open on {name}. Check its connection.', { site, name })
+    if (code !== 'busy' && code !== 'silent' && code !== 'long') return t('{site} may have changed its page, and {name} could not ask there.', { site, name })
+  }
   if (code === 'signin') return t('{site} wants something first, usually signing in. Do it in its tab, then ask again.', { site })
   if (code === 'busy') return t('{site} is still writing an earlier answer.', { site })
   if (code === 'load') return t('{site} did not open. Check the connection.', { site })
   if (code === 'reload') return t('The extension was updated. Reload this page to use it.')
   if (code === 'silent' || code === 'long') return t('{site} did not finish an answer. See what its tab shows.', { site })
   if (code === 'closed') return t("{site}'s tab was closed or reloaded before the answer ended.", { site })
-  return t('{site} may have changed its page, and the extension could not ask there. Copy and paste still works.', { site })
+  return t('{site} may have changed its page, and the extension could not ask there.', { site })
 }
 
 type Event = { id: string; ev: string; version?: string; dropped?: boolean; sites?: string[]; ways?: Record<string, Way>; text?: string; code?: string }
@@ -122,7 +133,15 @@ export const showSite = (site: string): void => post({ id: crypto.randomUUID(), 
 
 /** Asks a site and yields its reply so far, whole each time. `fresh` starts a new chat there;
  *  otherwise the question continues the one this page began. `own` uses the person's account. */
-export async function* askSite(o: { site: string; prompt: string; fresh: boolean; own: boolean; signal: AbortSignal; onSent: () => void }): AsyncGenerator<string> {
+export async function* askSite(o: {
+  site: string
+  prompt: string
+  images: string[]
+  fresh: boolean
+  own: boolean
+  signal: AbortSignal
+  onSent: () => void
+}): AsyncGenerator<string> {
   if (o.signal.aborted) return
   const queue: Event[] = []
   let wake = () => {}
@@ -134,7 +153,7 @@ export async function* askSite(o: { site: string; prompt: string; fresh: boolean
   const stop = () => post({ id, op: 'stop' })
   o.signal.addEventListener('abort', stop)
   try {
-    post({ id, op: 'ask', site: o.site, prompt: o.prompt, fresh: o.fresh, own: o.own })
+    post({ id, op: 'ask', site: o.site, prompt: o.prompt, images: o.images, fresh: o.fresh, own: o.own })
     // The first answer comes once its tab is open, which takes a busy computer several seconds.
     // A copy of the content script cut off by an update says so itself; silence this long means
     // the extension is gone.

@@ -32,6 +32,8 @@ const COMMANDS: [() => string, string][] = [
   [() => t('Require a password, which it shows:'), `node ${AGENT} password on`],
   [() => t('Turn terminal access off after 15 minutes unused:'), `node ${AGENT} idle 15`],
   [() => t('Turn terminal access off, which ends every shell there at once:'), `node ${AGENT} access off`],
+  [() => t('Open its room in the browser:'), `node ${AGENT} open`],
+  [() => t('Stop answering the AI chat there:'), `node ${AGENT} ai off`],
   [() => t('Stop it:'), `node ${AGENT} stop`],
   [() => t("Another computer's terminal in this one; paste its link when asked:"), `node ${AGENT} connect -`],
   [() => t('One command there, which exits with its exit code:'), `node ${AGENT} run - -- hostname`],
@@ -230,6 +232,7 @@ function render(container: HTMLElement, ctx: ToolContext, code: string | null): 
   const open = !!container.querySelector<HTMLDetailsElement>('details.term-more')?.open
   container.replaceChildren(
     el('p', { text: intro }),
+    small(t('It also answers the AI chat in the message box, for every device in the room, with no key or account.')),
     ...(system === 'other' ? [el('p', { class: 'term-elsewhere small', text: t('This device runs neither Windows nor Linux: get the program on the computer to reach.') })] : []),
     ...(system === 'linux' ? [] : [...(system === 'other' ? [heading(t('Windows'))] : []), ...windowsSteps(ctx, code)]),
     ...(system === 'windows' ? [] : [...(system === 'other' ? [heading(t('Linux, or Node.js'))] : []), ...nodeSteps(ctx, system, code)]),

@@ -19,6 +19,8 @@
 // which is the only way a visible peer becomes a reachable one.
 
 import {
+  AudioLines,
+  BotMessageSquare,
   CaptionsOff,
   Check,
   ChevronDown,
@@ -29,9 +31,10 @@ import {
   Dices,
   Download,
   Eye,
+  FileText,
   Image as ImageIcon,
-  Link as LinkIcon,
   LayoutGrid,
+  Link as LinkIcon,
   Lock,
   Maximize,
   Mic,
@@ -46,8 +49,8 @@ import {
   Plug,
   Plus,
   Power,
-  RadioTower,
   QrCode,
+  RadioTower,
   RefreshCw,
   ScreenShare,
   ScreenShareOff,
@@ -82,7 +85,7 @@ import { markActivity } from './attention'
 import type { CaptionsHandle } from './captions'
 import { createContext } from './context'
 import { currentId, registry, type RoomCaps, type ToolManifest, type ToolModule } from './registry'
-import type { AiHost, AiPanel, FeedItem } from './ai/types'
+import type { AiChat, AiHost, FeedItem } from './ai/types'
 import { Router } from './router'
 import { setStudio, type SourceKind, type StageLayout, type StreamMeta, type StudioController, type StudioSource } from './studio'
 import { DISPLAY_MEDIA_OPTIONS, screenShareSupport } from './screen-share'
@@ -138,12 +141,12 @@ const MAX_HISTORY_PROMPTS = 8 // simultaneous "they asked for earlier messages" 
 const MAX_PENDING_STREAMS = 16
 const INVITE_TIMEOUT = 90_000 // an invite nobody answers stops claiming to be pending
 const MAX_INBOUND_INVITES = 8 // prompts on screen at once, so a peer cannot paper the feed
-// A #/join/<code> route, with the flags it may carry after "?" ("p=1", "private", "ai"). A second
+// A #/join/<code> route, with the flags it may carry after "?" ("p=1", "private", "ai", "app"). A second
 // "?" counts as "&": "?private" typed onto a link that already ends in "?p=1" still reads.
 const JOIN_PATH = /^\/join\/([A-Za-z0-9-]{2,64})(?:\?([A-Za-z0-9=&?]{0,40}))?$/
 const joinFlags = (query = '') => {
   const q = new URLSearchParams(query.replace(/\?/g, '&'))
-  return { presence: q.get('p') === '1', private: q.has('private'), ai: q.has('ai') }
+  return { presence: q.get('p') === '1', private: q.has('private'), ai: q.has('ai'), app: q.has('app') }
 }
 
 export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<void> {
@@ -164,9 +167,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // given it would show it in its tray.
   const roomSubs = new Set<(code: string | null) => void>()
   const toolCode = () => (codeLabel && !(memberRoom && codeLabel === memberRoom.code) ? codeLabel : null)
+  /** Every code this page was told of, for keeping them out of what goes to a model: the feed still
+   *  names rooms left since. */
+  const knownCodes = new Set<string>()
   const setCodeLabel = (code: string) => {
     if (code === codeLabel) return
     codeLabel = code
+    if (code) knownCodes.add(code)
     for (const fn of [...roomSubs]) {
       try {
         fn(toolCode())
@@ -516,6 +523,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const belowView = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight
   /** Whether the newest item was in view when the feed last scrolled or its content changed. */
   let atBottom = true
+  /** Whether a line under the start screen was asked for, and is what is being read. */
+  let readsEnd = false
+  const follows = () => readsEnd || !empty.isConnected
   let seenHeight = 0
   let seenTop = 0
   const syncJumpLatest = () => {
@@ -531,7 +541,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** Makes a change that can grow the newest item or shrink the feed, and keeps the newest
    *  item in view if it was. */
   const keepBottom = (change: () => void) => {
-    const follow = belowView() <= AT_BOTTOM_PX && !empty.isConnected
+    const follow = belowView() <= AT_BOTTOM_PX && follows()
     change()
     if (follow) feed.scrollTop = feed.scrollHeight
   }
@@ -556,16 +566,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     m.box.addEventListener('click', m.close)
     closeBtn.focus()
   }
-  feed.addEventListener('click', (e) => {
-    const img = (e.target as HTMLElement).closest<HTMLImageElement>('img.preview')
-    if (img) openLightbox(img)
-  })
-  feed.addEventListener('keydown', (e) => {
-    const img = (e.target as HTMLElement).closest<HTMLImageElement>('img.preview')
-    if (!img || (e.key !== 'Enter' && e.key !== ' ')) return
-    e.preventDefault()
-    openLightbox(img)
-  })
+  const opensPreviews = (root: HTMLElement) => {
+    root.addEventListener('click', (e) => {
+      const img = (e.target as HTMLElement).closest<HTMLImageElement>('img.preview')
+      if (img) openLightbox(img)
+    })
+    root.addEventListener('keydown', (e) => {
+      const img = (e.target as HTMLElement).closest<HTMLImageElement>('img.preview')
+      if (!img || (e.key !== 'Enter' && e.key !== ' ')) return
+      e.preventDefault()
+      openLightbox(img)
+    })
+  }
+  opensPreviews(feed)
   // Every preview in the feed, a tool card's included, opens by keyboard too.
   new MutationObserver(() => {
     for (const img of feedInner.querySelectorAll<HTMLImageElement>('img.preview:not([tabindex])')) {
@@ -613,7 +626,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const sizes = new ResizeObserver((changes) => {
       if (!feed.clientHeight) return
       seenHeight = feed.clientHeight
-      if (atBottom && !empty.isConnected && changes.some((c) => c.target === feed) && !feed.contains(document.activeElement)) feed.scrollTop = feed.scrollHeight
+      if (atBottom && follows() && changes.some((c) => c.target === feed) && !feed.contains(document.activeElement)) feed.scrollTop = feed.scrollHeight
       syncJumpLatest()
     })
     sizes.observe(feedInner)
@@ -696,7 +709,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     )
   /** The text a feed card stands for: a message's words, each line of a replayed history,
    *  or a tool's output, falling back to everything the card shows. */
+  const cardTexts = new WeakMap<HTMLElement, () => string>() // for a card that says its own
   const cardText = (node: HTMLElement): string => {
+    const own = cardTexts.get(node)
+    if (own) return own()
     const msgs = [...node.querySelectorAll<HTMLElement>('.msg')]
     if (msgs.length > 1) return msgs.map((m) => `${m.querySelector('.who')?.textContent ?? ''}: ${m.querySelector('.bubble')?.textContent ?? ''}`).join('\n')
     const bubble = node.querySelector<HTMLElement>('.bubble')
@@ -901,7 +917,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     feedInner.append(wrap)
     trimFeedSoon()
-    if (place !== 'quiet' || !empty.isConnected) feed.scrollTop = feed.scrollHeight
+    if (place !== 'quiet' || follows()) feed.scrollTop = feed.scrollHeight
     syncJumpLatest()
     return wrap
   }
@@ -1317,8 +1333,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     sideOffline.checked = offline
   }
 
-  /** Longer form for the states a row cannot explain in one word. The healthy states
-   *  explain themselves and carry no tooltip. */
+  /** Longer form for the states one word does not explain. */
   const PEER_STATE_TITLES: Record<string, string | undefined> = {
     reconnecting: tr('The connection dropped and the browser is trying to rebuild it.'),
     lost: tr('The connection is gone. This device reappears here if it comes back.'),
@@ -1334,8 +1349,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     connecting: () => tr('connecting'),
   }
 
+  // Said by the dot alone: they are how a row is when all is well, so a word under a name is
+  // always news.
+  const PEER_STATES_WELL = ['connected', 'visible']
+
   /**
-   * The row's state word and badge class. A dropped transport and a failed one are kept
+   * The row's state word and its class. A dropped transport and a failed one are kept
    * apart because a dropped one usually comes back on its own, and a connection that never
    * authenticated is kept apart from one that did, because the first never worked and the
    * second stopped working.
@@ -1346,7 +1365,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (trouble === 'disconnected') return ['reconnecting', ' warn']
     if (trouble === 'failed') return [p.ready ? 'lost' : 'unreachable', ' danger']
     if (p.ready && BROADCAST_TIERS.includes(tier)) return ['connected', ' ok']
-    return [p.ready ? 'visible' : 'connecting', '']
+    return p.ready ? ['visible', ' seen'] : ['connecting', '']
   }
 
   /** How many rows show `word`. The chip counts the words the rows render, so one device
@@ -1536,26 +1555,26 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (p.ready && p.pubKeyHex && !isVerified) ctl.append(button(icon(ShieldCheck), () => verifyPeer(p), 'icon sm', tr('Verify {who} by comparing safety numbers', { who })))
     if (p.deviceId) ctl.append(dropButton(p, tier, who))
     const [word, cls] = peerState(p, tier, pending)
-    const state = el('span', { class: `badge peer-state${cls}`, text: PEER_STATE_WORDS[word]?.() ?? word, title: PEER_STATE_TITLES[word] })
-    // Its own badge beside the state word rather than a different word, so 'connected' keeps
-    // meaning one thing whichever path the link took.
-    const relayed =
-      word === 'connected' && p.relay
-        ? el('span', { class: 'badge peer-relay', text: tr('relay'), title: tr('This link goes through the relay server and counts toward its monthly allowance.') })
-        : null
+    const said = PEER_STATE_WORDS[word]?.() ?? word
+    const states = [
+      ...(PEER_STATES_WELL.includes(word) ? [] : [el('span', { class: `badge peer-state${cls}`, text: said, title: PEER_STATE_TITLES[word] })]),
+      ...(word === 'connected' && p.relay
+        ? [el('span', { class: 'badge peer-relay', text: tr('relay'), title: tr('This link goes through the relay server and counts toward its monthly allowance.') })]
+        : []),
+    ]
     // In the presence list a peer is a stranger, and `name` is whatever they typed, so
     // a stranger could otherwise copy a paired device's name and its avatar initial and
     // sit one group below it looking identical. There, lead with the short fingerprint
     // of their identity key (which they cannot choose) and demote the claimed name.
     const anon = tier === 'presence' && !isVerified
     return el('div', { class: 'peer' }, [
-      el('span', { class: `dot ${p.ready ? 'on' : ''}` }),
+      el('span', { class: `dot${cls}`, role: 'img', 'aria-label': said, title: PEER_STATE_TITLES[word] ?? said }),
       el('div', { class: 'avatar', text: anon ? '?' : (p.name.trim()[0] || '?').toUpperCase() }),
       el('div', { class: 'who' }, [
         anon
           ? el('span', { class: 'name' }, [el('span', { class: 'fp', text: p.deviceId.slice(0, 6) }), el('span', { class: 'claimed', text: ` ${p.name.slice(0, 24)}` })])
           : el('span', { class: 'name', text: isVerified ? tr('{name} (verified)', { name: p.name }) : p.name }),
-        el('div', { class: 'peer-states' }, [state, ...(relayed ? [relayed] : [])]),
+        ...(states.length ? [el('div', { class: 'peer-states' }, states)] : []),
       ]),
       ctl,
     ])
@@ -1940,26 +1959,92 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         )
       : null
 
-  // The button comes with a line saying where the file is: a pasted image is only on this
-  // device until it is sent, and people took the card in their own feed for a message the
-  // others had received. Send sends it as well: `waiting` is what was attached and has not
-  // gone anywhere.
-  type Held = { name: string; card: HTMLElement; press: () => Promise<void> }
+  // What was attached and has not gone anywhere yet is shown over the message box, where Enter
+  // or Send sends it, as well as on its card, whose line says it is only on this device: people
+  // took a card in their own feed for a message the others had received.
+  interface Held {
+    file: File
+    name: string
+    card: HTMLElement
+    press: (() => Promise<void>) | null
+    /** The text being read in a picture, for the AI chat. */
+    text?: Promise<string>
+    line?: HTMLElement
+  }
   const waiting = new Set<Held>()
-  /** Sends what waits one after another: a room takes a limited number of files at a time, and
-   *  a card sent on its own meanwhile is skipped. */
+  /** Sent with Enter, and not its turn yet. */
+  const queued = new Set<Held>()
+  const tray = el('div', { class: 'tray hidden', role: 'group', 'aria-label': tr('Attached, not sent yet') })
+  opensPreviews(tray)
+  const renderTray = () => {
+    tray.classList.toggle('hidden', !waiting.size)
+    tray.replaceChildren(
+      ...[...waiting].map((w) => {
+        let sign: Element = icon(isAudioFile(w.file) ? AudioLines : FileText)
+        if (w.file.type.startsWith('image/')) {
+          const u = URL.createObjectURL(w.file)
+          sign = el('img', { class: 'preview', alt: w.name, src: u, title: tr('Show at full size'), tabindex: '0', role: 'button' })
+          for (const done of ['load', 'error']) sign.addEventListener(done, () => URL.revokeObjectURL(u))
+        }
+        return el('div', { class: 'tray-item' }, [
+          sign,
+          el('span', { class: 'small', text: w.name }),
+          button(
+            icon(X),
+            () => {
+              letGo(w)
+              ta.focus()
+            },
+            'icon sm',
+            tr('Do not send {name}', { name: w.name }),
+          ),
+        ])
+      }),
+    )
+  }
+  const hold = (w: Held) => {
+    if (!w.card.isConnected) return
+    waiting.add(w)
+    renderTray()
+  }
+  const letGo = (w: Held) => {
+    if (waiting.delete(w)) renderTray()
+  }
+  /** Its card was removed: it goes nowhere. */
+  const dropHeld = (w: Held) => {
+    queued.delete(w)
+    letGo(w)
+  }
+  /** Sends what waits one after another: a room takes a limited number of files at a time. They
+   *  leave the tray at once, so nothing sent or asked meanwhile takes them along; one whose card
+   *  sent it on its own is skipped, and one whose room was left meanwhile waits again. */
   let sendingHeld: Promise<void> = Promise.resolve()
   const sendHeld = (held: Held[]) => {
+    const rooms = openRooms().join()
+    for (const w of held) {
+      letGo(w)
+      queued.add(w)
+      if (w.line) w.line.textContent = tr('Sending...')
+    }
     sendingHeld = sendingHeld.then(async () => {
-      for (const w of held) if (waiting.has(w) && w.card.isConnected) await w.press()
+      for (const w of held) {
+        if (!queued.has(w)) continue
+        if (openRooms().join() === rooms) await w.press?.()
+        else {
+          queued.delete(w)
+          if (w.line) w.line.textContent = tr('Only on this device')
+          hold(w)
+        }
+      }
     })
   }
   const shownName = (f: File) => cleanFileName(f.name)
-  const sendFileBtn = (file: () => File, attached = false) => {
+  const sendFileBtn = (file: () => File, held?: Held) => {
     if (!p2pReady) return null
     const line = el('span', { class: 'sent-to muted small', text: tr('Only on this device') })
     const press = (): Promise<void> => {
-      for (const w of waiting) if (w.card === row) waiting.delete(w)
+      const waited = !!held && (queued.delete(held) || waiting.has(held))
+      if (held) letGo(held)
       const f = file()
       const rooms = openRooms() // where it was sent from, not where this ends up when the send settles
       line.textContent = tr('Sending...')
@@ -1973,6 +2058,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         })
         .then((keys) => {
           const n = keys.length
+          if (!n && waited) hold(held)
           // Nearby devices take a file only once someone there accepts it (FileOffer).
           const asked = keys.filter((k) => mergedPeers().find((x) => x.peer.pubKeyHex === k)?.tier === 'nearby')
           line.textContent = !n
@@ -1999,16 +2085,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
             })
         })
     }
-    const row = el('span', { class: 'row send-file' }, [button(tr('Send to devices'), () => void press(), 'ghost'), line])
-    if (attached) waiting.add({ name: shownName(file()) || tr('the file'), card: row, press })
-    return row
+    if (held) Object.assign(held, { press, line })
+    return el('span', { class: 'row send-file' }, [button(tr('Send to devices'), () => void press(), 'ghost'), line])
   }
 
   // Images that land in the feed are usually here for their text (screenshots of
   // errors, receipts, slides), so OCR runs proactively and, by default, the result
   // is already on the clipboard. Settings tunes it: copy / show / off.
   const ocrMode = getOcrMode
-  async function runOcrInto(blob: Blob, out: HTMLElement, copyAfter: boolean): Promise<void> {
+  async function runOcrInto(blob: Blob, out: HTMLElement, copyAfter: boolean): Promise<string> {
     out.classList.remove('hidden', 'ocr-out')
     out.textContent = tr('Reading text (OCR)...')
     try {
@@ -2028,8 +2113,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           /* clipboard blocked; the text is on the card anyway */
         }
       }
+      return clean
     } catch (e) {
       out.textContent = tr('OCR failed: {error}', { error: (e as Error).message })
+      return ''
     }
   }
   const ocrButton = (blob: () => Blob, out: HTMLElement) => button(tr('Run OCR'), () => void runOcrInto(blob(), out, false), 'ghost')
@@ -3632,7 +3719,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   async function launchTool(m: ToolManifest, focus = false) {
     // Built-in tools only: a Workshop tool's id is whatever its author typed.
     if (m.source === 'builtin') countView(m.id)
-    // The AI chat is a panel, not a card: its links, pins and launcher entry open that.
+    // The AI chat answers in the feed: its links, pins and launcher entry turn it on.
     if (m.id === 'ask-ai' && m.source === 'builtin') return setAiOpen(true)
     let mod: ToolModule | null = null
     const container = el('div')
@@ -3737,7 +3824,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       const m = registry.get(id)
       if (!m) continue // a pin left behind by a tool that is no longer registered
-      // The AI chat is a panel, so its pin closes it too.
+      // The AI chat is on or off, so its pin does both.
       const press = () => (m.id === 'ask-ai' && aiOpen ? setAiOpen(false) : void launchTool(m))
       const b = button(m.name, press, 'ghost tool-pin', tr('{description}. Pinned to the bar; unpin it under Tools.', { description: m.description ?? m.name }))
       b.dataset.tool = m.id
@@ -3746,6 +3833,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   // ---------- composer ----------
+  // While the AI chat is on, what is typed goes to it and its bar sits over the box.
+  let aiOpen = false
+  let aiOffered = (await getItem<boolean>('ai-offered')) ?? false
+  let aiChat: AiChat | null = null
+  let aiLoading: Promise<AiChat> | null = null
+  const aiSlot = el('div', { class: 'ai-slot' })
   const ta = el('textarea', {
     rows: '1',
     placeholder: p2pReady ? tr('Message your devices, or type / for tools') : tr('Type, or / for tools'),
@@ -3769,7 +3862,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const to = mergedPeers().filter((x) => x.peer.ready && BROADCAST_TIERS.includes(x.tier))
     const near = to.filter((x) => x.tier === 'nearby')
     const names = (list: typeof to) => namesOf(list.map((x) => x.peer.pubKeyHex))
-    if (!p2pReady) ta.placeholder = tr('Type, or / for tools')
+    if (aiOpen) ta.placeholder = aiChat ? tr('Ask {name} about this page, or anything', { name: aiChat.who() }) : tr('Ask the AI')
+    else if (!p2pReady) ta.placeholder = tr('Type, or / for tools')
     else if (!to.length) ta.placeholder = tr('Message your devices, or type / for tools')
     else if (near.length === to.length) ta.placeholder = tr('Message {names} (nearby), or type / for tools', { names: names(near) })
     else if (near.length) ta.placeholder = tr('Message {names} and, nearby, {others}', { names: names(to.filter((x) => x.tier !== 'nearby')), others: names(near) })
@@ -3781,17 +3875,26 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const fileInput = el('input', { type: 'file', multiple: '', class: 'hidden' }) as HTMLInputElement
   const imgInput = el('input', { type: 'file', accept: 'image/*', multiple: '', class: 'hidden' }) as HTMLInputElement
 
-  // Attachments already said to be waiting: once each.
-  const told = new WeakSet<object>()
+  let asked: string | null = null
   const send = (e?: Event) => {
     const text = ta.value.trim()
-    for (const w of waiting) if (!w.card.isConnected) waiting.delete(w)
-    const held = reachableCount() ? [...waiting] : []
-    // The button only: Enter in an empty box is too easy a slip to send a picture that was
-    // pasted here for its text.
+    const held = [...waiting]
+    if (aiOpen && !text.startsWith('/')) {
+      if (aiChat?.busy()) {
+        // The button says Stop meanwhile; what is being typed waits for the answer.
+        if (e) aiChat.stop()
+        return
+      }
+      // Pressed while the chat is still opening: asked once it is, if the box still says this.
+      if (!aiChat?.send(text, held)) return void (asked = text)
+      for (const w of held) letGo(w)
+      ta.value = ''
+      autosize()
+      return
+    }
     if (!text) {
-      if (e && held.length) sendHeld(held)
-      else if (e && waiting.size) toast(tr('No one connected'))
+      if (held.length && reachableCount()) sendHeld(held)
+      else if (held.length) toast(tr('No one connected'))
       return
     }
     if (text.startsWith('/')) {
@@ -3862,19 +3965,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     ta.value = ''
     autosize()
-    const untold = held.filter((w) => !told.has(w))
-    if (untold.length) {
-      for (const w of untold) told.add(w)
-      toast(
-        trp(untold.length, '{names} is still only on this device. Press Send again to send it.', '{names} are still only on this device. Press Send again to send them.', {
-          names: new Intl.ListFormat(locale(), { type: 'conjunction' }).format(untold.map((w) => w.name)),
-        }),
-      )
-    }
+    if (reachable) sendHeld(held)
   }
   // The list opens as soon as "/" is typed and narrows with each letter.
   ta.addEventListener('input', () => {
     autosize()
+    if (aiOpen) aiChat?.typing()
     if (/^\/[^/\n]*$/.test(ta.value)) {
       openTools(ta.value.slice(1).trim(), slashBtn, false, composer) // above the box, not over what is typed
       typedLauncher = true
@@ -3899,6 +3995,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const name = shownName(file) // as the other side will read it
     const { card, body } = collapsibleCard([el('strong', { text: name }), el('span', { class: 'muted small card-size', text: sizeText(file.size) })])
     const actions = el('div', { class: 'row' })
+    const held: Held = { file, name: name || tr('the file'), card, press: null }
     if (file.type.startsWith('image/')) {
       const u = URL.createObjectURL(file)
       const img = el('img', { class: 'preview', alt: name }) as HTMLImageElement
@@ -3910,10 +4007,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const mode = await ocrMode()
       if (mode === 'off') actions.append(ocrButton(() => file, out))
       else {
-        void runOcrInto(file, out, mode === 'copy')
+        held.text = runOcrInto(file, out, mode === 'copy')
         actions.append(copyBtn(() => out.textContent ?? ''))
       }
-      const sf = sendFileBtn(() => file, true)
+      const sf = sendFileBtn(() => file, held)
       if (sf) actions.append(sf)
       body.append(actions, out)
     } else if (isAudioFile(file)) {
@@ -3932,18 +4029,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         stt.retry,
         copyBtn(() => out.textContent ?? ''),
       )
-      const sf = sendFileBtn(() => file, true)
+      const sf = sendFileBtn(() => file, held)
       if (sf) actions.append(sf)
       body.append(actions, el('div', { class: 'row small stt-meta' }, [stt.lang, stt.redo]), out)
-      addCard(card, () => URL.revokeObjectURL(u))
+      addCard(card, () => {
+        URL.revokeObjectURL(u)
+        dropHeld(held)
+      })
+      if (p2pReady || aiOpen) hold(held)
       void runSttInto(file, stt)
       return
     } else {
-      const sf = sendFileBtn(() => file, true)
+      const sf = sendFileBtn(() => file, held)
       if (sf) actions.append(sf)
       body.append(actions)
     }
-    addCard(card)
+    addCard(card, () => dropHeld(held))
+    if (p2pReady || aiOpen) hold(held)
   }
   /** File names from a paste that carries file locations rather than files: text/uri-list,
    *  or text/plain made only of file:// URIs. At most 10, names only, decoded. */
@@ -4083,7 +4185,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     'icon composer-toggle',
     tr('Collapse / expand the message box (the controls stay)'),
   )
+  const sendBtn = button(tr('Send'), send, 'primary', tr('Send to every connected device (Enter)'))
+  // Hidden until this device has used the AI chat or met a computer with urletc: Tools has it too.
+  const aiBtn = button(
+    [icon(BotMessageSquare), el('span', { class: 'lbl', text: tr('AI') })],
+    () => setAiOpen(!aiOpen),
+    'ai-toggle ghost beside-stage hidden',
+    tr('Ask the AI from this box'),
+  )
+  aiBtn.setAttribute('aria-pressed', 'false')
   const composer = el('div', { class: 'composer' }, [
+    aiSlot,
+    tray,
     ta,
     el('div', { class: 'bar' }, [
       button(icon(Paperclip), () => fileInput.click(), 'icon beside-stage', tr('Attach a file')),
@@ -4099,9 +4212,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         : []),
       stopAll,
       slashBtn,
+      aiBtn,
       el('span', { class: 'spacer' }),
       composerCollapseBtn,
-      button(tr('Send'), send, 'primary', tr('Send to every connected device (Enter)')),
+      sendBtn,
     ]),
   ])
   const composerWrap = el('div', { class: 'composer-wrap' }, [composer, fileInput, imgInput])
@@ -4561,11 +4675,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // A mistyped code or an old link opens a room like any other, only empty: said once there has
   // been time to connect.
   const LOOK_MS = 15_000
+  /** Rooms where a computer runs urletc, which no roster lists. */
+  const withComputer = new Set<string>()
   let looking = 0
   function lookForOthers(code: string): void {
     window.clearTimeout(looking)
     looking = window.setTimeout(() => {
-      if (codeLabel === code && !offline && !(rosters.get('code') ?? []).length)
+      if (codeLabel === code && !offline && !withComputer.has(code) && !(rosters.get('code') ?? []).length)
         sys(tr('Nobody is in room {code} yet. Check the code with whoever sent it, or leave this page open for them.', { code: code.toUpperCase() }))
     }, LOOK_MS)
   }
@@ -4579,6 +4695,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // Normalised here, at the one place every route goes through, so the chip, the address
     // bar and the recent-rooms list always hold the same spelling of a code.
     const code = raw ? normalizeJoinCode(raw) : null
+    if (code) knownCodes.add(code)
     // Joins held back (rooms off, or relay only with no relay): the request is refused out
     // loud before anything is left, and kept to be joined once they can be. Joining nothing
     // would otherwise have cleared the stored code and the #/join link.
@@ -4953,6 +5070,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const openComputers = new Map<string, string[]>(Object.entries((await getItem<Record<string, string[]>>(OPEN_COMPUTERS).catch(() => undefined)) ?? {}))
   window.addEventListener('wt:computers', (e) => {
     const { code, open } = (e as CustomEvent<{ code: string; open: string[] }>).detail
+    withComputer.add(code)
     if ((openComputers.get(code) ?? []).join() === open.join()) return
     openComputers.delete(code)
     if (open.length) openComputers.set(code, open)
@@ -5549,8 +5667,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   ])
 
   // ---------- AI chat (src/shell/ai, ARCHITECTURE 4.6) ----------
-  // A panel beside the feed, loaded on first open. It reads the page through this host when a
-  // message is sent: the feed in order, the room without its code, and the codes to hide.
+  // Loaded when first turned on. It reads the page through this host when a message is sent:
+  // the feed in order, the room without its code, and the codes to hide.
   const msgItem = (m: HTMLElement): FeedItem => ({
     kind: 'message',
     from: m.querySelector('.who')?.textContent?.trim() ?? '',
@@ -5563,7 +5681,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const out: FeedItem[] = []
       for (const item of feedInner.querySelectorAll<HTMLElement>(':scope > .feed-item')) {
         const node = item.firstElementChild as HTMLElement | null
-        if (!node) continue
+        if (!node || node.dataset.ai === 'chat') continue
         if (node.classList.contains('sys')) {
           const text = node.textContent?.trim()
           if (text) out.push({ kind: 'line', text })
@@ -5595,47 +5713,87 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         if (list.length) lines.push(`${AI_TIER[tier]}: ${list.map((p) => `${p.name}${verified.has(p.pubKeyHex) ? ' (verified)' : ''}`).join(', ')}`)
       return lines.join('\n')
     },
-    codes: () => [codeLabel, memberRoom?.code ?? '', pendingCode].filter(Boolean),
+    codes: () => [...new Set([codeLabel, memberRoom?.code ?? '', pendingCode, ...knownCodes])].filter(Boolean),
     room: roomCaps,
     relayOnly,
     offline: () => offline,
-    watchFeed: (fn) => {
-      const mo = new MutationObserver(fn)
-      mo.observe(feedInner, { childList: true })
-      return () => mo.disconnect()
+    add: (node, o = {}) => {
+      if (o.text) cardTexts.set(node, o.text)
+      readsEnd ||= !!o.asked
+      addCard(node, o.gone, node.classList.contains('sys') ? 'quiet' : 'bottom')
     },
+    take: (node) => {
+      const item = node.closest('.feed-item')
+      if (!item) return
+      item.remove()
+      readsEnd = false
+      if ([...feedInner.querySelectorAll('.feed-item')].every((x) => x.firstElementChild?.classList.contains('sys'))) feedInner.append(empty)
+      syncJumpLatest()
+    },
+    keepEnd: keepBottom,
+    changed: () => syncAi(),
+    announce,
     close: () => setAiOpen(false),
   }
-  const aiAside = el('aside', { class: 'ai-panel hidden', 'aria-label': tr('AI chat') })
-  let aiPanel: Promise<AiPanel> | null = null
-  let aiOpen = false
   const loadAi = () =>
-    (aiPanel ??= import('./ai/panel')
-      .then((m) => m.mountAiPanel(aiAside, aiHost))
+    (aiLoading ??= import('./ai/chat')
+      .then((m) => {
+        aiChat = m.mountAiChat(aiHost)
+        aiSlot.append(aiChat.bar)
+        return aiChat
+      })
       .catch((e: unknown) => {
-        aiPanel = null
+        aiLoading = null
         throw e
       }))
-  function setAiOpen(v: boolean) {
-    const had = aiAside.contains(document.activeElement)
-    aiOpen = v
-    aiAside.classList.toggle('hidden', !v)
-    bodyEl.classList.toggle('ai-on', v)
-    void setItem('ai-open', v)
-    if (!v) {
-      if (had) (topbar.querySelector<HTMLElement>('.tool-pin[data-tool="ask-ai"]') ?? toolsBtn).focus()
-      return
-    }
-    // A phone has room for one drawer.
-    if (matchMedia('(max-width: 820px)').matches && sidebarOpen) setSidebarOpen(false)
-    void loadAi().then(
-      (p) => p.open(),
-      (e: unknown) => {
-        if (isStaleChunk(e)) location.reload()
-        else toast(tr('Failed: {error}', { error: (e as Error).message }))
-      },
-    )
+  const syncAi = () => {
+    const busy = aiOpen && !!aiChat?.busy()
+    setLabel(sendBtn, busy ? tr('Stop') : aiOpen ? tr('Ask') : tr('Send'))
+    sendBtn.title = busy ? tr('Stop the answer') : aiOpen ? tr('Ask the AI (Enter)') : tr('Send to every connected device (Enter)')
+    aiBtn.setAttribute('aria-pressed', String(aiOpen))
+    aiBtn.classList.toggle('hidden', !aiOffered)
+    aiSlot.classList.toggle('hidden', !aiOpen)
+    updateStatus()
   }
+  const offerAi = () => {
+    if (aiOffered) return
+    aiOffered = true
+    void setItem('ai-offered', true)
+    syncAi()
+  }
+  window.addEventListener('wt:computers', offerAi)
+  function setAiOpen(v: boolean, focus = true) {
+    if (v) offerAi()
+    aiOpen = v
+    asked = null
+    void setItem('ai-open', v)
+    syncAi()
+    if (!v) aiChat?.closed()
+    else
+      void loadAi().then(
+        async (chat) => {
+          if (!aiOpen) return
+          // The rooms used before this visit, which the clipboard or a card can still name.
+          // A word chosen as a code stays readable once its room is left.
+          for (const r of await recentRooms()) if (/\d/.test(r.code) || (r.code.length === CODE_LENGTH && /^[a-hj-km-np-z]+$/.test(r.code))) knownCodes.add(r.code)
+          const opened = chat.open(focus)
+          syncAi()
+          await opened
+          const text = asked
+          asked = null
+          if (aiOpen && text !== null && ta.value.trim() === text) send()
+        },
+        (e: unknown) => {
+          if (isStaleChunk(e)) location.reload()
+          else toast(tr('Failed: {error}', { error: (e as Error).message }))
+        },
+      )
+    if (focus) {
+      if (composerCollapsed) composerCollapseBtn.click()
+      ta.focus()
+    }
+  }
+  if (aiOffered) syncAi()
 
   // Sidebar is collapsible (and an overlay drawer on small screens). Auto-share stays in
   // the Connect modal because it only concerns paired devices; the sidebar carries the
@@ -5646,7 +5804,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     sidebarOpen = v
     void setItem('sidebar-open', v)
     applySidebar()
-    if (v && aiOpen && matchMedia('(max-width: 820px)').matches) setAiOpen(false)
   }
   statusChip.addEventListener('click', () => {
     setSidebarOpen(true)
@@ -5665,7 +5822,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   ])
   // Landmarks: the bar is the banner, the stage, feed and composer the main region, the
   // roster a complementary one, so a screen reader can jump between them.
-  const bodyEl = el('div', { class: 'body' }, [el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap]), aiAside, sidebar])
+  const bodyEl = el('div', { class: 'body' }, [el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap]), sidebar])
   const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen), 'icon roster-toggle', tr('Show / hide devices & people'))
   peopleBtn = peersBtn
   updateStatus()
@@ -5826,12 +5983,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     history.replaceState(history.state, '', `${location.pathname}${location.hash}`)
     setAiOpen(true)
     void loadAi().then((p) => p.signedIn(signInCode))
-  } else if (!stageView && (await getItem<boolean>('ai-open'))) setAiOpen(true)
+  } else if (!stageView && !logView && (await getItem<boolean>('ai-open'))) setAiOpen(true, false)
   new Router((path) => {
     const m = /^\/t\/([A-Za-z0-9_-]+)$/.exec(path)
     if (m) {
       const man = registry.get(m[1])
       if (man) void launchTool(man)
+      // The AI chat is part of the message box of whatever room this is, so the address is
+      // the room's.
+      if (man?.id === 'ask-ai' && !stageView && !logView) {
+        history.replaceState(null, '', `${location.pathname}${location.search}`)
+        syncCodeUrl()
+      }
       return
     }
     // A read-only page joins nothing, so arriving at a member or code link from it, or at a
@@ -5854,8 +6017,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (j && p2pReady) {
       const code = normalizeJoinCode(j[1])
       const wasPrivate = privateCode
-      // "ai" opens the AI chat too: `urletc ai` starts here (scripts/term-ai.mjs).
-      if (joinFlags(j[2]).ai) setAiOpen(true)
+      // The urletc app opens its room with "app" (scripts/urletc.mjs, openRoom); "ai" turns
+      // the AI chat on.
+      const flags = joinFlags(j[2])
+      if (flags.app || flags.ai) withComputer.add(code)
+      if (flags.ai) setAiOpen(true)
+      else if (flags.app) offerAi()
       if (joinFlags(j[2]).private) privateCode = code
       else if (privateCode === code) privateCode = ''
       if (privateCode !== wasPrivate) {
@@ -5909,7 +6076,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const file = files.find((f) => f.type.startsWith('image/')) ?? files.find(isAudioFile) ?? files[0]
     if (file) {
       e.preventDefault()
-      void handleAttach(file)
+      void handleAttach(file).then(() => {
+        // Enter sends it. A phone's keyboard would cover what was pasted.
+        if (document.activeElement === document.body && !matchMedia('(pointer: coarse)').matches) ta.focus()
+      })
       return
     }
     // A file copied in a Linux file manager (and some others) reaches the page as its

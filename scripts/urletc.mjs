@@ -12,7 +12,7 @@
 //   urletc agent [--no-tray] [options]           the agent in the foreground
 //   urletc connect [<link> | -]                   another computer's terminal, here
 //   urletc run [<link> | -] -- <command…>         one command there
-//   urletc ai                                     the app's AI chat in a browser window of its own
+//   urletc open | ai on|off                       its room in the browser; answering the AI chat
 //
 // `start` runs `agent` in the background. The agent sits in the shell room of an app room's
 // join code under this computer's name, and the room's Tools > Shells lists it. On Windows it
@@ -54,6 +54,7 @@
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import dgram from 'node:dgram'
+import http from 'node:http'
 import {
   appendFileSync,
   chmodSync,
@@ -78,7 +79,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { syncClock } from '../src/p2p/clock-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
 // A namespace import: on Linux none of it is called.
-import * as ai from './term-ai.mjs'
+import { appExtension, browserName, chatBrowser, findBrowser } from './term-ai.mjs'
+import { answersRoom } from './term-answers.mjs'
 import * as win from './term-win.mjs'
 
 const ORIGIN = process.env.URLETC_ORIGIN || 'https://urletc.vercel.app'
@@ -203,7 +205,7 @@ const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--no-lan] 
        ${RUN} agent [--no-tray] [--room <code|link>] [--name N] [--no-lan] [--allow-root]
        ${RUN} connect [<link> | -] [--no-lan] [--timeout S]
        ${RUN} run [<link> | -] [--no-lan] [--timeout S] -- <command…>
-       ${RUN} ai
+       ${RUN} open | ai on|off
 
 start keeps this computer's terminal reachable in the background, in the room whose code or
 link --room gives, under this computer's name${WIN ? ', with an icon in the notification area' : ''}. While terminal access is on,
@@ -226,11 +228,12 @@ or its agent id; a computer's password comes from URLETC_TERM_PASSWORD, or is as
 terminal. A link on the command line is visible to other users of this computer and stays in
 shell history: put it in URLETC_TERM_LINK or give "-" and paste it on standard input.
 
-ai opens the app's AI chat in a Chrome or Edge window of its own, in this computer's room,
-with the browser extension that asks ChatGPT and brings the answer back. It is signed in
-nowhere, needs no key, and leaves your own browser as it is.${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
+open opens this computer's room in your browser. With ai on, the default, this computer
+answers the AI chat of the message box there, for every device in the room: it asks
+ChatGPT in a Chrome or Edge window of its own, minimized, signed in nowhere, and leaves your own
+browser as it is. That needs no terminal access.${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
 
-const COMMANDS = ['start', 'agent', 'status', 'stop', 'access', 'room', 'ask', 'password', 'idle', 'name', 'allow', 'deny', 'connect', 'run', 'ai']
+const COMMANDS = ['start', 'agent', 'status', 'stop', 'access', 'room', 'ask', 'password', 'idle', 'name', 'allow', 'deny', 'connect', 'run', 'open', 'ai']
 /** The one-line reason a room given on the command line is refused with. */
 export const BAD_ROOM = "That is not a room link or code: give the room's link, or its code of 1 to 32 letters and digits."
 export const BAD_NAME = 'A name is 1 to 32 letters, digits and dashes.'
@@ -246,6 +249,7 @@ export function parseArgs(argv) {
     roomStdin: false,
     access: null,
     ask: null,
+    ai: null,
     password: '',
     idle: null,
     device: '',
@@ -261,7 +265,7 @@ export function parseArgs(argv) {
   const client = cmd === 'connect' || cmd === 'run'
   const configures = cmd === 'start' || cmd === 'agent'
   let i = cmd === argv[0] ? 1 : 0
-  if (cmd === 'access' || cmd === 'ask') {
+  if (cmd === 'access' || cmd === 'ask' || cmd === 'ai') {
     if (argv.length !== 2 || !['on', 'off'].includes(argv[1])) return { error: `${cmd} takes on or off` }
     o[cmd] = argv[1] === 'on'
     return o
@@ -535,10 +539,10 @@ function machineId() {
 const CONFIG_VERSION = 3
 
 function saveConfig(c) {
-  const { machine, code, name, lan, allowRoot, access, ask, password, idle, key } = c
+  const { machine, code, name, lan, allowRoot, access, ask, password, idle, ai, key } = c
   writePrivate(
     statePath('agent.json'),
-    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, noLan: !lan, allowRoot, access, ask, password: password || null, idle, key }, null, 2)}\n`,
+    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, noLan: !lan, allowRoot, access, ask, password: password || null, idle, ai, key }, null, 2)}\n`,
   )
 }
 
@@ -582,6 +586,7 @@ async function loadConfig() {
     ask: v3 && typeof c.ask === 'boolean' ? c.ask : ASK_DEFAULT,
     password: (v3 && core.normPassword(c.password)) || null,
     idle: v3 && Number.isInteger(c.idle) && c.idle >= 0 && c.idle <= IDLE_MAX ? c.idle : IDLE_DEFAULT,
+    ai: !(v3 && c.ai === false),
     key,
   }
   const stored = c && {
@@ -595,6 +600,7 @@ async function loadConfig() {
     ask: c.ask,
     password: c.password,
     idle: c.idle,
+    ai: c.ai,
     key: c.key,
   }
   if (JSON.stringify(stored) !== JSON.stringify(cfg)) saveConfig(cfg)
@@ -1279,7 +1285,7 @@ async function agent(o) {
   const audit = auditLog()
   const OS = WIN ? 'windows' : 'linux'
   const account = os.userInfo().username
-  const [{ joinRoom, getRelaySockets }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift'), syncClock(fetch, CLOCK_URL)])
+  const [{ joinRoom, getRelaySockets }, { RTCPeerConnection }, browser] = await Promise.all([import('trystero/nostr'), import('werift'), findBrowser(), syncClock(fetch, CLOCK_URL)])
   setInterval(() => void syncClock(fetch, CLOCK_URL), CLOCK_RESYNC_MS).unref()
   await watchRoute()
   const PC = peerConnection(RTCPeerConnection, cfg.lan, true)
@@ -1317,6 +1323,11 @@ async function agent(o) {
     return t
   }
   const link = () => (cfg.code ? core.shellLink(ORIGIN, cfg.code, keys.id) : '')
+  let lastRoom = { code: '', derived: null }
+  const derive = (code) => {
+    if (lastRoom.code !== code) lastRoom = { code, derived: core.deriveShellRoom(code) }
+    return lastRoom.derived
+  }
   const devices = () => [
     ...[...peers.values()].filter((p) => p.mode).map((p) => ({ code: p.code, kind: p.mode, since: p.since, connected: true })),
     ...[...shells.values()].filter((s) => !s.peer).map((s) => ({ code: s.code, kind: 'shell', since: s.since, connected: false })),
@@ -1335,6 +1346,8 @@ async function agent(o) {
     askForced: askForced(),
     password: cfg.password ? core.showPassword(cfg.password) : null,
     idle: cfg.idle,
+    ai: cfg.ai,
+    aiBrowser: browser ? browserName(browser) : '',
     waiting: [...questions.values()].map((q) => q.code),
     link: link(),
     agent: keys.id,
@@ -1360,6 +1373,8 @@ async function agent(o) {
       cfg.password ? core.showPassword(cfg.password) : '',
       String(cfg.idle),
       askForced() ? '1' : '0',
+      browser ? (cfg.ai ? '1' : '0') : '',
+      roomLink(cfg.code),
     ])
   // The tray's Details window: what the state line lacks, and what the agent can tell about
   // being reached. `open` shows the window; otherwise it refreshes one already open.
@@ -1620,13 +1635,16 @@ async function agent(o) {
       p.held = null
       if (p.gone) continue
       if (!yes) drop(p, why || 'denied', why === 'no answer' ? BYE.noAnswer : BYE.denied)
-      else
+      else {
+        // For a command that prints nothing: its limit counts from here, not the question's.
+        send(p, core.F.STATE, core.encodeJson({}))
         void Promise.resolve()
           .then(() => begin(p, req))
           .catch((e) => {
             process.stderr.write(`could not start: ${e?.code || e?.name || 'error'}\n`)
             drop(p, 'could not start')
           })
+      }
     }
     q.peers.clear()
     idleCheckpoint()
@@ -1779,9 +1797,12 @@ async function agent(o) {
     s.ended = true
     clearTimeout(s.linger)
     if (shells.get(s.dev) === s) shells.delete(s.dev)
-    if (s.peer) {
+    const p = s.peer
+    if (p) {
       flush(s)
-      drop(s.peer, why, bye)
+      // The last it put out goes ahead of the goodbye.
+      if (why === 'exited') void p.q.then(() => drop(p, why, bye))
+      else drop(p, why, bye)
     }
     audit('end', { device: s.code, why })
     showState()
@@ -1795,11 +1816,11 @@ async function agent(o) {
   }
 
   // ----- commands -----
-  async function startRun(p, command) {
+  async function startRun(p, command, again) {
     if (!roomFor(p)) return
     p.mode = 'run'
     p.since = Date.now()
-    const run = { p, paused: false, done: false, child: null, spawning: null, watch: watchStart(p.code) }
+    const run = { p, again, paused: false, done: false, child: null, spawning: null, watch: watchStart(p.code) }
     run.drained = () => {
       if (run.paused && p.backlog < RUN_PAUSE / 4) {
         run.paused = false
@@ -1859,13 +1880,14 @@ async function agent(o) {
   }
 
   /** Ends a command: whatever it left running is killed, and its device is let go once the
-   *  frames queued for it are out. Resolves once the kill is done. */
+   *  frames queued for it are out, or greeted again when it asked for that. Resolves once the
+   *  kill is done. */
   function endRun(run, why) {
     if (run.done) return run.killed
     run.done = true
     runs.delete(run)
     if (why !== 'finished') audit('end', { device: run.p.code, why })
-    if (!run.p.gone) void run.p.q.then(() => drop(run.p, why))
+    if (!run.p.gone) void run.p.q.then(() => (run.again ? restart(run.p) : drop(run.p, why)))
     showState()
     run.killed = track(
       Promise.resolve(run.spawning)
@@ -1879,7 +1901,7 @@ async function agent(o) {
   /** A request let through: the shell (with the input that came while it waited) or the
    *  command. */
   function begin(p, req) {
-    if (req.type !== core.F.RESIZE) return startRun(p, req.command)
+    if (req.type !== core.F.RESIZE) return startRun(p, req.command, req.again)
     const started = openShell(p, req.size)
     if (p.shell) for (const b of req.input) shellInput(p.shell, b)
     return started
@@ -1928,7 +1950,7 @@ async function agent(o) {
     if (ending || current !== r || peers.has(peerId)) return
     // No handshake deadline: a Tools > Shells list reads this hello and never joins, and stays
     // as long as it is open. capWatchers bounds how many such peers are held.
-    const p = { peerId, room: r, q: Promise.resolve(), backlog: 0, gone: false, frames: 0, mode: null, agent: false, gen: 0, hello: null }
+    const p = { peerId, room: r, q: Promise.resolve(), backlog: 0, gone: false, frames: 0, mode: null, agent: false, gen: 0, made: null }
     peers.set(peerId, p)
     capWatchers()
     if (p.gone) return
@@ -1944,6 +1966,16 @@ async function agent(o) {
     await sendHello(p)
   }
 
+  /** Starts a connection over once its command ended, with a fresh hello: the device's next join
+   *  is one like any other, without the seconds Trystero takes to connect the two anew. */
+  function restart(p) {
+    if (p.gone) return
+    p.gone = true
+    if (peers.get(p.peerId) === p) peers.delete(p.peerId)
+    showState()
+    p.room.greet(p.peerId)
+  }
+
   /**
    * Signs and sends a hello with the name, OS, password flag and ask flag as they are now, with
    * a fresh ephemeral key. Each call supersedes the ones before on that connection (gen): only
@@ -1953,34 +1985,13 @@ async function agent(o) {
   async function sendHello(p) {
     const gen = ++p.gen
     const r = p.room
-    const eph = await core.newEphemeral()
-    const ephRaw = await core.rawPublic(eph)
     const password = cfg.password
     const psk = password ? await passwordKey(r, password) : r.psk
     if (p.gone || p.gen !== gen || pwChanging || cfg.password !== password) return
-    const { name } = cfg
-    const ask = asking()
-    const hello = core.helloTranscript(core.TERM_KIND, r.roomId, ephRaw, p.fps[0], p.fps[1], name, OS, !!password, ask)
-    const sig = await core.signWith(keys.privateKey, hello)
+    const made = await core.makeHello({ kind: core.TERM_KIND, roomId: r.roomId, keys, fps: p.fps, name: cfg.name, os: OS, pw: !!password, ask: asking() })
     if (p.gone || p.gen !== gen) return
-    Object.assign(p, { eph, ephRaw, hello, psk, pw: !!password })
-    await r.th
-      .send(
-        {
-          t: 'hello',
-          v: core.TERM_VERSION,
-          kind: core.TERM_KIND,
-          ak: core.toB64u(keys.pub),
-          eph: core.toB64u(ephRaw),
-          sig: core.toB64u(sig),
-          name,
-          os: OS,
-          pw: password ? 1 : 0,
-          ask: ask ? 1 : 0,
-        },
-        { target: p.peerId },
-      )
-      .catch(() => drop(p, 'send failed'))
+    Object.assign(p, { made, psk, pw: !!password })
+    await r.th.send(made.message, { target: p.peerId }).catch(() => drop(p, 'send failed'))
   }
   /** A fresh hello on every connection still before its join, so lists watching the room show
    *  a new name, password flag or ask flag by agent id. Connections with a channel keep theirs.
@@ -1990,7 +2001,7 @@ async function agent(o) {
     for (const p of [...peers.values()]) {
       if (p.gone || p.agent || p.channel || p.joinTaken || p.room !== current) continue
       if (invalidate) {
-        p.hello = null
+        p.made = null
         p.gen++
         continue
       }
@@ -2012,18 +2023,13 @@ async function agent(o) {
       return
     }
     // A join to a hello a newer one replaced: the device reconnects and gets the new one.
-    if (!p.hello) return drop(p, 'stale handshake')
+    if (!p.made) return drop(p, 'stale handshake')
     p.joinTaken = true
-    const { gen, eph: myEph, ephRaw, hello, psk, pw } = p
-    const eph = b64(data?.eph, 32)
-    const dev = b64(data?.dev, 32)
-    const sig = b64(data?.sig, 64)
-    if (data?.t !== 'join' || data?.v !== core.TERM_VERSION || !eph || !dev || !sig) return drop(p, 'bad handshake')
-    const join = core.joinTranscript(core.TERM_KIND, r.roomId, eph, ephRaw, p.fps[1], p.fps[0])
-    if (!(await core.verifyWith(dev, sig, join))) return drop(p, 'bad signature')
-    const channel = await core.openTermChannel({ ephPair: myEph, theirEph: eph, psk, hello, join, agent: true })
-    p.dev = core.toHex(dev)
-    p.code = await core.deviceCode(dev)
+    const { gen, made, psk, pw } = p
+    const { channel, dev, code, error } = await core.acceptJoin({ kind: core.TERM_KIND, roomId: r.roomId, fps: p.fps, psk, made, data })
+    if (error) return drop(p, error)
+    p.dev = dev
+    p.code = code
     if (p.gone) return
     if (p.gen !== gen) return drop(p, 'stale handshake')
     p.channel = channel
@@ -2032,7 +2038,7 @@ async function agent(o) {
     // Refusing every join while someone guesses at the password. A device with the right one
     // opens STATE and reads why; one without opens nothing and is not counted again.
     if (pw && Date.now() < lockUntil) {
-      send(p, core.F.STATE, state)
+      send(p, core.F.STATE, state, true)
       return drop(p, 'locked', BYE.locked)
     }
     // Its first frame says shell or command; one that never comes is dropped.
@@ -2047,13 +2053,13 @@ async function agent(o) {
       return size && { type: core.F.RESIZE, size, input: [] }
     }
     if (f.type !== core.F.EXEC) return null
-    let command = null
+    let r = null
     try {
-      command = core.decodeJson(f.payload)?.cmd
+      r = core.decodeJson(f.payload)
     } catch {
       /* no request */
     }
-    return typeof command === 'string' && command.trim() ? { type: core.F.EXEC, command } : null
+    return typeof r?.cmd === 'string' && r.cmd.trim() ? { type: core.F.EXEC, command: r.cmd, again: r.again === 1 } : null
   }
 
   async function onFrame(r, data, peerId) {
@@ -2113,11 +2119,24 @@ async function agent(o) {
     }
   }
 
+  const answers = answersRoom({
+    cfg,
+    keys,
+    os: OS,
+    derive,
+    join: (d) => joinShellRoom(joinRoom, PC, d),
+    channelRoom,
+    asking,
+    allowed: (dev) => allowed.has(dev),
+    browser: browser && chatBrowser({ dir: statePath('ai'), files: typeof __URLETC_EXTENSION__ === 'object' ? __URLETC_EXTENSION__ : appExtension(), browser }),
+    audit,
+  })
+
   /** Whether the agent belongs in a room now: access on and a room known. */
   const wanted = () => !ending && cfg.access && !!cfg.code
   async function join() {
     const code = cfg.code
-    const d = await core.deriveShellRoom(code)
+    const d = await derive(code)
     if (!wanted() || current || cfg.code !== code) return
     const r = joinShellRoom(joinRoom, PC, d)
     current = r
@@ -2129,7 +2148,8 @@ async function agent(o) {
         const p = peers.get(peerId)
         if (p?.room === r) drop(p, why)
       })
-    r.room.onPeerJoin = (peerId) => guard(onPeer(r, peerId), peerId, 'bad handshake')
+    r.greet = (peerId) => guard(onPeer(r, peerId), peerId, 'bad handshake')
+    r.room.onPeerJoin = r.greet
     r.room.onPeerLeave = (peerId) => {
       const p = peers.get(peerId)
       if (p?.room === r) drop(p, 'disconnected')
@@ -2202,6 +2222,7 @@ async function agent(o) {
     }
     persist({ access: true })
     cfg.access = true
+    void answers.sync()
     audit('access-on')
     showState()
     await rejoin(null)
@@ -2214,6 +2235,7 @@ async function agent(o) {
     if (!cfg.access) return info()
     audit('access-off', why ? { why } : {})
     cfg.access = false
+    void answers.sync()
     armIdle()
     forgetDevices()
     const old = current
@@ -2251,6 +2273,7 @@ async function agent(o) {
       cfg.code = code
     } finally {
       // In a room either way: the new one, or the old one when the code could not be saved.
+      void answers.sync()
       await rejoin(old)
       showState()
     }
@@ -2277,6 +2300,8 @@ async function agent(o) {
     } finally {
       pwChanging = false
       rehello()
+      answers.changed(true)
+      void answers.sync()
       showState()
     }
     return info()
@@ -2287,11 +2312,13 @@ async function agent(o) {
       if (on === cfg.ask) return info()
       persist({ ask: on })
       cfg.ask = on
+      void answers.sync()
       audit(on ? 'ask-on' : 'ask-off')
       forgetRefusals()
       // Off means nobody is asked: the devices waiting go through as a new one would now.
       if (!asking()) for (const q of [...questions.values()]) decide(q, true, 'ask turned off')
       rehello()
+      answers.changed()
       showState()
       return info()
     })
@@ -2309,6 +2336,19 @@ async function agent(o) {
       return info()
     })
 
+  /** Whether this computer answers the AI chat of its room. */
+  const setAi = (on) =>
+    inTurn(() => {
+      if (on !== cfg.ai) {
+        persist({ ai: on })
+        cfg.ai = on
+        audit(on ? 'ai-on' : 'ai-off')
+        void answers.sync()
+      }
+      showState()
+      return info()
+    })
+
   /** Renames this computer; pins are per name, so devices that pinned the old one keep it. */
   const setName = (raw) =>
     inTurn(() => {
@@ -2319,6 +2359,7 @@ async function agent(o) {
         cfg.name = name
         audit('name', { name })
         rehello()
+        answers.changed()
         showState()
       }
       return info()
@@ -2341,7 +2382,7 @@ async function agent(o) {
     for (const q of questions.values()) clearTimeout(q.timer)
     endAll(BYE.stopped)
     if (WIN) win.coolHelper()
-    await sleep(600)
+    await Promise.all([answers.end(), sleep(600)])
     await current?.room.leave().catch(() => {})
     for (let i = 0; i < 10 && work.size; i++) await Promise.race([Promise.allSettled([...work]), sleep(60_000)])
     stopControl()
@@ -2397,6 +2438,10 @@ async function agent(o) {
       }
       if (op === 'password') return setPassword(req.to)
       if (op === 'idle') return setIdle(req.minutes)
+      if (op === 'ai') {
+        if (typeof req.on !== 'boolean') return { error: 'ai takes on: true or false' }
+        return setAi(req.on)
+      }
       if (op === 'name') return setName(req.name)
       if (op === 'allow' || op === 'deny') return answerDevice(req.device, op === 'allow')
       if (op === 'stop') {
@@ -2460,14 +2505,7 @@ async function agent(o) {
                 (e) => tray?.send(['join', 'failed', e?.message ?? String(e)]),
               )
           } else if (f[0] === 'ai') {
-            // A process of its own, so stopping the agent leaves the chat open.
-            const child = spawn(process.execPath, [...SELF_ARGV, 'ai'], { detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
-            let why = ''
-            child.stderr.setEncoding('utf8')
-            child.stderr.on('data', (s) => (why = (why + s).slice(-500)))
-            child.on('error', (e) => tray?.send(['notify', 'error', 'ai', e.message]))
-            child.on('close', (rc) => rc && tray?.send(['notify', 'error', 'ai', why.trim().split('\n').pop() ?? '']))
-            child.unref()
+            fromTray('setting', setAi(f[1] === '1'))
           } else if (f[0] === 'autostart') {
             try {
               win.setAutostart(f[1] === '1', autostartCommand())
@@ -2509,6 +2547,7 @@ async function agent(o) {
     `urletc is running as ${cfg.name} (agent ${keys.id}, pid ${process.pid}), terminal access ${cfg.access ? 'on' : 'off'}${cfg.code ? '' : ', no room yet'}. \`${RUN} status\` shows how to reach it, \`${RUN} stop\` stops it.\n`,
   )
   showState()
+  void answers.sync()
   await rejoin(null)
   armIdle()
   // An agent that start spawned is shown by start; one started any other way asks for its room.
@@ -2524,7 +2563,7 @@ async function agent(o) {
       .join(',')
   // A connection still up after an address change is not on the address that went away; a
   // rejoin would end its command. The change is acted on once none is.
-  const live = () => [...peers.values()].some((p) => p.channel && !p.gone && p.room.room.getPeers()[p.peerId]?.connectionState === 'connected')
+  const live = () => answers.live() || [...peers.values()].some((p) => p.channel && !p.gone && p.room.room.getPeers()[p.peerId]?.connectionState === 'connected')
   let lastWall = Date.now()
   let lastMono = performance.now()
   let lastNet = addresses()
@@ -2538,8 +2577,9 @@ async function agent(o) {
     lastWall = wall
     lastMono = mono
     if (jumped || moved) lastNet = addrs
-    if (why && wanted()) {
+    if (why && cfg.code) {
       audit('rejoin', { why })
+      void answers.sync(true)
       void inTurn(() => (wanted() ? rejoin() : undefined))
     }
   }, CHECK_MS)
@@ -2548,6 +2588,7 @@ async function agent(o) {
 
 // ---------- start, status and the settings ----------
 
+const roomLink = (code) => (code ? `${ORIGIN}/#/join/${code}` : '')
 const NO_ROOM = () => `No room: ${RUN} --room <code>`
 const roomLabel = (code) => (code ? code.toUpperCase() : 'none')
 const minutes = (m) => (m % 60 === 0 ? `${m / 60} hour${m === 60 ? '' : 's'}` : `${m} minute${m === 1 ? '' : 's'}`)
@@ -2573,6 +2614,7 @@ function printInfo(i, extra = []) {
       `Ask first        ${i.ask ? (i.askForced ? `on: a room code shorter than ${core.STRONG_CODE} characters can be guessed, so this room asks unless a password is set` : 'on') : `off (\`${RUN} ask on\` turns it on)`}`,
       `Password         ${i.password ? `required (\`${RUN} password show\` prints it)` : 'off'}`,
       `Idle turn-off    ${idleLabel(i.idle)}`,
+      `AI chat          ${!i.aiBrowser ? 'not answered: it takes Chrome or Edge on a desktop' : i.ai ? `answered through ${i.aiBrowser}` : `not answered (\`${RUN} ai on\` turns it on)`}`,
       ...(i.link ? [`Link             ${i.link}`] : []),
       `Agent id         ${i.agent}`,
       ...(i.build ? [`Version          ${i.build}`] : []),
@@ -2871,6 +2913,9 @@ async function settingCommand(op, args, offline) {
 const askCommand = async (o) =>
   (await settingCommand('ask', { on: o.ask }, () => [{ ask: o.ask }, `Ask before each connection is ${o.ask ? 'on' : 'off'} from its next start.`])).code
 
+const aiCommand = async (o) =>
+  (await settingCommand('ai', { on: o.ai }, () => [{ ai: o.ai }, `This computer ${o.ai ? 'answers' : 'does not answer'} the AI chat from its next start.`])).code
+
 const idleCommand = async (o) =>
   (await settingCommand('idle', { minutes: o.idle }, () => [{ idle: o.idle }, `Terminal access turns off ${idleLabel(o.idle)} from its next start.`])).code
 
@@ -3023,14 +3068,16 @@ export async function reachAgent(t, { lan = true, key = null, password = async (
       if (!psks.has(aid)) psks.set(aid, core.passwordPsk(derived, aid, secret))
       psk = await psks.get(aid)
     }
-    const mine = await core.newEphemeral()
-    const mineRaw = await core.rawPublic(mine)
-    const join = core.joinTranscript(core.TERM_KIND, derived.roomId, mineRaw, eph, fps[0], fps[1])
-    const joinSig = await core.signWith(dev.privateKey, join)
-    const channel = await core.openTermChannel({ ephPair: mine, theirEph: eph, psk, hello, join, agent: false })
+    const { channel, message } = await core.makeJoin({
+      kind: core.TERM_KIND,
+      roomId: derived.roomId,
+      psk,
+      h: { eph, transcript: hello, fps },
+      dev: { pub: devPub, privateKey: dev.privateKey },
+    })
     if (s.peer || peers.has(id)) return
     peers.set(id, { channel, id: aid, name, opened: false, pw: !!pw })
-    await th.send({ t: 'join', v: core.TERM_VERSION, eph: core.toB64u(mineRaw), dev: core.toB64u(devPub), sig: core.toB64u(joinSig) }, { target: id }).catch(() => {})
+    await th.send(message, { target: id }).catch(() => {})
   }
   tf.onMessage = (data, ctx) => void receive(data, ctx.peerId).catch(() => close(ctx.peerId))
   const receive = async (data, id) => {
@@ -3339,21 +3386,59 @@ async function client(o) {
   return new Promise(() => {})
 }
 
-// ---------- the AI chat window ----------
+// ---------- the room in the browser ----------
 
-/** `urletc ai`, until its window closes. It opens in this computer's room, so the commands the
- *  chat proposes can run here: the running agent's, which `agent --room` does not save, else the
- *  saved one. */
-async function aiWindow() {
-  const files = typeof __URLETC_EXTENSION__ === 'object' ? __URLETC_EXTENSION__ : ai.extensionFiles()
+/** Opens this computer's room in the person's browser: the running agent's, which `agent
+ *  --room` does not save, else the saved one. */
+async function openRoom() {
   const code = core.normCode((await control('status'))?.code || readJson(statePath('agent.json'))?.code)
-  const home = `${ORIGIN}/#/t/ask-ai`
-  try {
-    await ai.openAiChat({ dir: statePath('ai'), files, home, link: code ? `${ORIGIN}/#/join/${code}?ai` : home })
-    return 0
-  } catch (e) {
-    return fail(e?.message ?? String(e), 1)
-  }
+  if (!code) return fail(NO_ROOM(), 2)
+  const url = `${roomLink(code)}?app`
+  const none = () => fail(`No browser opened. The room is at ${url}`, 1)
+  if (WIN)
+    return new Promise((resolve) => {
+      const child = spawn(win.sys32('rundll32.exe'), ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore' })
+      child.on('error', () => resolve(none()))
+      child.on('spawn', () => {
+        child.unref()
+        resolve(0)
+      })
+    })
+  // Every account of a Linux computer can read a command line, and a browser keeps the address
+  // it was started with on its own for as long as it runs. It gets a local one that leads to
+  // the room, once, and only for a program of this account.
+  const token = randomBytes(16).toString('hex')
+  return new Promise((resolve) => {
+    let late
+    const done = (code) => {
+      clearTimeout(late)
+      server.close()
+      server.closeAllConnections()
+      resolve(code)
+    }
+    const server = http.createServer((q, r) => {
+      if (q.url !== `/${token}` || peerUid(q.socket) !== process.getuid()) return void r.writeHead(404).end()
+      r.writeHead(302, { location: url, 'cache-control': 'no-store', connection: 'close' }).end(() => done(0))
+    })
+    server.on('error', () => resolve(none()))
+    server.listen(0, '127.0.0.1', () => {
+      const child = spawn('xdg-open', [`http://127.0.0.1:${server.address().port}/${token}`], { detached: true, stdio: 'ignore' })
+      child.on('error', () => done(none()))
+      child.on('exit', (code) => code && done(none()))
+      child.unref()
+      late = setTimeout(() => done(none()), 180_000) // a browser with many tabs to bring back takes a while
+    })
+  })
+}
+
+/** The account at the other end of a loopback connection, from the kernel's table, or -1. */
+function peerUid(socket) {
+  const at = (port) => `0100007F:${port.toString(16).toUpperCase().padStart(4, '0')}`
+  const row = `${at(socket.remotePort)} ${at(socket.localPort)} `
+  const line = readFileSync('/proc/net/tcp', 'utf8')
+    .split('\n')
+    .find((l) => l.includes(row))
+  return line ? Number(line.trim().split(/\s+/)[7]) : -1
 }
 
 // ---------- main ----------
@@ -3400,7 +3485,8 @@ export async function main(argv) {
   if (o.cmd === 'name') return nameCommand(o)
   if (o.cmd === 'allow' || o.cmd === 'deny') return answerCommand(o)
   if (o.cmd === 'stop') return stop()
-  if (o.cmd === 'ai') return aiWindow()
+  if (o.cmd === 'ai') return aiCommand(o)
+  if (o.cmd === 'open') return openRoom()
   return client(o)
 }
 

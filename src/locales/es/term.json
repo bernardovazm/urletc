@@ -105,5 +105,8 @@
   "Down": "Flecha abajo",
   "Up": "Flecha arriba",
   "Right": "Flecha derecha",
-  "Ctrl+] moves here from the terminal": "Ctrl+] trae el foco del terminal aquí"
+  "Ctrl+] moves here from the terminal": "Ctrl+] trae el foco del terminal aquí",
+  "Open its room in the browser:": "Abrir su sala en el navegador:",
+  "Stop answering the AI chat there:": "Dejar de responder al chat con IA de allí:",
+  "It also answers the AI chat in the message box, for every device in the room, with no key or account.": "También responde al chat con IA del cuadro de mensaje, para todos los dispositivos de la sala, sin clave ni cuenta."
 }

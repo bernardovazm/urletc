@@ -9775,6 +9775,9 @@ with sync_playwright() as p:
     check('update: that tab keeps running instead of reloading', up_pg.evaluate('window.__upAlive') == 1)
     check('update: the notice carries a Reload button',
           up_pg.locator('.toast.update-ready button', has_text='Reload').count() == 1)
+    check('update: that button takes a press', up_pg.evaluate(
+        "() => { const b = document.querySelector('.toast.update-ready button'); if (!b) return false; const r = b.getBoundingClientRect();"
+        " return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b }"))
     # Absence of a reload cannot be polled for, so this waits out one pass of the 5 s check.
     up_pg.evaluate('window.__background(true)')
     up_pg.wait_for_timeout(6000)

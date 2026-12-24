@@ -2254,6 +2254,10 @@ pre {
   box-shadow: var(--shadow);
   max-width: 320px;
 }
+/* Only its controls take a press: what is under a notice stays within reach. */
+.toast :is(a, button) {
+  pointer-events: auto;
+}
 .modal-back {
   position: fixed;
   inset: 0;

@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import shlex
+import signal
 import threading
 import time
 import urllib.request
@@ -1294,16 +1295,20 @@ with sync_playwright() as p:
         page.wait_for_timeout(1500)
         check('reload: of two asked while the computer is still looked for, each is asked once',
               done and page.locator('.ai-assistant').count() == n + 3 and in_order().endswith('QAQA') and number(-1) == number(-2) + 1, str((done, page.locator('.ai-assistant').count() - n, in_order(), turns(page)[-300:])))
-        # Run pressed while the computer is still away belongs to the conversation it stands in.
+        # Run pressed while the computer is still away belongs to the conversation it stands in. The
+        # agent is held still meanwhile: a slow page would find it before the press.
+        run.send_signal(signal.SIGSTOP)
         again()
         late = os.path.join(home, 'ran-after')
         page.locator('.ai-cmd textarea').last.fill(f'touch {late}')
         page.locator('.ai-run').last.click()
         waited = page.locator('.ai-cmd', has_text='Connecting to desk').count() == 1
         page.locator('.ai-bar button[aria-label="New chat"]').click()
-        poll(lambda: page.locator('.ai-asks').is_visible(), 60, page)
+        run.send_signal(signal.SIGCONT)
+        back = poll(lambda: page.locator('.ai-asks').is_visible(), 60, page)
         page.wait_for_timeout(2000)
-        check('reload: a Run that waits for its computer is dropped with its conversation', waited and not os.path.exists(late) and page.locator('.ai-result').count() == 0, str((waited, os.path.exists(late))))
+        check('reload: a Run that waits for its computer is dropped with its conversation',
+              waited and back and not os.path.exists(late) and page.locator('.ai-result').count() == 0, str((waited, back, os.path.exists(late))))
         # With terminal access off nothing is waited for: the command is there to read.
         cli('access', 'off')
         poll(lambda: not page.locator('.ai-asks').is_visible() and 'on desk' in where(page), 60, page)

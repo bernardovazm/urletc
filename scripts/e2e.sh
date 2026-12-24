@@ -69,7 +69,9 @@ done
 # The Python suites raise their own failed checks as annotations. A failure that raises
 # none (an uncaught exception, or a check script that reports only to its output) would
 # otherwise be visible only in the job log, which needs a signed-in account to read, so on
-# Actions its last lines become one.
+# Actions its last lines become one. The suites after a failed one still run, so one run shows
+# all that is wrong.
+failed=0
 run_suite() {
   local out rc
   out=$(mktemp)
@@ -81,7 +83,7 @@ run_suite() {
     echo "::error title=$(basename "${!#}") failed::$(tail -n 25 "$out" | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
   fi
   rm -f "$out"
-  return "$rc"
+  [ "$rc" = 0 ] || failed=1
 }
 
 # 4. Room log core and agent CLI against in-memory relays: no network, a few seconds.
@@ -124,3 +126,4 @@ if [ "${E2E_NO_TERM:-0}" != "1" ]; then
   run_suite node scripts/linux-check.mjs
   run_suite "$PY" scripts/e2e-term.py
 fi
+exit "$failed"

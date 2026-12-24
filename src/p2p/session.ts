@@ -184,22 +184,30 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
 // which nothing can cancel and which opens a new socket without looking at the hold. So
 // while disconnected, a relay socket is closed as it is constructed: its close event then
 // parks the retry on the hold, and reconnect() releases it.
+//
+// A socket that has not opened after 15 s is closed too, so that Trystero makes another. One
+// whose handshake loses its packets stays in CONNECTING for a minute and more, and Chromium
+// opens one socket per server at a time, so every other tab waits behind it: two pages with
+// one working relay each, not the same one, took 137 s to meet.
 let disconnected = false
-let socketsHeld = false
-function holdRelaySockets(): void {
-  if (socketsHeld || typeof WebSocket !== 'function') return
-  socketsHeld = true
+let socketsWatched = false
+const RELAY_OPEN_MS = 15_000
+function watchRelaySockets(): void {
+  if (socketsWatched || typeof WebSocket !== 'function') return
+  socketsWatched = true
   const Native = WebSocket
   globalThis.WebSocket = class extends Native {
     constructor(url: string | URL, protocols?: string | string[]) {
       super(url, protocols)
-      if (disconnected && NOSTR_RELAYS.some((r) => this.url.startsWith(r))) this.close()
+      if (!NOSTR_RELAYS.some((r) => this.url.startsWith(r))) return
+      if (disconnected) this.close()
+      else setTimeout(() => this.readyState === Native.CONNECTING && this.close(), RELAY_OPEN_MS)
     }
   }
 }
 export function disconnectAll(): void {
   disconnected = true
-  holdRelaySockets()
+  watchRelaySockets()
   pauseRelayReconnection()
   for (const socket of Object.values(getRelaySockets() as Record<string, WebSocket | undefined>)) socket?.close()
   for (const pc of openConnections) pc.close()
@@ -262,6 +270,7 @@ export function joinTermRoom(roomId: string, password: string, relayOnly: boolea
   if (policyFixed && RTC_CONFIG.iceTransportPolicy !== policy) throw new Error('Relay-only changed after rooms were joined; reload to apply it.')
   RTC_CONFIG.iceTransportPolicy = policy
   policyFixed = true
+  watchRelaySockets()
   return joinRoom({ appId: `${APP_ID}/${roomId}`, password, relayConfig: { urls: NOSTR_RELAYS }, rtcConfig: RTC_CONFIG, rtcPolyfill: trackedPeerConnection() }, roomId)
 }
 export { clockSynced }
@@ -815,6 +824,7 @@ export async function joinRoomSession(opts: {
   // Checked with no await before joinRoom: a join no longer wanted must not reach the relays
   // or warm the offer pool.
   if (opts.stillWanted && !opts.stillWanted()) throw new JoinCancelled()
+  watchRelaySockets()
   const room: Room = joinRoom(
     {
       // One app id per room, so every room gets its own RTCPeerConnection. Trystero shares a

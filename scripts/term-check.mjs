@@ -54,7 +54,7 @@ const json = (v) => JSON.stringify(v)
 check('protocol: version 3, kind shell', core.TERM_VERSION === 3 && core.TERM_KIND === 'shell')
 check(
   'protocol: frame types as agent and devices number them',
-  JSON.stringify(core.F) === JSON.stringify({ OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9 }),
+  JSON.stringify(core.F) === JSON.stringify({ OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9, ASK: 10 }),
   JSON.stringify(core.F),
 )
 check('protocol: the two systems an agent says it runs on', json(core.OSES) === json(['linux', 'windows']))
@@ -199,6 +199,23 @@ check(
 )
 const other = await core.deriveShellRoom('v5npwa48')
 check('rooms: another code changes all three', other.roomId !== base.roomId && other.password !== base.password && !eq(other.psk, base.psk))
+check(
+  "rooms: a code's answers room shares nothing with its shell room",
+  /^answers3-[A-Za-z0-9_-]{22}$/.test(base.answers.roomId) &&
+    base.answers.roomId.slice(9) !== base.roomId.slice(7) &&
+    base.answers.password !== base.password &&
+    !eq(base.answers.psk, base.psk) &&
+    !eq(base.answers.psk, other.answers.psk),
+)
+{
+  const text = 'é"\\\n漢'.repeat(9000)
+  const parts = [...core.askParts(text)]
+  check(
+    'ask: a long text goes in parts that fit a frame and come back whole, an empty one in one part',
+    parts.join('') === text && parts.every((x) => core.encodeJson({ part: x }).length <= core.MAX_PAYLOAD - 200) && [...core.askParts('')].length === 1,
+    parts.map((x) => core.encodeJson(x).length).join(),
+  )
+}
 // The app's code room for the same code (codeRoom, src/p2p/discovery.ts), with the salt and
 // iteration count read from its source.
 const appSalt = /salt: enc\.encode\('([^']+)'\), iterations: CODE_KDF_ITERATIONS/.exec(discovery)?.[1]
@@ -364,7 +381,11 @@ check(
   'args: status and stop take no options',
   ['status', 'stop'].every((c) => parseArgs([c]).cmd === c && !!parseArgs([c, '--lan']).error && !!parseArgs([c, CODE]).error),
 )
-check('args: ai takes no options', parseArgs(['ai']).cmd === 'ai' && !!parseArgs(['ai', '--hidden']).error && !!parseArgs(['ai', CODE]).error)
+check('args: open takes no options', parseArgs(['open']).cmd === 'open' && !!parseArgs(['open', '--hidden']).error && !!parseArgs(['open', CODE]).error)
+check(
+  'args: ai takes on or off and nothing else',
+  parseArgs(['ai', 'on']).ai === true && parseArgs(['ai', 'off']).ai === false && [['ai'], ['ai', 'yes'], ['ai', 'on', '--lan'], ['ai', CODE]].every((a) => !!parseArgs(a).error),
+)
 check(
   'args: access takes on or off and nothing else',
   parseArgs(['access', 'on']).access === true &&
@@ -478,11 +499,12 @@ check(
       /* the next one */
     }
   check(
-    'files: agent.json is made on first use, tied to this machine, with a key, terminal access on, ask off, no password, no idle turn-off and no room',
-    Object.keys(c1).join() === 'v,machine,name,noLan,allowRoot,access,ask,password,idle,key' &&
+    'files: agent.json is made on first use, tied to this machine, with a key, terminal access on, ask off, no password, no idle turn-off, the AI chat answered and no room',
+    Object.keys(c1).join() === 'v,machine,name,noLan,allowRoot,access,ask,password,idle,ai,key' &&
       c1.ask === false &&
       c1.password === null &&
       c1.idle === 0 &&
+      c1.ai === true &&
       c1.v === 3 &&
       c1.machine === machine &&
       c1.name === core.defaultName(os.hostname()) &&
@@ -543,7 +565,7 @@ check(
   check(
     'files: agent.json of the earlier version keeps its key, name and options; its room and password are dropped and no room is set',
     on.status === 0 &&
-      Object.keys(c4).join() === 'v,machine,name,noLan,allowRoot,access,ask,password,idle,key' &&
+      Object.keys(c4).join() === 'v,machine,name,noLan,allowRoot,access,ask,password,idle,ai,key' &&
       c4.password === null &&
       c4.v === 3 &&
       c4.key === c1.key &&

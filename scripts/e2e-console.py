@@ -228,6 +228,12 @@ def poll_page(pg, fn, seconds, step=0.25):
     return None
 
 
+def row_states(pg, rows='.peer'):
+    """What each row of the people list says of its peer, by the label of its dot: a word stands
+    under a name only when something is off."""
+    return pg.locator(f'{rows} > .dot').evaluate_all("(dots) => dots.map((d) => d.getAttribute('aria-label'))")
+
+
 def clip_after(pg, want, seconds=5):
     """The clipboard text once it equals `want` (or satisfies it, when `want` is a
     predicate), else the last read after `seconds`. Copy handlers call writeText without
@@ -1100,6 +1106,16 @@ with sync_playwright() as p:
     _fline = last_card.locator('.send-file .sent-to')
     check('a pasted image says it is only on this device until it is sent',
           _fline.count() == 1 and _fline.inner_text() == 'Only on this device', _fline.inner_text() if _fline.count() else 'no line')
+    _tray = page.locator('.composer .tray-item')
+    check('a pasted image also waits in the message box, with its picture and name, where Enter sends it',
+          _tray.count() == 1 and _tray.locator('img').count() == 1 and 'shot.png' in _tray.inner_text()
+          and page.evaluate("document.activeElement === document.querySelector('.composer textarea')"), str(_tray.all_inner_texts()))
+    _tray.locator('img').click()
+    check('its picture there opens at full size', poll_page(page, lambda: page.locator('.lightbox canvas').count() == 1, 3))
+    page.keyboard.press('Escape')
+    _tray.locator('button').click()
+    check('and its remove button takes it out of the message box, leaving the card',
+          _tray.count() == 0 and not page.locator('.composer .tray').is_visible() and last_card.count() == 1)
     sendbtn.click()
     page.wait_for_timeout(600)
     # Same non-hermetic nearby tier as above, so the assertion is that the button never
@@ -1147,7 +1163,7 @@ with sync_playwright() as p:
     check('copy control: the image\'s text alternative is the OCR result',
           'urletc' in _calt.lower() and 'Run OCR' not in _calt, repr(_calt[:120]))
 
-    # --- 13g2. AI chat panel: the page goes in as context, the room code and the key never do ---
+    # --- 13g2. AI chat: on from the message box, the page goes in as context, the room code and the key never do ---
     # The model endpoint is answered on its real origin, so the request passes the served
     # CSP like a real one, and nothing leaves the test.
     _ai_bodies = []
@@ -1166,47 +1182,62 @@ with sync_playwright() as p:
             route.fulfill(status=204, headers={'access-control-allow-origin': '*', 'access-control-allow-headers': '*',
                                                'access-control-allow-methods': 'POST, GET'})
     ctx.route('https://generativelanguage.googleapis.com/**', _ai_route)
-    check('ai: feed cards carry no per-card ask control', page.locator('.feed-item button.ask').count() == 0)
+    _box = page.locator('.composer textarea')
+    _go = page.locator('.composer .bar button.primary')
+    _ait = page.locator('.composer .ai-toggle')
+    _bar = page.locator('.composer .ai-bar')
+
+    def _ask(text):
+        """Asks from the message box and waits for the answer to end."""
+        _box.fill(text)
+        _box.press('Enter')
+        page.wait_for_timeout(200)
+        poll_page(page, lambda: _go.inner_text().strip() == 'Ask', 15)
     page.evaluate("location.hash = '#/t/json-format'")
     _jf = page.locator('details.card[data-tool="json-format"] textarea').last
     _jf.wait_for(timeout=5000)
     _jf.fill('{"probe":"ai-ctx-7731"}')
-    check('ai: no AI control on the top bar until one is pinned', page.locator('.topbar [data-tool="ask-ai"], .topbar .ai-toggle').count() == 0)
+    check('ai: nothing about it is in sight until it is used or a computer with urletc is met',
+          page.locator('.topbar [data-tool="ask-ai"]').count() == 0 and not _ait.is_visible())
     page.evaluate("location.hash = '#/t/ask-ai'")
-    page.wait_for_selector('.ai-panel:not(.hidden) .ai-chat:not(.hidden) .ai-input', timeout=5000)
-    check('ai: it opens on the chat, answered by ChatGPT, and asks nothing first',
-          poll_page(page, lambda: page.locator('.ai-provider').inner_text().strip() == 'ChatGPT', 3) and not page.locator('.ai-setup').is_visible(),
-          page.locator('.ai-panel').inner_text()[:200])
-    page.locator('.ai-panel .ai-provider').click()
-    page.wait_for_selector('.ai-setup:not(.hidden)', timeout=5000)
-    _sites = page.locator('.ai-setup .ai-site').evaluate_all('(xs) => xs.map((x) => x.dataset.site)')
-    check('ai: setup offers the chat sites, and nothing about keys is in sight',
-          _sites[:2] == ['ChatGPT', 'Gemini'] and not page.locator('.ai-setup input').first.is_visible(), str(_sites))
-    page.locator('.ai-advanced > summary').click()
-    page.locator('.ai-setup input[name=ai-provider][value=gemini]').check()
-    _AI_KEY = 'AIzaSyE2EKEY-0123456789abcdefghijklmn'
-    page.fill('.ai-setup input[type=password]', _AI_KEY)
-    page.locator('.ai-setup button.primary', has_text='Use it').click()
-    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=5000)
+    _bar.wait_for(timeout=5000)
+    check('ai: turned on, it sits over the message box, answered by ChatGPT, and asks nothing first',
+          poll_page(page, lambda: page.locator('.ai-provider').inner_text().strip() == 'ChatGPT' and _go.inner_text().strip() == 'Ask', 3)
+          and _ait.get_attribute('aria-pressed') == 'true' and not page.locator('.modal').is_visible(), _bar.inner_text()[:200])
+    check('ai: its address gives way to the one of the room',
+          bool(poll_page(page, lambda: page.evaluate('location.hash') == f'#/join/{OWN_CODE}', 3)), page.evaluate('location.hash').replace(OWN_CODE, '<room>'))
+    page.locator('.ai-provider').click()
+    page.wait_for_selector('.ai-settings', timeout=5000)
+    _sites = page.locator('.ai-settings .ai-site').evaluate_all('(xs) => xs.map((x) => x.dataset.site)')
+    check('ai: the settings offer the chat sites, nothing about keys in sight, and commands wait for Run',
+          _sites[:2] == ['ChatGPT', 'Gemini'] and not page.locator('.ai-settings .ai-keys input').first.is_visible()
+          and page.locator('.ai-settings input[name=ai-asks]:checked').get_attribute('value') == 'each'
+          and page.locator('.ai-autosend').is_checked(), str(_sites))
     _src = page.locator('.ai-sources button[data-source]').evaluate_all(
         "(bs) => Object.fromEntries(bs.map((b) => [b.dataset.source, b.getAttribute('aria-pressed')]))")
     check('ai: cards, people and computers are read in by default; clipboard, history, terminals and nearby are not',
           _src.get('cards') == 'true' and _src.get('people') == 'true' and _src.get('computers') == 'true'
           and all(_src.get(k) in ('false', None) for k in ('clipboard', 'history', 'terminals', 'nearby')), str(_src))
-    page.fill('.ai-input', 'What is on this page?')
-    page.press('.ai-input', 'Enter')
+    page.locator('.ai-keys > summary').click()
+    page.locator('.ai-settings input[name=ai-provider][value=gemini]').check()
+    _AI_KEY = 'AIzaSyE2EKEY-0123456789abcdefghijklmn'
+    page.fill('.ai-settings input[type=password]', _AI_KEY)
+    page.locator('.ai-settings button.primary', has_text='Use it').click()
+    poll_page(page, lambda: page.locator('.ai-settings').count() == 0, 3)
+    _ask('What is on this page?')
     poll_page(page, lambda: page.locator('.ai-assistant .ai-cmd textarea').count() > 0, 10)
     _abody = json.loads(_ai_bodies[-1]) if _ai_bodies else {}
     _amsgs = _abody.get('messages') or [{}]
     _asys = str(_amsgs[0].get('content', ''))
     check('ai: one request to the default model, with the open card in the system message',
           len(_ai_bodies) == 1 and _abody.get('model') == 'gemini-3.5-flash-lite' and 'ai-ctx-7731' in _asys
-          and _amsgs[-1].get('content') == 'What is on this page?', f"{len(_ai_bodies)} {_abody.get('model')} {_asys[:160]!r}")
+          and _amsgs[-1].get('content') == 'What is on this page?', f"{len(_ai_bodies)} {_abody.get('model')} {_amsgs[-1].get('content')!r} {_asys[-600:]!r}")
     _araw = json.dumps(_abody)
     check('ai: the room code and the key never reach the model',
           OWN_CODE not in _araw.lower() and _AI_KEY not in _araw, _asys[:200])
-    check('ai: the answer streams in and a proposed command is an editable block',
-          'JSON object' in page.locator('.ai-assistant').last.inner_text()
+    check('ai: question and answer are in the feed, and a proposed command is an editable block',
+          page.locator('.feed .ai-user .bubble').last.inner_text() == 'What is on this page?'
+          and 'JSON object' in page.locator('.feed .ai-assistant').last.inner_text()
           and page.locator('.ai-assistant .ai-cmd textarea').last.input_value().strip() == 'echo ok')
     _arun = page.locator('.ai-assistant button.ai-run').last
     _arun_label = _arun.inner_text().strip()
@@ -1216,57 +1247,85 @@ with sync_playwright() as p:
           _arun_label == 'Run' and poll_page(page, lambda: _awhy.is_visible() and _awhy.locator('a[href="#/t/download"]').count() == 1, 3),
           f'{_arun_label} {_awhy.inner_text()}')
 
-    # Copy and paste: the turn goes on the clipboard and the reply pasted back joins the chat.
-    # Enter while an answer streams sends nothing, so the first answer has to be done.
-    poll_page(page, lambda: page.locator('.ai-panel.ai-busy').count() == 0, 10)
-    page.locator('.ai-panel .ai-provider').click()
-    page.wait_for_selector('.ai-setup:not(.hidden)', timeout=5000)
-    page.locator('.ai-setup .ai-site[data-site=Gemini]').click()
-    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=5000)
-    page.fill('.ai-input', 'Moving here')
-    page.press('.ai-input', 'Enter')
-    page.wait_for_selector('.ai-paste textarea', timeout=5000)
-    _clip = page.evaluate('navigator.clipboard.readText()') or ''
-    check('ai paste: a site new to the conversation gets the page and what was said',
+    # A picture with a question: the model gets the picture and the text read in it.
+    _box.click()
+    page.evaluate(PASTE_IMAGE_JS)
+    poll_page(page, lambda: _tray.count() == 1, 5)
+    _box.press('Enter')
+    poll_page(page, lambda: len(_ai_bodies) == 2 and _go.inner_text().strip() == 'Ask', 60)
+    _last = (json.loads(_ai_bodies[-1]).get('messages') or [{}])[-1].get('content')
+    _kinds = [x.get('type') for x in _last] if isinstance(_last, list) else []
+    check('ai: a pasted image goes to a model that sees pictures, with the text read in it, on Enter alone',
+          'image_url' in _kinds and 'urletc' in ''.join(x.get('text') or '' for x in _last).lower()
+          and _tray.count() == 0 and page.locator('.feed .ai-user img.preview').count() == 1,
+          f"{_kinds} {[x.get('text') for x in _last if x.get('type') == 'text'] if _kinds else _last} {_tray.count()} {page.locator('.feed .ai-user img.preview').count()}")
+
+    # Each room has its own conversation, since the computers there read it.
+    page.evaluate("(c) => { location.hash = '#/join/' + c }", OWN_CODE + 'x2')
+    _left = poll_page(page, lambda: page.evaluate('location.hash') == f'#/join/{OWN_CODE}x2' and page.locator('.ai-turn').count() == 0, 20)
+    _ask('Who is in this room?')
+    poll_page(page, lambda: len(_ai_bodies) == 3 and _go.inner_text().strip() == 'Ask', 15)
+    _raw3 = _ai_bodies[-1] if len(_ai_bodies) == 3 else ''
+    check('ai: in another room the conversation starts anew, and the code of the first one stays out of it',
+          bool(_left) and 'Who is in this room?' in _raw3 and 'What is on this page?' not in _raw3 and OWN_CODE not in _raw3.lower(),
+          f"{_left} {len(_ai_bodies)} {OWN_CODE in _raw3.lower()}")
+    page.evaluate("(c) => { location.hash = '#/join/' + c }", OWN_CODE)
+    check('ai: back in the first room, its conversation is back',
+          bool(poll_page(page, lambda: page.locator('.ai-past', has_text='What is on this page?').count() == 1, 20)) and page.locator('.feed', has_text='Who is in this room?').count() == 0,
+          str(page.locator('.ai-turn').all_inner_texts())[:300])
+
+    # By hand: with no computer and no extension the question goes on the clipboard, and the
+    # answer comes back from it.
+    page.locator('.ai-provider').click()
+    page.locator('.ai-settings .ai-site[data-site=Gemini]').click()
+    page.locator('.ai-settings button[aria-label="Close"]').click()
+    _box.fill('Moving here')
+    _box.press('Enter')
+    _hand = page.locator('.ai-hand')
+    _hand.wait_for(timeout=20000)  # it looks for a computer first
+    check('ai by hand: it offers to open the site and to bring the answer, with no field to paste into',
+          _hand.locator('a.ai-open').inner_text() == 'Open Gemini' and _hand.locator('.ai-bring').is_visible() and not _hand.locator('textarea').is_visible(), _hand.inner_text())
+    _hand.locator('button[aria-label="Copy the question"]').click()
+    _clip = clip_after(page, lambda t: 'Moving here' in t) or ''
+    check('ai by hand: a site new to the conversation gets the page and what was said',
           'ai-ctx-7731' in _clip and 'What is on this page?' in _clip and re.sub(r'\s*</request-\w+>$', '', _clip.strip()).endswith('Moving here') and _AI_KEY not in _clip and OWN_CODE not in _clip.lower(), repr(_clip[-160:]))
-    page.fill('.ai-paste textarea', 'Pasted answer 4411')
-    page.locator('.ai-paste button', has_text='Add the reply').click()
-    page.fill('.ai-input', 'And now?')
-    page.press('.ai-input', 'Enter')
-    page.wait_for_selector('.ai-paste textarea', timeout=5000)
-    check('ai paste: a later turn copies only the new question',
-          (page.evaluate('navigator.clipboard.readText()') or '').strip() == 'And now?',
-          repr((page.evaluate('navigator.clipboard.readText()') or '')[:80]))
-    _acards = page.locator('.feed-item').count()
-    page.evaluate("navigator.clipboard.writeText('Pasted answer 4412')")
-    page.locator('.ai-paste textarea').focus()
-    page.keyboard.press('Control+V')
-    check('ai paste: a pasted reply joins the chat at once, and only the chat',
-          poll_page(page, lambda: 'Pasted answer 4412' in page.locator('.ai-assistant').last.inner_text(), 3)
-          and not poll_page(page, lambda: page.locator('.feed-item').count() > _acards, 1), str((_acards, page.locator('.feed-item').count())))
-    check('ai: only the first turn called the model', len(_ai_bodies) == 1, str(len(_ai_bodies)))
-    page.locator('.ai-panel button[aria-label="New chat"]').click()  # the page's dialog handler accepts the confirm
-    check('ai: New chat empties the conversation', poll_page(page, lambda: page.locator('.ai-turn').count() == 0, 3))
-    page.locator('.ai-panel button[aria-label="Close the AI panel"]').click()
-    check('ai: its close button closes the panel, and focus goes to Tools',
-          poll_page(page, lambda: not page.locator('.ai-panel').is_visible(), 3) and page.evaluate("document.activeElement.classList.contains('tools-btn')"))
+    page.evaluate("navigator.clipboard.writeText('Brought answer 4411')")
+    _hand.locator('.ai-bring').click()
+    check('ai by hand: Bring the answer takes it from the clipboard into the chat',
+          poll_page(page, lambda: 'Brought answer 4411' in page.locator('.ai-assistant').last.inner_text() and _hand.count() == 0, 3))
+    _box.fill('And now?')
+    _box.press('Enter')
+    _hand.wait_for(timeout=20000)
+    _hand.locator('button[aria-label="Copy the question"]').click()
+    _clip = clip_after(page, lambda t: 'And now?' in t) or ''
+    check('ai by hand: a later turn, whose link opens a new chat there, carries what was said too',
+          'Brought answer 4411' in _clip and re.sub(r'\s*</request-\w+>$', '', _clip.strip()).endswith('And now?'), repr(_clip[-160:]))
+    check('ai: only the turns before those called the model', len(_ai_bodies) == 3, str(len(_ai_bodies)))
+    _cards = page.locator('.feed details.card:not(.ai-past)').count()
+    _bar.locator('button[aria-label="New chat"]').click()  # the page's dialog handler accepts the confirm
+    check('ai: New chat takes the conversation out of the feed and leaves the cards',
+          poll_page(page, lambda: page.locator('.ai-turn').count() == 0, 3) and page.locator('.feed details.card:not(.ai-past)').count() == _cards)
+    _ait.click()
+    check('ai: its button in the message box turns it off, and messages go to devices again',
+          poll_page(page, lambda: not _bar.is_visible() and _go.inner_text().strip() == 'Send', 3) and _ait.get_attribute('aria-pressed') == 'false'
+          and page.locator('.ai-intro').count() == 0)
     page.locator('.topbar .tools-btn').click()
     page.locator('.tool-item > button.tool-open', has_text='AI chat').click()
-    check('ai: the AI chat entry under Tools opens the panel', poll_page(page, lambda: page.locator('.ai-panel').is_visible(), 5))
+    check('ai: the AI chat entry under Tools turns it on', poll_page(page, lambda: _bar.is_visible(), 5))
     page.locator('.topbar .tools-btn').click()
     page.locator('.tool-item .pin-toggle[aria-label="Pin AI chat"]').click()
     page.keyboard.press('Escape')
     _aipin = page.locator('.topbar .tool-pin[data-tool="ask-ai"]')
     _aipin.click()
-    _pin_closed = poll_page(page, lambda: not page.locator('.ai-panel').is_visible(), 3)
+    _pin_closed = poll_page(page, lambda: not _bar.is_visible(), 3)
     _aipin.click()
-    check('ai: pinned from Tools, its button on the bar closes and opens the panel',
-          _pin_closed and poll_page(page, lambda: page.locator('.ai-panel').is_visible(), 3))
+    check('ai: pinned from Tools, its button on the bar turns it off and on',
+          _pin_closed and poll_page(page, lambda: _bar.is_visible(), 3))
     _aipin.click()
     page.locator('.topbar .tools-btn').click()
     page.locator('.tool-item .pin-toggle[aria-label="Pin AI chat"]').click()
     page.keyboard.press('Escape')
-    poll_page(page, lambda: not page.locator('.ai-panel').is_visible() and _aipin.count() == 0, 3)
+    poll_page(page, lambda: not _bar.is_visible() and _aipin.count() == 0, 3)
     ctx.unroute('https://generativelanguage.googleapis.com/**')
     page.locator('details.card[data-tool="json-format"] > summary').last.click()
 
@@ -3320,11 +3379,11 @@ with sync_playwright() as p:
             page.evaluate(f"location.hash = '#/t/{tid}'")
             page.wait_for_timeout(1200)
             if tid == 'ask-ai':
-                # The AI chat is a panel beside the feed, not a card.
-                if not page.locator('.ai-panel').is_visible():
-                    mount_failures.append(f'{tid}: the panel did not open')
+                # The AI chat is part of the message box, not a card.
+                if not page.locator('.ai-bar').is_visible():
+                    mount_failures.append(f'{tid}: it did not turn on')
                 else:
-                    page.locator('.ai-panel button[aria-label="Close the AI panel"]').click()
+                    page.locator('.ai-bar .ai-off').click()
             elif page.locator('details.card').count() <= cards_before:
                 mount_failures.append(f'{tid}: card did not render')
                 continue
@@ -4099,6 +4158,10 @@ with sync_playwright() as p:
         pg = c.new_page()
         pg.goto(f'{BASE}/#/join/{FILE_CODE}')
         pg.wait_for_selector('.composer', timeout=30000)
+        # Every page in this run shares a nearby room too, derived from the public IP. A file goes
+        # there when that connection is up first, as an offer that waits for a yes and is
+        # withdrawn as its sender leaves. Off, so the code room is the only way between these.
+        pg.evaluate("() => window.dispatchEvent(new CustomEvent('wt:nearby', { detail: false }))")
         return c, pg
 
     def feed_text(pg):
@@ -4200,14 +4263,9 @@ with sync_playwright() as p:
     # handshake between two contexts over real relays, and this needs exactly the one that
     # is already standing.
     if paired and reachable_a:
-        # Nearby is a second rendezvous tier every page in this run shares, since it is
-        # derived from the public IP. A stranger from an earlier block finishing its
-        # handshake with B mid-block is a real arrival and a real mark, and it would land
-        # inside the own-send control below. Off for B only, through the event the Settings
-        # toggle dispatches, so the code room is the only way anything reaches B from here.
-        pg_b.evaluate("() => window.dispatchEvent(new CustomEvent('wt:nearby', { detail: false }))")
-        pg_b.wait_for_timeout(500)
-
+        # Nearby is off here (join_room): a stranger from an earlier block finishing its
+        # handshake with B would be a real arrival and a real mark, inside the own-send control
+        # below.
         base_title = pg_b.title()
         base_icon = icon_href(pg_b)
         check('the tab title carries no mark while the tab is in front', title_count(pg_b) == 0, base_title)
@@ -4444,12 +4502,6 @@ with sync_playwright() as p:
         return pg.evaluate("() => { const b = document.querySelector('.topbar .badge');"
                            " return b ? [b.textContent, b.className] : ['', ''] }")
 
-    def peer_states(pg):
-        # textContent, not inner_text: the sidebar is collapsed by default and an
-        # assertion about a word must not turn into an assertion about the drawer.
-        return pg.evaluate("() => [...document.querySelectorAll('.peers .peer')].map("
-                           "p => p.querySelector('.peer-state').textContent)")
-
     def sys_lines(pg):
         return pg.evaluate("() => [...document.querySelectorAll('.feed .sys')].map(s => s.textContent)")
 
@@ -4459,15 +4511,16 @@ with sync_playwright() as p:
                     and 'Secure channel established' in feed_text(fb), 150)
     check('failure: two contexts in one code room reach a secure channel', bool(f_paired),
           f'A: {feed_text(fa)[-120:]!r} B: {feed_text(fb)[-120:]!r}')
-    healthy = poll(lambda: 'connected' in peer_states(fa), 60) if f_paired else None
-    check('failure: a real handshake puts the peer row on connected', bool(healthy), str(peer_states(fa)))
+    healthy = poll(lambda: 'connected' in row_states(fa), 60) if f_paired else None
+    check('failure: a real handshake puts the peer row on connected', bool(healthy), str(row_states(fa)))
 
     # Negative control: the words only appear when something is actually wrong.
     pre_chip = chip_of(fa)
     check('failure: a healthy room says nothing about failure',
           'failed' not in (pre_chip[0] or '') and 'danger' not in (pre_chip[1] or '')
-          and not [w for w in peer_states(fa) if w in ('reconnecting', 'lost', 'unreachable')],
-          f'chip={pre_chip} rows={peer_states(fa)}')
+          and not [w for w in row_states(fa) if w in ('reconnecting', 'lost', 'unreachable')]
+          and fa.locator('.peer .peer-state').count() == 0,
+          f'chip={pre_chip} rows={row_states(fa)}')
 
     fctx_c = browser.new_context()
     fctx_c.add_init_script(RELAY_ONLY)
@@ -4489,7 +4542,7 @@ with sync_playwright() as p:
     check('failure: the same failure is reported once however often it is retried',
           len(said) == 1, str(said))
     check('failure: a failure elsewhere does not repaint a working connection',
-          'connected' in peer_states(fa), str(peer_states(fa)))
+          'connected' in row_states(fa), str(row_states(fa)))
     check('failure: the peer that could not connect reports it on its own side too',
           bool(poll(lambda: [l for l in sys_lines(fc) if l.startswith('Could not connect to')], 90)),
           str(sys_lines(fc)[-3:]))
@@ -4742,9 +4795,8 @@ with sync_playwright() as p:
         _pg.evaluate(NEARBY_OFF)
         cr_pages.append(_pg)
     cr_s, cr_r1, cr_r2 = cr_pages
-    cr_paired = poll(lambda: cr_s.locator('.peer .peer-state').all_inner_texts() == ['connected', 'connected'], 150)
-    check('one sender reaches two recipients in a code room', bool(cr_paired),
-          str(cr_s.locator('.peer .peer-state').all_inner_texts()))
+    cr_paired = poll(lambda: row_states(cr_s) == ['connected', 'connected'], 150)
+    check('one sender reaches two recipients in a code room', bool(cr_paired), str(row_states(cr_s)))
     if cr_paired:
         cr_s.locator('.composer-wrap > input[type=file]:not([accept])').set_input_files(os.path.join(SNAP, cr_name))
         cr_s.wait_for_selector(f'.card:has-text("{cr_name}") button:has-text("Send to devices")', timeout=20000)
@@ -4782,10 +4834,26 @@ with sync_playwright() as p:
         check('one peer yields one secure-channel card, not two', na == 1 and nb == 1, f'A={na} B={nb}')
         # The roster settles to one connected peer each. A stuck handshake leaves it at
         # 'connecting' instead.
-        settled = poll(lambda: hs_a.locator('.peer .peer-state').all_inner_texts() == ['connected']
-                       and hs_b.locator('.peer .peer-state').all_inner_texts() == ['connected'], 30)
+        settled = poll(lambda: row_states(hs_a) == ['connected'] and row_states(hs_b) == ['connected'], 30)
         check('each side shows exactly one connected peer, none stuck connecting', bool(settled),
-              f"A={hs_a.locator('.peer .peer-state').all_inner_texts()} B={hs_b.locator('.peer .peer-state').all_inner_texts()}")
+              f'A={row_states(hs_a)} B={row_states(hs_b)}')
+        # A deploy while a device is connected: messages reach this visible tab, so it waits with
+        # its reload until that device is gone. A live camera holds it too, further down.
+        hs_a.wait_for_function("() => navigator.serviceWorker.getRegistration().then((r) => !!(r && r.active))", timeout=20000)
+        hs_a.evaluate('window.__upAlive = 1')
+        hs_a.evaluate("document.querySelector('script[type=module][src]').setAttribute('src', '/assets/index-e2e-stale.js')")
+        hs_a.evaluate("() => navigator.serviceWorker.register('/sw.js?e2e=' + Math.random().toString(36).slice(2))")
+        hs_told = poll(lambda: hs_a.locator('.toast.update-ready').count() == 1, 20)
+        hs_a.wait_for_timeout(6000)  # one pass of the 5 s check
+        check('update: a tab with a device connected says an update is ready and keeps running',
+              bool(hs_told) and hs_a.evaluate('window.__upAlive') == 1, f'said={hs_told} rows={row_states(hs_a)}')
+        hs_b.goto('about:blank')
+        try:
+            hs_a.wait_for_function('() => window.__upAlive === undefined', timeout=60000)
+            hs_reloaded = True
+        except Exception:
+            hs_reloaded = False
+        check('update: once that device leaves, the tab reloads onto the update', hs_reloaded, str(row_states(hs_a)))
     hctx_a.close()
     hctx_b.close()
 
@@ -4876,7 +4944,7 @@ with sync_playwright() as p:
     PRESENCE_ROW = ("n => { const g = [...document.querySelectorAll('details.pgroup')]"
                     ".find(d => (d.querySelector('summary')?.textContent || '').startsWith('Online now'));"
                     " const r = g && [...g.querySelectorAll('.peer')].find(x => (x.querySelector('.claimed')?.textContent || '').trim() === n);"
-                    " return r ? r.querySelector('.peer-state').textContent : null }")
+                    " return r ? r.querySelector('.dot').getAttribute('aria-label') : null }")
     rctx_a = browser.new_context()
     rctx_a.add_init_script(VISIBILITY)
     rctx_b = browser.new_context()
@@ -5614,11 +5682,10 @@ with sync_playwright() as p:
     nb_cards = nb_a.locator('.feed-item', has_text=NB_TAG)
     check('files: two picked at once become two cards', bool(poll(lambda: nb_cards.count() == 2, 10)), f'{nb_cards.count()} cards')
     nb_offer = lambda t: nb_b.locator('.file-offer', has_text=f'{t}-{NB_TAG}')
+    nb_tray = nb_a.locator('.composer .tray-item')
+    check('files: both wait in the message box until they are sent', nb_tray.count() == 2 and nb_offer('one').count() + nb_offer('two').count() == 0, str(nb_tray.all_inner_texts()))
     nb_a.locator('.composer textarea').press('Enter')
-    nb_a.wait_for_timeout(1500)
-    check('files: Enter in the empty box sends none of them', nb_offer('one').count() + nb_offer('two').count() == 0)
-    nb_a.locator('.composer button.primary').click()
-    check('files: Send sends everything still waiting, and nearby each one asks first',
+    check('files: Enter sends what waits there, and nearby each one asks first',
           bool(poll(lambda: nb_offer('one').count() == 1 and nb_offer('two').count() == 1, 60)), nb_b.locator('.feed').inner_text()[-300:])
     nb_line = nb_a.locator('.send-file .sent-to').first
     check('files: the sender reads that it waits for a yes', bool(poll(lambda: 'accept' in nb_line.inner_text(), 10)), nb_line.inner_text())
@@ -5633,6 +5700,7 @@ with sync_playwright() as p:
     check('files: the accepted one arrives', bool(poll(lambda: nb_got.count() == 1, 60)) and nb_got.first.get_attribute('download') == f'one-{NB_TAG}.txt',
           nb_b.locator('.feed').inner_text()[-300:])
     check('files: both questions are gone once answered', nb_b.locator('.file-offer', has_text=NB_TAG).count() == 0)
+    check('files: once sent, they leave the message box', nb_tray.count() == 0)
     nb_a.locator('.composer button.primary').click()
     nb_b.wait_for_timeout(2500)
     check('files: Send again does not send them twice', nb_b.locator('.file-offer', has_text=NB_TAG).count() == 0 and nb_got.count() == 1)
@@ -5792,7 +5860,7 @@ with sync_playwright() as p:
     RM_ROWS = ("() => [...document.querySelectorAll('.sidebar .peer')].filter(r => r.querySelector('.ctl button')).map(r => {"
                " const n = r.querySelector('.name'), a = n.getBoundingClientRect(), c = r.querySelector('.ctl').getBoundingClientRect();"
                " return [c.top < a.bottom && c.left >= a.right, Math.round(a.height / parseFloat(getComputedStyle(n).lineHeight))] })")
-    poll(lambda: rm_b.locator('.sidebar .peer .peer-state', has_text='connected').count() >= 1, 150)
+    poll(lambda: 'connected' in row_states(rm_b, '.sidebar .peer'), 150)
     rm_plain = rm_b.evaluate(RM_ROWS)
     check('a device row keeps its buttons beside a one-line name', bool(rm_plain) and all(r == [True, 1] for r in rm_plain), str(rm_plain))
     rm_a.locator('.composer .bar button[title^="Share your microphone"]').click()
@@ -8452,8 +8520,8 @@ with sync_playwright() as p:
     # the link is up, so 3 s is past it.
     rpg.wait_for_timeout(3000)
     check('relay: a direct link shows connected without a relay badge',
-          rpg.locator('.peer .peer-state', has_text='connected').count() >= 1 and rpg.locator('.peer .peer-relay').count() == 0,
-          f"{rpg.locator('.peer .peer-state').all_inner_texts()} relay={rpg.locator('.peer .peer-relay').count()}")
+          'connected' in row_states(rpg) and rpg.locator('.peer .peer-relay').count() == 0,
+          f"{row_states(rpg)} relay={rpg.locator('.peer .peer-relay').count()}")
     rctx_b.close()
     check('relay: no page errors', not rerrs, ' | '.join(rerrs)[:200])
     rctx.close()

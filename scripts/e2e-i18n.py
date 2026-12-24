@@ -123,17 +123,18 @@ def survey(pg, lang, label):
         check(f'{label}: the {tool} card shows no English the catalog translates', not left, str(left[:20]))
 
     pg.evaluate("location.hash = '#/t/ask-ai'")
-    pg.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=10000)
-    pg.locator('.ai-panel .ai-provider').click()
-    pg.wait_for_selector('.ai-panel .ai-setup:not(.hidden)', timeout=10000)
-    pg.locator('.ai-advanced > summary').click()
-    left = english_left(pg, english)
-    check(f'{label}: the AI chat setup shows no English the catalog translates', not left, str(left[:20]))
-    pg.locator('.ai-site[data-site=Gemini]').click()
-    pg.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=10000)
+    pg.wait_for_selector('.ai-bar', timeout=10000)
     left = english_left(pg, english)
     check(f'{label}: the AI chat shows no English the catalog translates', not left, str(left[:20]))
-    pg.locator('.ai-head button').last.click()
+    pg.locator('.ai-provider').click()
+    pg.wait_for_selector('.ai-settings', timeout=10000)
+    for part in pg.locator('.ai-settings details > summary').all():
+        part.click()
+    left = english_left(pg, english)
+    check(f'{label}: its settings show no English the catalog translates', not left, str(left[:20]))
+    pg.locator('.ai-site[data-site=Gemini]').click()
+    pg.keyboard.press('Escape')
+    pg.locator('.ai-off').click()
 
     # Playwright's headless shell (Chromium 159) crashes the renderer on
     # SpeechRecognition.available({processLocally: true}); Chrome and full Chromium answer it.

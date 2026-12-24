@@ -40,7 +40,9 @@ agent, Yes saves allowRoot and starts the agent, and a later start does not ask;
 `agent` with its tray asks the same, and its Yes saves allowRoot but not the run's --room;
 `agent --no-tray`, with nobody to ask, still refuses, and without a room exits 2.
 Also the name Windows shows for the exe, and the exe opened as Explorer opens it: no console
-window, and a start that fails gives its reason in a box titled urletc.
+window, and a start that fails gives its reason in a box titled urletc. And the AI chat: a
+question goes through the extension in Chrome and in Edge, which the exe starts with no window
+and ends when the chat is turned off.
 """
 import ctypes
 import hashlib
@@ -1076,45 +1078,42 @@ def tray_suite():
     drop_run_value()
 
 
-def ai_suite():
-    """`ai`: Chrome, then Edge, opened with a profile of its own and the extension in it."""
-    env = home_env('ai')
-    edge = r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-    for name, exe, extra in (('chrome', 'chrome.exe', {}), ('edge', 'msedge.exe', {'URLETC_BROWSER': edge})):
-        e = {**env, 'URLETC_TERM_HOME': os.path.join(WORK, 'ai-' + name), **extra}
-        # As the tray starts it: a process with no console whose own window state is hidden,
-        # which the browser it starts must not take over.
-        hidden = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE)
-        log = os.path.join(WORK, f'ai-{name}.txt')
-        with open(log, 'wb') as f:
-            s = subprocess.Popen([EXE, 'ai'], cwd=WORK, env=e, stdin=subprocess.DEVNULL, stdout=f, stderr=f, startupinfo=hidden, creationflags=subprocess.CREATE_NO_WINDOW)
+def ask_ai(code, site):
+    """What the AI chat of room `code` answers a question for `site`: (events, output)."""
+    r = subprocess.run([NODE, os.path.join(REPO, 'scripts', 'e2e-ai-ask.mjs'), code, site, 'Anyone there?'], cwd=WORK, env=CLIENT, stdin=subprocess.DEVNULL, capture_output=True, timeout=240)
+    out = r.stdout.decode('utf-8', 'replace')
+    return [json.loads(line) for line in out.splitlines()], (out + r.stderr.decode('utf-8', 'replace'))[-400:]
 
-        def said():
-            return open(log, encoding='utf-8', errors='replace').read()[-300:]
+
+def ai_suite():
+    """The AI chat answered by this computer: through Chrome, which Windows has registered, then
+    Edge, each with a profile of its own and the extension the exe carries. The question names a
+    site the extension does not know, which it answers by itself, so no chat site is opened."""
+    edge = r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+    for name, exe, extra in (('Chrome', 'chrome.exe', {}), ('Edge', 'msedge.exe', {'URLETC_BROWSER': edge})):
+        env = {**home_env('ai-' + name.lower()), **extra}
+        code = new_code()
 
         def browsers():
             """The browser's main process for this profile: the one with no --type."""
             out = ps(
                 f"Get-CimInstance Win32_Process -Filter \"Name='{exe}'\" | Where-Object {{ $_.CommandLine -notlike '*--type=*' -and $_.CommandLine.Contains($env:E2E_HOME) }} | ForEach-Object ProcessId",
-                env={**os.environ, 'E2E_HOME': e['URLETC_TERM_HOME']},
+                env={**os.environ, 'E2E_HOME': env['URLETC_TERM_HOME']},
             )
             return [int(x) for x in out.split()]
 
-        def window():
-            return [w for w in shown(*browsers()) if 'urletc' in w[2].lower()]
-
-        # A load that fails ends `ai` with exit 1, so still running past it means the extension is in.
-        up = wait_for(window, 90) or []
-        time.sleep(8)
-        check(f'ai: {name} opens a window on urletc with the extension loaded', bool(up) and s.poll() is None, f'{s.poll()} {up} {shown(*browsers())} {said()!r}')
-        for hwnd, _, _ in window():
-            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
-        try:
-            rc = s.wait(30)
-        except subprocess.TimeoutExpired:
-            rc = 'still running'
-            s.kill()
-        check(f'ai: closing the {name} window ends it', rc == 0, f'{rc} {said()!r}')
+        rc, out = start('--room', code, '--lan', '--allow-root', env=env)
+        _, _, text = status(env)
+        check(f'ai: status says {name} answers the AI chat, and it is not started before a question', rc == 0 and f'answered through {name}' in text and not browsers(), f'{rc} {out[-200:]!r} | {text[-400:]!r}')
+        t0 = time.time()
+        events, said = ask_ai(code, 'nowhere')
+        print(f'  [ai] {name}: answered in {time.time() - t0:.1f} s', flush=True)
+        check(f'ai: a question reaches the extension in {name}, and its answer comes back', [e.get('ev') for e in events] == ['state', 'error'] and events[1].get('code') == 'site', said)
+        pids = browsers()
+        check(f'ai: {name} shows no window for it', len(pids) == 1 and not shown(*pids), f'{pids} {shown(*pids)}')
+        r = cli('ai', 'off', env=env)
+        check(f'ai: turned off, {name} ends', r.returncode == 0 and wait_for(lambda: not browsers(), 20) is True, f'{r.returncode} {browsers()}')
+        cli('stop', env=env, timeout=60)
         for p in browsers():
             subprocess.run([os.path.join(SYS32, 'taskkill.exe'), '/F', '/T', '/PID', str(p)], capture_output=True, timeout=60)
 
@@ -1405,7 +1404,7 @@ except Exception:
     tails = ' || '.join(f'agent {i}: ' + a_.text()[-1200:] for i, a_ in enumerate(AGENTS))
     check('the run itself completes', False, traceback.format_exc()[-1500:] + ' || ' + tails)
 finally:
-    for name in ('node', 'exe', 'tray', 'clip', 'join', 'upgrade', 'refuse', 'ask-node', 'ask-exe', 'ask-node-agent', 'ask-exe-agent'):
+    for name in ('node', 'exe', 'tray', 'ai-chrome', 'ai-edge', 'clip', 'join', 'upgrade', 'refuse', 'ask-node', 'ask-exe', 'ask-node-agent', 'ask-exe-agent'):
         if os.path.isdir(os.path.join(WORK, name)):
             try:
                 cli('stop', env=home_env(name), timeout=60)

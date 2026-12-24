@@ -240,7 +240,7 @@ with sync_playwright() as p:
             code_peer = ("n => { const g = [...document.querySelectorAll('.sidebar .pgroup')]"
                          ".find(x => x.querySelector('summary').textContent.startsWith('Code '));"
                          " return !!g && [...g.querySelectorAll('.peer')].some(r => r.textContent.includes(n)"
-                         " && (r.querySelector('.peer-state') || {}).textContent === 'connected') }")
+                         " && r.querySelector('.dot').getAttribute('aria-label') === 'connected') }")
             wait_for(lambda: D.evaluate(code_peer, a_name), 60)
             time.sleep(10)
             check('a joiner of another room is replayed nothing from this one', replay_card(D).count() == 0

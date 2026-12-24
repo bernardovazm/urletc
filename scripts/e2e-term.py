@@ -679,12 +679,12 @@ try:
             w
             for c in shown_cmds
             for i, w in enumerate(c)
-            if (i == 0 and not w.startswith('-') and w not in words) or (i == 1 and c[0] in ('access', 'ask', 'password') and w not in words) or (w.startswith('--') and len(w) > 2 and w not in flags)
+            if (i == 0 and not w.startswith('-') and w not in words) or (i == 1 and c[0] in ('access', 'ask', 'ai', 'password') and w not in words) or (w.startswith('--') and len(w) > 2 and w not in flags)
         ]
         check(
-            'card: the room command and status, ask on, allow, password on, idle, access off, stop, connect and run are all shown',
+            'card: the room command and status, ask on, allow, password on, idle, access off, open, ai off, stop, connect and run are all shown',
             ['--room', CODE] in shown_cmds
-            and {c[0] for c in shown_cmds if c} >= {'status', 'allow', 'ask', 'password', 'idle', 'access', 'stop', 'connect', 'run'}
+            and {c[0] for c in shown_cmds if c} >= {'status', 'allow', 'ask', 'password', 'idle', 'access', 'stop', 'connect', 'run', 'open', 'ai'}
             and all(c in shown_cmds for c in (['access', 'off'], ['ask', 'on'], ['password', 'on'])),
             str(cmds),
         )
@@ -1167,28 +1167,29 @@ try:
             return len(ai_bodies) >= n
 
         def ai_answered(n):
-            """The n-th answer is in and the panel is idle again: the body is recorded before
-            the route answers, and Enter while an answer streams sends nothing."""
-            return ai_requests(n) and ap.locator('.ai-assistant').count() >= n and ap.locator('.ai-panel.ai-busy').count() == 0
+            """The n-th answer is in and the message box is idle again: the body is recorded
+            before the route answers, and Enter while an answer streams sends nothing."""
+            return ai_requests(n) and ap.locator('.ai-assistant').count() >= n and ap.locator('.composer .bar button.primary').inner_text().strip() != 'Stop'
         actx = new_context(browser)
         actx.route('https://generativelanguage.googleapis.com/**', ai_route)
         ap = watch(actx.new_page())
         ap.goto(JOIN)
         ap.wait_for_selector('.composer', timeout=30000)
         ap.evaluate("location.hash = '#/t/ask-ai'")
-        ap.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=10000)
-        ap.locator('.ai-panel .ai-provider').click()
-        ap.wait_for_selector('.ai-setup:not(.hidden)', timeout=10000)
-        ap.locator('.ai-advanced > summary').click()
-        ap.locator('.ai-setup input[name=ai-provider][value=gemini]').check()
-        ap.fill('.ai-setup input[type=password]', 'AIzaSyE2EKEY-0123456789abcdefghijklmn')
-        ap.locator('.ai-setup button.primary', has_text='Use it').click()
+        ap.wait_for_selector('.composer .ai-bar', timeout=10000)
+        check('ai: opening it by its address leaves the room in the address bar', bool(wait_for(lambda: '/join/' in ap.evaluate('location.hash'), 5)), ap.evaluate('location.hash').lower().replace(CODE, '***'))
+        ap.locator('.ai-provider').click()
+        ap.locator('.ai-keys > summary').click()
+        ap.locator('.ai-settings input[name=ai-provider][value=gemini]').check()
+        ap.fill('.ai-settings input[type=password]', 'AIzaSyE2EKEY-0123456789abcdefghijklmn')
+        ap.locator('.ai-settings button.primary', has_text='Use it').click()
+        ap.wait_for_selector('.ai-settings', state='detached', timeout=5000)
         listed_ai = wait_for(lambda: ap.locator(f'.ai-computer option[value="{id_b}"]').count() == 1 and ap.locator('.ai-computer option').count() == 4, CONNECT_TIMEOUT)
         opts = ap.locator('.ai-computer option').all_inner_texts()
         check('ai: the chat lists every computer in the room, with the id beside a shared name', bool(listed_ai) and sum(o.startswith('alpha-pc · ') for o in opts) == 2, str(opts))
         ap.select_option('.ai-computer', id_b)
-        ap.fill('.ai-input', 'What is my home?')
-        ap.press('.ai-input', 'Enter')
+        ap.fill('.composer textarea', 'What is my home?')
+        ap.press('.composer textarea', 'Enter')
         run_btn = ap.locator('.ai-assistant button.ai-run')
         wait_for(lambda: run_btn.count() == 1, 15)
         check('ai: a proposed command offers to run on the computer picked', run_btn.count() == 1 and run_btn.inner_text().strip() == 'Run on bravo-pc', run_btn.inner_text() if run_btn.count() else '')
@@ -1206,10 +1207,15 @@ try:
             bool(sent) and '<command_output' in back_msg and 'computer="bravo-pc"' in back_msg and 'exit="4"' in back_msg and f"AI-{ENV_B['HOME']}-" in back_msg,
             back_msg[:300],
         )
+        # A command ends its connection and the computer comes back under the same peer id: the
+        # list must not drop it when the time for that is over.
+        blink = wait_for(lambda: 'not connected' in ap.locator('.ai-computer').inner_text(), 13)
+        check('ai: the computer is still there well after a command ended', not blink, ap.locator('.ai-computer').inner_text())
         # Stop closes the connection, and the agent ends what the command started.
         wait_for(lambda: run_btn.count() == 2, 15)
         run_btn.nth(1).click()
         started = wait_for(lambda: pids(ai_sleep), CONNECT_TIMEOUT)
+        check('ai: the second command runs', bool(started), safe(lambda: res.last.inner_text(), '') + str(ap.locator('.ai-assistant .ai-cmd').last.inner_text()))
         res.last.locator('button', has_text='Stop').click()
         check('ai: Stop ends the command on the computer', bool(started) and gone(ai_sleep, 20), str(pids(ai_sleep)))
         check('ai: and the chat says it was stopped', bool(wait_for(lambda: 'stopped' in safe(lambda: res.last.locator('.ai-result-head').inner_text(), '').lower(), 10)), safe(lambda: res.last.inner_text(), ''))
@@ -1217,8 +1223,8 @@ try:
         pw_ai = (SHOWN_PASSWORD.search(r.stdout) or [''])[0]
         secrets += [pw_ai, pw_ai.replace('-', '')] if pw_ai else []
         wait_for(lambda: ai_answered(3), 30)
-        ap.fill('.ai-input', 'Once more')
-        ap.press('.ai-input', 'Enter')
+        ap.fill('.composer textarea', 'Once more')
+        ap.press('.composer textarea', 'Enter')
         wait_for(lambda: run_btn.count() == 3, 30)
         run_btn.nth(2).click()
         pw_field = ap.locator('.ai-pw input')

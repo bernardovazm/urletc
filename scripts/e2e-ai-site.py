@@ -10,10 +10,10 @@ The stand-ins are served over TLS from this process, with the two names mapped t
 opened by an extension sends its first request before Playwright can route it, so a route
 would let the test reach the real sites.
 
-Then `urletc ai` (scripts/term-ai.mjs): the browser it starts, with a profile of its own, has the
-extension, opens the chat in the computer's room and gets an answer; a second one hands over to
-that window.
+Then the chat answered by a computer in the room (scripts/term-answers.mjs): an agent with the
+stand-ins behind its browser, and a page with no extension in the same room over the real relays.
 """
+import glob
 import http.server
 import io
 import json
@@ -24,7 +24,6 @@ import subprocess
 import sys
 import tempfile
 import shlex
-import socket
 import threading
 import time
 import urllib.request
@@ -59,6 +58,19 @@ if (['gemini.google.com', 'chatgpt.com'].includes(location.hostname)) {
 }
 """
 
+# The page's connections, and how many were asked for a first description made and set at once.
+CONNECTIONS = """
+window.pcs = []
+window.atOnce = 0
+window.RTCPeerConnection = class extends RTCPeerConnection {
+  constructor(c) { super(c); pcs.push(this) }
+  setLocalDescription(...d) {
+    if (!d[0] && !this.localDescription) atOnce++
+    return super.setLocalDescription(...d)
+  }
+}
+"""
+
 # What both stand-ins do with a question; `ui` differs in markup.
 SITE_JS = """
 window.asked = []
@@ -79,9 +91,29 @@ function serve(ui) {
     accept(q)
   }
   ui.press(press)
+  // Pictures pasted into the box: lost while the page is still starting, and refused after three.
+  window.pictures = [] // how many each question had
+  const born = Date.now()
+  let took = 0
+  document.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files ?? [])]
+    if (!files.length || Date.now() - born < 900) return
+    e.preventDefault()
+    for (const f of files) {
+      if (++took > 3) return ui.dialog()
+      const form = document.querySelector('form') ?? document.querySelector('input-area-v2')
+      const img = form.appendChild(document.createElement('img'))
+      img.src = URL.createObjectURL(f)
+      const up = form.appendChild(document.createElement('i'))
+      up.dataset.composerImageUploadStatus = ''
+      setTimeout(() => { up.remove(); img.dataset.up = '1' }, 700)
+    }
+  })
   const accept = (q) => {
     if (line(q).includes('needs-sign-in') && !sessionStorage.signed) return ui.dialog()
     window.asked.push(q)
+    window.pictures.push(document.querySelectorAll('img[data-up]').length)
+    document.querySelectorAll('img').forEach((i) => i.remove())
     window.asks.push(location.pathname + location.search)
     ui.clear()
     ui.user(q)
@@ -105,8 +137,19 @@ function serve(ui) {
         box.textContent = words.slice(0, (i += 5)).join(' ')
         return me.stop || i >= words.length ? end() : ui.later(box, draw)
       }
-      box.append(document.getElementById('reply').content.cloneNode(true))
-      box.querySelector('[data-n]').textContent = 'Answer ' + n + '.'
+      if (/<\\/command_output[^>]*>\\s*$/.test(q)) box.textContent = 'Read it. Answer ' + n + '.'
+      else {
+        // One block, or an answer of several: a listing with no language, which a shell would read
+        // as a file to empty, and a deletion before the last.
+        for (const cmd of line(q).includes('tidy-up') ? [line(q).includes('slow') ? 'touch gone; sleep 5' : 'touch kept gone', 'kept -> listed', 'rm gone', 'ls kept'] : ['']) {
+          const reply = document.getElementById('reply').content.cloneNode(true)
+          const block = reply.querySelector('code')
+          reply.querySelector('[data-n]').textContent = 'Answer ' + n + '.'
+          if (cmd) block.textContent = cmd
+          if (cmd.includes('->')) block.dataset.codeLanguage = block.closest('div').querySelector(':scope > div').textContent = ''
+          box.append(reply)
+        }
+      }
       end()
     }
     ui.later(box, draw)
@@ -182,9 +225,12 @@ serve({
   },
   busy: (b) => send.toggleAttribute('data-stop-generating', b),
   later: (el, fn) => { const o = new ResizeObserver(() => { o.disconnect(); fn() }); o.observe(log) },
-  dialog: () => {},
+  dialog: () => { const d = document.body.appendChild(document.createElement('dialog')); d.textContent = 'Log in or sign up'; d.showModal() },
 })
 </script>""" % SITE_JS
+
+
+LOADS = []  # the host of each page served
 
 
 class Sites(http.server.BaseHTTPRequestHandler):
@@ -204,6 +250,8 @@ class Sites(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(body)
         page = {'gemini.google.com': GEMINI, 'chatgpt.com': CHATGPT}.get(host)
+        if page and self.path.split('?')[0] in ('/', '/app'):
+            LOADS.append(host)
         body = (page or '').encode()
         self.send_response(200 if page else 404)
         self.send_header('content-type', 'text/html; charset=utf-8')
@@ -242,6 +290,18 @@ def said(q):
     return re.sub(r'\s*</request-\w+>$', '', q.strip())
 
 
+def namespace():
+    """The rendezvous namespace of the served build: e2e.sh exports it, and a build made by hand
+    carries it in its session chunk."""
+    if os.environ.get('E2E_NS'):
+        return os.environ['E2E_NS']
+    for f in glob.glob(os.path.join(REPO, 'dist', 'assets', 'session-*.js')):
+        m = re.search(r'`urletc-([A-Za-z0-9]+)`', open(f, encoding='utf-8').read())
+        if m:
+            return m.group(1)
+    return ''
+
+
 def poll(fn, secs, page):
     end = time.time() + secs
     while time.time() < end:
@@ -249,6 +309,39 @@ def poll(fn, secs, page):
             return True
         page.wait_for_timeout(100)
     return bool(fn())
+
+
+BOX = '.composer textarea'
+BAR = '.composer .ai-bar'
+
+
+def busy(pg):
+    return pg.locator('.composer .bar button.primary').inner_text().strip() == 'Stop'
+
+
+def where(pg):
+    """How the chat asks, as its name in the bar says when pointed at."""
+    return pg.locator('.ai-provider').get_attribute('title') or ''
+
+
+def turns(pg):
+    return ' '.join(pg.locator('.ai-turn').all_inner_texts())
+
+
+def remove(pg, item):
+    """Takes a card off the feed, with the two presses that needs."""
+    item.hover()
+    for _ in range(2):
+        item.locator('button[aria-label^="Remove from feed"]').first.click()
+
+
+def settings(pg):
+    pg.locator('.ai-provider').click()
+    pg.wait_for_selector('.ai-settings .ai-site', timeout=5000)
+
+
+def close_settings(pg):
+    pg.locator('.ai-settings button[aria-label="Close"]').click()
 
 
 PORT = serve_sites()
@@ -265,13 +358,12 @@ def adding(p, home):
     page = ctx.new_page()
     page.set_default_timeout(8000)
     page.goto(f'{APP}/#/t/ask-ai')
-    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=30000)
-    poll(lambda: page.locator('.ai-have').count() == 1, 10, page)  # once it has looked for the extension
-    check('adding: without the extension the chat says how it is asked, and offers more', 'only when you paste it there' in page.locator('.ai-foot').inner_text()
-          and page.locator('.ai-have').is_visible(), page.locator('.ai-foot').inner_text())
-    page.locator('.ai-have').click()
-    page.wait_for_selector('.ai-setup:not(.hidden) .ai-steps')
-    steps = page.locator('.ai-setup .ai-steps > li')
+    page.wait_for_selector(BAR, timeout=30000)
+    check('adding: without the extension or a computer the chat says it is asked by hand, and points at the app',
+          poll(lambda: 'only when you open it there' in where(page) and page.locator('.ai-intro a[href="#/t/download"]').count() == 1, 10, page), where(page))
+    settings(page)
+    page.locator('.ai-add > summary').click()
+    steps = page.locator('.ai-settings .ai-steps > li')
     link = steps.locator('a[download]')
     check('adding: three steps, the first a file from this site', steps.count() == 3 and link.get_attribute('href') == '/urletc-extension.zip', str(steps.all_inner_texts()))
     got = ctx.request.get(f'{BASE}/urletc-extension.zip')
@@ -283,8 +375,8 @@ def adding(p, home):
     check('adding: the file is the extension, without its documentation', got.ok and names == want, str(names))
     cdp = ctx.browser.new_browser_cdp_session()
     ids = [cdp.send('Extensions.loadUnpacked', {'path': folder})['id']]
-    check('adding: the open page takes it at once and goes back to the chat', poll(lambda: page.locator('.ai-chat').is_visible()
-          and 'temporary chat' in page.locator('.ai-foot').inner_text(), 10, page), page.locator('.ai-foot').inner_text())
+    close_settings(page)
+    check('adding: the open page takes it at once', poll(lambda: 'temporary chat' in where(page), 10, page), where(page))
     # The same key names it, so a newer file replaces it; the page's old copy of page.js is cut off.
     manifest = os.path.join(folder, 'manifest.json')
     m = json.load(open(manifest))
@@ -326,10 +418,10 @@ with sync_playwright() as p:
     page.set_default_timeout(8000)
     page.on('dialog', lambda d: d.accept())
     page.goto(f'{APP}/#/t/ask-ai')
-    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=30000)
+    page.wait_for_selector(BAR, timeout=30000)
     check('first open: the chat is there at once, answered by ChatGPT, outside any history',
-          not page.locator('.ai-setup').is_visible() and page.locator('.ai-provider').inner_text().strip() == 'ChatGPT'
-          and 'temporary chat that stays out of your history' in page.locator('.ai-foot').inner_text(), page.locator('.ai-foot').inner_text())
+          poll(lambda: 'temporary chat that stays out of your history' in where(page), 10, page) and page.locator('.modal').count() == 0
+          and page.locator('.ai-provider').inner_text().strip() == 'ChatGPT', where(page))
     # A busy computer: the page is held past the time findExtension waits, so the answer is late.
     slow = ctx.new_page()
     slow.add_init_script("""if (location.hostname === 'urletc.vercel.app') {
@@ -342,33 +434,30 @@ with sync_playwright() as p:
       }
     }""")
     slow.goto(f'{APP}/#/t/ask-ai')
-    slow.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=30000)
+    slow.wait_for_selector(BAR, timeout=30000)
     check('first open: an extension slow to answer is found all the same',
-          poll(lambda: 'temporary chat' in slow.locator('.ai-foot').inner_text(), 10, slow) and slow.evaluate('window.held') is True
-          and slow.locator('.ai-have').count() == 0, slow.locator('.ai-foot').inner_text())
+          poll(lambda: 'temporary chat' in where(slow), 10, slow) and slow.evaluate('window.held') is True, where(slow))
     slow.close()
-    page.locator('.ai-provider').click()
-    page.wait_for_selector('.ai-setup:not(.hidden) .ai-site', timeout=5000)
-    check('setup: the account is not used unless asked for', not page.locator('.ai-own').is_checked())
-    says = {b['site']: b['text'] for b in page.locator('.ai-site').evaluate_all(
-        '(bs) => bs.map((b) => ({ site: b.dataset.site, text: b.lastElementChild.textContent }))')}
-    check('setup: Gemini and ChatGPT answer here with the extension, the others by copy and paste',
-          says.get('Gemini') == 'Answers here' and says.get('ChatGPT') == 'Answers here' and says.get('Claude') == 'Copy and paste', str(says))
-    page.locator('.ai-site[data-site=Gemini]').click()
-    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=5000)
+    settings(page)
+    check('settings: the account is not used unless asked for', not page.locator('.ai-own').is_checked())
+    for name, says in (('Claude', 'only when you open it there'), ('Gemini', 'with your account there if you are signed in')):
+        page.locator(f'.ai-site[data-site={name}]').click()
+        check(f'settings: {name} chosen, it says how it is asked', poll(lambda: says in page.locator('.ai-where').inner_text(), 3, page), page.locator('.ai-where').inner_text())
+    close_settings(page)
 
     def sites(host):
         return [q for q in ctx.pages if host in q.url and q is not own]
 
     def ask(text, answers):
-        page.fill('.ai-input', text)
-        page.press('.ai-input', 'Enter')
-        poll(lambda: page.locator('.ai-panel.ai-busy').count() == 0 and (page.locator('.ai-assistant').count() >= answers or page.locator('.ai-error').count()), 25, page)
+        page.fill(BOX, text)
+        page.press(BOX, 'Enter')
+        page.wait_for_timeout(100)
+        poll(lambda: not busy(page) and (page.locator('.ai-assistant').count() >= answers or page.locator('.ai-error').count()), 25, page)
 
     ask('What is here?', 1)
     first = page.locator('.ai-assistant').last
     err = page.locator('.ai-error').all_inner_texts()
-    check('gemini: the reply of a hidden tab comes into the panel', 'Answer 1.' in first.inner_text() if first.count() else False, str(err))
+    check('gemini: the reply of a hidden tab comes into the feed', 'Answer 1.' in first.inner_text() if first.count() else False, str(err))
     check('gemini: its code block is a command to run, without the block header',
           page.locator('.ai-assistant .ai-cmd textarea').last.input_value() == 'Get-Date\n$env:COMPUTERNAME', str(err))
     check('gemini: bold, link and list survive', first.locator('b, strong').count() == 1 and 'a link (https://example.com/x)' in first.inner_text()
@@ -384,12 +473,12 @@ with sync_playwright() as p:
     check('gemini: a second question continues the same chat, with only what is new',
           len(sites('gemini.google.com')) == 1 and len(asked) == 2 and said(asked[1]).endswith('And now?') and 'assistant built into urletc' not in asked[1], str([a[:120] for a in asked[1:]]))
 
-    page.fill('.ai-input', 'long-story')
-    page.press('.ai-input', 'Enter')
+    page.fill(BOX, 'long-story')
+    page.press(BOX, 'Enter')
     streamed = poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 15, page)
-    page.locator('.ai-send').click()
+    page.locator('.composer .bar button.primary').click()
     check('gemini: a long reply streams in, and Stop ends it there and here',
-          streamed and poll(lambda: page.locator('.ai-panel.ai-busy').count() == 0, 5, page) and '(stopped)' in page.locator('.ai-assistant').last.inner_text()
+          streamed and poll(lambda: not busy(page), 5, page) and '(stopped)' in page.locator('.ai-assistant').last.inner_text()
           and poll(lambda: chat[0].evaluate("document.querySelector('mat-icon').getAttribute('fonticon')") == 'arrow_upward', 5, page))
 
     ask('needs-sign-in please', 9)
@@ -404,7 +493,7 @@ with sync_playwright() as p:
     before = page.locator('.ai-assistant').count()
     page.locator('.ai-error button', has_text='Ask again').click()
     check('gemini: Ask again sends the same question once that is done',
-          poll(lambda: page.locator('.ai-assistant').count() > before and page.locator('.ai-panel.ai-busy').count() == 0, 20, page)
+          poll(lambda: page.locator('.ai-assistant').count() > before and not busy(page), 20, page)
           and said(chat[0].evaluate('asked').pop()).endswith('needs-sign-in please'), str(page.locator('.ai-error').all_inner_texts()))
 
     chat[0].close()
@@ -424,45 +513,45 @@ with sync_playwright() as p:
 
     # New chat at the site's start page: only the address's fragment changes.
     chat[0].evaluate("history.pushState({}, '', '/app')")
-    page.locator('.ai-panel button[aria-label="New chat"]').click()
+    page.locator('.ai-bar button[aria-label="New chat"]').click()
     ask('From the top', 1)
     check('gemini: New chat starts one there too', chat[0].evaluate('asked.length') == 1 and page.locator('.ai-assistant').count() == 1 and 'Answer 1.' in page.locator('.ai-assistant').last.inner_text(),
           str(page.locator('.ai-error').all_inner_texts()))
 
     # Stopped before the site began to answer: what it still writes is not the next answer.
-    page.fill('.ai-input', 'late-start')
-    page.press('.ai-input', 'Enter')
+    page.fill(BOX, 'late-start')
+    page.press(BOX, 'Enter')
     poll(lambda: chat[0].evaluate('asked.length') == 2, 10, page)
     page.wait_for_timeout(600)
-    page.locator('.ai-send').click()
-    poll(lambda: page.locator('.ai-panel.ai-busy').count() == 0, 5, page)
+    page.locator('.composer .bar button.primary').click()
+    poll(lambda: not busy(page), 5, page)
     ask('After that one', 2)
     check('gemini: after a Stop before the reply began, the next question gets its own reply',
           'Answer 3.' in page.locator('.ai-assistant').last.inner_text() and page.locator('.ai-assistant').count() == 2,
           str((page.locator('.ai-assistant').all_inner_texts(), page.locator('.ai-error').all_inner_texts())))
 
     # The site's tab goes away in the middle of a reply.
-    page.fill('.ai-input', 'half-story')
-    page.press('.ai-input', 'Enter')
+    page.fill(BOX, 'half-story')
+    page.press(BOX, 'Enter')
     poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 15, page)
     chat[0].close()
     lost = poll(lambda: page.locator('.ai-error button', has_text='Ask again').count() == 1, 10, page)
     if lost:
         page.locator('.ai-error button', has_text='Ask again').click()
     check('gemini: Ask again after half a reply asks again, and the half is gone',
-          lost and poll(lambda: page.locator('.ai-panel.ai-busy').count() == 0 and 'Answer 1.' in page.locator('.ai-assistant').last.inner_text(), 20, page)
-          and page.locator('.ai-assistant').count() == 3 and 'word20' not in page.locator('.ai-log').inner_text(), str(page.locator('.ai-error').all_inner_texts()))
+          lost and poll(lambda: not busy(page) and 'Answer 1.' in page.locator('.ai-assistant').last.inner_text(), 20, page)
+          and page.locator('.ai-assistant').count() == 3 and 'word20' not in turns(page), str(page.locator('.ai-error').all_inner_texts()))
 
     # New chat in the middle of a reply: nothing of it comes into the new one.
-    page.fill('.ai-input', 'long-story')
-    page.press('.ai-input', 'Enter')
+    page.fill(BOX, 'long-story')
+    page.press(BOX, 'Enter')
     poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 15, page)
-    page.locator('.ai-panel button[aria-label="New chat"]').click()
+    page.locator('.ai-bar button[aria-label="New chat"]').click()
     page.wait_for_timeout(1500)
-    clear = page.locator('.ai-turn').count() == 0 and page.locator('.ai-panel.ai-busy').count() == 0
+    clear = page.locator('.ai-turn').count() == 0 and not busy(page)
     ask('Something else', 1)
     check('New chat during a reply starts empty, and the next question is on its own',
-          clear and page.locator('.ai-turn').count() == 2 and 'word' not in page.locator('.ai-log').inner_text()
+          clear and page.locator('.ai-turn').count() == 2 and 'word' not in turns(page)
           and 'long-story' not in sites('gemini.google.com')[0].evaluate('asked').pop(), str(page.locator('.ai-turn').all_inner_texts()))
 
     # The same conversation in a second urletc tab.
@@ -471,17 +560,18 @@ with sync_playwright() as p:
     twin.wait_for_selector('.ai-turn', timeout=20000)
     page.bring_to_front()
     ask('Seen by both', 2)
-    check('two tabs show the same conversation', poll(lambda: twin.locator('.ai-turn').count() == 4 and 'Seen by both' in twin.locator('.ai-log').inner_text(), 5, page),
+    check('two tabs show the same conversation', poll(lambda: twin.locator('.ai-turn').count() == 4 and 'Seen by both' in turns(twin), 5, page),
           str(twin.locator('.ai-turn').all_inner_texts()))
     twin.close()
 
-    page.locator('.ai-provider').click()
+    settings(page)
     page.locator('.ai-site[data-site=ChatGPT]').click()
+    close_settings(page)
     n = page.locator('.ai-assistant').count()
     ask('Over here now', n + 1)
     gpt = sites('chatgpt.com')
     asked = gpt[0].evaluate('asked') if gpt else ['']
-    check('chatgpt: the reply of a hidden tab comes into the panel, code included',
+    check('chatgpt: the reply of a hidden tab comes into the feed, code included',
           page.locator('.ai-assistant .ai-cmd textarea').last.input_value() == 'uname -a' and 'bash' not in page.locator('.ai-assistant .ai-prose').last.inner_text(),
           str(page.locator('.ai-error').all_inner_texts()))
     check('chatgpt: another site is told the conversation so far', len(asked) == 1 and 'Something else' in asked[0] and said(asked[0]).endswith('Over here now'), str([a[-200:] for a in asked]))
@@ -490,6 +580,48 @@ with sync_playwright() as p:
     check('chatgpt: a page slow to take the question is asked once, and its reply still arrives',
           gpt[0].evaluate('asked.length') == 2 and 'Answer 2.' in page.locator('.ai-assistant').last.inner_text(),
           str((gpt[0].evaluate('asked.length'), page.locator('.ai-error').all_inner_texts())))
+    gpt[0].close()
+
+    # Pictures go along with the question until the site refuses one, which then goes as text.
+    PASTE = """async () => {
+      const c = document.createElement('canvas'); c.width = 300; c.height = 80
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 300, 80); g.fillStyle = '#000'; g.font = 'bold 48px Georgia, serif'; g.fillText('Hello', 40, 58)
+      const d = new DataTransfer(); d.items.add(new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'shot.png', { type: 'image/png' }))
+      document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }))
+    }"""
+
+    def with_pictures(text, k, answers):
+        for i in range(k):
+            page.evaluate(PASTE)
+            poll(lambda: page.locator('.tray-item').count() == i + 1, 5, page)
+        ask(text, answers)
+    n = page.locator('.ai-assistant').count()
+    page.evaluate(PASTE)
+    poll(lambda: page.locator('.tray-item').count() == 1, 5, page)
+    page.fill(BOX, 'Stopped early')
+    page.press(BOX, 'Enter')
+    poll(lambda: sites('chatgpt.com') and sites('chatgpt.com')[0].evaluate("document.querySelectorAll('form img').length") == 1, 20, page)
+    page.locator('.composer .bar button.primary').click()
+    ended = poll(lambda: not busy(page), 3, page)
+    ask('And now', n + 1)
+    gpt = sites('chatgpt.com')
+    check('pictures: one a stopped question left in the box is not sent twice',
+          ended and len(gpt) == 1 and gpt[0].evaluate('pictures.join()') == '1' and page.locator('.ai-assistant').count() == n + 1,
+          str((ended, [q.evaluate('pictures.join()') for q in gpt], page.locator('.ai-error').all_inner_texts())))
+    gpt[0].close()
+    n += 1
+    with_pictures('What does it say?', 1, n + 1)
+    gpt = sites('chatgpt.com')
+    check('pictures: one goes with the question into a page just opened, once its upload is over',
+          len(gpt) == 1 and gpt[0].evaluate('pictures.join()') == '1' and page.locator('.ai-assistant').count() == n + 1,
+          str(([q.evaluate('pictures.join()') for q in gpt], page.locator('.ai-error').all_inner_texts())))
+    with_pictures('And these two?', 2, n + 2)
+    check('pictures: two at once go together', gpt[0].evaluate('pictures.join()') == '1,2', gpt[0].evaluate('pictures.join()'))
+    with_pictures('One more?', 1, n + 3)
+    last = gpt[0].evaluate('asked').pop()
+    check('pictures: one the site refuses goes as the text read in it, in a new chat, and the feed says so',
+          gpt[0].evaluate('pictures.join()') == '0' and '<attachment name="shot.png"' in last and 'Hello' in last and page.locator('.ai-assistant').count() == n + 3
+          and page.locator('.sys', has_text='did not take the picture').count() == 1, str((gpt[0].evaluate('pictures.join()'), last[-200:], page.locator('.ai-error').all_inner_texts())))
     gpt[0].close()
 
     # Signed in there: the question goes to a chat the site does not save, and to the account's
@@ -509,25 +641,25 @@ with sync_playwright() as p:
           str((reply.inner_text(), [q.input_value() for q in reply.locator('.ai-cmd textarea').all()])))
     ask('Go on', n + 2)
     check('chatgpt: and the next question goes on in that chat', gpt[0].evaluate('asked.length') == 2, str(page.locator('.ai-error').all_inner_texts()))
-    page.locator('.ai-provider').click()
+    settings(page)
     page.locator('.ai-own').check()
-    page.locator('.ai-setup-cancel').click()
-    check('setup: the account chosen shows under the chat', 'with your account there' in page.locator('.ai-foot').inner_text(), page.locator('.ai-foot').inner_text())
+    close_settings(page)
+    check('settings: the account chosen shows on the bar', 'with your account there' in where(page), where(page))
     ask('Keep this one', n + 3)
     own_tab = [q for q in sites('chatgpt.com') if q is not gpt[0]]
     check('chatgpt: with the account chosen, a new chat starts there, told the conversation so far',
           len(own_tab) == 1 and own_tab[0].evaluate("asks.join() === '/' && asked[0].includes('Keep this out')"),
           str(([q.url for q in ctx.pages], page.locator('.ai-error').all_inner_texts())))
-    page.locator('.ai-provider').click()
+    settings(page)
     page.locator('.ai-own').uncheck()
 
     # Private windows, once the browser's switch for them is on. Turning it on restarts the
     # extension, which cuts off the copy in pages already open.
     with ctx.expect_page() as opened:
-        page.locator('.ai-setup button', has_text='Allow private windows').click()
+        page.locator('.ai-settings button', has_text='Allow private windows').click()
     ext = opened.value
     ext.wait_for_url('chrome://extensions/**')
-    check("setup: Allow private windows opens the browser's page for the extension", '?id=' in ext.url, ext.url)
+    check("settings: Allow private windows opens the browser's page for the extension", '?id=' in ext.url, ext.url)
     # An unpacked extension restarts only while Developer mode is on.
     ext.evaluate("""(async () => {
       await chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true })
@@ -537,9 +669,8 @@ with sync_playwright() as p:
     ext.close()
     page.bring_to_front()
     page.reload()
-    page.wait_for_selector('.ai-chat:not(.hidden) .ai-input', timeout=20000)
-    poll(lambda: 'private window' in page.locator('.ai-foot').inner_text(), 5, page)
-    check('private: the chat says it asks in a private window', 'in a private window without your account' in page.locator('.ai-foot').inner_text(), page.locator('.ai-foot').inner_text())
+    page.wait_for_selector(BAR, timeout=20000)
+    check('private: the chat says it asks in a private window', poll(lambda: 'in a private window without your account' in where(page), 5, page), where(page))
     before = set(ctx.pages)
     n = page.locator('.ai-assistant').count()
     ask('Between us', n + 1)
@@ -547,109 +678,387 @@ with sync_playwright() as p:
     check('private: the question goes to a window with no account, and its reply comes back',
           len(priv) == 1 and priv[0].evaluate("!localStorage.signed && asked.length === 1") and page.locator('.ai-assistant').count() == n + 1,
           str(([q.url for q in ctx.pages], page.locator('.ai-error').all_inner_texts())))
-    page.locator('.ai-provider').click()
+    settings(page)
     page.locator('.ai-own').check()
-    page.locator('.ai-setup-cancel').click()
+    close_settings(page)
     ask('With my account now', n + 2)
     check('private: that window closes once the account is used instead', page.locator('.ai-assistant').count() == n + 2 and all(q.is_closed() for q in priv),
           str(([q.url for q in ctx.pages], page.locator('.ai-error').all_inner_texts())))
-    page.locator('.ai-provider').click()
+    settings(page)
     page.locator('.ai-own').uncheck()
-    page.locator('.ai-setup-cancel').click()
+    close_settings(page)
     before = set(ctx.pages)
     ask('And without it', n + 3)
     priv = [q for q in ctx.pages if q not in before and 'chatgpt.com' in q.url]
+
+    # A conversation per room, asked in the same tab of the site.
+    def enter(room, pg=page):
+        pg.evaluate("(r) => { location.hash = '/join/' + r }", room)
+        return poll(lambda: pg.evaluate('location.hash') == f'#/join/{room}' and pg.locator('.ai-intro, .ai-past').count() == 1 and 'And without it' not in turns(pg), 15, pg)
+
+    def last_asked():
+        return [q for q in ctx.pages if q not in before and 'chatgpt.com' in q.url][-1].evaluate('asked')
+    red, blue = ('e2' + os.urandom(4).hex() for _ in range(2))
+    empty = enter(red) and page.locator('.ai-turn').count() == 0
+    ask('Red one', 1)
+    empty = enter(blue) and 'Red one' not in turns(page) and empty
+    ask('Blue one', 1)
+    check('rooms: each has a conversation of its own, and the site is not told the other one',
+          empty and len(last_asked()) == 1 and 'Blue one' in last_asked()[0] and 'Red one' not in last_asked()[0] and 'And without it' not in last_asked()[0],
+          str((empty, len(last_asked()), page.locator('.ai-error').all_inner_texts())))
+    enter(red)
+    back = poll(lambda: 'Red one' in turns(page), 5, page) and 'Blue one' not in turns(page)
+    ask('Red two', 2)
+    check("rooms: back in the first, a new chat is told its conversation, not the other room's",
+          back and len(last_asked()) == 1 and 'Red one' in last_asked()[0] and said(last_asked()[0]).endswith('Red two') and 'Blue one' not in last_asked()[0],
+          str((back, len(last_asked()), page.locator('.ai-error').all_inner_texts())))
+    page.evaluate("""() => {
+      const d = new DataTransfer(); d.items.add(new File(['not a picture'], 'broken.png', { type: 'image/png' }))
+      document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }))
+    }""")
+    poll(lambda: page.locator('.tray-item').count() == 1, 5, page)
+    ask('And this?', 3)
+    check('files: a picture that cannot be read does not hold the question back',
+          not busy(page) and page.locator('.ai-assistant').count() == 3 and 'broken.png' in last_asked()[-1], str((busy(page), page.locator('.ai-error').all_inner_texts())))
+
+    # Two tabs in one room: what each asked stays, and New chat in one clears both.
+    twin = ctx.new_page()
+    twin.set_default_timeout(8000)
+    twin.on('dialog', lambda d: d.accept())
+    twin.goto(f'{APP}/#/t/ask-ai')
+    twin.wait_for_selector(BAR, timeout=20000)
+    enter(red, twin)
+    there = poll(lambda: 'Red two' in turns(twin), 10, twin)
+    page.bring_to_front()
+    page.fill(BOX, 'long-story')
+    page.press(BOX, 'Enter')
+    poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 20, page)
+    twin.bring_to_front()
+    twin.fill(BOX, 'Asked beside it')
+    twin.press(BOX, 'Enter')
+    poll(lambda: 'Asked beside it' in turns(twin) and not busy(twin), 40, twin)
+    page.bring_to_front()
+    if busy(page):
+        page.locator('.composer .bar button.primary').click()
+    both = [poll(lambda: 'Asked beside it' in turns(pg) and 'long-story' in turns(pg) and 'word20' in turns(pg), 10, pg) for pg in (page, twin)]
+    check('two tabs: each keeps what the other asked meanwhile', there and all(both), str((there, both, turns(page)[-200:], turns(twin)[-200:])))
+    # Removed in one while the other is in the middle of an answer: it stays removed.
+    page.fill(BOX, 'long-story again')
+    page.press(BOX, 'Enter')
+    poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 20, page)
+    twin.bring_to_front()
+    poll(lambda: twin.locator('.feed-item:has(.ai-turn)').count() > 0, 5, twin)
+    remove(twin, twin.locator('.feed-item:has(.ai-turn)').first)
+    left = twin.locator('.ai-turn').count()
+    page.bring_to_front()
+    if busy(page):
+        page.locator('.composer .bar button.primary').click()
+    gone = [poll(lambda: 'Red one' not in turns(pg) and 'word20' in turns(pg), 10, pg) for pg in (page, twin)]
+    page.wait_for_timeout(1500)
+    check('two tabs: what one removes while the other is busy stays removed', all(gone) and 'Red one' not in turns(page) + turns(twin), str((gone, left, turns(page)[:200], turns(twin)[:200])))
+    twin.locator('.ai-bar button[aria-label="New chat"]').click()
+    check('two tabs: New chat in one empties the other', poll(lambda: page.locator('.ai-turn').count() == 0, 8, page), str(page.locator('.ai-turn').count()))
+    ask('After that', 1)
+    check('two tabs: and what comes next is shown in both', poll(lambda: twin.locator('.ai-turn').count() == 2, 8, page) and page.locator('.ai-turn').count() == 2,
+          str((twin.locator('.ai-turn').count(), page.locator('.ai-turn').count())))
+    def private():
+        return [q for q in ctx.pages if q not in before and 'chatgpt.com' in q.url]
+    each = len(private())
+    twin.close()
+    check('private: each urletc tab has one of its own, which closes with it', each == 2 and poll(lambda: len(private()) == 1, 5, page), str((each, len(private()))))
+    priv = private()
     check('no page error in urletc', not errors, str(errors[:3]))
     page.close()
     check('private: and closes with the urletc tab', len(priv) == 1 and poll(lambda: all(q.is_closed() for q in priv), 5, own), str([q.url for q in ctx.pages]))
     ctx.close()
 
-    # --- urletc ai ---
-    with tempfile.TemporaryDirectory(prefix='urletc-ai-win-', ignore_cleanup_errors=True) as home, socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        cdp = s.getsockname()[1]
-        s.close()
-        # The browser it is told to start: full Chromium, headless, with the sites mapped as above
-        # and a port for this test to look through.
+    # --- answered by a computer in the room ---
+    # The page is an ordinary one with no extension; the agent's browser is full Chromium,
+    # headless, with the sites mapped as above.
+    with tempfile.TemporaryDirectory(prefix='urletc-ai-app-', ignore_cleanup_errors=True) as home:
         launcher = os.path.join(home, 'browser')
-        rules = ', '.join(f'MAP {h}:443 127.0.0.1:{PORT}' for h in ('gemini.google.com', 'chatgpt.com', 'urletc.vercel.app'))
+        starts = os.path.join(home, 'starts')
+        rules = ', '.join(f'MAP {h}:443 127.0.0.1:{PORT}' for h in ('gemini.google.com', 'chatgpt.com'))
         with open(launcher, 'w') as f:
-            f.write(f'#!/bin/sh\nexec {shlex.quote(p.chromium.executable_path)} --headless=new --no-sandbox --lang=en-US --ignore-certificate-errors '
-                    f'--remote-debugging-port={cdp} --host-resolver-rules={shlex.quote(rules)} "$@"\n')
+            f.write(f'#!/bin/sh\necho start >> {shlex.quote(starts)}\nexec {shlex.quote(p.chromium.executable_path)} --headless=new --no-sandbox --lang=en-US '
+                    f'--ignore-certificate-errors --host-resolver-rules={shlex.quote(rules)} "$@"\n')
         os.chmod(launcher, 0o755)
-        env = {**os.environ, 'URLETC_TERM_HOME': os.path.join(home, 'state'), 'URLETC_BROWSER': launcher}
+        env = {**os.environ, 'HOME': home, 'URLETC_TERM_HOME': os.path.join(home, 'state'), 'URLETC_BROWSER': launcher, 'URLETC_ORIGIN': BASE, 'URLETC_NS': namespace()}
         agent = [os.environ.get('E2E_NODE', 'node'), os.path.join(REPO, 'scripts', 'urletc.mjs')]
-        # A room saved for this computer, and an agent running in another: what `agent --room` does.
-        subprocess.run([*agent, 'access', 'on'], env=env, capture_output=True, timeout=60)
-        cfg = os.path.join(home, 'state', 'agent.json')
-        saved = json.load(open(cfg))
-        code = 'a' + os.urandom(4).hex()[:7]
-        json.dump({**saved, 'code': 'b' + code[1:]}, open(cfg, 'w'))
-        control = socket.socket(socket.AF_UNIX)
-        control.bind(os.path.join(home, 'control'))
-        control.listen()
 
-        def running_agent():
-            while True:
-                try:
-                    c, _ = control.accept()
-                except OSError:
-                    return
-                with c:
-                    c.recv(4096)
-                    c.sendall(json.dumps({'code': code}).encode() + b'\n')
+        def cli(*args, env=env):
+            return subprocess.run([*agent, *args], env=env, capture_output=True, text=True, timeout=60)
 
-        threading.Thread(target=running_agent, daemon=True).start()
-        os.makedirs(os.path.join(home, 'state', 'run'), exist_ok=True)
-        json.dump({'pipe': os.path.join(home, 'control'), 'token': 'x'}, open(os.path.join(home, 'state', 'run', 'control.json'), 'w'))
-        win = subprocess.Popen([*agent, 'ai'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        b = None
-        end = time.time() + 60
-        while time.time() < end and not b and win.poll() is None:
+        def up(name, env):
+            return subprocess.Popen([*agent, 'agent', '--no-tray', '--room', code, '--name', name, '--allow-root'], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        def ended(proc):
             try:
-                b = p.chromium.connect_over_cdp(f'http://127.0.0.1:{cdp}')
-            except Exception:
-                time.sleep(0.3)
-        w = b.contexts[0] if b else None
-        # Its first tab, opened before the extension was in, gives way to the one with the chat.
-        # Playwright hears of a new tab only during a call, and for a moment there may be no page
-        # to call, so it is the browser that is asked.
-        root = b.new_browser_cdp_session() if b else None
-        end = time.time() + 40
-        while w and time.time() < end and not any('/join/' in q.url for q in w.pages):
-            root.send('Browser.getVersion')
-            time.sleep(0.2)
-        page = next((q for q in w.pages if '/join/' in q.url), None) if w else None
-        up = False
-        if page:
-            page.set_default_timeout(8000)
-            up = poll(lambda: page.locator('.ai-chat:not(.hidden) .ai-foot', has_text='temporary chat').count() == 1, 40, page)
-        check('urletc ai: a window opens on the AI chat with the extension in it', up,
-              f'{win.poll()} {page.url if page else None} {page.locator("body").inner_text()[:300] if page else [t["url"][:60] for t in root.send("Target.getTargets")["targetInfos"]] if root else ""} {win.stderr.read()[-300:] if win.poll() is not None else ""}')
-        if up:
-            check("urletc ai: it is in the running agent's room", bool(poll(lambda: page.locator('button.code-chip').inner_text().strip().lower() == code, 15, page)),
-                  page.locator('button.code-chip').inner_text())
-            args = subprocess.run(['ps', '-ww', '-eo', 'args'], capture_output=True, text=True).stdout
-            check('urletc ai: the room code is on no command line', code not in args.lower())
-            page.fill('.ai-input', 'What is here?')
-            page.press('.ai-input', 'Enter')
-            poll(lambda: page.locator('.ai-panel.ai-busy').count() == 0 and page.locator('.ai-assistant').count(), 25, page)
-            check('urletc ai: ChatGPT answers there, signed in nowhere',
-                  'Answer 1.' in (page.locator('.ai-assistant').last.inner_text() if page.locator('.ai-assistant').count() else ''),
-                  str(page.locator('.ai-error').all_inner_texts()))
-            again = subprocess.run([*agent, 'ai'], env=env, capture_output=True, text=True, timeout=60)
-            check('urletc ai: a second one hands over to the window already open and ends', again.returncode == 0 and win.poll() is None, f'{again.returncode} {again.stderr[-300:]}')
-        if b:
-            root.send('Browser.close')
-        try:
-            rc = win.wait(20)
-        except subprocess.TimeoutExpired:
-            win.kill()
-            rc = 'still running'
-        check('urletc ai: ends when its window closes', rc == 0, f'{rc}')
-        control.close()
-        none = subprocess.run([*agent, 'ai'], env={**env, 'URLETC_BROWSER': os.path.join(home, 'missing')}, capture_output=True, text=True, timeout=60)
-        check('urletc ai: a browser that cannot start is said in one line', none.returncode == 1 and 'did not start' in none.stderr and none.stderr.count('\n') == 1, none.stderr[-300:])
+                return proc.communicate(timeout=20)[0]
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                return 'still running'
+        code = 'e2' + os.urandom(4).hex()
+        cli('ask', 'on')
+        run = up('desk', env)
+        b = p.chromium.launch(args=MAPPED)
+        c = b.new_context(locale='en-US', viewport={'width': 1280, 'height': 860}, permissions=['clipboard-read', 'clipboard-write'])
+        c.add_init_script(CONNECTIONS)
+        page = c.new_page()
+        page.set_default_timeout(8000)
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('dialog', lambda d: d.accept())
+        page.goto(f'{BASE}/#/join/{code}?app')
+        page.wait_for_selector(BOX, timeout=30000)
+        check("computer: the link the app opens its room with offers the AI chat, off, at the room's address",
+              poll(lambda: page.locator('.ai-toggle').is_visible() and page.evaluate('location.hash') == f'#/join/{code}', 10, page) and not page.locator(BAR).is_visible())
+        page.locator('.ai-toggle').click()
+        found = poll(lambda: 'on desk' in where(page), 90, page)
+        check('computer: it is found, and the chat says it asks there', found, where(page))
+        check('computer: its browser is not started before it is needed', not os.path.exists(starts))
+        ask('Anyone there?', 1)
+        check('computer: while it asks before each device, an unknown one is not answered',
+              page.locator('.ai-error', has_text='desk asks before each device').count() == 1 and page.locator('.ai-assistant').count() == 0 and not os.path.exists(starts),
+              str(page.locator('.ai-error').all_inner_texts()))
+        cli('access', 'off')
+        check('computer: asking first with terminal access off, when nobody can be allowed, it does not offer to answer', poll(lambda: 'on desk' not in where(page), 30, page), where(page))
+        cli('ask', 'off')
+        check('computer: with terminal access off it answers all the same', poll(lambda: 'on desk' in where(page), 60, page), where(page))
+        page.locator('.ai-error button', has_text='Ask again').click()
+        page.wait_for_timeout(200)
+        poll(lambda: not busy(page), 60, page)
+        first = page.locator('.ai-assistant').last.inner_text() if page.locator('.ai-assistant').count() else ''
+        check('computer: ChatGPT answers through it, into the feed', 'Answer 1.' in first and 'ChatGPT through desk' in first, str((first, page.locator('.ai-error').all_inner_texts())))
+        with_pictures('What does it say?', 1, 2)
+        check('computer: a question with a picture gets there whole', 'Answer 2.' in page.locator('.ai-assistant').last.inner_text(), str(page.locator('.ai-error').all_inner_texts()))
+        page.fill(BOX, 'long-story')
+        page.press(BOX, 'Enter')
+        streamed = poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 20, page)
+        page.locator('.composer .bar button.primary').click()
+        check('computer: a long reply streams in, and Stop ends it', streamed and poll(lambda: not busy(page), 5, page) and '(stopped)' in page.locator('.ai-assistant').last.inner_text())
+        # Stop while a picture is still on its way there, and the chat turned off in an answer.
+        page.evaluate(PASTE)
+        poll(lambda: page.locator('.tray-item').count() == 1, 5, page)
+        page.fill(BOX, 'Never mind')
+        page.press(BOX, 'Enter')
+        page.wait_for_timeout(300)
+        page.locator('.composer .bar button.primary').click()
+        check('computer: Stop ends a question that is still being sent', poll(lambda: not busy(page), 3, page))
+        page.fill(BOX, 'long-story')
+        page.press(BOX, 'Enter')
+        poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 40, page)
+        page.locator('.ai-toggle').click()
+        check('off: turned off in the middle of an answer, what came of it stays and nothing is an error',
+              poll(lambda: '(stopped)' in page.locator('.ai-assistant').last.inner_text(), 5, page) and page.locator('.ai-error').count() == 0,
+              str((page.locator('.ai-assistant').last.inner_text()[-60:], page.locator('.ai-error').all_inner_texts())))
+        page.locator('.ai-toggle').click()
+        poll(lambda: 'on desk' in where(page), 60, page)
+        n = page.locator('.ai-assistant').count()
+        ask('Back again', n + 1)
+        check('off: turned on again, the same computer answers', 'Answer' in page.locator('.ai-assistant').last.inner_text() and page.locator('.ai-assistant').count() == n + 1,
+              str(page.locator('.ai-error').all_inner_texts()))
+
+        # Commands: each waits for Run until another level is picked.
+        cli('access', 'on')
+        poll(lambda: page.locator('.ai-computer option', has_text='desk').count() == 1, 90, page)
+        n = page.locator('.ai-assistant').count()
+        ask('Which system?', n + 1)
+        page.wait_for_timeout(1500)
+        check('levels: at first a proposed command waits for its Run', page.locator('.ai-asks').input_value() == 'each' and page.locator('.ai-result').count() == 0
+              and page.locator('.ai-run').last.inner_text().strip() == 'Run on desk', str((page.locator('.ai-asks').input_value(), page.locator('.ai-result').all_inner_texts())))
+        # Two pressed one right after the other: the second waits for the connection of the first,
+        # and pressed twice it still runs once.
+        for cmd in ('sleep 3; echo first', 'echo second'):
+            page.locator('.ai-cmd textarea').last.fill(cmd)
+            page.locator('.ai-run').last.dblclick()
+        queued = poll(lambda: page.locator('.ai-result', has_text='Waiting for what this page already runs on desk').count() == 1, 30, page)
+        both = poll(lambda: page.locator('.ai-result', has_text='exit 0').count() == 2 and page.locator('.ai-assistant').count() == n + 2 and not busy(page), 60, page)
+        both = both and page.locator('.ai-result').count() == 2
+        check('commands: of two pressed at once the second waits for the first, each runs once, and both are answered together', queued and both,
+              str((queued, page.locator('.ai-result').all_inner_texts(), page.locator('.ai-error').all_inner_texts())))
+        page.locator('.ai-asks').select_option('risky')
+        settings(page)
+        check('levels: the one picked over the message box is the one in the settings', page.locator('.ai-settings input[name=ai-asks]:checked').get_attribute('value') == 'risky')
+        close_settings(page)
+        n = page.locator('.ai-assistant').count()
+        page.evaluate("window.up = pcs.filter((p) => p.connectionState === 'connected')")
+        for k in range(3):
+            page.fill(BOX, 'Which system?')
+            page.press(BOX, 'Enter')
+            done = poll(lambda: page.locator('.ai-assistant').count() == n + 2 * (k + 1) and not busy(page), 60, page)
+            check(f'commands: the proposed one runs and its output is answered, with nothing pressed ({k + 1})',
+                  done and page.locator('.ai-result', has_text='Linux').count() == k + 1 and 'Read it.' in page.locator('.ai-assistant').last.inner_text(),
+                  str((page.locator('.ai-assistant').count(), page.locator('.ai-result').all_inner_texts(), page.locator('.ai-error').all_inner_texts())))
+        # An answer with a deletion in the middle, at each of the two levels that run unasked.
+        kept_file, gone_file = (os.path.join(home, x) for x in ('kept', 'gone'))
+        n, r = page.locator('.ai-assistant').count(), page.locator('.ai-result').count()
+        page.fill(BOX, 'Do the tidy-up')
+        page.press(BOX, 'Enter')
+        waits = poll(lambda: page.locator('.ai-warn:visible', has_text='It waits for you').count() == 1, 60, page)
+        page.wait_for_timeout(1500)
+        seen = page.evaluate("""() => {
+          const [run, feed] = [[...document.querySelectorAll('.ai-run')].find((b) => b.innerText.includes('anyway')), document.querySelector('.feed')].map((x) => x.getBoundingClientRect())
+          return run.top >= feed.top && run.bottom <= feed.bottom
+        }""")
+        check('levels: the one that waits is in view, with what it waits for', seen, page.locator('.ai-warn:visible').first.inner_text())
+        check('levels: a deletion waits, after what stands before it ran and with nothing answered yet',
+              waits and os.path.exists(gone_file) and page.locator('.ai-result').count() == r + 1 and page.locator('.ai-assistant').count() == n + 1 and not busy(page),
+              str((waits, os.path.exists(gone_file), page.locator('.ai-result').count() - r, page.locator('.ai-assistant').count() - n, page.locator('.ai-warn:visible').all_inner_texts())))
+        page.locator('.ai-run', has_text='Run anyway on desk').click()
+        done = poll(lambda: page.locator('.ai-assistant').count() == n + 2 and not busy(page), 60, page)
+        check('levels: Run anyway goes on with the rest of that answer, and all of it is answered at once',
+              done and os.path.exists(kept_file) and not os.path.exists(gone_file) and page.locator('.ai-result').count() == r + 3 and 'Read it.' in page.locator('.ai-assistant').last.inner_text(),
+              str((done, os.path.exists(gone_file), page.locator('.ai-result').count() - r, page.locator('.ai-error').all_inner_texts())))
+        page.locator('.ai-asks').select_option('never')
+        page.fill(BOX, 'Do the tidy-up again')
+        page.press(BOX, 'Enter')
+        done = poll(lambda: page.locator('.ai-assistant').count() == n + 4 and not busy(page), 60, page)
+        check('levels: on autopilot the deletion runs too, with nobody asked',
+              done and os.path.exists(kept_file) and not os.path.exists(gone_file) and page.locator('.ai-result').count() == r + 6 and page.locator('.ai-warn:visible').count() == 0,
+              str((done, os.path.exists(gone_file), page.locator('.ai-result').count() - r, page.locator('.ai-warn:visible').all_inner_texts(), page.locator('.ai-error').all_inner_texts())))
+        labels = [x.strip() for x in page.locator('.ai-run').all_inner_texts()[-4:]]
+        check('levels: what ran by itself says that Run would repeat it, and what did not run does not', labels == ['Run again on desk', 'Run on desk', 'Run again on desk', 'Run again on desk'], str(labels))
+        check('levels: a block with no language is left to the person', not os.path.exists(os.path.join(home, 'listed')) and page.locator('.ai-cmd textarea').nth(-3).input_value() == 'kept -> listed',
+              page.locator('.ai-cmd textarea').nth(-3).input_value())
+        kept = page.evaluate("[up.length, up.filter((p) => p.connectionState === 'connected').length]")
+        check('commands: one runs after another with no connection closed', kept[0] > 0 and kept[0] == kept[1], str(kept))
+        # Removing the card of a running command stops it.
+        page.locator('.ai-cmd textarea').last.fill('touch ran-late; sleep 6; touch ran-late-2; echo late')
+        page.locator('.ai-run').last.click()
+        started = poll(lambda: os.path.exists(os.path.join(home, 'ran-late')), 30, page)
+        n = page.locator('.ai-assistant').count()
+        remove(page, page.locator('.feed-item', has=page.locator('.ai-result', has_text='ran-late')).last)
+        page.wait_for_timeout(9000)
+        check('commands: removing the card of a running one stops it, and nothing of it is answered',
+              started and not os.path.exists(os.path.join(home, 'ran-late-2')) and page.locator('.ai-assistant').count() == n and not busy(page) and 'ran-late' not in ' '.join(page.locator('.ai-result').all_inner_texts()),
+              str((started, page.locator('.ai-assistant').count() - n, page.locator('.ai-error').all_inner_texts())))
+        lost = poll(lambda: 'not connected' in page.locator('.ai-computer').inner_text(), 14, page)
+        check('commands: the computer stays in the list after them', not lost, page.locator('.ai-computer').inner_text())
+        args = subprocess.run(['ps', '-ww', '-eo', 'args'], capture_output=True, text=True).stdout
+        check("computer: one browser served all of it, with the room code on no command line of its own", open(starts).read().count('start') == 1
+              and not any(code in x for x in args.lower().splitlines() if 'user-data-dir' in x), open(starts).read())
+        # Another device: the site's page is opened there as soon as its chat is turned on, and the
+        # first question finds it. With the browser gone meanwhile, typing does the same.
+        c2 = b.new_context(locale='en-US', viewport={'width': 1280, 'height': 560})
+        pg2 = c2.new_page()
+        pg2.on('pageerror', lambda e: errors.append(str(e)))
+        pg2.goto(f'{BASE}/#/join/{code}?app')
+        pg2.wait_for_selector(BOX, timeout=30000)
+        said_by = lambda k: poll(lambda: not busy(pg2) and pg2.locator('.ai-assistant').count() == k, 60, pg2) and pg2.locator('.ai-assistant').last.inner_text()
+        before = len(LOADS)
+        pg2.locator('.ai-toggle').click()
+        early = poll(lambda: len(LOADS) == before + 1, 60, pg2)
+        ends = "() => document.querySelector('.feed').getBoundingClientRect().bottom - document.querySelector('.ai-intro').getBoundingClientRect().bottom"
+        check('on: what it does with a question is in view, with the start screen still there', poll(lambda: pg2.locator('.ai-asks').is_visible(), 60, pg2) and pg2.locator('.empty').count() == 1 and pg2.evaluate(ends) >= 0, str(pg2.evaluate(ends)))
+        pg2.fill(BOX, 'Ahead of time')
+        pg2.press(BOX, 'Enter')
+        told = said_by(1)
+        check('ahead: turning the chat on opens the site there, and the first question is asked in that page', early and told and 'Answer 1.' in told and len(LOADS) == before + 1,
+              str((early, told, len(LOADS) - before, pg2.locator('.ai-error').all_inner_texts())))
+        subprocess.run(['pkill', '-f', f'user-data-dir={home}'])
+        poll(lambda: subprocess.run(['pgrep', '-f', f'user-data-dir={home}'], capture_output=True).returncode == 1, 10, pg2)
+        pg2.evaluate('() => { const now = Date.now; Date.now = () => now() + 61_000 }')  # it is made ready once a minute
+        pg2.fill(BOX, 'And after that')
+        early = poll(lambda: len(LOADS) == before + 2, 60, pg2)
+        pg2.press(BOX, 'Enter')
+        told = said_by(2)
+        check('ahead: with its browser closed meanwhile, typing opens both anew, and the site is told the conversation so far', early and told and 'Answer 1.' in told and len(LOADS) == before + 2,
+              str((early, told, len(LOADS) - before, pg2.locator('.ai-error').all_inner_texts())))
+        # A second computer: the one picked is asked, and the first again after it.
+        home2 = os.path.join(home, 'lab')
+        os.mkdir(home2)
+        env2 = {**env, 'HOME': home2, 'URLETC_TERM_HOME': os.path.join(home2, 'state')}
+        run2 = up('lab', env2)
+        both = poll(lambda: page.locator('.ai-computer option', has_text='lab').count() == 1, 90, page)
+        poll(lambda: pg2.locator('.ai-computer option', has_text='lab').count() == 1, 90, pg2)
+        picks = pg2.evaluate("() => { const s = document.querySelector('.ai-computer'); return [s.selectedOptions[0].text, ...[...s.options].map((o) => o.text)] }")
+        check('two computers: the one a conversation goes on with stays picked when another joins', picks[0] == 'desk' and 'lab' in picks, str(picks))
+        c2.close()
+        for name in ('lab', 'desk', 'lab'):
+            page.locator('.ai-computer').select_option(label=name)
+            poll(lambda: f'on {name}' in where(page), 30, page)
+            # Its last connection was closed when the other one was picked: while a slow machine
+            # connects anew, the other one answers, and says so.
+            for _ in range(3):
+                n = page.locator('.ai-assistant').count()
+                page.fill(BOX, 'needs-nothing long-story')
+                page.press(BOX, 'Enter')
+                came = poll(lambda: page.locator('.ai-assistant').count() > n and 'word20' in page.locator('.ai-assistant').last.inner_text(), 60, page)
+                by = page.locator('.ai-assistant').last.inner_text()[:40]
+                page.locator('.composer .bar button.primary').click()
+                if f'through {name}' in by:
+                    break
+                print('  [note]', name, 'was picked, answered:', repr(by), flush=True)
+                came = False
+                poll(lambda: not busy(page), 5, page)
+                page.wait_for_timeout(5000)
+            check(f'two computers: the one picked is asked ({name})', both and came and poll(lambda: not busy(page), 5, page), str((where(page), page.locator('.ai-assistant').last.inner_text()[:200], page.locator('.ai-error').all_inner_texts())))
+        # On autopilot, another one picked in the middle of an answer: the rest was written for the
+        # first, and waits, also once the page is loaded anew.
+        page.locator('.ai-computer').select_option(label='desk')
+        n = page.locator('.ai-assistant').count()
+        page.fill(BOX, 'Do the slow tidy-up')
+        page.press(BOX, 'Enter')
+        began = poll(lambda: os.path.exists(gone_file), 60, page)
+        page.locator('.ai-computer').select_option(label='lab')
+        waits = poll(lambda: page.locator('.ai-warn:visible', has_text='It was written for desk.').count() == 1, 30, page)
+        page.wait_for_timeout(1500)
+        check('two computers: another one picked in the middle of an answer does not get its commands', began and waits and os.path.exists(gone_file) and page.locator('.ai-assistant').count() == n + 1,
+              str((began, page.locator('.ai-warn:visible').all_inner_texts(), os.path.exists(gone_file), page.locator('.ai-assistant').count() - n, page.locator('.ai-assistant').last.inner_text()[:30], page.locator('.ai-computer option').all_inner_texts(), page.locator('.ai-result').last.inner_text()[:200])))
+        page.reload()
+        stopped = page.locator('.ai-cmd', has_text="The answer's commands stopped here.")
+        back = poll(lambda: stopped.count() == 1 and page.locator('.ai-computer option', has_text='desk').count() == 1, 90, page)
+        page.locator('.ai-computer').select_option(label='desk')
+        labels = [x.strip() for x in page.locator('.ai-assistant').last.locator('.ai-run').all_inner_texts()]
+        check('levels: after a reload Run still tells what ran on that computer', labels == ['Run again on desk', 'Run on desk', 'Run on desk', 'Run on desk'], str(labels))
+        stopped.locator('.ai-run').click()
+        page.locator('.ai-run', has_text='Run anyway on desk').click()
+        done = poll(lambda: page.locator('.ai-assistant').count() == n + 2 and not busy(page), 60, page)
+        check('levels: after a reload the answer still stands where it stopped, and Run goes on with the rest of it',
+              back and done and not os.path.exists(gone_file) and page.locator('.ai-result', has_text='ls kept').count() == 3 and 'Read it.' in page.locator('.ai-assistant').last.inner_text(),
+              str((back, done, os.path.exists(gone_file), page.locator('.ai-result', has_text='ls kept').count(), page.locator('.ai-error').all_inner_texts())))
+        # One picked only once the question is on its way: nothing in the answer was written for it.
+        page.locator('.ai-computer').select_option(label='Runs nowhere')
+        n = page.locator('.ai-assistant').count()
+        page.fill(BOX, 'Do the tidy-up, late-start')
+        page.press(BOX, 'Enter')
+        poll(lambda: page.locator('.ai-assistant').count() == n + 1 and 'Thinking' in page.locator('.ai-assistant').last.inner_text(), 30, page)
+        page.locator('.ai-computer').select_option(label='desk')
+        waits = poll(lambda: page.locator('.ai-warn:visible', has_text='It was written before desk was picked.').count() == 1, 30, page)
+        page.wait_for_timeout(1000)
+        check('two computers: with none picked when it was asked, the commands of an answer wait', waits and not os.path.exists(gone_file) and page.locator('.ai-assistant').count() == n + 1,
+              str((page.locator('.ai-warn:visible').all_inner_texts(), os.path.exists(gone_file), page.locator('.ai-assistant').count() - n, page.locator('.ai-assistant').last.inner_text()[:60])))
+        cli('stop', env=env2)
+        ended(run2)
+
+        # The room in the default browser: its code is on no command line.
+        fake = os.path.join(home, 'bin')
+        os.mkdir(fake)
+        opened = os.path.join(home, 'opened')
+        with open(os.path.join(fake, 'xdg-open'), 'w') as f:
+            f.write(f'#!/bin/sh\necho "$1" > {shlex.quote(opened)}\n[ -n "$NONE" ] && exit 3\ncurl -s -o /dev/null -w "%{{redirect_url}}" "$1" > {shlex.quote(opened)}.to\ncurl -s -o /dev/null -w "%{{http_code}}" "$1" > {shlex.quote(opened)}.again || true\n')
+        os.chmod(os.path.join(fake, 'xdg-open'), 0o755)
+        env3 = {**env, 'PATH': fake + os.pathsep + env['PATH']}
+        r = cli('open', env=env3)
+        poll(lambda: os.path.exists(opened + '.again'), 5, page)
+        line, to = open(opened).read(), open(opened + '.to').read()
+        check('open: the browser is sent to the room, once, with the code on no command line',
+              r.returncode == 0 and code not in line.lower() and to.lower() == f'{BASE}/#/join/{code}?app'.lower() and open(opened + '.again').read() != '302', str((r.returncode, r.stderr[-100:], code in line.lower(), to.replace(code, '***'))))
+        r = cli('open', env={**env3, 'NONE': '1'})
+        check('open: with no browser to open, it says where the room is', r.returncode == 1 and 'No browser opened' in r.stderr, str((r.returncode, r.stderr[-100:].replace(code, '***'))))
+
+        # Longer than the page keeps one whose connection it just closed, as picking lab did.
+        cli('ai', 'off')
+        check('computer: with ai off it is no longer asked', poll(lambda: 'on desk' not in where(page), 60, page), where(page))
+        check('computer: and its browser is gone', poll(lambda: os.path.join(home, 'state', 'ai') not in subprocess.run(['ps', '-ww', '-eo', 'args'], capture_output=True, text=True).stdout, 15, page))
+        check('computer: no page error in urletc', not errors, str(errors[:3]))
+        made = page.evaluate('[atOnce, pcs.filter((p) => p.localDescription).length]')
+        check("connections: a first offer or answer is not set as it is made, which Chromium can refuse for good", made[0] == 0 and made[1] > 0, str(made))
+        b.close()
+        cli('stop')
+        out = ended(run)
+        check('computer: urletc ends clean', run.returncode == 0, out[-300:])
 
 print(f'\n{len(passed)} passed, {len(failed)} failed')
 for f in failed:

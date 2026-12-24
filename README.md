@@ -35,11 +35,11 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   them like passwords. History expires after 90 days; a code room (`#/join/…`) saves
   nothing; pasting a link into an AI tool gives that company the key.
   `node scripts/urletc-room.mjs` lets a shell read and post.
-- Terminal access: urletc on Linux or Windows (urletc.exe from GitHub releases, or
-  `node urletc.mjs`) joins the room's shell room, opened from Tools > Shells. Options,
-  off by default: asking before each device, a password and idle turn-off; codes under 8
-  characters always ask unless a password is set; it asks before starting on an
-  administrator/root-equivalent account. See ARCHITECTURE 5.8.
+- Terminal access: urletc on Windows (urletc.exe from GitHub releases) or Linux
+  (`node urletc.mjs`), an icon with a menu on either, joins the room's shell room, opened
+  from Tools > Shells. Options, off by default: asking before each device, a password and
+  idle turn-off; codes under 8 characters always ask unless a password is set; it asks
+  before starting on an administrator/root-equivalent account. See ARCHITECTURE 5.8.
 - Stage: video from outside your devices arrives covered until you press Show;
   `#/join/<code>?private` opens the room uncovered; the stage link is an OBS browser
   source.
@@ -109,7 +109,8 @@ validation, the relay check and the `relay` roster badge.
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md): prerequisites, pre-pull-request checks,
   conventions.
 - [`SECURITY.md`](./SECURITY.md): private vulnerability reporting.
-- [GitHub Sponsors](https://github.com/sponsors/bernardovazm): funding for the project.
+- [GitHub Sponsors](https://github.com/sponsors/bernardovazm) and
+  [Buy Me a Coffee](https://buymeacoffee.com/bernardovazm): funding for the project.
 
 ## License
 

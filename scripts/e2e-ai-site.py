@@ -11,7 +11,8 @@ opened by an extension sends its first request before Playwright can route it, s
 would let the test reach the real sites.
 
 Then the chat answered by a computer in the room (scripts/term-answers.mjs): an agent with the
-stand-ins behind its browser, and a page with no extension in the same room over the real relays.
+stand-ins behind its browser, and pages with no extension in the same room over the real relays,
+which see each other's questions and answers too.
 """
 import glob
 import http.server
@@ -28,7 +29,7 @@ import threading
 import time
 import urllib.request
 import zipfile
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error, sync_playwright
 
 BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -141,7 +142,7 @@ function serve(ui) {
       else {
         // One block, or an answer of several: a listing with no language, which a shell would read
         // as a file to empty, and a deletion before the last.
-        for (const cmd of line(q).includes('tidy-up') ? [line(q).includes('slow') ? 'touch gone; sleep 5' : 'touch kept gone', 'kept -> listed', 'rm gone', 'ls kept'] : ['']) {
+        for (const cmd of line(q).includes('tidy-up') ? [line(q).includes('slow') ? 'touch gone; sleep 5' : 'touch kept gone; seq 400', 'kept -> listed', 'rm gone', 'ls kept'] : ['']) {
           const reply = document.getElementById('reply').content.cloneNode(true)
           const block = reply.querySelector('code')
           reply.querySelector('[data-n]').textContent = 'Answer ' + n + '.'
@@ -303,16 +304,25 @@ def namespace():
 
 
 def poll(fn, secs, page):
+    """Whether fn() comes true. A page in the middle of loading, as a stand-in is when it reloads
+    itself (HIDDEN), has no answer yet."""
+    def now():
+        try:
+            return bool(fn())
+        except Error as e:
+            if 'Execution context was destroyed' in str(e):
+                return False
+            raise
     end = time.time() + secs
     while time.time() < end:
-        if fn():
+        if now():
             return True
         page.wait_for_timeout(100)
-    return bool(fn())
+    return now()
 
 
 BOX = '.composer textarea'
-BAR = '.composer .ai-bar'
+BAR = '.feed .ai-bar'
 
 
 def busy(pg):
@@ -691,22 +701,23 @@ with sync_playwright() as p:
     ask('And without it', n + 3)
     priv = [q for q in ctx.pages if q not in before and 'chatgpt.com' in q.url]
 
-    # A conversation per room, asked in the same tab of the site.
-    def enter(room, pg=page):
+    # A conversation per room, asked in the same tab of the site. What was `said` in the room before
+    # leaves the feed with it.
+    def enter(room, said, pg=page):
         pg.evaluate("(r) => { location.hash = '/join/' + r }", room)
-        return poll(lambda: pg.evaluate('location.hash') == f'#/join/{room}' and pg.locator('.ai-intro, .ai-past').count() == 1 and 'And without it' not in turns(pg), 15, pg)
+        return poll(lambda: room in pg.locator('button.code-chip').inner_text().lower() and said not in turns(pg), 15, pg)
 
     def last_asked():
         return [q for q in ctx.pages if q not in before and 'chatgpt.com' in q.url][-1].evaluate('asked')
     red, blue = ('e2' + os.urandom(4).hex() for _ in range(2))
-    empty = enter(red) and page.locator('.ai-turn').count() == 0
+    empty = enter(red, 'And without it') and page.locator('.ai-turn').count() == 0
     ask('Red one', 1)
-    empty = enter(blue) and 'Red one' not in turns(page) and empty
+    empty = enter(blue, 'Red one') and empty
     ask('Blue one', 1)
     check('rooms: each has a conversation of its own, and the site is not told the other one',
           empty and len(last_asked()) == 1 and 'Blue one' in last_asked()[0] and 'Red one' not in last_asked()[0] and 'And without it' not in last_asked()[0],
           str((empty, len(last_asked()), page.locator('.ai-error').all_inner_texts())))
-    enter(red)
+    enter(red, 'Blue one')
     back = poll(lambda: 'Red one' in turns(page), 5, page) and 'Blue one' not in turns(page)
     ask('Red two', 2)
     check("rooms: back in the first, a new chat is told its conversation, not the other room's",
@@ -727,7 +738,7 @@ with sync_playwright() as p:
     twin.on('dialog', lambda d: d.accept())
     twin.goto(f'{APP}/#/t/ask-ai')
     twin.wait_for_selector(BAR, timeout=20000)
-    enter(red, twin)
+    enter(red, 'And without it', twin)
     there = poll(lambda: 'Red two' in turns(twin), 10, twin)
     page.bring_to_front()
     page.fill(BOX, 'long-story')
@@ -742,20 +753,23 @@ with sync_playwright() as p:
         page.locator('.composer .bar button.primary').click()
     both = [poll(lambda: 'Asked beside it' in turns(pg) and 'long-story' in turns(pg) and 'word20' in turns(pg), 10, pg) for pg in (page, twin)]
     check('two tabs: each keeps what the other asked meanwhile', there and all(both), str((there, both, turns(page)[-200:], turns(twin)[-200:])))
-    # Removed in one while the other is in the middle of an answer: it stays removed.
+    # Its card removed in one while the other is in the middle of an answer: only that answer is left.
     page.fill(BOX, 'long-story again')
     page.press(BOX, 'Enter')
     poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 20, page)
     twin.bring_to_front()
-    poll(lambda: twin.locator('.feed-item:has(.ai-turn)').count() > 0, 5, twin)
-    remove(twin, twin.locator('.feed-item:has(.ai-turn)').first)
-    left = twin.locator('.ai-turn').count()
+    poll(lambda: 'long-story again' in turns(twin), 5, twin)
+    remove(twin, twin.locator('.feed-item:has(.ai-chat)'))
+    off = twin.locator('.ai-chat').count() == 0 and twin.locator('.ai-toggle').get_attribute('aria-pressed') == 'false'
     page.bring_to_front()
     if busy(page):
         page.locator('.composer .bar button.primary').click()
-    gone = [poll(lambda: 'Red one' not in turns(pg) and 'word20' in turns(pg), 10, pg) for pg in (page, twin)]
-    page.wait_for_timeout(1500)
-    check('two tabs: what one removes while the other is busy stays removed', all(gone) and 'Red one' not in turns(page) + turns(twin), str((gone, left, turns(page)[:200], turns(twin)[:200])))
+    gone = poll(lambda: page.locator('.ai-turn').count() == 1 and 'word20' in turns(page), 10, page)
+    twin.bring_to_front()
+    twin.locator('.ai-toggle').click()
+    same = poll(lambda: twin.locator('.ai-turn').count() == 1 and 'word20' in turns(twin), 10, twin)
+    page.bring_to_front()
+    check('two tabs: a card removed in one while the other is busy stays removed, and turns the chat off there', off and gone and same, str((off, gone, same, turns(page)[:200], turns(twin)[:200])))
     twin.locator('.ai-bar button[aria-label="New chat"]').click()
     check('two tabs: New chat in one empties the other', poll(lambda: page.locator('.ai-turn').count() == 0, 8, page), str(page.locator('.ai-turn').count()))
     ask('After that', 1)
@@ -812,7 +826,7 @@ with sync_playwright() as p:
         page.goto(f'{BASE}/#/join/{code}?app')
         page.wait_for_selector(BOX, timeout=30000)
         check("computer: the link the app opens its room with offers the AI chat, off, at the room's address",
-              poll(lambda: page.locator('.ai-toggle').is_visible() and page.evaluate('location.hash') == f'#/join/{code}', 10, page) and not page.locator(BAR).is_visible())
+              poll(lambda: page.locator('.ai-toggle').is_visible() and page.evaluate('location.hash') == f'#/join/{code}', 10, page) and page.locator('.ai-chat').count() == 0)
         page.locator('.ai-toggle').click()
         found = poll(lambda: 'on desk' in where(page), 90, page)
         check('computer: it is found, and the chat says it asks there', found, where(page))
@@ -861,7 +875,7 @@ with sync_playwright() as p:
 
         # Commands: each waits for Run until another level is picked.
         cli('access', 'on')
-        poll(lambda: page.locator('.ai-computer option', has_text='desk').count() == 1, 90, page)
+        poll(lambda: page.locator('.ai-asks').is_visible(), 90, page)
         n = page.locator('.ai-assistant').count()
         ask('Which system?', n + 1)
         page.wait_for_timeout(1500)
@@ -879,7 +893,7 @@ with sync_playwright() as p:
               str((queued, page.locator('.ai-result').all_inner_texts(), page.locator('.ai-error').all_inner_texts())))
         page.locator('.ai-asks').select_option('risky')
         settings(page)
-        check('levels: the one picked over the message box is the one in the settings', page.locator('.ai-settings input[name=ai-asks]:checked').get_attribute('value') == 'risky')
+        check('levels: the one picked in the bar is the one in the settings', page.locator('.ai-settings input[name=ai-asks]:checked').get_attribute('value') == 'risky')
         close_settings(page)
         n = page.locator('.ai-assistant').count()
         page.evaluate("window.up = pcs.filter((p) => p.connectionState === 'connected')")
@@ -893,15 +907,20 @@ with sync_playwright() as p:
         # An answer with a deletion in the middle, at each of the two levels that run unasked.
         kept_file, gone_file = (os.path.join(home, x) for x in ('kept', 'gone'))
         n, r = page.locator('.ai-assistant').count(), page.locator('.ai-result').count()
+        page.set_viewport_size({'width': 1280, 'height': 620})  # the output before it fills the feed
         page.fill(BOX, 'Do the tidy-up')
         page.press(BOX, 'Enter')
         waits = poll(lambda: page.locator('.ai-warn:visible', has_text='It waits for you').count() == 1, 60, page)
         page.wait_for_timeout(1500)
         seen = page.evaluate("""() => {
-          const [run, feed] = [[...document.querySelectorAll('.ai-run')].find((b) => b.innerText.includes('anyway')), document.querySelector('.feed')].map((x) => x.getBoundingClientRect())
-          return run.top >= feed.top && run.bottom <= feed.bottom
+          const run = [...document.querySelectorAll('.ai-run')].find((b) => b.innerText.includes('anyway'))
+          const bar = document.querySelector('.ai-bar')
+          const [button, text, top, feed] = [run, run.closest('.ai-cmd').querySelector('textarea'), bar, document.querySelector('.feed')].map((x) => x.getBoundingClientRect())
+          return { bar: getComputedStyle(bar).position, over: Math.round(text.top - top.bottom), under: Math.round(feed.bottom - button.bottom) }
         }""")
-        check('levels: the one that waits is in view, with what it waits for', seen, page.locator('.ai-warn:visible').first.inner_text())
+        check('levels: the one that waits is in view, clear of the bar, with what it waits for', seen['bar'] == 'sticky' and seen['over'] >= 0 and seen['under'] >= 0,
+              str((seen, page.locator('.ai-warn:visible').first.inner_text())))
+        page.set_viewport_size({'width': 1280, 'height': 860})
         check('levels: a deletion waits, after what stands before it ran and with nothing answered yet',
               waits and os.path.exists(gone_file) and page.locator('.ai-result').count() == r + 1 and page.locator('.ai-assistant').count() == n + 1 and not busy(page),
               str((waits, os.path.exists(gone_file), page.locator('.ai-result').count() - r, page.locator('.ai-assistant').count() - n, page.locator('.ai-warn:visible').all_inner_texts())))
@@ -923,18 +942,35 @@ with sync_playwright() as p:
               page.locator('.ai-cmd textarea').nth(-3).input_value())
         kept = page.evaluate("[up.length, up.filter((p) => p.connectionState === 'connected').length]")
         check('commands: one runs after another with no connection closed', kept[0] > 0 and kept[0] == kept[1], str(kept))
-        # Removing the card of a running command stops it.
-        page.locator('.ai-cmd textarea').last.fill('touch ran-late; sleep 6; touch ran-late-2; echo late')
-        page.locator('.ai-run').last.click()
-        started = poll(lambda: os.path.exists(os.path.join(home, 'ran-late')), 30, page)
-        n = page.locator('.ai-assistant').count()
-        remove(page, page.locator('.feed-item', has=page.locator('.ai-result', has_text='ran-late')).last)
+        # Stop closes the connection a command ran on, and the computer comes back on a new one
+        # within seconds: the list keeps it meanwhile.
+        def run_last(mark):
+            page.locator('.ai-cmd textarea').last.fill(f'touch {mark}; sleep 15; touch {mark}-2; echo late')
+            page.locator('.ai-run').last.click()
+            return poll(lambda: os.path.exists(os.path.join(home, mark)), 30, page)
+        started = run_last('ran-first')
+        page.locator('.ai-result button', has_text='Stop').last.click()
+        lost = poll(lambda: not page.locator('.ai-asks').is_visible() or 'not connected' in page.locator('.ai-computer').inner_text(), 14, page)
+        check('commands: the computer stays in the list after them', started and not lost, str((started, page.locator('.ai-computer').inner_text())))
+        # Removing the chat's card stops the command running in it.
+        started = run_last('ran-late')
+        remove(page, page.locator('.feed-item:has(.ai-chat)'))
         page.wait_for_timeout(9000)
-        check('commands: removing the card of a running one stops it, and nothing of it is answered',
-              started and not os.path.exists(os.path.join(home, 'ran-late-2')) and page.locator('.ai-assistant').count() == n and not busy(page) and 'ran-late' not in ' '.join(page.locator('.ai-result').all_inner_texts()),
-              str((started, page.locator('.ai-assistant').count() - n, page.locator('.ai-error').all_inner_texts())))
-        lost = poll(lambda: 'not connected' in page.locator('.ai-computer').inner_text(), 14, page)
-        check('commands: the computer stays in the list after them', not lost, page.locator('.ai-computer').inner_text())
+        check("commands: removing the chat's card stops the one running in it, and turns the chat off",
+              started and not os.path.exists(os.path.join(home, 'ran-late-2')) and page.locator('.ai-chat').count() == 0 and page.locator('.ai-toggle').get_attribute('aria-pressed') == 'false',
+              str((started, page.locator('.ai-chat').count(), page.locator('.ai-error').all_inner_texts())))
+        page.locator('.ai-toggle').click()
+        poll(lambda: page.locator('.ai-asks').is_visible(), 90, page)
+        page.locator('.ai-asks').select_option('each')
+        # One question kept to oneself and one with nobody there yet, for who joins next.
+        page.locator('.ai-share').click()
+        ask('Just for me', 1)
+        page.locator('.ai-share').click()
+        ask('Nobody here yet', 2)
+        page.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+        page.locator('.modal button', has_text='Show what is stored').click()
+        check("stored: with nothing but the chat's own messages stored, it says that they are in its card",
+              poll(lambda: page.locator('.toast', has_text="They are in the AI chat's card.").count() == 1, 3, page) and page.locator('.history-card').count() == 0, str(page.locator('.toast').all_inner_texts()))
         args = subprocess.run(['ps', '-ww', '-eo', 'args'], capture_output=True, text=True).stdout
         check("computer: one browser served all of it, with the room code on no command line of its own", open(starts).read().count('start') == 1
               and not any(code in x for x in args.lower().splitlines() if 'user-data-dir' in x), open(starts).read())
@@ -946,11 +982,123 @@ with sync_playwright() as p:
         pg2.goto(f'{BASE}/#/join/{code}?app')
         pg2.wait_for_selector(BOX, timeout=30000)
         said_by = lambda k: poll(lambda: not busy(pg2) and pg2.locator('.ai-assistant').count() == k, 60, pg2) and pg2.locator('.ai-assistant').last.inner_text()
+
+        # Someone who joins later can be sent what was asked and answered before. What leaves the
+        # page is read before it is sealed.
+        page.evaluate("""() => {
+          const own = TextEncoder.prototype.encode
+          window.sentOut = []
+          TextEncoder.prototype.encode = function (s) {
+            if (/"t":"(chat|hres)"/.test(s)) sentOut.push(JSON.parse(s))
+            return own.call(this, s)
+          }
+        }""")
+        me = page.locator('.sidebar input[aria-label="This device name"]').input_value()
+        offered = poll(lambda: page.locator('.sys button', has_text='Send them').count() == 1, 90, page)
+        if offered:
+            page.locator('.sys button', has_text='Send them').click()
+        past = pg2.locator('.history-card')
+        came = offered and poll(lambda: past.count() == 1, 20, pg2)
+        if came:
+            past.locator('summary').first.click()
+        heads = past.locator('.said-by').all_inner_texts() if came else []
+        bodies = past.inner_text() if came else ''
+        check('later: whoever joins afterwards can be sent the questions and the answers, but not those kept to oneself',
+              f'{me}, to ChatGPT' in heads and f'ChatGPT, asked by {me}' in heads and 'Nobody here yet' in bodies and 'Just for me' not in bodies, str((offered, came, heads[-4:], bodies[-200:])))
+
+        # From then on they get them as they come, as messages.
+        met = poll(lambda: 'ChatGPT and' in (page.locator(BOX).get_attribute('placeholder') or ''), 30, page)
+        ask('Tell everyone', 3)
+        got = pg2.locator('.feed-item > .msg')
+        met = met and poll(lambda: got.count() == 2, 10, pg2)
+        heads = got.locator('.said-by').all_inner_texts()
+        check('shared: the others get the question and the answer, each under whose words it is',
+              met and heads[0].startswith(f'{me}, to ChatGPT') and heads[1].startswith(f'ChatGPT, asked by {me}') and 'Tell everyone' in got.first.inner_text() and 'Answer' in got.last.inner_text(),
+              str((met, heads, page.locator('.ai-error').all_inner_texts())))
+        wire = page.evaluate("() => sentOut.map((e) => (e.items ?? [e]).filter((m) => m.by).map((m) => [e.t, m.by, m.text])).flat()")
+        check("shared: on the wire an answer starts with the AI's name, for a page from before it said whose words they are",
+              {t for t, _, _ in wire} == {'chat', 'hres'} and all(text.startswith(f'{by}: ') for _, by, text in wire), str(wire)[:300])
+        check('shared: a command in it is there to read and copy, and not to run', got.last.locator('.ai-code').inner_text() == 'uname -a' and got.last.locator('.ai-cmd, .ai-run').count() == 0)
+        got.last.locator('summary').click()
+        check('shared: an answer folds to its first line there too', not got.last.locator('.ai-body').is_visible() and got.last.locator('.ai-first').inner_text().startswith('Answer'), got.last.inner_text())
+        them = pg2.locator('.sidebar input[aria-label="This device name"]').input_value()
+        check('shared: the question says who got it, and an answer only where that is someone else',
+              f'Sent to {them}' in page.locator('.ai-user').last.locator('.ai-sent').inner_text() and page.locator('.ai-assistant').last.locator('.sent-to').count() == 0, page.locator('.ai-user').last.inner_text())
+        page.locator('.ai-share').click()
+        ask('Between the two of us', 4)
+        page.wait_for_timeout(1500)
+        check('shared: kept to oneself, nothing of it goes to anyone', got.count() == 2 and page.locator('.ai-assistant').count() == 4 and page.locator('.ai-user').last.locator('.ai-sent').count() == 0
+              and 'Ask ChatGPT' in page.locator(BOX).get_attribute('placeholder'), str((got.count(), page.locator('.ai-assistant').count(), page.locator(BOX).get_attribute('placeholder'))))
+        page.locator('.ai-share').click()
+
+        # A code typed with people in the room moves nobody: it is one more thing to ask.
+        chip = page.locator('button.code-chip').inner_text()
+        ask('k7m2p9qx', 5)
+        check('shared: with people in the room, what looks like a room code goes to the AI like anything else',
+              page.locator('.ai-assistant').count() == 5 and page.locator('.ai-user').last.locator('.bubble').inner_text() == 'k7m2p9qx' and page.locator('button.code-chip').inner_text() == chip,
+              str((page.locator('.ai-assistant').count(), page.locator('.ai-user').last.inner_text())))
+
+        # A question while the answer to another is on its way.
+        page.fill(BOX, 'late-start')
+        page.press(BOX, 'Enter')
+        poll(lambda: page.locator('.ai-assistant').count() == 6, 10, page)
+        page.fill(BOX, 'And one more thing')
+        says = page.locator('.composer .bar button.primary').inner_text().strip()
+        page.press(BOX, 'Enter')
+        at_once = busy(page) and page.locator('.ai-user').last.inner_text().startswith('And one more thing')
+        page.evaluate("location.hash = '#/t/ask-ai'")  # its tool opened again meanwhile ends nothing
+        done = poll(lambda: page.locator('.ai-assistant').count() == 7 and not busy(page), 60, page)
+        in_order = lambda: page.locator('.ai-turn').evaluate_all("(xs) => xs.map((x) => (x.classList.contains('ai-user') ? 'Q' : 'A')).join('')")
+        order = in_order()
+        check('busy: a question typed meanwhile is shown at once, and asked when the answer before it ends', says == 'Send' and at_once and done and order.endswith('QAQA'),
+              str((says, at_once, done, order, page.locator('.ai-error').all_inner_texts())))
+        # Two asked together, one of them kept to oneself: so is the answer, until it is passed on.
+        page.fill(BOX, 'late-start')
+        page.press(BOX, 'Enter')
+        poll(lambda: page.locator('.ai-assistant').count() == 8, 10, page)
+        for q in ('Only between us', 'And this for all'):
+            page.locator('.ai-share').click()
+            page.fill(BOX, q)
+            page.press(BOX, 'Enter')
+        done = poll(lambda: page.locator('.ai-assistant').count() == 9 and not busy(page), 60, page)
+        page.wait_for_timeout(1000)
+        n, seen = got.count(), ' '.join(got.all_inner_texts())
+        number = lambda k: int(re.search(r'Answer (\d+)', page.locator('.ai-assistant').nth(k).inner_text())[1])
+        its = f'Answer {number(-1)}.'
+        pass_on = page.locator('.ai-assistant').last.locator('.ai-pass-on')
+        check('shared: an answer that is also for a question kept to oneself stays here until it is passed on',
+              done and 'And this for all' in seen and 'Only between us' not in seen and its not in seen and pass_on.count() == 1, str((done, n, its, seen[-200:], pass_on.count())))
+        pass_on.click()
+        check('shared: and passed on, it goes to them', poll(lambda: got.count() == n + 1 and its in got.last.inner_text(), 10, pg2) and pass_on.count() == 0, str((got.count() - n, got.last.inner_text()[-120:])))
+
+        page.fill(BOX, 'long-story')
+        page.press(BOX, 'Enter')
+        streamed = poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 60, page)
+        page.locator('.composer .bar button.primary').click()
+        poll(lambda: not busy(page), 5, page)
+        page.wait_for_timeout(1000)
+        check('shared: and so does one that was stopped', streamed and '(stopped)' in page.locator('.ai-assistant').last.inner_text() and got.count() == n + 2 and pass_on.count() == 1,
+              str((streamed, got.count() - n, pass_on.count())))
+
+        # The feed stays in the order things were said.
+        LAST = "() => [...document.querySelectorAll('.feed .feed-item > *')].filter((x) => x.matches('.msg, details.card')).slice(-3).map((x) => x.dataset.tool ?? x.classList[0]).join()"
+        page.evaluate("location.hash = '#/t/json-format'")
+        page.wait_for_selector('details.card[data-tool="json-format"]', timeout=8000)
+        ask('With a card after it', 11)
+        moved = page.evaluate(LAST)
+        pg2.fill(BOX, 'Said in between')
+        pg2.press(BOX, 'Enter')
+        poll(lambda: page.locator('.feed .msg', has_text='Said in between').count() == 1, 10, page)
+        ask('And after that message', 12)
+        check('order: the card moves below other cards with a question, and a new one starts after what someone else wrote',
+              moved.endswith('json-format,ask-ai') and page.evaluate(LAST) == 'ask-ai,msg,ask-ai' and page.locator(BAR).count() == 1 and page.locator('.ai-chat').last.locator('.ai-turn').count() == 2,
+              str((moved, page.evaluate(LAST), page.locator(BAR).count())))
+
         before = len(LOADS)
         pg2.locator('.ai-toggle').click()
         early = poll(lambda: len(LOADS) == before + 1, 60, pg2)
         ends = "() => document.querySelector('.feed').getBoundingClientRect().bottom - document.querySelector('.ai-intro').getBoundingClientRect().bottom"
-        check('on: what it does with a question is in view, with the start screen still there', poll(lambda: pg2.locator('.ai-asks').is_visible(), 60, pg2) and pg2.locator('.empty').count() == 1 and pg2.evaluate(ends) >= 0, str(pg2.evaluate(ends)))
+        check('on: its card says what happens with a question, all of it in view', poll(lambda: pg2.locator('.ai-asks').is_visible(), 60, pg2) and 'also goes to ChatGPT' in pg2.locator('.ai-intro').inner_text() and pg2.evaluate(ends) >= 0, str(pg2.evaluate(ends)))
         pg2.fill(BOX, 'Ahead of time')
         pg2.press(BOX, 'Enter')
         told = said_by(1)
@@ -997,6 +1145,7 @@ with sync_playwright() as p:
         # On autopilot, another one picked in the middle of an answer: the rest was written for the
         # first, and waits, also once the page is loaded anew.
         page.locator('.ai-computer').select_option(label='desk')
+        page.locator('.ai-asks').select_option('never')
         n = page.locator('.ai-assistant').count()
         page.fill(BOX, 'Do the slow tidy-up')
         page.press(BOX, 'Enter')
@@ -1009,26 +1158,40 @@ with sync_playwright() as p:
         page.reload()
         stopped = page.locator('.ai-cmd', has_text="The answer's commands stopped here.")
         back = poll(lambda: stopped.count() == 1 and page.locator('.ai-computer option', has_text='desk').count() == 1, 90, page)
+        ran = page.locator('.ai-result', has_text='ls kept').count()
         page.locator('.ai-computer').select_option(label='desk')
-        labels = [x.strip() for x in page.locator('.ai-assistant').last.locator('.ai-run').all_inner_texts()]
-        check('levels: after a reload Run still tells what ran on that computer', labels == ['Run again on desk', 'Run on desk', 'Run on desk', 'Run on desk'], str(labels))
+        labels = lambda: [x.strip() for x in page.locator('.ai-assistant').last.locator('.ai-run').all_inner_texts()]
+        check('levels: after a reload Run still tells what ran on that computer',
+              poll(lambda: labels() == ['Run again on desk', 'Run on desk', 'Run on desk', 'Run on desk'], 60, page), str(labels()))
         stopped.locator('.ai-run').click()
         page.locator('.ai-run', has_text='Run anyway on desk').click()
         done = poll(lambda: page.locator('.ai-assistant').count() == n + 2 and not busy(page), 60, page)
         check('levels: after a reload the answer still stands where it stopped, and Run goes on with the rest of it',
-              back and done and not os.path.exists(gone_file) and page.locator('.ai-result', has_text='ls kept').count() == 3 and 'Read it.' in page.locator('.ai-assistant').last.inner_text(),
-              str((back, done, os.path.exists(gone_file), page.locator('.ai-result', has_text='ls kept').count(), page.locator('.ai-error').all_inner_texts())))
+              back and done and not os.path.exists(gone_file) and page.locator('.ai-result', has_text='ls kept').count() == ran + 1 and 'Read it.' in page.locator('.ai-assistant').last.inner_text(),
+              str((back, done, os.path.exists(gone_file), page.locator('.ai-result', has_text='ls kept').count() - ran, page.locator('.ai-error').all_inner_texts())))
         # One picked only once the question is on its way: nothing in the answer was written for it.
-        page.locator('.ai-computer').select_option(label='Runs nowhere')
-        n = page.locator('.ai-assistant').count()
-        page.fill(BOX, 'Do the tidy-up, late-start')
-        page.press(BOX, 'Enter')
-        poll(lambda: page.locator('.ai-assistant').count() == n + 1 and 'Thinking' in page.locator('.ai-assistant').last.inner_text(), 30, page)
-        page.locator('.ai-computer').select_option(label='desk')
-        waits = poll(lambda: page.locator('.ai-warn:visible', has_text='It was written before desk was picked.').count() == 1, 30, page)
-        page.wait_for_timeout(1000)
-        check('two computers: with none picked when it was asked, the commands of an answer wait', waits and not os.path.exists(gone_file) and page.locator('.ai-assistant').count() == n + 1,
-              str((page.locator('.ai-warn:visible').all_inner_texts(), os.path.exists(gone_file), page.locator('.ai-assistant').count() - n, page.locator('.ai-assistant').last.inner_text()[:60])))
+        # On a device new to the room, where neither is picked yet.
+        c3 = b.new_context(locale='en-US', viewport={'width': 1280, 'height': 860})
+        pg3 = c3.new_page()
+        pg3.set_default_timeout(8000)
+        pg3.on('pageerror', lambda e: errors.append(str(e)))
+        pg3.goto(f'{BASE}/#/join/{code}?app')
+        pg3.wait_for_selector(BOX, timeout=30000)
+        pg3.locator('.ai-toggle').click()
+        unpicked = poll(lambda: pg3.locator('.ai-computer option').all_inner_texts() == ['Pick a computer', 'desk', 'lab'], 90, pg3)
+        settings(pg3)
+        pg3.locator('.ai-settings input[name=ai-asks][value=never]').check()
+        close_settings(pg3)
+        pg3.fill(BOX, 'Do the tidy-up, late-start')
+        pg3.press(BOX, 'Enter')
+        poll(lambda: pg3.locator('.ai-assistant').count() == 1 and 'Thinking' in pg3.locator('.ai-assistant').last.inner_text(), 30, pg3)
+        pg3.locator('.ai-computer').select_option(label='desk')
+        waits = poll(lambda: pg3.locator('.ai-warn:visible', has_text='It was written before desk was picked.').count() == 1, 30, pg3)
+        pg3.wait_for_timeout(1000)
+        check('two computers: neither is picked for the person, and with none picked when it was asked the commands of an answer wait',
+              unpicked and waits and not os.path.exists(gone_file) and pg3.locator('.ai-assistant').count() == 1,
+              str((pg3.locator('.ai-computer option').all_inner_texts(), pg3.locator('.ai-warn:visible').all_inner_texts(), os.path.exists(gone_file), pg3.locator('.ai-assistant').last.inner_text()[:60])))
+        c3.close()
         cli('stop', env=env2)
         ended(run2)
 
@@ -1049,9 +1212,81 @@ with sync_playwright() as p:
         check('open: with no browser to open, it says where the room is', r.returncode == 1 and 'No browser opened' in r.stderr, str((r.returncode, r.stderr[-100:].replace(code, '***'))))
 
         # Longer than the page keeps one whose connection it just closed, as picking lab did.
+        page.locator('.ai-asks').select_option('each')
         cli('ai', 'off')
         check('computer: with ai off it is no longer asked', poll(lambda: 'on desk' not in where(page), 60, page), where(page))
         check('computer: and its browser is gone', poll(lambda: os.path.join(home, 'state', 'ai') not in subprocess.run(['ps', '-ww', '-eo', 'args'], capture_output=True, text=True).stdout, 15, page))
+        # A question then waits for the person to ask it there, with the reason, until the computer
+        # answers again.
+        n = page.locator('.ai-assistant').count()
+        page.fill(BOX, 'Will it wait?')
+        page.press(BOX, 'Enter')
+        told = poll(lambda: page.locator('.ai-hand').count() == 1, 30, page) and page.locator('.ai-hand').inner_text()
+        check('computer: a question then says that answering is off there, and offers to ask it by hand', told and 'Answering the AI chat is off on desk.' in told and 'Or ask it yourself' in told, str(told))
+        cli('ai', 'on')
+        done = poll(lambda: page.locator('.ai-assistant').count() == n + 1 and not busy(page), 90, page)
+        check('computer: on again, it answers the question that waited, with nothing pressed', done and page.locator('.ai-hand').count() == 0 and 'Answer' in page.locator('.ai-assistant').last.inner_text(),
+              str((done, page.locator('.ai-hand').count(), page.locator('.ai-error').all_inner_texts())))
+        # Closed on a question, the page offers it again. Two asked before the computer is in view are
+        # asked one after the other, each once.
+        def again():
+            page.reload()
+            page.wait_for_selector(BAR, timeout=30000)
+        page.fill(BOX, 'late-start')
+        page.press(BOX, 'Enter')
+        poll(lambda: page.locator('.ai-user').last.inner_text().startswith('late-start') and busy(page), 5, page)
+        n = page.locator('.ai-assistant').count() - 1
+        page.wait_for_timeout(500)
+        again()
+        offer = page.locator('.ai-error', has_text='This has no answer yet.')
+        there = poll(lambda: offer.count() == 1, 10, page)
+        offer.locator('button', has_text='Ask again').click()
+        done = poll(lambda: page.locator('.ai-assistant').count() == n + 1 and not busy(page), 60, page)
+        check('reload: a question the page was closed on can be asked again', there and done and offer.count() == 0, str((there, done, page.locator('.ai-error').all_inner_texts())))
+        again()
+        for q in ('One of two', 'And the other'):
+            page.fill(BOX, q)
+            page.press(BOX, 'Enter')
+        done = poll(lambda: page.locator('.ai-assistant').count() == n + 3 and not busy(page), 60, page)
+        page.wait_for_timeout(1500)
+        check('reload: of two asked while the computer is still looked for, each is asked once',
+              done and page.locator('.ai-assistant').count() == n + 3 and in_order().endswith('QAQA') and number(-1) == number(-2) + 1, str((done, page.locator('.ai-assistant').count() - n, in_order(), turns(page)[-300:])))
+        # Run pressed while the computer is still away belongs to the conversation it stands in.
+        again()
+        late = os.path.join(home, 'ran-after')
+        page.locator('.ai-cmd textarea').last.fill(f'touch {late}')
+        page.locator('.ai-run').last.click()
+        waited = page.locator('.ai-cmd', has_text='Connecting to desk').count() == 1
+        page.locator('.ai-bar button[aria-label="New chat"]').click()
+        poll(lambda: page.locator('.ai-asks').is_visible(), 60, page)
+        page.wait_for_timeout(2000)
+        check('reload: a Run that waits for its computer is dropped with its conversation', waited and not os.path.exists(late) and page.locator('.ai-result').count() == 0, str((waited, os.path.exists(late))))
+        # With terminal access off nothing is waited for: the command is there to read.
+        cli('access', 'off')
+        poll(lambda: not page.locator('.ai-asks').is_visible() and 'on desk' in where(page), 60, page)
+        settings(page)
+        page.locator('.ai-settings input[name=ai-asks][value=never]').check()
+        close_settings(page)
+        ask('Which system?', 1)
+        page.wait_for_timeout(1500)
+        check('computer: one that only answers holds nothing up, and the list says that it runs no commands',
+              not busy(page) and page.locator('.ai-result').count() == 0 and page.locator('.ai-cmd').count() == 1 and 'desk runs no commands now.' in (page.locator('.ai-computer').get_attribute('title') or ''),
+              str((busy(page), page.locator('.ai-result').count(), page.locator('.ai-computer').get_attribute('title'))))
+        settings(page)
+        page.locator('.ai-settings .ai-site[data-site=Claude]').click()
+        close_settings(page)
+        page.locator('.ai-bar button[aria-label="New chat"]').click()
+        says = page.locator('.ai-intro').inner_text()
+        check('computer: of a site it cannot ask, the card does not say that it will', 'Goes to Claude only when you open it there.' in says and 'desk' not in says, says)
+        page.evaluate("document.activeElement.blur()")
+        page.fill(BOX, 'By hand then')
+        page.press(BOX, 'Enter')
+        says = poll(lambda: page.locator('.ai-hand').count() == 1, 30, page) and page.locator('.ai-hand').inner_text()
+        check('computer: and a question to it says how to ask it, as the only way there is', says and says.startswith('Claude opens with your question in it.') and 'desk' not in says, str(says))
+        page.locator('.ai-bar button[aria-label="New chat"]').focus()
+        page.keyboard.press('Enter')
+        check('new chat: begun from the keyboard, the focus stays on its button', poll(lambda: page.locator('.ai-turn').count() == 0, 5, page) and page.evaluate("document.activeElement.classList.contains('ai-new')"),
+              str((page.locator('.ai-turn').count(), page.evaluate('document.activeElement.outerHTML')[:120])))
         check('computer: no page error in urletc', not errors, str(errors[:3]))
         made = page.evaluate('[atOnce, pcs.filter((p) => p.localDescription).length]')
         check("connections: a first offer or answer is not set as it is made, which Chromium can refuse for good", made[0] == 0 and made[1] > 0, str(made))

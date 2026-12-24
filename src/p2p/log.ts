@@ -10,7 +10,7 @@ import { loadOrCreateIdentity } from '../core/identity'
 import { getItem, setItem } from '../core/store'
 import { clockSynced } from './clock'
 import { CODE_ALPHABET } from './discovery'
-import { LOG_RELAYS, RoomLog, deriveFromLink, hkdf, memberSecret, newOuterKey, type Link, type Room, type Signer } from './log-core.mjs'
+import { LOG_RELAYS, RoomLog, deriveFromLink, deriveMember, hkdf, memberSecret, newOuterKey, type Link, type Room, type Signer } from './log-core.mjs'
 
 export { LOG_RELAYS, MAX_TEXT, SAVED_AT, newMemberSecret, parseLink, memberSecret, readCapability, transcriptMarkdown } from './log-core.mjs'
 export type { Link, LogRecord, PublishResult, RelayStats, Room, RoomLog } from './log-core.mjs'
@@ -33,6 +33,9 @@ export async function liveCodeFor(secret: string): Promise<string> {
   }
   return code
 }
+
+/** The name a member secret's room has on the relays, which opens nothing. */
+export const tagFor = async (secret: string): Promise<string> => (await deriveMember(secret)).tag
 
 export const memberLink = (secret: string) => `${location.origin}${location.pathname}#/r/${secret}`
 export const readLink = (room: Room) => `${location.origin}${location.pathname}#/v/${room.read}`

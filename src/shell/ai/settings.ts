@@ -30,6 +30,8 @@ export interface AiState {
   extension: Extension | null
   /** A command's output goes back on its own. */
   autoSend: boolean
+  /** Everyone connected gets the questions and the answers too. */
+  share: boolean
   /** When the person is asked before a proposed command runs. */
   asks: Asks
   on: Record<SourceId, boolean>
@@ -44,6 +46,7 @@ export interface SettingsHost {
   noComputer(): (Node | string)[]
   counts(): Partial<Record<SourceId, number>>
   choose(id: ProviderId): Promise<void>
+  setShare(on: boolean): void
   /** Something changed that the bar or a command's buttons show. */
   changed(): void
   peek(): void
@@ -80,8 +83,16 @@ export const asksNote = (asks: Asks, name: string): string =>
         )
       : t('Every command runs on {name} at once, deletions included.', { name })
 
+/** The same in a few words, for a notice. */
+export const asksShort = (asks: Asks): string =>
+  asks === 'each'
+    ? t('Each command runs when you press Run.')
+    : asks === 'risky'
+      ? t('Commands run by themselves. One that deletes waits for you.')
+      : t('Every command runs at once, deletions included.')
+
 /** What makes the answers come by themselves: urletc on a computer in the room. */
-export const appHint = (): HTMLElement =>
+const appHint = (): HTMLElement =>
   el('p', { class: 'muted small' }, [
     t('With urletc running on a computer in this room, the answers come here by themselves, on your phone too.'),
     ' ',
@@ -130,7 +141,9 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
     )
     const route = h.route()
     where.textContent = whereText(state, route)
-    extension.replaceChildren(...(state.extension ? extensionParts(state.extension) : route.by === 'hand' ? [appHint(), ...addSteps()] : []))
+    // Neither the app nor the extension asks the other sites.
+    const drive = SITES.find((s) => s.name === state.site)?.drive
+    extension.replaceChildren(...(state.extension ? extensionParts(state.extension) : route.by === 'hand' && drive ? [appHint(), ...addSteps()] : []))
   }
   const extensionParts = (x: Extension): HTMLElement[] => [
     ...(x.dropped && older(x.version, EXTENSION_VERSION)
@@ -390,6 +403,9 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
       },
       'ai-autosend',
     ),
+    el('h4', { text: t('Who sees it') }),
+    check(state.share, t('Send the questions and the answers to everyone connected'), h.setShare, 'ai-share-all'),
+    el('p', { class: 'muted small', text: t('An answer can quote what this page holds and what a command printed.') }),
     el('h4', { text: t('What it reads') }),
     chips,
     el('p', { class: 'muted small', text: t('Room codes, links that carry a key, passwords and keys are left out.') }),

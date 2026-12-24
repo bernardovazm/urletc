@@ -52,12 +52,14 @@ export async function gather(o: {
   host: AiHost
   on: Record<SourceId, boolean>
   computers: ShellAgent[]
+  /** Those of them that run commands. */
+  runners: ShellAgent[]
   selected: string
   key: string
   budget: number
   clipboard: Promise<string | null> | null
 }): Promise<{ text: string; hidden: number }> {
-  const { host, on, computers } = o
+  const { host, on, computers, runners } = o
   const codes = host.codes()
   let hidden = 0
   const clean = (s: string) => {
@@ -73,7 +75,7 @@ export async function gather(o: {
       body: computers
         .map(
           (c) =>
-            `${shownName(c, computers)} (${OS_NAME[c.os] ?? c.os}${c.ask ? ', asks before each device' : ''}${c.pw ? ', password' : ''})${c.id === o.selected ? ' [selected]' : ''}`,
+            `${shownName(c, computers)} (${OS_NAME[c.os] ?? c.os}${runners.some((x) => x.id === c.id) ? '' : ', runs no commands now'}${c.ask ? ', asks before each device' : ''}${c.pw ? ', password' : ''})${c.id === o.selected ? ' [selected]' : ''}`,
         )
         .join('\n'),
     })

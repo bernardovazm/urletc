@@ -2,9 +2,9 @@ import { t } from '../core/i18n'
 import { el } from '../shell/ui'
 import type { ToolModule } from '../shell/registry'
 
-// The AI chat answers in the feed (src/shell/ai/chat.ts): launching this id turns it on over the
-// message box instead of opening a card (console.ts, launchTool). This card is what a page
-// without the console would show.
+// The AI chat has a card of its own (src/shell/ai/chat.ts), asked from the message box: launching
+// this id turns it on instead of mounting this module (console.ts, launchTool). This is what a
+// page without the console would show.
 const tool: ToolModule = {
   activate(container: HTMLElement) {
     container.append(el('p', { class: 'muted', text: t('The AI chat is asked from the message box.') }))

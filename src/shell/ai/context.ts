@@ -167,12 +167,17 @@ const WHO_RUNS: Record<Asks, string> = {
   never:
     'It runs there at once, with nobody reading it first, and its output comes back to you in <command_output>. Look at what is there before you delete or overwrite it. Go on step by step until the request is done, without asking whether to continue. After a command that fails, the rest of the answer does not run. A command you only mention goes in `inline code`, never in a block.',
 }
-/** What it can do on the person's computers: part of the page, since both change with it. */
-export function commandRules(o: { computer: Computer | null; computers: Computer[]; asks: Asks }): string {
-  const { computer: c } = o
+/** Turns terminal access on at a computer without the icon. */
+export const ACCESS_ON = 'node urletc.mjs access on'
+/** What it can do on the person's computers: part of the page, since both change with it. `off`
+ *  is the picked one while it runs no commands. */
+export function commandRules(o: { computer: Computer | null; computers: Computer[]; asks: Asks; off?: Computer | null }): string {
+  const { computer: c, off } = o
+  if (off)
+    return `The person's computer "${attr(off.name)}" (${off.os}) runs no commands now, so none can be run from here. If one would help, give it in a fenced code block, and say that ${off.os === 'windows' ? 'the urletc icon' : `\`${ACCESS_ON}\``} on that computer turns terminal access on if it is off there.`
   if (!c)
     return o.computers.length
-      ? 'No computer is selected in the chat, so commands cannot be run from here yet. If one would help, give it in a fenced code block and suggest picking the computer over the message box.'
+      ? 'No computer is selected in the chat, so commands cannot be run from here yet. If one would help, give it in a fenced code block and suggest picking the computer at the top of the chat.'
       : "No computer of the person's is reachable from this page. If a command would help, give it in a fenced code block for the person to copy."
   const windows = c.os === 'windows'
   return [

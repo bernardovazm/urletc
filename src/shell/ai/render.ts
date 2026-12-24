@@ -1,13 +1,18 @@
 // An answer's text as DOM: paragraphs, headings, lists, inline code, bold and links, built as
 // elements and text nodes (Trusted Types forbids HTML from strings), and its fenced code
-// blocks handed to the caller, which turns shell blocks into commands to run.
+// blocks handed to the caller, which turns shell blocks into commands to run. A page that gets
+// someone else's answer (console.ts) shows it with this alone, and nothing in it runs.
 
-import { el } from '../ui'
+import { Copy } from 'lucide'
+import { t } from '../../core/i18n'
+import { icon } from '../icons'
+import { button, copyText, el } from '../ui'
 
 export type Part = { kind: 'text'; text: string } | { kind: 'code'; lang: string; code: string; closed: boolean }
 
 /** `text` split at its fenced code blocks, those indented under a list item included, whose
- *  lines lose that indent. A block still streaming is not `closed`. */
+ *  lines lose that indent. Characters that turn text around go too: code has to read as what it
+ *  does. A block still streaming is not `closed`. */
 export function parts(text: string): Part[] {
   const out: Part[] = []
   const lines = text.split('\n')
@@ -23,7 +28,7 @@ export function parts(text: string): Part[] {
       if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length) {
         out.push({ kind: 'code', lang: fence.lang, code: fence.body.join('\n'), closed: true })
         fence = null
-      } else fence.body.push(line.replace(fence.indent, ''))
+      } else fence.body.push(line.replace(fence.indent, '').replace(/\p{Bidi_Control}/gu, ''))
       continue
     }
     const open = /^([ \t]*)(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/.exec(line)
@@ -37,7 +42,9 @@ export function parts(text: string): Part[] {
   return out
 }
 
-const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*|__[^_\n]+__)|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?])/g
+// An address ends before a character that shows nothing or turns the text around: it is there to
+// be read.
+const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*|__[^_\n]+__)|\[([^\]\n]+)\]\((https?:\/\/[^\s)\p{Cf}]+)\)|(https?:\/\/[^\s<>()"'\p{Cf}]+[^\s<>()"'.,;:!?\p{Cf}])/gu
 
 function inline(text: string): (Node | string)[] {
   const out: (Node | string)[] = []
@@ -50,7 +57,7 @@ function inline(text: string): (Node | string)[] {
       // The address is what shows, so a link's text cannot pass for somewhere else.
       const href = m[4] ?? m[5]
       if (m[3]) out.push(`${m[3]} (`)
-      out.push(el('a', { href, target: '_blank', rel: 'noopener noreferrer', text: href }))
+      out.push(el('a', { href, target: '_blank', rel: 'noopener noreferrer', dir: 'ltr', text: href }))
       if (m[3]) out.push(')')
     }
     last = m.index + m[0].length
@@ -80,6 +87,56 @@ export function prose(text: string): HTMLElement {
     box.append(p)
   }
   return box
+}
+
+/** A block of code to read or copy. */
+export const codeBox = (code: string): HTMLElement =>
+  el('div', { class: 'ai-block' }, [el('pre', { class: 'ai-code', text: code }), button(icon(Copy), () => void copyText(code), 'icon sm ai-copy', t('Copy'))])
+
+/** An answer's first words as they read in it, for the line it folds to. */
+export const firstWords = (text: string): string =>
+  (text.split('\n').find((l) => l.trim() && !/^\s*(?:`{3,}|~{3,})/.test(l)) ?? '')
+    .replace(/^\s*(?:(?:#{1,6}|>|[-*+])\s+)*/, '')
+    .replace(INLINE, (all, code?: string, bold?: string, label?: string, href?: string) => code?.slice(1, -1) ?? bold?.slice(2, -2) ?? (label ? `${label} (${href})` : all))
+    .slice(0, 160)
+
+/** An answer to read: nothing in it runs. */
+export const answerParts = (text: string): HTMLElement[] => parts(text).map((p) => (p.kind === 'text' ? prose(p.text) : codeBox(p.code)))
+
+/** `text` in at most `most` pieces of at most `max` characters, cut at the ends of lines. A code
+ *  block cut in two is closed in one piece and opened again in the next. */
+export function pieces(text: string, max: number, most: number): string[] {
+  const out: string[] = []
+  let lines: string[] = []
+  let size = 0
+  let fence: { open: string; mark: string } | null = null
+  const add = (line: string) => {
+    lines.push(line)
+    size += line.length + 1
+  }
+  const cut = () => {
+    out.push([...lines, ...(fence ? [fence.mark] : [])].join('\n'))
+    lines = []
+    size = 0
+    if (fence) add(fence.open)
+  }
+  const room = max - 100 // what a fence closed and opened again takes
+  for (const line of text.split('\n')) {
+    let rest = line
+    do {
+      // Never between the two halves of one character.
+      const n = rest.length > room && /[\uD800-\uDBFF]/.test(rest[room - 1]) ? room - 1 : room
+      if (lines.length && size + Math.min(rest.length, n) > room) cut()
+      add(rest.slice(0, n))
+      rest = rest.slice(n)
+    } while (rest)
+    const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(line)
+    if (mark && !fence) fence = { open: line.slice(0, 40), mark: mark[1].slice(0, 20) }
+    else if (mark && fence && mark[1][0] === fence.mark[0] && mark[1].length >= fence.mark.length && !mark[2].trim()) fence = null
+  }
+  out.push(lines.join('\n'))
+  const all = out.filter((p) => p.trim())
+  return all.length > most ? [...all.slice(0, most - 1), `${all[most - 1]}\n…`] : all
 }
 
 const UNIX = new Set(['sh', 'bash', 'shell', 'zsh', 'console', 'shellsession', 'fish', 'ksh'])

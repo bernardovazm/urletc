@@ -40,7 +40,6 @@
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Inter, sans-serif;
   --maxw: 760px;
   --sidebar-w: 300px;
-  /* The AI chat's column, beside the feed. */
   --topbar-h: 52px;
   /* Height of the pinned-price rail under the top bar: 0 unless a phone-width layout is
      showing pins (Markets section below). The drawer is offset by it. */
@@ -513,10 +512,11 @@ label.row > span {
    and the width never changes with the scroll state; .composer-wrap and .tiles-region
    reserve the identical gutter so all three rows share one column. */
 .feed {
+  --feed-top: 1.1rem;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable both-edges;
-  padding: 1.1rem;
+  padding: var(--feed-top) 1.1rem 1.1rem;
   min-width: 0;
 }
 .feed-inner {
@@ -709,7 +709,7 @@ label.row > span {
    Send are still on screen while a share has the height. display:none rather than a zero
    height, so .composer-wrap's min-content floor re-measures against the bar alone and
    goes on protecting it from the feed instead of being overridden away. */
-.composer-wrap.composer-collapsed .composer :is(textarea, .ai-slot) {
+.composer-wrap.composer-collapsed .composer textarea {
   display: none;
 }
 .composer .bar {
@@ -802,18 +802,21 @@ details.card > summary {
   user-select: none;
 }
 details.card > summary::-webkit-details-marker,
-details.note > summary::-webkit-details-marker {
+details.note > summary::-webkit-details-marker,
+.ai-fold > summary::-webkit-details-marker {
   display: none;
 }
 details.card .chev,
-details.note .chev {
+details.note .chev,
+.ai-fold .chev {
   color: var(--fg-mute);
   font-size: 0.68rem;
   transition: transform 0.12s;
   flex: none;
 }
 details.card[open] > summary .chev,
-details.note[open] > summary .chev {
+details.note[open] > summary .chev,
+.ai-fold[open] > summary .chev {
   transform: rotate(90deg);
 }
 /* A capability note: the summary is the whole message, the body is the detail behind it.
@@ -1466,7 +1469,7 @@ button.icon.on {
 }
 @media not all and (min-width: 1000px) and (min-aspect-ratio: 5/4) {
   :root.stage-max .feed,
-  :root.stage-max .composer :is(textarea, .ai-slot, .tray),
+  :root.stage-max .composer :is(textarea, .tray),
   :root.stage-max .composer .bar > :not(.live-toggle),
   :root.stage-max .composer-wrap:not(:has(.live-toggle:not(.hidden))) {
     display: none;
@@ -1502,9 +1505,10 @@ button.icon.on {
     grid-row: 1 / span 2;
   }
   :root.stage-max .center > .feed {
+    --feed-top: 0.6rem;
     grid-column: 2;
     grid-row: 1;
-    padding: 0.6rem 0.5rem 0.4rem;
+    padding: var(--feed-top) 0.5rem 0.4rem;
     border-left: 1px solid var(--border);
   }
   :root.stage-max .center > .composer-wrap {
@@ -3246,20 +3250,19 @@ button.ticker-more {
 /* ---------- Room log (src/p2p/log.ts, console.ts): saved state, read-only mode, links ---------- */
 /* Under an own message in a persistent room: how many relays hold it, and a delete for
    everyone. Muted and small, like the author line above the bubble. */
-.msg .log-meta {
+.log-meta {
   display: flex;
   align-items: center;
   gap: 0.4rem;
   font-size: 0.7rem;
   color: var(--fg-mute);
 }
-.msg > .log-meta button.log-del {
-  margin-top: 0;
+.log-meta button.log-del {
   padding: 0.05rem 0.4rem;
   font-size: 0.7rem;
   color: var(--fg-mute);
 }
-.msg > .log-meta button.log-del:hover {
+.log-meta button.log-del:hover {
   color: var(--danger);
   border-color: var(--danger);
 }
@@ -3384,8 +3387,7 @@ input.log-link-input {
 }
 @media (max-width: 480px) {
   .topbar button.tools-btn > .lbl,
-  .topbar button.tool-pin[data-tool='connect'] > .lbl,
-  .composer .bar .ai-toggle > .lbl {
+  .topbar button.tool-pin[data-tool='connect'] > .lbl {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -3450,7 +3452,8 @@ input.log-link-input {
     letter-spacing: 0.08em;
   }
   .feed {
-    padding: 0.8rem 0.7rem;
+    --feed-top: 0.8rem;
+    padding: var(--feed-top) 0.7rem 0.8rem;
   }
   /* the delete button hangs outside its card by design; on a phone that is off-screen, so
      it moves inside. At this width it is usually also a touch screen, where it is revealed
@@ -3739,24 +3742,52 @@ input.log-link-input {
   color: var(--warn);
 }
 
-/* The AI chat (src/shell/ai/chat.ts): a bar over the message box while it is on, and its
-   turns among the feed's items. Answers and command output are text in pre and p elements,
+/* The AI chat (src/shell/ai/chat.ts): a card in the feed with a bar at its top, and in it the
+   questions, the answers and what commands print. All of it is text in pre and p elements,
    never parsed HTML. */
+.ai-chat,
+.ai-thread,
+.ai-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ai-chat {
+  container-type: inline-size;
+  gap: 0.8rem;
+}
+.ai-thread {
+  gap: 1rem;
+}
+.ai-body {
+  gap: 0.45rem;
+}
 .ai-bar {
   display: flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0 0 0.35rem 0.4rem;
-  margin-bottom: 0.25rem;
+  padding: 0.3rem 0;
   border-bottom: 1px solid var(--border);
+  background: var(--surface);
   color: var(--fg-dim);
 }
-.ai-bar > .ico {
-  flex: none;
+/* In reach anywhere in a long conversation, where the window has the height for it: at the edge
+   of the feed, over the padding that sticky otherwise stays clear of. */
+@media (min-width: 481px) and (min-height: 600px) {
+  .ai-bar {
+    position: sticky;
+    top: calc(-1 * var(--feed-top));
+    z-index: 1;
+  }
+  /* What is scrolled into view stays clear of it, with a line of what stands above. */
+  .feed:has(.ai-bar) {
+    scroll-padding-top: 4.75rem;
+  }
 }
 .ai-provider {
   min-width: 0;
   flex: 0 1 auto;
+  padding: 0.25rem 0.5rem;
   font-size: 0.8rem;
   white-space: nowrap;
   overflow: hidden;
@@ -3790,20 +3821,23 @@ input.log-link-input {
 .ai-computer {
   min-width: 5rem;
 }
+/* The only computer there is: its name, with nothing to pick. */
+.ai-computer:disabled {
+  appearance: none;
+  padding-inline: 0;
+  border-color: transparent;
+  background: none;
+  color: var(--fg-dim);
+  opacity: 1;
+}
 .ai-asks {
   flex-shrink: 0;
 }
 .ai-asks:has(option[value='never']:checked) {
   color: var(--warn);
 }
-.composer .bar .ai-toggle[aria-pressed='true'] {
-  color: var(--fg);
-  border-color: var(--fg-mute);
-  background: var(--surface-2);
-}
-/* A phone's bar has no room for it beside Ask; the bar over the box turns the AI off there, and
-   what runs commands, and when, takes a line of its own. */
-@media (max-width: 480px) {
+/* A narrow card gives what runs commands, and when, a line of its own. */
+@container (max-width: 600px) {
   .ai-bar {
     flex-wrap: wrap;
   }
@@ -3815,14 +3849,11 @@ input.log-link-input {
   .ai-runs[data-away] > .ai-asks {
     display: none;
   }
-  .composer .bar .ai-toggle {
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    justify-content: center;
-  }
-  .composer .bar .ai-toggle[aria-pressed='true'] {
-    display: none;
+}
+/* Beside a stage in a small window. */
+@container (max-width: 270px) {
+  .ai-runs {
+    flex-wrap: wrap;
   }
 }
 @media (max-width: 400px) {
@@ -3835,14 +3866,13 @@ input.log-link-input {
   }
 }
 .ai-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
   max-width: 38rem;
-  margin: 0 auto;
 }
 .ai-intro p {
   margin: 0;
-}
-.ai-past .card-body {
-  gap: 0.8rem;
 }
 .ai-file {
   padding: 0.3rem 0.6rem;
@@ -3853,6 +3883,77 @@ input.log-link-input {
   flex-direction: column;
   gap: 0.35rem;
   min-width: 0;
+}
+/* An answer, which folds to its first line. */
+.ai-fold {
+  display: block;
+  position: relative;
+}
+.ai-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 1.5rem;
+  list-style: none;
+  user-select: none;
+}
+.ai-fold[open] > summary {
+  padding-inline-end: 2rem;
+}
+.ai-fold > summary > .said-by,
+.ai-by {
+  flex: none;
+  max-width: 100%;
+}
+.ai-first {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-dim);
+}
+.ai-fold[open] > summary > .ai-first {
+  display: none;
+}
+/* On a phone, whose answer it is and where it came from fill the line: its first words get one
+   of their own. */
+@media (max-width: 480px) {
+  .msg .ai-fold:not([open]) > summary {
+    flex-wrap: wrap;
+  }
+  .msg .ai-fold > summary > .said-by {
+    max-width: calc(100% - 1.2rem);
+  }
+  .msg .ai-fold:not([open]) > summary > .ai-first {
+    flex-basis: 100%;
+  }
+}
+.ai-fold > .ai-body {
+  margin-top: 0.25rem;
+}
+.ai-pass-on {
+  margin-top: 0.45rem;
+}
+.ai-copy-answer {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 0;
+}
+.ai-fold[aria-busy='true'] > .ai-copy-answer {
+  display: none;
+}
+/* Someone else's, in their message. */
+.msg .bubble.ai-body {
+  max-width: 100%;
+  white-space: normal;
+}
+.msg.me .bubble.ai-body {
+  background: var(--surface-2);
+  color: var(--fg);
+}
+/* Who a question went to, and what a persistent room saved of it. */
+.ai-sent:empty {
+  display: none;
 }
 .ai-user {
   align-items: flex-end;
@@ -3961,10 +4062,8 @@ input.log-link-input {
   padding-left: 0.6rem;
   border-left: 2px solid var(--border-strong);
 }
-/* Its Stop stands beside the status, clear of the card's own controls in the corner. */
 .ai-result-head {
   display: flex;
-  padding-inline-end: 4rem;
   color: var(--fg-dim);
 }
 .ai-result summary {
@@ -3989,10 +4088,8 @@ input.log-link-input {
   flex-wrap: wrap;
   margin-top: 0.35rem;
 }
-/* On a line of its own: the item's Copy and Remove lay over the end of the field. */
 .ai-pw > span {
   flex: 1 0 100%;
-  padding-inline-end: 4.5rem;
 }
 .ai-pw input {
   flex: 1;
@@ -4006,8 +4103,7 @@ input.log-link-input {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  /* the item's Copy and Remove appear at the end, beside its buttons rather than on them */
-  padding: 0.5rem 4.5rem 0.5rem 0.6rem;
+  padding: 0.5rem 0.6rem;
   border: 1px solid var(--danger);
   color: var(--danger);
 }
@@ -4231,8 +4327,10 @@ a.button {
 }
 
 /* The mute and blank toggles carry the same glyphs as the start buttons beside them; colour
-   tells them apart: green while the track runs, red while it is muted or blanked. */
-.composer .bar .live-toggle[aria-pressed='false'] {
+   tells them apart: green while the track runs, red while it is muted or blanked. The AI chat's
+   is green while it is on. */
+.composer .bar .live-toggle[aria-pressed='false'],
+.composer .bar .ai-toggle[aria-pressed='true'] {
   color: var(--ok);
   border-color: color-mix(in oklab, var(--ok) 55%, transparent);
 }

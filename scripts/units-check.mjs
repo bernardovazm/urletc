@@ -1,7 +1,7 @@
 // Rules that need no browser: the AI chat's text (ARCHITECTURE 4.6: what is taken out before it
 // leaves for a model, how what is on the page is kept apart from the request, how an answer
-// splits into commands, which commands ask for a second look), the QR codes, the names peers
-// choose and which hosts belong to one site.
+// splits into commands and into messages, which commands ask for a second look), the QR codes,
+// the names peers choose and which hosts belong to one site.
 import { createHash } from 'node:crypto'
 import { rolldown } from 'rolldown'
 
@@ -30,7 +30,7 @@ const bundle = await rolldown({
   ],
 })
 const { output } = await bundle.generate({ format: 'esm', codeSplitting: false })
-const { redact, wrap, clip, parts, commandText, risksOf, qrMatrix, cleanName, cleanFileName, registrableDomain } = await import(
+const { redact, wrap, clip, parts, pieces, firstWords, commandText, risksOf, qrMatrix, cleanName, cleanFileName, registrableDomain } = await import(
   `data:text/javascript;base64,${Buffer.from(output[0].code).toString('base64')}`
 )
 
@@ -76,8 +76,36 @@ check(
   list[1]?.kind === 'code' && list[1].closed && list[1].code === 'if true; then\n  ls\nfi',
   JSON.stringify(list),
 )
+const turned = parts('```sh\nrm \u202eold\u202c x\n```')
+check('parts: code loses the characters that turn its text around', turned[0].code === 'rm old x', JSON.stringify(turned))
 const nested = parts('````sh\ncat <<E\n```\nE\n````')
 check('parts: a longer fence holds a shorter one', nested.length === 1 && nested[0].code === 'cat <<E\n```\nE', JSON.stringify(nested))
+
+// ---------- an answer as messages ----------
+check('pieces: a short answer goes whole', JSON.stringify(pieces('One.\n\n```sh\nls\n```\n', 4000, 10)) === JSON.stringify(['One.\n\n```sh\nls\n```\n']))
+const told = Array.from({ length: 900 }, (_, i) => `Line ${i} of a long answer.`).join('\n')
+const cut = pieces(told, 4000, 10)
+check('pieces: a long one is cut at the ends of lines', cut.length > 5 && cut.every((p) => p.length <= 4000) && cut.join('\n') === told, cut.map((p) => p.length))
+const script = Array.from({ length: 400 }, (_, i) => `  echo ${i} >> list.txt`)
+const inTwo = pieces(`Run:\n\n\`\`\`bash\n${script.join('\n')}\n\`\`\`\nThen look.`, 4000, 10)
+const blocks = inTwo.flatMap(parts).filter((p) => p.kind === 'code')
+check(
+  'pieces: a code block cut in two is whole in each',
+  inTwo.length > 1 && inTwo.every((p) => p.length <= 4000) && blocks.every((b) => b.closed && b.lang === 'bash') && blocks.map((b) => b.code).join('\n') === script.join('\n'),
+  JSON.stringify(blocks.map((b) => [b.lang, b.closed, b.code.length])),
+)
+const faces = pieces('\u{1F600}'.repeat(3001), 4000, 10)
+check('pieces: a line longer than one is never cut inside a character', faces.length > 1 && faces.every((p) => p.isWellFormed()) && faces.join('') === '\u{1F600}'.repeat(3001))
+const most = pieces(told, 1000, 3)
+check('pieces: past the last one it says that there is more', most.length === 3 && most.every((p) => p.length <= 1000) && most[2].endsWith('\n…'), most.map((p) => p.length))
+const first = [
+  ['neither a mark nor a fence', '\n```sh\n## **Two** `files`\nmore', 'Two files'],
+  ['a name keeps its underscores', '- Set MAX_FILE_SIZE in `user_data.csv`', 'Set MAX_FILE_SIZE in user_data.csv'],
+  ['a number keeps its sign', '-12 degrees', '-12 degrees'],
+  ['a link reads as in the answer', 'See [the page](https://example.com/a_b)', 'See the page (https://example.com/a_b)'],
+  ['nothing', '', ''],
+]
+for (const [name, text, want] of first) check(`firstWords: ${name}`, firstWords(text) === want, firstWords(text))
 const said = [
   ['a transcript gives its commands', 'console', '$ ls\na.txt\n$ pwd\n/home', 'ls\npwd'],
   ['a continued line stays whole', 'console', '$ docker run \\\n  -it alpine\nok', 'docker run \\\n  -it alpine'],

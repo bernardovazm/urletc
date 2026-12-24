@@ -1176,7 +1176,7 @@ try:
         ap.goto(JOIN)
         ap.wait_for_selector('.composer', timeout=30000)
         ap.evaluate("location.hash = '#/t/ask-ai'")
-        ap.wait_for_selector('.composer .ai-bar', timeout=10000)
+        ap.wait_for_selector('.ai-bar', timeout=10000)
         check('ai: opening it by its address leaves the room in the address bar', bool(wait_for(lambda: '/join/' in ap.evaluate('location.hash'), 5)), ap.evaluate('location.hash').lower().replace(CODE, '***'))
         ap.locator('.ai-provider').click()
         ap.locator('.ai-keys > summary').click()

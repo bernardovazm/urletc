@@ -612,6 +612,10 @@
   "Attached, not sent yet": "Adjunto, aún sin enviar",
   "Do not send {name}": "No enviar {name}",
   "Ask the AI": "Pregunta a la IA",
-  "Ask": "Preguntar",
-  "Ask the AI (Enter)": "Preguntar a la IA (Enter)"
+  "Ask the AI (Enter)": "Preguntar a la IA (Enter)",
+  "{ai}, asked by {name}": "{ai}, a petición de {name}",
+  "{name}, to {ai}": "{name}, a {ai}",
+  "Turn the AI chat off": "Apagar el chat con IA",
+  "Message {names}": "Mensaje para {names}",
+  "They are in the AI chat's card.": "Están en la tarjeta del chat de IA."
 }

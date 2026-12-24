@@ -134,7 +134,7 @@ def survey(pg, lang, label):
     check(f'{label}: its settings show no English the catalog translates', not left, str(left[:20]))
     pg.locator('.ai-site[data-site=Gemini]').click()
     pg.keyboard.press('Escape')
-    pg.locator('.ai-off').click()
+    pg.locator('.ai-toggle').click()
 
     # Playwright's headless shell (Chromium 159) crashes the renderer on
     # SpeechRecognition.available({processLocally: true}); Chrome and full Chromium answer it.

@@ -156,10 +156,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const sessions = new Map<Tier, RoomSession>()
   const rosters = new Map<Tier, RosterPeer[]>()
   let codeLabel = ''
-  // A persistent room (#/r/<S>, ARCHITECTURE 5.6): its member secret and the live code
-  // derived from it. The code room joined with that code is the room's live half; joining
-  // any other code leaves the persistent room.
-  let memberRoom: { secret: string; code: string } | null = null
+  // A persistent room (#/r/<S>, ARCHITECTURE 5.6): its member secret, the live code derived
+  // from it, and the tag its history goes by. The code room joined with that code is the room's
+  // live half; joining any other code leaves the persistent room.
+  let memberRoom: { secret: string; code: string; tag: string } | null = null
   // Tools that declare 'room' (Shells, Download App) follow the code room through RoomCaps.
   // Every change of codeLabel goes through setCodeLabel, so a subscriber never misses one. A
   // persistent room's live code is not handed to them: it is derived from the member secret
@@ -395,12 +395,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     )
 
   /** The identity keys reached, so a sender can be told who got it. */
-  async function sendChatAll(text: string, id: string, tiers: Tier[] = BROADCAST_TIERS): Promise<string[]> {
+  async function sendChatAll(text: string, id: string, tiers: Tier[] = BROADCAST_TIERS, ai?: Pick<ChatMessage, 'by' | 'to'>): Promise<string[]> {
     const skipped = droppedKeys()
     const sent = new Set(skipped)
     for (const tier of tiers) {
       const s = sessions.get(tier)
-      if (s) for (const k of await s.sendChat(text, sent, id)) sent.add(k)
+      if (s) for (const k of await s.sendChat(text, sent, id, ai)) sent.add(k)
     }
     return [...sent].filter((k) => !skipped.has(k))
   }
@@ -429,14 +429,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   /** Who a message or file went to, by the names the roster shows. A send that reached
    *  nobody, or a pasted image that never left this device, read like one everyone got. */
-  const namesOf = (keys: readonly string[]): string => {
-    const names = keys.map((k) => {
-      const hit = mergedPeers().find((x) => x.peer.pubKeyHex === k)
-      return hit ? peerLabel(hit.peer, hit.tier) : tr('a device that left')
-    })
+  const nameOf = (key: string): string => {
+    const hit = mergedPeers().find((x) => x.peer.pubKeyHex === key)
+    return hit ? peerLabel(hit.peer, hit.tier) : tr('a device that left')
+  }
+  const listOf = (names: readonly string[]): string => {
     const shown = names.length > 5 ? [...names.slice(0, 4), trp(names.length - 4, '{n} other', '{n} others')] : names
     return new Intl.ListFormat(locale(), { type: 'conjunction' }).format(shown)
   }
+  const namesOf = (keys: readonly string[]): string => listOf(keys.map(nameOf))
   const deliveryLine = (text: string) => el('div', { class: 'sent-to muted small', text })
   /** `keys` null: queued until a device joins. */
   const setDelivery = (line: HTMLElement, keys: readonly string[] | null) => {
@@ -523,9 +524,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const belowView = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight
   /** Whether the newest item was in view when the feed last scrolled or its content changed. */
   let atBottom = true
-  /** Whether a line under the start screen was asked for, and is what is being read. */
-  let readsEnd = false
-  const follows = () => readsEnd || !empty.isConnected
+  const follows = () => !empty.isConnected
   let seenHeight = 0
   let seenTop = 0
   const syncJumpLatest = () => {
@@ -714,7 +713,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const own = cardTexts.get(node)
     if (own) return own()
     const msgs = [...node.querySelectorAll<HTMLElement>('.msg')]
-    if (msgs.length > 1) return msgs.map((m) => `${m.querySelector('.who')?.textContent ?? ''}: ${m.querySelector('.bubble')?.textContent ?? ''}`).join('\n')
+    if (msgs.length > 1)
+      return msgs.map((m) => `${m.querySelector('.said-by')?.textContent ?? ''}: ${cardTexts.get(m)?.() ?? m.querySelector('.bubble')?.textContent ?? ''}`).join('\n')
     const bubble = node.querySelector<HTMLElement>('.bubble')
     if (bubble) return bubble.textContent ?? ''
     const outs = outputs(node)
@@ -998,13 +998,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  limit would be 2 MB in one encrypted value. */
   // Records a peer replayed go first, whatever their timestamps: one answer of 500 records
   // dated just now, or 65 at the size cap, otherwise pushed everything this device saw
-  // itself out of the store.
+  // itself out of the store. So do an AI's answers, which a run of commands gives by the dozen.
   const pruneHistory = () => {
     const cutoff = Date.now() - HISTORY_MAX_AGE_MS
     const byTs = (a: StoredRecord, b: StoredRecord) => a.ts - b.ts
     const fresh = transcript.filter((r) => r.ts >= cutoff)
-    let own = fresh.filter((r) => !r.replayed).sort(byTs)
-    let rep = fresh.filter((r) => r.replayed).sort(byTs)
+    const spare = (r: StoredRecord) => !!r.replayed || !!r.by
+    let own = fresh.filter((r) => !spare(r)).sort(byTs)
+    let rep = fresh.filter(spare).sort(byTs)
     const fits = () => own.length + rep.length <= HISTORY_MAX && JSON.stringify(own).length + JSON.stringify(rep).length <= HISTORY_MAX_BYTES
     while (rep.length && !fits()) rep = rep.slice(Math.max(1, own.length + rep.length - HISTORY_MAX, Math.ceil(rep.length / 10)))
     if (own.length > HISTORY_MAX) own = own.slice(-HISTORY_MAX)
@@ -1071,8 +1072,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     syncJumpLatest()
   }
-  historyChannel?.addEventListener('message', (e: MessageEvent) => {
-    if ((e.data as { forget?: unknown } | null)?.forget === true) void forgetHistory(false)
+  /** Takes this device's own messages `ids` out of the store, in its other tabs too. */
+  const forgetOwn = (ids: string[], here = true) => {
+    const gone = new Set(ids.flatMap((id) => [msgKey(ownDeviceId(), id), msgKey('', id)]))
+    // Known from here on, so that no copy of them is taken in again.
+    for (const k of gone) seenIds.add(k)
+    transcript = transcript.filter((r) => !gone.has(msgKey(r.deviceId, r.id)))
+    if (!here) return
+    saveHistory()
+    historyChannel?.postMessage({ forget: ids })
+  }
+  historyChannel?.addEventListener('message', (e: MessageEvent<{ forget?: true | string[] } | null>) => {
+    const what = e.data?.forget
+    if (what === true) void forgetHistory(false)
+    else if (Array.isArray(what)) forgetOwn(what, false)
   })
 
   /** The history room a tier is in right now, if it may carry history. */
@@ -1102,7 +1115,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         .filter((r) => !carriesKeyLink(r.text))
         // One typed here before any room gave this device its id is stored with none, and a
         // record without an author is refused at the other end.
-        .map(({ id, deviceId, name, text, ts, kind, size, tier: from }) => ({ id, deviceId: deviceId || (from === 'me' ? ownDeviceId() : ''), name, text, ts, kind, size }))
+        .map(({ id, deviceId, name, text, ts, kind, size, by, to, tier: from }) => ({
+          id,
+          deviceId: deviceId || (from === 'me' ? ownDeviceId() : ''),
+          name,
+          text,
+          ts,
+          kind,
+          size,
+          by,
+          to,
+        }))
     )
   }
 
@@ -1147,7 +1170,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (!hit) return
     backfillBuf.delete(fromPeerId)
     const who = mergedPeers().find((x) => x.peer.peerId === fromPeerId)?.peer.name ?? tr('a device')
-    addCard(historyCard(hit.recs, tr('replayed from {who}', { who })), undefined, 'top')
+    addHistory(hit.recs, tr('replayed from {who}', { who }))
     sys(trp(hit.recs.length, 'Replayed {n} earlier message from {who}.', 'Replayed {n} earlier messages from {who}.', { who }))
   }
 
@@ -1251,25 +1274,33 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  carries its own date, which a live message keeps in a hover title. */
   /** The stored transcript as feed cards: what this device saw itself, and apart from it
    *  what peers replayed here, which carries names and times only those peers vouch for. */
-  const storedCards = () => {
-    const replayed = transcript.filter((r) => r.replayed)
-    if (replayed.length) addCard(historyCard(replayed, tr('replayed here by other devices')), undefined, 'top')
-    const own = transcript.filter((r) => !r.replayed)
-    if (own.length) addCard(historyCard(own, tr('stored on this device')), undefined, 'top')
+  const storedCards = (): boolean => {
+    const replayed = addHistory(
+      transcript.filter((r) => r.replayed),
+      tr('replayed here by other devices'),
+    )
+    const own = addHistory(
+      transcript.filter((r) => !r.replayed),
+      tr('stored on this device'),
+    )
+    return replayed || own
   }
-  const historyCard = (recs: HistoryRecord[], from: string): HTMLElement => {
-    const items = [...recs].sort((a, b) => a.ts - b.ts)
+  /** A card of earlier messages, without those the AI chat's card shows. Whether that left any. */
+  const addHistory = (recs: HistoryRecord[], from: string): boolean => {
+    const items = recs.filter((r) => !aiChat?.turnOf(r.id)).sort((a, b) => a.ts - b.ts)
+    if (!items.length) return false
     const { card, body } = collapsibleCard([el('strong', { text: tr('Earlier messages ({n})', { n: items.length }) }), el('span', { class: 'card-from', text: from })], false)
     card.classList.add(HISTORY_CARD_CLASS)
     for (const r of items) {
-      body.append(
-        el('div', { class: 'msg', 'data-tier': (r as StoredRecord).tier ?? null }, [
-          el('div', { class: 'who' }, [el('span', { text: r.name }), el('span', { class: 'muted small', text: `  ${new Date(r.ts).toLocaleString(locale())}` })]),
-          el('div', { class: 'bubble', text: r.kind === 'file' ? tr('file: {name} ({size} KB)', { name: r.text, size: Math.round((r.size ?? 0) / 1024) }) : r.text }),
-        ]),
-      )
+      const when = el('span', { class: 'muted small', text: `  ${new Date(r.ts).toLocaleString(locale())}` })
+      const text = r.kind === 'file' ? tr('file: {name} ({size} KB)', { name: r.text, size: Math.round((r.size ?? 0) / 1024) }) : r.text
+      const { tier = '' } = r as Partial<StoredRecord>
+      const msg = el('div', { class: 'msg', 'data-tier': tier || null, 'data-kept-id': r.id, 'data-asked': askedBy(r, tier) })
+      msg.append(...sayingOf(msg, { by: r.by, text }, saidBy(r), when))
+      body.append(msg)
     }
-    return card
+    addCard(card, undefined, 'top')
+    return true
   }
 
   // ---------- media tiles + hidden audio sink ----------
@@ -1645,12 +1676,45 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   // `tier` is where it came from, which the AI chat reads: other people's nearby messages
   // reach it only when switched on.
-  const chatCard = (m: ChatMessage, via?: string, tier: Tier | 'me' | 'log' | '' = '') =>
+  const chatCard = (m: ChatMessage, via?: string, tier: Tier | 'me' | 'log' | '' = '') => {
     // Hovering a message reveals when it was sent (native tooltip, no extra chrome).
-    el('div', { class: `msg ${m.mine ? 'me' : ''}`, title: new Date(m.ts).toLocaleString(locale()), 'data-msg-id': m.id, 'data-device': m.deviceId, 'data-tier': tier || null }, [
-      el('div', { class: 'who', text: via ? `${m.name} · ${via}` : m.name }),
-      el('div', { class: 'bubble', text: m.text }),
-    ])
+    const node = el('div', {
+      class: `msg ${m.mine ? 'me' : ''}`,
+      title: new Date(m.ts).toLocaleString(locale()),
+      'data-msg-id': m.id,
+      'data-device': m.deviceId,
+      'data-tier': tier || null,
+      'data-asked': askedBy(m, tier),
+    })
+    node.append(...sayingOf(node, m, via ? `${saidBy(m)} · ${via}` : saidBy(m)))
+    return node
+  }
+  /** Whose AI chat a message is from, '' for this browser's, and null for any other message. */
+  const askedBy = (m: Pick<HistoryRecord, 'deviceId' | 'by' | 'to'>, tier: string) => (!m.by && !m.to ? null : tier === 'me' ? '' : m.deviceId)
+  /** Whose words a message holds: its sender's, theirs to an AI, or an AI's answer to them. */
+  const saidBy = (m: Pick<ChatMessage, 'name' | 'by' | 'to'>): string =>
+    m.by ? tr('{ai}, asked by {name}', { ai: m.by, name: m.name }) : m.to ? tr('{name}, to {ai}', { name: m.name, ai: m.to }) : m.name
+  /** What message `node` says under `who`. An AI's answer keeps its lists and code, and folds. */
+  const sayingOf = (node: HTMLElement, m: Pick<ChatMessage, 'text' | 'by'>, who: string, when?: Node): HTMLElement[] => {
+    const head = [el('span', { class: 'said-by', text: who }), ...(when ? [when] : [])]
+    const bubble = el('div', { class: 'bubble', text: m.text })
+    if (!m.by) return [el('div', { class: 'who' }, head), bubble]
+    cardTexts.set(node, () => m.text)
+    const first = el('span', { class: 'ai-first' })
+    // Plain text stands in for it until this is here, or where a newer deploy took it away.
+    void import('./ai/render').then(
+      (r) =>
+        keepBottom(() => {
+          first.textContent = r.firstWords(m.text)
+          bubble.classList.add('ai-body')
+          bubble.replaceChildren(...r.answerParts(m.text))
+        }),
+      () => {},
+    )
+    return [
+      el('details', { class: 'ai-fold', open: '' }, [el('summary', { class: 'who' }, [el('span', { class: 'chev', text: '>', 'aria-hidden': 'true' }), ...head, first]), bubble]),
+    ]
+  }
 
   // ---------- room log (src/p2p/log.ts) ----------
   // Loaded only for #/r/ and #/v/ links. History renders as ordinary chat cards in log
@@ -1678,10 +1742,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     tr('History expires after 90 days.'),
   ]
   const savedText = (ok: number, total: number) => (ok >= 3 ? tr('saved {ok}/{total}', { ok, total }) : tr('not saved ({ok}/{total})', { ok, total }))
-  const logMeta = (id: string, saved: string): { meta: HTMLElement; status: HTMLElement } => {
+  /** `ids` the records a message was saved as: a long answer of the AI chat takes several. */
+  const logMeta = (ids: string[], saved: string): { meta: HTMLElement; status: HTMLElement } => {
     const status = el('span', { class: 'log-saved', text: saved })
-    const del = button(tr('Delete'), () => void deleteLogMessage(id), 'ghost log-del', tr('Delete this message for everyone'))
-    return { meta: el('div', { class: 'log-meta' }, [status, del]), status }
+    const del = button(tr('Delete'), () => void deleteLogMessage(ids), 'ghost log-del', tr('Delete this message for everyone'))
+    return { meta: el('div', { class: 'log-meta', 'data-log-id': ids[0] }, [status, del]), status }
   }
   /** The author key of a log record, as log-core's authorOf: the signing device, else the outer key. */
   const logKey = (rec: LogRecord) => (rec.verified ? msgKey(rec.from.deviceId, rec.id) : `k:${rec.pubkey}|${rec.id}`)
@@ -1707,8 +1772,24 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     )
     if (!rec.verified) node.dataset.logKey = rec.pubkey
     node.dataset.logOrder = JSON.stringify([rec.lc, rec.ts, rec.id])
-    if (mine && log?.canWrite) node.append(logMeta(rec.id, savedText(log.relaysHaving(rec.eventId), log.total)).meta)
+    if (mine && log?.canWrite) node.append(logMeta([rec.id], savedText(log.relaysHaving(rec.eventId), log.total)).meta)
     return node
+  }
+  /** The turn of the AI chat a record is, or is a part of: one this browser wrote from there. */
+  const aiTurn = (rec: LogRecord) => (rec.verified && rec.from.deviceId === myDeviceId ? aiChat?.turnOf(rec.id) : undefined)
+  /** Says under a turn of the AI chat what the log has of it. */
+  const noteSaved = (turn: string) => {
+    const log = roomLog
+    const recs = log?.canWrite ? log.visible().chats.filter((r) => aiTurn(r) === turn) : []
+    if (!log || !recs.length) return
+    const ids = recs.map((r) => r.id)
+    aiChat?.note(turn, logMeta(ids, savedText(Math.min(...recs.map((r) => log.relaysHaving(r.eventId))), log.total)).meta)
+  }
+  /** Whether the AI chat's card shows a record already. What the log says of it goes there too. */
+  const inAiCard = (rec: LogRecord): boolean => {
+    const turn = aiTurn(rec)
+    if (turn) noteSaved(turn)
+    return !!turn
   }
   /** Add a log card at its place in log order among the log cards already shown. History can
    *  arrive in parts (relays answer at different speeds), and a record one relay was missing
@@ -1755,6 +1836,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const k = logKey(rec)
     if (shownIds.has(k) || log.visible().deleted.has(k)) return
     shownIds.add(k)
+    if (inAiCard(rec)) return
     announce(`${rec.from.name}: ${rec.text}`)
     insertLogCard(logChatNode(rec))
   }
@@ -1808,7 +1890,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         const k = logKey(r)
         if (shownIds.has(k)) continue
         shownIds.add(k)
-        insertLogCard(logChatNode(r))
+        if (!inAiCard(r)) insertLogCard(logChatNode(r))
       }
       applyLogDeletes()
     }
@@ -1839,14 +1921,30 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     void log.sync().catch(() => {})
     return true
   }
+  /** In a persistent room every message also goes to the log, whoever is connected, except one
+   *  holding a terminal, room or pairing link (key-links.ts): the log keeps it for 90 days with no
+   *  way to take it back, and serves it to every read-link holder. Whether this is such a room. */
+  const saveToLog = (node: HTMLElement, parts: Array<{ id: string; text: string }>): boolean => {
+    if (!savedHere()) return false
+    const holds = (is: (text: string) => boolean) => parts.some((p) => is(p.text))
+    const unsaved = holds(carriesTermLink) ? tr('not saved: holds a terminal link') : holds(carriesKeyLink) ? tr('not saved: holds a room or pairing link') : ''
+    if (unsaved) node.append(el('div', { class: 'log-meta' }, [el('span', { class: 'log-saved', text: unsaved })]))
+    else void appendToLog(node, parts)
+    return true
+  }
+  /** Whether what is said now goes to a persistent room's history. */
+  const savedHere = () => !!roomLog?.canWrite && !!memberRoom && codeLabel === memberRoom.code
   /** Save a message this device just sent to the log, and say on its card how many relays hold it. */
-  async function appendToLog(node: HTMLElement, id: string, text: string): Promise<void> {
+  async function appendToLog(node: HTMLElement, parts: Array<{ id: string; text: string }>): Promise<void> {
     const log = roomLog
     if (!log?.canWrite) return
-    const { meta, status } = logMeta(id, tr('saving…'))
+    const { meta, status } = logMeta(
+      parts.map((p) => p.id),
+      tr('saving…'),
+    )
     node.append(meta)
     try {
-      const r = await log.post(text, id)
+      const r = fewest(await Promise.all(parts.map((p) => log.post(p.text, p.id))))
       status.textContent = savedText(r.ok, r.total)
       logSaving = r.saved
       refreshChip()
@@ -1856,6 +1954,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       status.title = (e as Error).message
     }
   }
+  /** What the fewest relays took, of a message in parts. */
+  const fewest = <T extends { ok: number }>(all: T[]): T => all.reduce((a, b) => (b.ok < a.ok ? b : a))
   /**
    * The open room's messages, for Copy as text and page links, or null with a toast saying
    * why. A chat app cannot read a room by its link: the key is after the #, which no fetcher
@@ -1911,13 +2011,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       ]),
     ])
 
-  async function deleteLogMessage(id: string): Promise<void> {
+  async function deleteLogMessage(ids: string[]): Promise<void> {
     const log = roomLog
     if (!log?.canWrite) return
     if (!confirm(tr('Delete this message for everyone? The relays are asked to drop it and every copy of the app hides it, but copies may remain.'))) return
     try {
-      const r = await log.remove(id)
+      const r = fewest(await Promise.all(ids.map((id) => log.remove(id))))
       applyLogDeletes()
+      // The AI chat keeps its own copy: only this device has that one.
+      for (const meta of feedInner.querySelectorAll(`.log-meta[data-log-id="${CSS.escape(ids[0])}"]`)) meta.textContent = tr('Deleted for everyone')
       toast(r.saved ? tr('Deleted for everyone') : tr('The delete reached {ok} of {total} relays', { ok: r.ok, total: r.total }))
     } catch (e) {
       toast(tr('Could not delete: {error}', { error: (e as Error).message }))
@@ -2001,6 +2103,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         ])
       }),
     )
+    syncSend()
   }
   const hold = (w: Held) => {
     if (!w.card.isConnected) return
@@ -3719,7 +3822,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   async function launchTool(m: ToolManifest, focus = false) {
     // Built-in tools only: a Workshop tool's id is whatever its author typed.
     if (m.source === 'builtin') countView(m.id)
-    // The AI chat answers in the feed: its links, pins and launcher entry turn it on.
+    // The AI chat is on or off: its links, pins and launcher entry turn it on.
     if (m.id === 'ask-ai' && m.source === 'builtin') return setAiOpen(true)
     let mod: ToolModule | null = null
     const container = el('div')
@@ -3833,12 +3936,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   // ---------- composer ----------
-  // While the AI chat is on, what is typed goes to it and its bar sits over the box.
+  // While the AI chat is on, what is typed goes to it too.
   let aiOpen = false
   let aiOffered = (await getItem<boolean>('ai-offered')) ?? false
   let aiChat: AiChat | null = null
   let aiLoading: Promise<AiChat> | null = null
-  const aiSlot = el('div', { class: 'ai-slot' })
   const ta = el('textarea', {
     rows: '1',
     placeholder: p2pReady ? tr('Message your devices, or type / for tools') : tr('Type, or / for tools'),
@@ -3861,12 +3963,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   onStatus = (connected) => {
     const to = mergedPeers().filter((x) => x.peer.ready && BROADCAST_TIERS.includes(x.tier))
     const near = to.filter((x) => x.tier === 'nearby')
-    const names = (list: typeof to) => namesOf(list.map((x) => x.peer.pubKeyHex))
-    if (aiOpen) ta.placeholder = aiChat ? tr('Ask {name} about this page, or anything', { name: aiChat.who() }) : tr('Ask the AI')
+    const rest = to.filter((x) => x.tier !== 'nearby')
+    // The AI chat is one more that gets it, or the only one.
+    const ai = aiOpen && aiChat ? [aiChat.who()] : []
+    const names = (list: typeof to, first: string[] = []) => listOf([...first, ...list.map((x) => nameOf(x.peer.pubKeyHex))])
+    if (aiOpen && !aiChat) ta.placeholder = tr('Ask the AI')
+    else if (ai.length && (!to.length || !aiChat?.shares())) ta.placeholder = tr('Ask {name} about this page, or anything', { name: ai[0] })
     else if (!p2pReady) ta.placeholder = tr('Type, or / for tools')
     else if (!to.length) ta.placeholder = tr('Message your devices, or type / for tools')
-    else if (near.length === to.length) ta.placeholder = tr('Message {names} (nearby), or type / for tools', { names: names(near) })
-    else if (near.length) ta.placeholder = tr('Message {names} and, nearby, {others}', { names: names(to.filter((x) => x.tier !== 'nearby')), others: names(near) })
+    else if (near.length && (rest.length || ai.length)) ta.placeholder = tr('Message {names} and, nearby, {others}', { names: names(rest, ai), others: names(near) })
+    else if (near.length) ta.placeholder = tr('Message {names} (nearby), or type / for tools', { names: names(near) })
+    else if (ai.length) ta.placeholder = tr('Message {names}', { names: names(to, ai) })
     else ta.placeholder = tr('Message {names}, or type / for tools', { names: names(to) })
     // The narrow top bar has no room for the status words: the people button carries the count.
     if (peopleBtn) peopleBtn.dataset.count = offline ? '×' : connected ? String(connected) : ''
@@ -3879,17 +3986,22 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const send = (e?: Event) => {
     const text = ta.value.trim()
     const held = [...waiting]
-    if (aiOpen && !text.startsWith('/')) {
-      if (aiChat?.busy()) {
-        // The button says Stop meanwhile; what is being typed waits for the answer.
-        if (e) aiChat.stop()
-        return
-      }
+    const found = p2pReady ? chatCodeCandidate(text) : null
+    const c = found && found.code !== codeLabel ? found : null
+    // Never switch rooms under people who are in the current one: they would lose you
+    // mid-conversation, and your live media would follow you into the new room.
+    const auto = !!c?.auto && !(rosters.get('code') ?? []).length
+    // A room's code alone joins that room with the AI chat on too.
+    if (aiOpen && !text.startsWith('/') && (!auto || held.length)) {
+      // With nothing to send the button says Stop while an answer is being written.
+      if (!text && !held.length) return void (e && aiChat?.busy() && aiChat.stop())
       // Pressed while the chat is still opening: asked once it is, if the box still says this.
       if (!aiChat?.send(text, held)) return void (asked = text)
-      for (const w of held) letGo(w)
+      if (aiChat.shares() && reachableCount()) sendHeld(held)
+      else for (const w of held) letGo(w)
       ta.value = ''
       autosize()
+      syncSend()
       return
     }
     if (!text) {
@@ -3915,18 +4027,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const node = chatCard({ id, peerId: 'self', deviceId: ownDeviceId(), name: tr('{name} (you)', { name: displayName }), text, ts, mine: true }, undefined, 'me')
     remember({ id, deviceId: selfDeviceId(), name: displayName, text, ts, kind: 'chat', tier: 'me', rooms: openRooms() })
     shownIds.add(msgKey(ownDeviceId(), id))
-    // In a persistent room every message also goes to the log, whoever is connected, except
-    // one holding a terminal, room or pairing link (key-links.ts): the log keeps it for 90 days
-    // with no way to take it back, and serves it to every read-link holder.
-    const logged = !!roomLog?.canWrite && !!memberRoom && codeLabel === memberRoom.code
-    const unsaved = !logged ? '' : carriesTermLink(text) ? tr('not saved: holds a terminal link') : carriesKeyLink(text) ? tr('not saved: holds a room or pairing link') : ''
-    if (unsaved) node.append(el('div', { class: 'log-meta' }, [el('span', { class: 'log-saved', text: unsaved })]))
-    else if (logged) void appendToLog(node, id, text)
-    const found = p2pReady ? chatCodeCandidate(text) : null
-    const c = found && found.code !== codeLabel ? found : null
-    // Never switch rooms under people who are in the current one: they would lose you
-    // mid-conversation, and your live media would follow you into the new room.
-    const auto = !!c?.auto && !(rosters.get('code') ?? []).length
+    const logged = saveToLog(node, [{ id, text }])
     const join = (code: string) =>
       void setCode(code).then((ok) => {
         if (!ok) return
@@ -3970,6 +4071,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // The list opens as soon as "/" is typed and narrows with each letter.
   ta.addEventListener('input', () => {
     autosize()
+    syncSend()
     if (aiOpen) aiChat?.typing()
     if (/^\/[^/\n]*$/.test(ta.value)) {
       openTools(ta.value.slice(1).trim(), slashBtn, false, composer) // above the box, not over what is typed
@@ -4187,15 +4289,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   )
   const sendBtn = button(tr('Send'), send, 'primary', tr('Send to every connected device (Enter)'))
   // Hidden until this device has used the AI chat or met a computer with urletc: Tools has it too.
-  const aiBtn = button(
-    [icon(BotMessageSquare), el('span', { class: 'lbl', text: tr('AI') })],
-    () => setAiOpen(!aiOpen),
-    'ai-toggle ghost beside-stage hidden',
-    tr('Ask the AI from this box'),
-  )
+  const aiBtn = button(icon(BotMessageSquare), () => setAiOpen(!aiOpen), 'icon ai-toggle beside-stage hidden', tr('Ask the AI from this box'))
+  aiBtn.setAttribute('aria-label', tr('AI chat'))
   aiBtn.setAttribute('aria-pressed', 'false')
   const composer = el('div', { class: 'composer' }, [
-    aiSlot,
     tray,
     ta,
     el('div', { class: 'bar' }, [
@@ -4308,15 +4405,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     },
     onChat: (m) => {
       if (dropped.has(m.deviceId)) return
-      remember({ id: m.id, deviceId: m.deviceId, name: m.name, text: m.text, ts: m.ts, kind: 'chat', tier, room: histRoom })
+      remember({ id: m.id, deviceId: m.deviceId, name: m.name, text: m.text, ts: m.ts, kind: 'chat', tier, room: histRoom, by: m.by, to: m.to })
       // Already on screen from the room log, or deleted there by its author.
       if (shownIds.has(msgKey(m.deviceId, m.id)) || roomLog?.isDeleted(m.id, m.deviceId)) return
       shownIds.add(msgKey(m.deviceId, m.id))
-      if (!m.mine) announce(`${m.name}: ${m.text}`)
+      // Another tab of this browser asked it, and the AI chat's card has it here too.
+      if (m.deviceId === ownDeviceId() && aiChat?.turnOf(m.id)) return
+      if (!m.mine) announce(`${saidBy(m)}: ${m.text}`)
       const node = chatCard(m, provenance(tier, m.deviceId), tier)
       // A persistent-room link in a message gets a Join button and never moves anyone on its
       // own, like a code: switching rooms is the user's decision.
-      const roomLink = m.mine || logView ? null : /#\/r\/([A-Za-z0-9_-]{22})(?![A-Za-z0-9_-])/.exec(m.text)
+      const roomLink = m.mine || m.by || logView ? null : /#\/r\/([A-Za-z0-9_-]{22})(?![A-Za-z0-9_-])/.exec(m.text)
       if (roomLink && roomLink[1] !== memberRoom?.secret)
         node.append(button(tr('Join persistent room'), () => void openMemberRoom(roomLink[1]), 'ghost small', tr('Open this persistent room and its history')))
       // A code that arrives in a peer's message always requires an explicit click,
@@ -4326,7 +4425,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // your current code room and into one they control; because `code` is a media
       // tier, joinTier would then republish your live camera/mic/screen into it.
       // Switching rooms is a user decision, so it takes a user gesture.
-      const c = m.mine ? null : chatCodeCandidate(m.text)
+      const c = m.mine || m.by ? null : chatCodeCandidate(m.text)
       if (c && c.code !== codeLabel) {
         // A code from anyone but a paired device names a room someone else chose, so live
         // sources stop instead of following the switch into it, as with an invite.
@@ -4773,10 +4872,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return
     }
     if (memberRoom?.secret === secret && roomLog) return
-    const code = await mod.liveCodeFor(secret)
+    const [code, tag] = await Promise.all([mod.liveCodeFor(secret), mod.tagFor(secret)])
     // Kept even with rooms off, so turning them on opens this room and its log instead of
     // minting a random code room and dropping the stored link.
-    memberRoom = { secret, code }
+    memberRoom = { secret, code, tag }
     void setItem('log-room', secret).catch(() => {})
     if (offline) {
       sys(tr('Rooms are off, so this persistent room opens when they are turned back on in Connect.'))
@@ -5496,7 +5595,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
                 return
               }
               close()
-              storedCards()
+              if (!storedCards()) toast(tr("They are in the AI chat's card."))
             },
             'ghost',
             tr('Open the stored messages in the feed'),
@@ -5676,17 +5775,22 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // the feed in order, the room without its code, and the codes to hide.
   const msgItem = (m: HTMLElement): FeedItem => ({
     kind: 'message',
-    from: m.querySelector('.who')?.textContent?.trim() ?? '',
+    from: m.querySelector('.said-by')?.textContent?.trim() ?? '',
     tier: m.dataset.tier ?? '',
-    text: m.querySelector('.bubble')?.textContent ?? '',
+    text: cardTexts.get(m)?.() ?? m.querySelector('.bubble')?.textContent ?? '',
   })
+  /** What this browser asked an AI, and the answers. The model gets those of a conversation as its
+   *  turns: read off the feed too, one room's would go with another's. */
+  const askedHere = (msg: HTMLElement) => ['', ownDeviceId()].includes(msg.dataset.asked ?? '-')
+  /** Who got a question asked on this page, by its id. */
+  const reached = new Map<string, string[]>()
   const AI_TIER: Record<Tier, string> = { personal: 'Your paired devices', code: 'In the code room', nearby: 'Nearby, on the same network', presence: 'On the online list' }
   const aiHost: AiHost = {
     feed: () => {
       const out: FeedItem[] = []
       for (const item of feedInner.querySelectorAll<HTMLElement>(':scope > .feed-item')) {
         const node = item.firstElementChild as HTMLElement | null
-        if (!node || node.dataset.ai === 'chat') continue
+        if (!node || node.dataset.ai === 'chat' || askedHere(node)) continue
         if (node.classList.contains('sys')) {
           const text = node.textContent?.trim()
           if (text) out.push({ kind: 'line', text })
@@ -5703,8 +5807,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
             text: '',
           })
         } else {
-          const msgs = node.querySelectorAll<HTMLElement>('.msg')
-          if (msgs.length) for (const m of msgs) out.push(msgItem(m))
+          const msgs = [...node.querySelectorAll<HTMLElement>('.msg')]
+          if (msgs.length) out.push(...msgs.filter((m) => !askedHere(m)).map(msgItem))
           else out.push({ kind: 'card', title: node.querySelector('summary strong, summary')?.textContent?.trim() ?? '', text: cardText(node) })
         }
       }
@@ -5720,31 +5824,94 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     },
     codes: () => [...new Set([codeLabel, memberRoom?.code ?? '', pendingCode, ...knownCodes])].filter(Boolean),
     room: roomCaps,
+    place: () => (memberRoom && codeLabel === memberRoom.code ? `log:${memberRoom.tag}` : codeLabel),
     relayOnly,
     offline: () => offline,
-    add: (node, o = {}) => {
-      if (o.text) cardTexts.set(node, o.text)
-      readsEnd ||= !!o.asked
-      addCard(node, o.gone, node.classList.contains('sys') ? 'quiet' : 'bottom')
+    company: () => reachableCount() > 0 || savedHere(),
+    share: ({ parts, by, to, asked: question }) => {
+      const out = el('div', { class: 'ai-sent' })
+      for (const { id, text } of parts) {
+        // Kept as any message is, so whoever comes later can ask for it.
+        remember({ id, deviceId: selfDeviceId(), name: displayName, text, ts: Date.now(), kind: 'chat', tier: 'me', rooms: openRooms(), by, to })
+        shownIds.add(msgKey(ownDeviceId(), id))
+      }
+      // The log has no field for whose words they are.
+      saveToLog(out, by ? parts.map(({ id, text }) => ({ id, text: `${by}: ${text}` })) : parts)
+      const before = reached.get(question ?? '')
+      if (!reachableCount() && !before?.length) return out
+      const line = deliveryLine(tr('Sending...'))
+      if (to) out.append(line)
+      void (async () => {
+        const got = new Set<string>()
+        for (const { id, text } of parts) for (const key of await sendChatAll(text, id, BROADCAST_TIERS, { by, to })) got.add(key)
+        const keys = [...got]
+        if (to) reached.set(parts[0].id, keys)
+        // An answer says who got it where those are not the ones its question names.
+        else if (before?.length === keys.length && before.every((k) => got.has(k))) return
+        setDelivery(line, keys)
+        if (!to) keepBottom(() => out.append(line))
+      })()
+      return out
     },
-    take: (node) => {
-      const item = node.closest('.feed-item')
-      if (!item) return
-      item.remove()
-      readsEnd = false
-      if ([...feedInner.querySelectorAll('.feed-item')].every((x) => x.firstElementChild?.classList.contains('sys'))) feedInner.append(empty)
-      syncJumpLatest()
+    forget: forgetOwn,
+    drawn: () => {
+      for (const msg of feedInner.querySelectorAll<HTMLElement>(':scope > .feed-item > .msg[data-msg-id]')) {
+        const turn = msg.dataset.device === ownDeviceId() ? aiChat?.turnOf(msg.dataset.msgId ?? '') : undefined
+        if (!turn) continue
+        msg.closest('.feed-item')?.remove()
+        noteSaved(turn)
+      }
+      for (const card of feedInner.querySelectorAll<HTMLElement>(`.${HISTORY_CARD_CLASS}`)) {
+        const all = [...card.querySelectorAll<HTMLElement>('.msg')]
+        const rest = all.filter((m) => !aiChat?.turnOf(m.dataset.keptId ?? ''))
+        if (rest.length === all.length) continue
+        for (const m of all) if (!rest.includes(m)) m.remove()
+        const title = card.querySelector('summary strong')
+        if (title) title.textContent = tr('Earlier messages ({n})', { n: rest.length })
+        if (!rest.length) card.closest('.feed-item')?.remove()
+      }
+    },
+    ready: () => {
+      const text = asked
+      asked = null
+      if (aiOpen && text !== null && ta.value.trim() === text) send()
+    },
+    card: (content, { text, gone }) => {
+      const { card, body } = collapsibleCard([el('strong', { class: 'with-icon' }, [icon(BotMessageSquare), tr('AI chat')])])
+      Object.assign(card.dataset, { tool: 'ask-ai', ai: 'chat' })
+      body.append(content)
+      cardTexts.set(card, text)
+      const item = addCard(card, gone)
+      return {
+        toEnd() {
+          ;(card as HTMLDetailsElement).open = true
+          // Moved whole where the browser can: an append loses what is scrolled or typed in it.
+          const list = feedInner as HTMLElement & { moveBefore?: (node: Node, before: Node | null) => void }
+          if (item.nextElementSibling && list.moveBefore) list.moveBefore(item, null)
+          else if (item.nextElementSibling) list.append(item)
+          feed.scrollTop = feed.scrollHeight
+          syncJumpLatest()
+        },
+        passed() {
+          for (let next = item.nextElementSibling; next; next = next.nextElementSibling) if (next.querySelector(':scope > .msg')) return true
+          return false
+        },
+        remove() {
+          item.remove()
+          if ([...feedInner.querySelectorAll('.feed-item')].every((x) => x.firstElementChild?.classList.contains('sys'))) feedInner.append(empty)
+          syncJumpLatest()
+        },
+      }
     },
     keepEnd: keepBottom,
     changed: () => syncAi(),
     announce,
-    close: () => setAiOpen(false),
+    close: () => setAiOpen(false, false),
   }
   const loadAi = () =>
     (aiLoading ??= import('./ai/chat')
       .then((m) => {
         aiChat = m.mountAiChat(aiHost)
-        aiSlot.append(aiChat.bar)
         return aiChat
       })
       .catch((e: unknown) => {
@@ -5752,13 +5919,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         throw e
       }))
   const syncAi = () => {
-    const busy = aiOpen && !!aiChat?.busy()
-    setLabel(sendBtn, busy ? tr('Stop') : aiOpen ? tr('Ask') : tr('Send'))
-    sendBtn.title = busy ? tr('Stop the answer') : aiOpen ? tr('Ask the AI (Enter)') : tr('Send to every connected device (Enter)')
     aiBtn.setAttribute('aria-pressed', String(aiOpen))
+    aiBtn.title = aiOpen ? tr('Turn the AI chat off') : tr('Ask the AI from this box')
     aiBtn.classList.toggle('hidden', !aiOffered)
-    aiSlot.classList.toggle('hidden', !aiOpen)
+    syncSend()
     updateStatus()
+  }
+  /** Send says Stop while an answer is being written and there is nothing to send. */
+  function syncSend(): void {
+    const stops = aiOpen && !!aiChat?.busy() && !ta.value.trim() && !waiting.size
+    const says = stops ? tr('Stop') : tr('Send')
+    if (sendBtn.textContent !== says) setLabel(sendBtn, says)
+    sendBtn.title = stops ? tr('Stop the answer') : aiOpen && !aiChat?.shares() ? tr('Ask the AI (Enter)') : tr('Send to every connected device (Enter)')
   }
   const offerAi = () => {
     if (aiOffered) return
@@ -5781,12 +5953,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           // The rooms used before this visit, which the clipboard or a card can still name.
           // A word chosen as a code stays readable once its room is left.
           for (const r of await recentRooms()) if (/\d/.test(r.code) || (r.code.length === CODE_LENGTH && /^[a-hj-km-np-z]+$/.test(r.code))) knownCodes.add(r.code)
-          const opened = chat.open(focus)
+          if (!aiOpen) return
+          void chat.open(focus)
           syncAi()
-          await opened
-          const text = asked
-          asked = null
-          if (aiOpen && text !== null && ta.value.trim() === text) send()
         },
         (e: unknown) => {
           if (isStaleChunk(e)) location.reload()

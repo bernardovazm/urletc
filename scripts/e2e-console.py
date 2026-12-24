@@ -1163,7 +1163,7 @@ with sync_playwright() as p:
     check('copy control: the image\'s text alternative is the OCR result',
           'urletc' in _calt.lower() and 'Run OCR' not in _calt, repr(_calt[:120]))
 
-    # --- 13g2. AI chat: on from the message box, the page goes in as context, the room code and the key never do ---
+    # --- 13g2. AI chat: a card turned on beside the message box; the page goes in as context, the room code and the key never do ---
     # The model endpoint is answered on its real origin, so the request passes the served
     # CSP like a real one, and nothing leaves the test.
     _ai_bodies = []
@@ -1185,14 +1185,15 @@ with sync_playwright() as p:
     _box = page.locator('.composer textarea')
     _go = page.locator('.composer .bar button.primary')
     _ait = page.locator('.composer .ai-toggle')
-    _bar = page.locator('.composer .ai-bar')
+    _bar = page.locator('.feed .ai-bar')
+    _chat = page.locator('.feed details.card[data-tool="ask-ai"]')
 
     def _ask(text):
         """Asks from the message box and waits for the answer to end."""
         _box.fill(text)
         _box.press('Enter')
         page.wait_for_timeout(200)
-        poll_page(page, lambda: _go.inner_text().strip() == 'Ask', 15)
+        poll_page(page, lambda: _go.inner_text().strip() == 'Send', 15)
     page.evaluate("location.hash = '#/t/json-format'")
     _jf = page.locator('details.card[data-tool="json-format"] textarea').last
     _jf.wait_for(timeout=5000)
@@ -1201,9 +1202,13 @@ with sync_playwright() as p:
           page.locator('.topbar [data-tool="ask-ai"]').count() == 0 and not _ait.is_visible())
     page.evaluate("location.hash = '#/t/ask-ai'")
     _bar.wait_for(timeout=5000)
-    check('ai: turned on, it sits over the message box, answered by ChatGPT, and asks nothing first',
-          poll_page(page, lambda: page.locator('.ai-provider').inner_text().strip() == 'ChatGPT' and _go.inner_text().strip() == 'Ask', 3)
-          and _ait.get_attribute('aria-pressed') == 'true' and not page.locator('.modal').is_visible(), _bar.inner_text()[:200])
+    check('ai: turned on, it opens its card after the others, answered by ChatGPT, and asks nothing first',
+          poll_page(page, lambda: page.locator('.ai-provider').inner_text().strip() == 'ChatGPT' and _go.inner_text().strip() == 'Send', 3)
+          and _ait.get_attribute('aria-pressed') == 'true' and not page.locator('.modal').is_visible() and _chat.count() == 1
+          and page.evaluate("[...document.querySelectorAll('.feed details.card')].at(-1).dataset.tool") == 'ask-ai', _bar.inner_text()[:200])
+    check('ai: its button is an icon like those beside it, colored while it is on',
+          _ait.inner_text().strip() == '' and _ait.bounding_box()['width'] == page.locator('.composer .bar button.icon').first.bounding_box()['width']
+          and page.evaluate("getComputedStyle(document.querySelector('.composer .ai-toggle')).color !== getComputedStyle(document.querySelector('.composer .bar button.icon')).color"))
     check('ai: its address gives way to the one of the room',
           bool(poll_page(page, lambda: page.evaluate('location.hash') == f'#/join/{OWN_CODE}', 3)), page.evaluate('location.hash').replace(OWN_CODE, '<room>'))
     page.locator('.ai-provider').click()
@@ -1235,9 +1240,9 @@ with sync_playwright() as p:
     _araw = json.dumps(_abody)
     check('ai: the room code and the key never reach the model',
           OWN_CODE not in _araw.lower() and _AI_KEY not in _araw, _asys[:200])
-    check('ai: question and answer are in the feed, and a proposed command is an editable block',
-          page.locator('.feed .ai-user .bubble').last.inner_text() == 'What is on this page?'
-          and 'JSON object' in page.locator('.feed .ai-assistant').last.inner_text()
+    check('ai: question and answer are in its card, and a proposed command is an editable block',
+          _chat.locator('.ai-user .bubble').last.inner_text() == 'What is on this page?'
+          and 'JSON object' in _chat.locator('.ai-assistant').last.inner_text()
           and page.locator('.ai-assistant .ai-cmd textarea').last.input_value().strip() == 'echo ok')
     _arun = page.locator('.ai-assistant button.ai-run').last
     _arun_label = _arun.inner_text().strip()
@@ -1252,7 +1257,7 @@ with sync_playwright() as p:
     page.evaluate(PASTE_IMAGE_JS)
     poll_page(page, lambda: _tray.count() == 1, 5)
     _box.press('Enter')
-    poll_page(page, lambda: len(_ai_bodies) == 2 and _go.inner_text().strip() == 'Ask', 60)
+    poll_page(page, lambda: len(_ai_bodies) == 2 and _go.inner_text().strip() == 'Send', 60)
     _last = (json.loads(_ai_bodies[-1]).get('messages') or [{}])[-1].get('content')
     _kinds = [x.get('type') for x in _last] if isinstance(_last, list) else []
     check('ai: a pasted image goes to a model that sees pictures, with the text read in it, on Enter alone',
@@ -1264,14 +1269,15 @@ with sync_playwright() as p:
     page.evaluate("(c) => { location.hash = '#/join/' + c }", OWN_CODE + 'x2')
     _left = poll_page(page, lambda: page.evaluate('location.hash') == f'#/join/{OWN_CODE}x2' and page.locator('.ai-turn').count() == 0, 20)
     _ask('Who is in this room?')
-    poll_page(page, lambda: len(_ai_bodies) == 3 and _go.inner_text().strip() == 'Ask', 15)
+    poll_page(page, lambda: len(_ai_bodies) == 3 and _go.inner_text().strip() == 'Send', 15)
     _raw3 = _ai_bodies[-1] if len(_ai_bodies) == 3 else ''
     check('ai: in another room the conversation starts anew, and the code of the first one stays out of it',
           bool(_left) and 'Who is in this room?' in _raw3 and 'What is on this page?' not in _raw3 and OWN_CODE not in _raw3.lower(),
           f"{_left} {len(_ai_bodies)} {OWN_CODE in _raw3.lower()}")
     page.evaluate("(c) => { location.hash = '#/join/' + c }", OWN_CODE)
     check('ai: back in the first room, its conversation is back',
-          bool(poll_page(page, lambda: page.locator('.ai-past', has_text='What is on this page?').count() == 1, 20)) and page.locator('.feed', has_text='Who is in this room?').count() == 0,
+          bool(poll_page(page, lambda: page.locator('.ai-thread', has_text='What is on this page?').count() == 1, 20)) and _chat.count() == 1
+          and page.locator('.ai-thread', has_text='Who is in this room?').count() == 0,
           str(page.locator('.ai-turn').all_inner_texts())[:300])
 
     # By hand: with no computer and no extension the question goes on the clipboard, and the
@@ -1289,10 +1295,25 @@ with sync_playwright() as p:
     _clip = clip_after(page, lambda t: 'Moving here' in t) or ''
     check('ai by hand: a site new to the conversation gets the page and what was said',
           'ai-ctx-7731' in _clip and 'What is on this page?' in _clip and re.sub(r'\s*</request-\w+>$', '', _clip.strip()).endswith('Moving here') and _AI_KEY not in _clip and OWN_CODE not in _clip.lower(), repr(_clip[-160:]))
-    page.evaluate("navigator.clipboard.writeText('Brought answer 4411')")
+    # The address in it holds a character that turns the text after it around.
+    page.evaluate("navigator.clipboard.writeText('Brought answer 4411\\n\\nSee https://urletc.example/a\\u202e@evil.example/moc.elgoog')")
     _hand.locator('.ai-bring').click()
     check('ai by hand: Bring the answer takes it from the clipboard into the chat',
           poll_page(page, lambda: 'Brought answer 4411' in page.locator('.ai-assistant').last.inner_text() and _hand.count() == 0, 3))
+    _links = page.locator('.ai-assistant').last.locator('.ai-prose a').evaluate_all('(xs) => xs.map((a) => [a.textContent, a.href, a.dir])')
+    check('ai: a link in an answer ends before a character that would turn it around', _links == [['https://urletc.example/a', 'https://urletc.example/a', 'ltr']], str(_links))
+    _pass = page.locator('.ai-assistant').last.locator('.ai-pass-on')
+    _offered = _pass.count() == 1
+    _pass.click()
+    check('ai by hand: what was brought goes to the others only once that is pressed', _offered and _pass.count() == 0 and page.locator('.ai-assistant').last.locator('.ai-sent').count() == 1)
+
+    def _stored():
+        """The messages this device holds, brought into the feed."""
+        page.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+        page.locator('.modal button', has_text='Show what is stored').click()
+        return ' '.join(page.locator('.history-card').evaluate_all('(xs) => xs.map((x) => x.textContent)'))
+    _DROP_STORED = "document.querySelectorAll('.history-card').forEach((c) => c.closest('.feed-item').remove())"
+    _other = _stored()
     _box.fill('And now?')
     _box.press('Enter')
     _hand.wait_for(timeout=20000)
@@ -1300,15 +1321,37 @@ with sync_playwright() as p:
     _clip = clip_after(page, lambda t: 'And now?' in t) or ''
     check('ai by hand: a later turn, whose link opens a new chat there, carries what was said too',
           'Brought answer 4411' in _clip and re.sub(r'\s*</request-\w+>$', '', _clip.strip()).endswith('And now?'), repr(_clip[-160:]))
+    check("ai: what was asked in another room is among the earlier messages, and does not go with this room's questions",
+          'Who is in this room?' in _other and 'What is on this page?' not in _other and 'Who is in this room?' not in _clip, f"{_other[-200:]!r} {'Who is in this room?' in _clip}")
+    page.evaluate(_DROP_STORED)
     check('ai: only the turns before those called the model', len(_ai_bodies) == 3, str(len(_ai_bodies)))
-    _cards = page.locator('.feed details.card:not(.ai-past)').count()
+    # An answer folds to its first line, and is found folded after a reload with the chat still on:
+    # its card comes back alone, without the start of the page's other earlier messages.
+    _last_a = page.locator('.ai-assistant').last
+    _last_a.locator('summary').click()
+    _short = [_last_a.locator('.ai-body').is_visible(), _last_a.locator('.ai-first').inner_text()]
+    check('ai: an answer folds to its first line', _short == [False, 'Brought answer 4411'] and page.locator('.ai-assistant').first.locator('.ai-body').is_visible(), str(_short))
+    page.wait_for_timeout(500)
+    _twin = ctx.new_page()
+    _twin.goto(page.url)
+    _twin.wait_for_selector('.ai-assistant', timeout=20000)
+    _folds = _twin.locator('.ai-assistant').evaluate_all('(xs) => xs.map((x) => x.open)')
+    check('ai: left on, a page opened anew shows the conversation, folded as it was', _folds == [True, True, False] and _twin.locator('.ai-bar').count() == 1
+          and _twin.locator('.composer .ai-toggle').get_attribute('aria-pressed') == 'true', str(_folds))
+    _twin.evaluate("document.querySelectorAll('.history-card').forEach((c) => (c.open = true))")
+    _kept = ' '.join(_twin.locator('.history-card .bubble').all_inner_texts())
+    check('ai: and the card of earlier messages does not repeat it', 'What is on this page?' not in _kept and 'Brought answer 4411' not in _kept, _kept[-200:])
+    _twin.close()
+    _cards = page.locator('.feed details.card:not([data-ai])').count()
     _bar.locator('button[aria-label="New chat"]').click()  # the page's dialog handler accepts the confirm
     check('ai: New chat takes the conversation out of the feed and leaves the cards',
-          poll_page(page, lambda: page.locator('.ai-turn').count() == 0, 3) and page.locator('.feed details.card:not(.ai-past)').count() == _cards)
+          poll_page(page, lambda: page.locator('.ai-turn').count() == 0, 3) and page.locator('.feed details.card:not([data-ai])').count() == _cards)
+    _left = _stored()
+    check('ai: and out of the messages stored on this device', 'Who is in this room?' in _left and not any(x in _left for x in ('What is on this page?', 'Brought answer 4411', 'And now?')), _left[-300:])
+    page.evaluate(_DROP_STORED)
     _ait.click()
-    check('ai: its button in the message box turns it off, and messages go to devices again',
-          poll_page(page, lambda: not _bar.is_visible() and _go.inner_text().strip() == 'Send', 3) and _ait.get_attribute('aria-pressed') == 'false'
-          and page.locator('.ai-intro').count() == 0)
+    check('ai: its button in the message box turns it off, and an empty card goes with it',
+          poll_page(page, lambda: _chat.count() == 0, 3) and _ait.get_attribute('aria-pressed') == 'false' and 'Ask' not in (_box.get_attribute('placeholder') or ''))
     page.locator('.topbar .tools-btn').click()
     page.locator('.tool-item > button.tool-open', has_text='AI chat').click()
     check('ai: the AI chat entry under Tools turns it on', poll_page(page, lambda: _bar.is_visible(), 5))
@@ -1321,13 +1364,27 @@ with sync_playwright() as p:
     _aipin.click()
     check('ai: pinned from Tools, its button on the bar turns it off and on',
           _pin_closed and poll_page(page, lambda: _bar.is_visible(), 3))
-    _aipin.click()
+    # Its card is the tool: removing it turns the chat off.
+    _chat.hover()
+    for _ in range(2):
+        page.locator('.feed-item:has(.ai-chat) > button.del').click()
+    check('ai: removing its card turns it off', poll_page(page, lambda: _chat.count() == 0 and _ait.get_attribute('aria-pressed') == 'false', 3), str(_ait.get_attribute('aria-pressed')))
     page.locator('.topbar .tools-btn').click()
     page.locator('.tool-item .pin-toggle[aria-label="Pin AI chat"]').click()
     page.keyboard.press('Escape')
     poll_page(page, lambda: not _bar.is_visible() and _aipin.count() == 0, 3)
     ctx.unroute('https://generativelanguage.googleapis.com/**')
     page.locator('details.card[data-tool="json-format"] > summary').last.click()
+
+    # Notices: beside the message box where there is room for them, above it where there is not.
+    _toast_at = {}
+    for _w in (1600, 1280, 390):
+        page.set_viewport_size({'width': _w, 'height': 860})
+        page.wait_for_timeout(300)
+        _toast_at[_w] = page.evaluate("[parseFloat(getComputedStyle(document.querySelector('#toasts')).bottom), document.querySelector('.composer-wrap').offsetHeight + 16]")
+    page.set_viewport_size({'width': 1280, 'height': 860})
+    check('notices: in the corner beside the message box, and above it in a narrower window',
+          _toast_at[1600][0] == 16 and all(_toast_at[w][0] == _toast_at[w][1] > 60 for w in (1280, 390)), str(_toast_at))
 
     # --- 13g3. dictation page: a recognizer that keeps going, spoken punctuation, errors that say what to do ---
     # SpeechRecognition is replaced by a stand-in the test drives: results, errors and the
@@ -3378,15 +3435,11 @@ with sync_playwright() as p:
             # cards accumulate in the feed, so mounting is "one more card", not "any card"
             page.evaluate(f"location.hash = '#/t/{tid}'")
             page.wait_for_timeout(1200)
-            if tid == 'ask-ai':
-                # The AI chat is part of the message box, not a card.
-                if not page.locator('.ai-bar').is_visible():
-                    mount_failures.append(f'{tid}: it did not turn on')
-                else:
-                    page.locator('.ai-bar .ai-off').click()
-            elif page.locator('details.card').count() <= cards_before:
+            if page.locator('details.card').count() <= cards_before:
                 mount_failures.append(f'{tid}: card did not render')
                 continue
+            if tid == 'ask-ai':  # off again, or it would take what is typed after this
+                page.locator('.composer .ai-toggle').click()
         except Exception as e:
             mount_failures.append(f'{tid}: {str(e)[:80]}')
             continue
@@ -7512,6 +7565,59 @@ with sync_playwright() as p:
           pa.locator('.modal[aria-label="Connect"]').count() == 0 and pa.locator('.modal.page-link').count() == 1)
     pa.keyboard.press('Escape')
 
+    # The AI chat there, answered by a fake model: what is said is saved with the rest, and the
+    # conversation is that room's alone.
+    lg_T = base64.urlsafe_b64encode(os.urandom(15)).decode() + '-A'
+    lg_long = '\n\n'.join(f'Point {i}. ' + 'It goes on for a while. ' * 9 for i in range(40))
+    lg_asked = []
+
+    def lg_model(route):
+        if route.request.method != 'POST':
+            return route.fulfill(status=204, headers={'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, GET'})
+        lg_asked.append(route.request.post_data or '')
+        said = lg_long if 'at length' in json.loads(lg_asked[-1])['messages'][-1]['content'] else 'In short.'
+        route.fulfill(status=200, headers={'content-type': 'text/event-stream', 'access-control-allow-origin': '*'},
+                      body='data: ' + json.dumps({'choices': [{'delta': {'content': said}}]}) + '\n\ndata: [DONE]\n\n')
+
+    def lg_ask(pg, text, answers):
+        lg_say(pg, text)
+        return poll_page(pg, lambda: pg.locator('.ai-assistant').count() == answers and pg.locator('.composer .bar button.primary').inner_text().strip() == 'Send', 20)
+    lgw, lgx = lg_ctx('w'), lg_ctx('x')
+    lgw.route('https://generativelanguage.googleapis.com/**', lg_model)
+    lg_plain = f'lw{os.urandom(3).hex()}'
+    pw = lg_page(lgw, f'{BASE}/#/join/{lg_plain}')
+    pw.evaluate("location.hash = '#/t/ask-ai'")
+    pw.wait_for_selector('.feed .ai-bar', timeout=15000)
+    pw.locator('.ai-provider').click()
+    pw.locator('.ai-keys > summary').click()
+    pw.locator('.ai-settings input[name=ai-provider][value=gemini]').check()
+    pw.fill('.ai-settings input[type=password]', 'AIzaSyE2EKEY-0123456789abcdefghijklmn')
+    pw.locator('.ai-settings button.primary', has_text='Use it').click()
+    lg_first = lg_ask(pw, 'Asked before it', 1)
+    pw.evaluate(f"location.hash = '#/r/{lg_T}'")
+    poll_page(pw, lambda: pw.locator('.code-chip').inner_text().strip() == 'saved room', 20)
+    lg_clean = poll_page(pw, lambda: pw.locator('.ai-turn').count() == 0, 5)
+    lg_told = lg_ask(pw, 'Tell me at length', 1)
+    check('ai in a persistent room: it has a conversation of its own, and the model is told that others read it',
+          bool(lg_first and lg_clean and lg_told) and 'Asked before it' not in lg_asked[-1] and 'Other people read this conversation too' in lg_asked[-1],
+          f'{lg_first} {lg_clean} {lg_told} {len(lg_asked)}')
+    lg_row = pw.locator('.ai-assistant .log-meta')
+    check('ai in a persistent room: a long answer is saved in parts, and says so once',
+          bool(poll_page(pw, lambda: lg_row.count() == 1 and lg_row.locator('.log-saved').inner_text() == 'saved 5/5', 10)), str(lg_row.all_inner_texts()))
+    px = lg_page(lgx, f'{BASE}/#/r/{lg_T}')
+    lg_parts = poll_page(px, lambda: [t for t in lg_texts(px) if t.startswith('Google Gemini: ')], 15) or []
+    check('ai in a persistent room: whoever opens it later reads the question and the answer, all of it, under whose words it is',
+          'Tell me at length' in lg_texts(px) and len(lg_parts) == 3 and all(f'Point {i}.' in ' '.join(lg_parts) for i in range(40)), f'{len(lg_parts)} {[t[:40] for t in lg_texts(px)]}')
+    pw.reload()
+    lg_back = poll_page(pw, lambda: pw.locator('.ai-assistant').count() == 1 and lg_row.count() == 1 and lg_row.locator('.log-saved').inner_text() == 'saved 5/5', 25)
+    check('ai in a persistent room: after a reload it is there once, with what was saved of it', bool(lg_back) and not any('Point 0.' in t for t in lg_texts(pw)),
+          f"{pw.locator('.ai-assistant').count()} {lg_row.all_inner_texts()} {[t[:40] for t in lg_texts(pw)]}")
+    lg_row.locator('button.log-del').click()
+    check('ai in a persistent room: Delete takes all of a long answer out of the history', bool(poll_page(px, lambda: lg_texts(px) == ['Tell me at length'], 15)), str([t[:40] for t in lg_texts(px)]))
+    pw.evaluate(f"location.hash = '#/join/{lg_plain}'")
+    check('ai in a persistent room: back in the other room, its conversation is back',
+          bool(poll_page(pw, lambda: 'Asked before it' in ' '.join(pw.locator('.ai-turn').all_inner_texts()), 20)) and pw.locator('.ai-turn').count() == 2, str(pw.locator('.ai-turn').all_inner_texts())[:200])
+
     # Page link from the read-link tab: sealed onto the fake relays, then opened by the page
     # function (api/page.mjs, through page-check.mjs open) from a dump of what they hold.
     lg_repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
@@ -9395,7 +9501,9 @@ with sync_playwright() as p:
     lpg.wait_for_selector(CLIP_TOOL, timeout=20000)
     lcard = lpg.locator(CLIP_TOOL).last
     # In some full runs the first read came back without the URL while a rerun passed, so
-    # the clipboard is written and scanned once more before a missing verdict counts.
+    # the clipboard is written and scanned once more before a missing verdict counts. The
+    # card reads the clipboard as it opens and is drawn again for the press, which takes the
+    # first verdict away for a moment, so the check polls instead of looking once.
     for _ in range(2):
         _scan = lcard.locator('button', has_text='Scan clipboard')
         if _scan.count():
@@ -9406,7 +9514,7 @@ with sync_playwright() as p:
         except Exception:
             lpg.evaluate("() => navigator.clipboard.writeText('https://urletc.vercel.app/docs')")
     check('clipboard: a URL on the clipboard gets the structural verdict, not just a parse',
-          lcard.locator('.url-check-structural').count() >= 1,
+          bool(poll(lambda: lcard.locator('.url-check-structural').count(), 10)),
           lcard.inner_text()[-300:].replace('\n', ' / '))
     # The card says "Checking blocklist feeds..." until the lookup settles, so the answer
     # is read off the feed result, or off the placeholder once it names the feeds as down.

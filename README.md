@@ -15,14 +15,15 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   All run on the device except disposable email, link shortener, Markets and Weather, which
   call outside services; model weights and blocklist feeds download from their sources and
   never carry what you typed.
-- AI chat in the message box: with AI on, what you type or paste goes to ChatGPT and the answer
-  comes into the feed. It reads the open cards, the room and its computers, and the commands it
-  proposes run on a computer with urletc when you press Run, or by themselves if you say so, with
-  the output sent back. No key and no account: urletc on a computer in the room asks, in a browser
-  window of its own, for every device there. Without one, the
+- AI chat: with the robot button beside the message box on, what you type or paste goes to ChatGPT
+  as well as to everyone connected, and so does the answer, unless you keep the chat to yourself.
+  It reads the open cards, the room and its computers, and the commands it proposes run on a
+  computer with urletc when you press Run, or by themselves if you say so, with the output sent
+  back. No key and no account: urletc on a computer in the room asks, in a browser window of its
+  own, for every device there. Without one, the
   [browser extension](extension/README.md) does it, or you copy and paste. API keys (Gemini,
   OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek) and local models (Ollama, LM Studio)
-  are under Advanced. Room codes, links and keys are masked first.
+  are in its settings. Room codes, links and keys are masked first.
 - Dictation (`#/dictate`): a page of its own that keeps listening through pauses, takes
   spoken punctuation and autosaves notes; the browser's recognizer or Whisper on the device.
 - Discovery: same network, a join code for anyone anywhere, or permanent pairing of your

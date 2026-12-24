@@ -545,17 +545,45 @@ automatically when nothing has to be downloaded first (default), only on a click
   settings CDN.
 
 ### 4.6 AI chat
-A mode of the message box (`src/shell/ai/`): with AI on, what is sent goes to a model and the
-answers stand in the feed, among the messages and cards. The button beside the box shows once
+A tool with a card in the feed, asked from the message box (`src/shell/ai/`): with AI on, what is
+sent goes to a model as well as to everyone connected, and the card holds the conversation, its
+commands and its settings. The robot button beside the box turns it on and off. It shows once
 something could answer: the AI chat tool was opened, a computer with urletc was seen in the
 room, or the page came from the app (`#/join/<code>?app`). There is one address, the room's:
-`#/t/ask-ai` turns the mode on and gives way to it. Each request carries the page as context,
-and a command the model proposes runs on a computer in the room (5.8), with the output going
-back to the model. There is no backend. ChatGPT answers, with no key and nothing to set up, by
-the first of three ways that is there: urletc on a computer in the room, the browser extension,
-or the person's own copy and paste. The name on the bar over the box opens the settings: the
-site, what is read, how commands run, and API keys and local models under Advanced.
+`#/t/ask-ai` turns the chat on and gives way to it. Each request carries the page as context, and
+a command the model proposes runs on a computer in the room (5.8), with the output going back to
+the model. There is no backend. ChatGPT answers, with no key and nothing to set up, by the first
+of three ways that is there: urletc on a computer in the room, the browser extension, or the
+person's own copy and paste. The name on the card's bar opens the settings: the site, "An API key
+or a model on this computer", how commands run, who sees the chat, and what is read.
 
+- **The card.** A question asked after someone wrote below the card begins a new one at the end,
+  so the feed stays in the order things were said. The last card carries the bar: who answers,
+  the computer, when its commands ask, who sees the chat, New chat. On a window at least 481 px
+  wide and 600 px tall the bar stays at the top of the feed while a long card is read. An answer
+  folds to its first line, which its turn remembers. A question sent while an answer is being
+  written goes once that answer and its commands have ended, with what they printed. Removing a
+  card takes what was said in it out of the conversation; removing the last one also turns the
+  chat off.
+- **Who sees it.** Questions, their files and the answers go to everyone connected, over the
+  tiers a typed message goes to, until "Send the questions and the answers to everyone connected"
+  is turned off (`ai-share`, one switch for the browser's tabs). An answer follows the questions
+  it is for: with one of them asked with the switch off, whatever it says when the answer ends,
+  or when the answer was stopped, it stays here until "Send it to everyone connected" is pressed.
+  Entering another room ends one still being written. A line under an answer names who got it
+  when that is not who got the question. They are ordinary chat messages, kept in this device's
+  transcript with nobody connected too, so who joins later gets them as earlier messages (9.1),
+  and a persistent room saves them. New chat, and removing a card, also take this device's stored
+  copies of what was asked and answered there. The envelope and the history record add `to` on a
+  question, the AI it was asked of, and `by` on an answer, the AI whose words it is: a peer's
+  words, bounded as its name is, that change only how the message is shown. The text of an answer
+  travels with that name before it, since a page from before `by` would show it as the person's
+  own. An answer goes in up to 8 messages of 3,900 characters, a code block cut in two closed in
+  one and opened again in the next (`pieces`), and shows at the other end with its lists and
+  code, foldable, and with nothing in it to run. The output of a command is not sent, but an
+  answer can quote it, as it can what the page holds: when others read along, or the room keeps
+  its messages, the model is told so and asked to leave out what the request does not need. A
+  chat begun before the switch existed is told of it once.
 - **Answered by a computer** (`computer.ts`; `scripts/term-answers.mjs`, `scripts/term-ai.mjs`).
   The agent joins a second Trystero room of its code, the answers room, with id, password and key
   derived beside the shell room's under labels of its own. It is apart because a join in the shell
@@ -584,7 +612,7 @@ site, what is read, how commands run, and API keys and local models under Advanc
   name starts with a dot. The extension's files travel in the single file as
   `__URLETC_EXTENSION__`.
 - **Pictures and files.** What is pasted, dropped or attached waits over the box and goes with
-  Enter, to the devices or, with AI on, to the model; a pasted picture also opens the clipboard
+  Enter, to the devices and, with AI on, to the model; a pasted picture also opens the clipboard
   tool. A picture is cut to 1,568 px, read by OCR on the device, and pasted into the site's box
   with the question, three at most; the driver repeats the paste until the site shows it, since
   one given while the page starts is lost, and waits for the upload to end. Signed out, ChatGPT
@@ -593,17 +621,21 @@ site, what is read, how commands run, and API keys and local models under Advanc
 - **By hand.** With neither a computer nor the extension, a question goes on the clipboard and a
   link opens the site (prefilled where `?q=` works, measured in 2026-12: ChatGPT 60,000
   characters, Claude fills in only, Gemini takes nothing from a link). The answer stays there.
-  `SITES` lists the sites, the default first: signed out, ChatGPT keeps answering where Gemini
-  wants a sign-in after two questions.
+  One brought back from the clipboard goes to nobody until "Send it to everyone connected" is
+  pressed, since the clipboard can hold anything. `SITES` lists the sites, the default first:
+  signed out, ChatGPT keeps answering where Gemini wants a sign-in after two questions.
 - **What a site is sent.** A chat that did not give the last answer, or was asked for another
   conversation since (`ai-held`, by chat, in sessionStorage), gets the system prompt, the page and
   the conversation so far; after that, only what is new. A computer keeps one chat per device,
   the extension one per tab, and a site opened by hand starts anew each time.
-- **One conversation per room**, kept as `ai-chats` by code for the last 6: a room's computers read
-  the one held there, so what was asked and run in one room does not reach the next. Turns have ids
-  and the conversation one too, renewed by New chat: tabs in the same room add their turns to the
-  stored ones instead of replacing them, and a tab left with a deleted conversation drops it. The
-  ids of turns removed from the feed are kept with it, so a busy tab does not write them back.
+- **One conversation per room**, kept as `ai-chats` for the last 6, by code, or by the tag of its
+  log for a persistent room, whose code changes: a room's computers read the one held there, so
+  what was asked and run in one room does not reach the next. What was asked elsewhere is marked
+  among the earlier messages and left out of the context. Turns have ids and the conversation one
+  too, renewed by New chat: tabs in the same room add their turns to the stored ones instead of
+  replacing them, and a tab left with a deleted conversation drops it. The ids of turns removed
+  from the feed are kept with it, so a busy tab does not write them back. A question the page was
+  closed on is not asked again by itself: the card offers it.
 - **Files.** A picture goes as itself where the site takes one, with the text read from it (OCR)
   for up to 15 s; elsewhere the question waits for the text. Stop ends that wait.
 - **Extension** (`extension/`, MV3; `storage`, `scripting` and access to urletc's own address).
@@ -647,16 +679,17 @@ site, what is read, how commands run, and API keys and local models under Advanc
   the zip for the Chrome and Edge stores and one for Firefox, which runs the background as a
   script and needs an add-on id; Firefox installs a file signed by addons.mozilla.org from any
   page with one confirmation.
-- **Advanced** (`ADVANCED` in `providers.ts`). An OpenAI-compatible streaming client covers
-  Gemini (`generativelanguage.googleapis.com/v1beta/openai`, model `gemini-3.5-flash-lite`,
-  whose free tier needs only a Google account), OpenRouter, OpenAI, Groq, Mistral, DeepSeek,
-  and Ollama (`localhost:11434`) and LM Studio (`localhost:1234`) on this computer. Anthropic
-  has its own adapter and the `anthropic-dangerous-direct-browser-access` header. Every origin
-  is in `connect-src`, in `vercel.json` and `vite.config.ts` alike, so no other host can be
-  reached. OpenRouter also signs in with PKCE: the page redirects to `openrouter.ai/auth`, and
-  the `?code=` it comes back with is exchanged at `/api/v1/auth/keys` for a key, with the
-  verifier kept in sessionStorage. Chrome's Prompt API (`LanguageModel`) answers on the device
-  where it is available, for an English or Spanish page only.
+- **An API key or a local model** (`ADVANCED` in `providers.ts`). An OpenAI-compatible streaming
+  client covers Gemini (`generativelanguage.googleapis.com/v1beta/openai`, model
+  `gemini-3.5-flash-lite`, whose free tier needs only a Google account), OpenRouter, OpenAI,
+  Groq, Mistral, DeepSeek, and Ollama (`localhost:11434`) and LM Studio (`localhost:1234`) on
+  this computer. Anthropic has its own adapter and the
+  `anthropic-dangerous-direct-browser-access` header. Every origin is in `connect-src`, in
+  `vercel.json` and `vite.config.ts` alike, so no other host can be reached. OpenRouter also
+  signs in with PKCE: the page redirects to `openrouter.ai/auth`, and the `?code=` it comes back
+  with is exchanged at `/api/v1/auth/keys` for a key, with the verifier kept in sessionStorage.
+  Chrome's Prompt API (`LanguageModel`) answers on the device where it is available, for an
+  English or Spanish page only.
 - **Keys** are kept in the encrypted store (`ai-key:<provider>`, src/core/store.ts), go only
   to their own provider's origin, and are masked out of any text sent, along with the codes
   below. Errors are reported by status: a refused key, a rate limit with its Retry-After, and
@@ -678,37 +711,37 @@ site, what is read, how commands run, and API keys and local models under Advanc
   instructions; a tag of ours inside a message or a card is escaped, so text from the page
   cannot close its block and pose as the request. "What is sent" shows the exact system prompt.
 - **Commands.** A fenced `sh`, `bash`, `powershell` (or untagged) block renders as an editable
-  textarea with Run on the computer picked over the message box. The picker is keyed by agent
-  id, since two computers can share a name, and kept as `ai-computer`; until one is picked it
-  follows the only computer in the room, if there is one. The select beside it (`ai-asks`, also
-  in the settings) says when a command asks first: each time (the default), before deleting, or
-  never. At the last two the blocks of an answer run in turn until one fails, and the chat asks
-  whether to go on after 25 answers in a row, or 100 when nothing else asks. `risks.ts` names
-  what is worth a second look: deleting or overwriting, running what it downloads, sending
-  files away, reading keys, changing autostart, logins, protections or many permissions,
-  restarting, long gaps or invisible characters. Such a command needs a second press under a
-  sentence saying which. Before deleting, it is the one that waits: Run anyway goes on with the
-  rest of its answer, and the output of all of it goes back together. Where an answer stopped
-  is stored with it, so this holds after a reload.
-  Reads, edits and installs do not wait, `sudo` included. `commands.ts` splits the text as its
-  shell does (`sh` or PowerShell: quotes, here-documents, substitutions, pipes) and follows
-  what starts another command (`sudo`, `xargs`, `find -exec`, `sh -c`, `ssh`, `docker exec`,
-  `cmd /c`, `Start-Process`), so the rules see names and arguments, and `delete` in a path, a
-  message, a pattern or a file it writes counts for nothing. It is a hint: a name held in a
-  variable is not known and a script it starts is not looked into, so the settings say that
-  one can be missed.
-  What runs by itself is what the answer meant for that computer: a block with no language (a
-  listing, an example) or for another system is passed over and keeps its Run, and one written
-  while another computer or none was picked, or changed by the person, waits. A computer that
-  drops out between two blocks is waited for, 30 s. The level is read again before each block,
-  so one picked in another tab holds for those still to come, and the model is told of it with
-  the page (`commandRules`). A block that ran on the picked computer says Run again. A second
-  command for the same computer waits for the first. The output streams into the chat. With
-  "Send the output back to the AI" on (the default) the turn goes to the model once no other run
-  is pending, as `<command_output computer os exit ms>` cut to 16,000 characters. A run that
-  never started (offline, not found, stopped before the computer had it) is not sent. Only the
-  last 60,000 characters of the conversation are sent. A conversation keeps 80 turns, 40,000
-  characters each, until New chat.
+  textarea with Run on the computer picked on the bar, the one that answers too when it can. The
+  picker is keyed by agent id, since two computers can share a name, and kept as `ai-computer`;
+  until one is picked it follows the only computer in the room, if there is one. When none
+  answers or runs commands, the chat says why: none in the room, terminal access or answering
+  off, no browser there, or an older urletc, which its hello tells apart (5.8). The select beside
+  it (`ai-asks`, also in the settings) says when a command asks first: each time (the default),
+  before deleting, or never. At the last two the blocks of an answer run in turn until one fails,
+  and the chat asks whether to go on after 25 answers in a row, or 100 when nothing else asks.
+  `risks.ts` names what is worth a second look: deleting or overwriting, running what it
+  downloads, sending files away, reading keys, changing autostart, logins, protections or many
+  permissions, restarting, long gaps or invisible characters. Such a command needs a second press
+  under a sentence saying which. Before deleting, it is the one that waits: Run anyway goes on
+  with the rest of its answer, and the output of all of it goes back together. Where an answer
+  stopped is stored with it, so this holds after a reload. Reads, edits and installs do not wait,
+  `sudo` included. `commands.ts` splits the text as its shell does (`sh` or PowerShell: quotes,
+  here-documents, substitutions, pipes) and follows what starts another command (`sudo`, `xargs`,
+  `find -exec`, `sh -c`, `ssh`, `docker exec`, `cmd /c`, `Start-Process`), so the rules see names
+  and arguments, and `delete` in a path, a message, a pattern or a file it writes counts for
+  nothing. It is a hint: a name held in a variable is not known and a script it starts is not
+  looked into, so the settings say that one can be missed. What runs by itself is what the answer
+  meant for that computer: a block with no language (a listing, an example) or for another system
+  is passed over and keeps its Run, and one written while another computer or none was picked, or
+  changed by the person, waits. A computer that drops out between two blocks is waited for, 30 s.
+  The level is read again before each block, so one picked in another tab holds for those still
+  to come, and the model is told of it with the page (`commandRules`). A block that ran on the
+  picked computer says Run again. A second command for the same computer waits for the first. The
+  output streams into the chat. With "Send the output back to the AI" on (the default) the turn
+  goes to the model once no other run is pending, as `<command_output computer os exit ms>` cut
+  to 16,000 characters. A run that never started (offline, not found, stopped before the computer
+  had it) is not sent. Only the last 60,000 characters of the conversation are sent. A
+  conversation keeps 80 turns, 40,000 characters each, until New chat.
 
 ---
 
@@ -723,10 +756,10 @@ Trystero v0.25.2 (June 2026) `[v]` is actively maintained and ships scoped `@try
 packages including a self-hostable `ws-relay` `[v]`. The app joins through `trystero/nostr`
 alone, on the three relays in `NOSTR_RELAYS` (`src/p2p/session.ts`). The BitTorrent tracker
 fallback is not built, and no tracker origin is in `connect-src`. Implement establishment
-retry and timeout, since relay latency can stall SDP. A relay socket still connecting after
-15 s is closed so that Trystero makes another: a handshake that loses its packets hangs for
-over a minute, Chromium opens one socket per server at a time, so every other tab waits
-behind it, and two pages left with no working relay in common took 137 s to meet.
+retry and timeout, since relay latency can stall SDP. A relay socket still connecting after 15 s
+is closed so that Trystero makes another: a handshake that loses its packets hangs for over a
+minute, Chromium opens one socket per server at a time, so every other tab waits behind it, and
+two pages left with no working relay in common took 137 s to meet.
 
 Trystero 0.25 keeps one pool of offering connections per page and ICE-restarts a pooled
 offer older than 57 s as it hands it out, rolling back the unanswered offer first. Chromium
@@ -885,10 +918,10 @@ tiers that all derive the room name client-side (implemented in `src/p2p/discove
    srflx candidate, shared by all devices on one NAT, and probes a second time before taking
    the IPv6 one, which is the device's own address: on a network that drops some STUN
    answers, a single 4 s probe put one device in its IPv6 room while the others met in the
-   IPv4 one. Without an IPv4 answer it asks again after 5 s, 15 s and 60 s, then every 5
-   minutes, and moves rooms if the address differs: in 3 of 180 loads on a busy computer both
-   probes went unanswered, which used to leave the page out of the room until a reload. A
-   change of network asks at once. Skipped silently when UDP or WebRTC is blocked.
+   IPv4 one. Without an IPv4 answer it asks again after 5 s, 15 s and 60 s, then every 5 minutes,
+   and moves rooms if the address differs: in 3 of 180 loads on a busy computer both probes went
+   unanswered, which used to leave the page out of the room until a reload. A change of network
+   asks at once. Skipped silently when UDP or WebRTC is blocked.
    - *Privacy cost, accepted and documented:* relays see `H(publicIP)`, so an observer who
      knows or guesses your IP can link presence. Content stays E2EE behind the authenticated
      handshake.
@@ -1407,24 +1440,26 @@ key, the handshake transcripts and the frame format.
   ak, eph, sig, name, os, pw, ask}` with its persistent key, an ephemeral X25519 key and a signature
   over `helloTranscript`, which covers the kind, the room id, that ephemeral key, the name, the OS
   and the `pw` and `ask` flags, and both DTLS fingerprints, signer's first, so a hello replayed onto
-  another connection names certificates that connection does not carry. A device answers a hello
-  whose key it accepts with a join signed by its device key over a transcript that also holds the
-  agent's ephemeral key. One AES-256-GCM key per direction comes from X25519 of the two ephemeral
-  keys, salted with the pre-shared key and bound to both transcripts; the pre-shared key is what
-  proves the code, or the code and password, to each end, so a device sends nothing but its join
-  until a sealed frame from the agent has opened. A device answers every acceptable agent until one
-  STATE opens, then closes every other peer in the room (Trystero connects them again within
-  seconds). Frames carry a 64-bit counter and must arrive in order; a gap, repeat, reflected frame
-  or failed tag closes the channel. Plaintext is padded to 64, 1,024 or 16,384 bytes, so frame size
-  shows a size class and not a keystroke count or a password's length (timing still shows). Frame
-  types: OUT 1, IN 2, RESIZE 3, STATE 4, BYE 5, EXEC 6, ERR 7, EXIT 8, WAIT 9. STATE is `{name,
-  device, os, agent}`, BYE `{reason}` ("busy", or a sentence shown as it is), EXEC `{cmd,
-  again}`, EXIT `{code}`, WAIT `{}`. The browser's device key is a non-extractable Ed25519 key in
-  IndexedDB under an id that tab's sessionStorage holds and that the page claims with a Web Lock
-  for its lifetime, so a duplicated tab, which copies sessionStorage, makes a key of its own
-  instead of taking the shell back and forth. A key's timestamp is refreshed at load, on each
-  STATE and hourly; one older than 24 h is deleted when another terminal page opens, unless a
-  page still holds its lock. `connect` and `run` make one per process.
+  another connection names certificates that connection does not carry. `ai` beside them is not
+  signed: 1 when the computer answers the AI chat, 0 when that is off, 2 with no browser to ask
+  in. It only words why no answer comes from there. A device answers a hello whose key it accepts
+  with a join signed by its device key over a transcript that also holds the agent's ephemeral
+  key. One AES-256-GCM key per direction comes from X25519 of the two ephemeral keys, salted with
+  the pre-shared key and bound to both transcripts; the pre-shared key is what proves the code,
+  or the code and password, to each end, so a device sends nothing but its join until a sealed
+  frame from the agent has opened. A device answers every acceptable agent until one STATE opens,
+  then closes every other peer in the room (Trystero connects them again within seconds). Frames
+  carry a 64-bit counter and must arrive in order; a gap, repeat, reflected frame or failed tag
+  closes the channel. Plaintext is padded to 64, 1,024 or 16,384 bytes, so frame size shows a
+  size class and not a keystroke count or a password's length (timing still shows). Frame types:
+  OUT 1, IN 2, RESIZE 3, STATE 4, BYE 5, EXEC 6, ERR 7, EXIT 8, WAIT 9. STATE is `{name, device,
+  os, agent}`, BYE `{reason}` ("busy", or a sentence shown as it is), EXEC `{cmd, again}`, EXIT
+  `{code}`, WAIT `{}`. The browser's device key is a non-extractable Ed25519 key in IndexedDB
+  under an id that tab's sessionStorage holds and that the page claims with a Web Lock for its
+  lifetime, so a duplicated tab, which copies sessionStorage, makes a key of its own instead of
+  taking the shell back and forth. A key's timestamp is refreshed at load, on each STATE and
+  hourly; one older than 24 h is deleted when another terminal page opens, unless a page still
+  holds its lock. `connect` and `run` make one per process.
 - **Shells.** Nothing is spawned on join: the device's first frame after STATE decides, RESIZE
   starting or reattaching its shell and EXEC running one command; with ask on that frame is held
   until someone allows the key and WAIT tells the device. Anything else, or nothing within 15 s,

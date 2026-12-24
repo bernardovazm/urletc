@@ -175,6 +175,8 @@ with sync_playwright() as p:
     pg.wait_for_selector('.composer', timeout=30000)
     check('settings: the choice survives a reload', pg.evaluate("localStorage.getItem('urletc-lang')") == 'en' and pg.evaluate('document.documentElement.lang') == 'en')
     open_tool(pg, 'settings')
+    links = pg.locator('.settings-about a').all_inner_texts()
+    check('settings: a browser in another language is not asked for a coffee, on an English page either', links == ['Source code', 'Sponsor'], str(links))
     sel = pg.locator('details.card[data-tool="settings"] select.lang-select').last
     with pg.expect_navigation():
         sel.select_option('auto')

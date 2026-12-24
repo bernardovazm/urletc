@@ -2258,6 +2258,10 @@ pre {
 .toast :is(a, button) {
   pointer-events: auto;
 }
+.toast.coffee {
+  display: grid;
+  gap: 0.5rem;
+}
 .modal-back {
   position: fixed;
   inset: 0;

@@ -19,6 +19,7 @@ import { deviceKey } from '../../term/device'
 import { passwordKey, passwords } from '../../term/passwords'
 import { openScreens, screenOf } from '../../term/screens'
 import { watchShells, type ShellAgent } from '../../term/shells'
+import { worked } from '../coffee'
 import { icon } from '../icons'
 import { button, copyText, el, openModal, setLabel, toast, waitingText } from '../ui'
 import { AT_SITE, askSite, findExtension, findWays, onExtension, showSite, SiteError, siteErrorText } from './bridge'
@@ -1663,6 +1664,7 @@ export function mountAiChat(host: AiHost): AiChat {
           host.keepEnd(() => fillAnswer(node, x, false))
           host.announce(x.text)
           if (!ctrl.signal.aborted) {
+            void worked()
             shareAnswer(x, node)
             void after(node)
           } else if (host.company()) shareAnswer(x, node, true)

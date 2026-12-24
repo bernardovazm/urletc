@@ -82,6 +82,7 @@ import type { ChatMessage, HistoryRecord, InviteSignal, PeerTransport, ReceivedF
 import { setTransientGuard } from '../tools/close-guard'
 import { markActivity } from './attention'
 import type { CaptionsHandle } from './captions'
+import { worked } from './coffee'
 import { createContext } from './context'
 import { currentId, registry, type RoomCaps, type ToolManifest, type ToolModule } from './registry'
 import type { AiChat, AiHost, FeedItem } from './ai/types'
@@ -402,7 +403,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const s = sessions.get(tier)
       if (s) for (const k of await s.sendChat(text, sent, id, ai)) sent.add(k)
     }
-    return [...sent].filter((k) => !skipped.has(k))
+    const reached = [...sent].filter((k) => !skipped.has(k))
+    if (reached.length) void worked()
+    return reached
   }
   /** Per tier, and one tier's failure must not swallow the others: these run in sequence
    *  so a device reachable on two tiers is not sent the same megabytes twice, which also
@@ -424,7 +427,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     if (failed.length && sent.size === skipped.size) throw new Error(failed.join('; '))
     if (failed.length) sys(tr('Some devices did not get "{name}" ({errors}).', { name: file.name, errors: failed.join('; ') }))
-    return [...sent].filter((k) => !skipped.has(k))
+    const reached = [...sent].filter((k) => !skipped.has(k))
+    if (reached.length) void worked()
+    return reached
   }
 
   /** Who a message or file went to, by the names the roster shows. A send that reached
@@ -3229,7 +3234,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const targets = mediaTiers()
     for (const s of targets) await s.addMedia(stream, meta)
     const tile = addStageTile({ peerId: null, kind, label: sourceLabel(null, kind), stream, localMuted: true })
-    if (kind === 'screen') screenTookStage(tile)
+    if (kind === 'screen') {
+      screenTookStage(tile)
+      void worked()
+    }
     // The browser ends a source on its own: the "Stop sharing" bar, the OS sharing
     // indicator, an unplugged camera. None of those pass through the stop controls, and a
     // source left published there stays tiled and guarded here, and is re-offered as a

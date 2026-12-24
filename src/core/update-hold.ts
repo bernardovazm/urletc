@@ -11,7 +11,7 @@ export function holdUpdateWhile(busy: () => boolean): () => void {
 }
 
 /** A media element on a live track: local or remote media in a call or a share. */
-function liveMedia(): boolean {
+export function liveMedia(): boolean {
   return [...document.querySelectorAll<HTMLMediaElement>('video, audio')].some(
     (m) => m.srcObject instanceof MediaStream && m.srcObject.getTracks().some((t) => t.readyState === 'live'),
   )

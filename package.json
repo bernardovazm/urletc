@@ -21,7 +21,10 @@
     "type": "git",
     "url": "git+https://github.com/bernardovazm/urletc.git"
   },
-  "funding": "https://github.com/sponsors/bernardovazm",
+  "funding": [
+    "https://github.com/sponsors/bernardovazm",
+    "https://buymeacoffee.com/bernardovazm"
+  ],
   "homepage": "https://github.com/bernardovazm/urletc#readme",
   "bugs": {
     "url": "https://github.com/bernardovazm/urletc/issues"

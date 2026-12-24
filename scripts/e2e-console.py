@@ -1265,6 +1265,20 @@ with sync_playwright() as p:
     check('ai: in another room the conversation starts anew, and the code of the first one stays out of it',
           bool(_left) and 'Who is in this room?' in _raw3 and 'What is on this page?' not in _raw3 and OWN_CODE not in _raw3.lower(),
           f"{_left} {len(_ai_bodies)} {OWN_CODE in _raw3.lower()}")
+    # A coffee is asked for once, after something worked on three different days; the answers
+    # above were the first.
+    _coffee = page.locator('.toast.coffee')
+    _cseen = []
+    for _day in ('second', 'third', 'fourth'):
+        page.evaluate("(d) => { Date.prototype.toDateString = () => d }", _day)
+        _ask(f'On the {_day} day')
+        _cseen.append(bool(poll_page(page, lambda: _coffee.count() == 1, 4)))
+        if _cseen[-1]:
+            _clink = _coffee.locator('a').get_attribute('href')
+            _coffee.locator('button', has_text='No, thanks').click()
+    check('coffee: one notice in English on the third day something worked, and never again',
+          _cseen == [False, True, False] and _clink == 'https://buymeacoffee.com/bernardovazm', str(_cseen))
+    _ai_calls = len(_ai_bodies)
     page.evaluate("(c) => { location.hash = '#/join/' + c }", OWN_CODE)
     check('ai: back in the first room, its conversation is back',
           bool(poll_page(page, lambda: page.locator('.ai-thread', has_text='What is on this page?').count() == 1, 20)) and _chat.count() == 1
@@ -1858,6 +1872,7 @@ with sync_playwright() as p:
           about.count() == 1 and about_links == [
               ['Source code', 'https://github.com/bernardovazm/urletc', '_blank', 'noopener noreferrer'],
               ['Sponsor', 'https://github.com/sponsors/bernardovazm', '_blank', 'noopener noreferrer'],
+              ['Buy me a coffee', 'https://buymeacoffee.com/bernardovazm', '_blank', 'noopener noreferrer'],
           ] and about.evaluate('p => p === p.parentElement.lastElementChild'),
           str(about_links))
     st2.locator('select.ocr-select').select_option('show')  # restore the default for reruns

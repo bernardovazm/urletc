@@ -32,6 +32,8 @@ export interface AiState {
   autoSend: boolean
   /** Everyone connected gets the questions and the answers too. */
   share: boolean
+  /** A picture goes as the text read in it, and stays here itself. */
+  textOnly: boolean
   /** When the person is asked before a proposed command runs. */
   asks: Asks
   on: Record<SourceId, boolean>
@@ -46,6 +48,7 @@ export interface SettingsHost {
   noComputer(): (Node | string)[]
   counts(): Partial<Record<SourceId, number>>
   choose(id: ProviderId): Promise<void>
+  pickSite(name: string): Promise<void>
   setShare(on: boolean): void
   /** Something changed that the bar or a command's buttons show. */
   changed(): void
@@ -124,16 +127,7 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
   const renderSites = () => {
     sites.replaceChildren(
       ...SITES.map((s) => {
-        const b = button(
-          s.name,
-          () => {
-            state.site = s.name
-            void setItem('ai-site', s.name)
-            void setItem('ai-provider', 'paste')
-            void h.choose('paste').then(render)
-          },
-          'ai-site',
-        )
+        const b = button(s.name, () => void h.pickSite(s.name).then(render), 'ai-site')
         b.setAttribute('aria-pressed', String(state.provider === 'paste' && s.name === state.site))
         b.dataset.site = s.name
         return b
@@ -408,6 +402,15 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
     el('p', { class: 'muted small', text: t('An answer can quote what this page holds and what a command printed.') }),
     el('h4', { text: t('What it reads') }),
     chips,
+    check(
+      state.textOnly,
+      t('Send the text read in a picture instead of the picture'),
+      (v) => {
+        state.textOnly = v
+        void setItem('ai-text-only', v)
+      },
+      'ai-text-only',
+    ),
     el('p', { class: 'muted small', text: t('Room codes, links that carry a key, passwords and keys are left out.') }),
     el('div', { class: 'row tight' }, [button(t('See what is sent'), h.peek, 'ghost small ai-peek-open')]),
   )

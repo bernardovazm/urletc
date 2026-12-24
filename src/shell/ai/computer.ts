@@ -16,8 +16,11 @@ export interface AnswerLink {
   warm(site: string): void
   /** Brings the site's window to the front there, for a sign-in or a check. */
   show(site: string): void
-  /** Asks and yields the reply so far, whole each time. `fresh` starts a new chat there. */
-  ask(o: { site: string; prompt: string; images: string[]; fresh: boolean; signal: AbortSignal; onSent: () => void }): AsyncGenerator<string>
+  /** Whether it can start its browser over, as an earlier version cannot. */
+  startsOver(): boolean
+  /** Asks and yields the reply so far, whole each time. `fresh` starts a new chat there, and `over`
+   *  a new browser, with nothing left of the one before. */
+  ask(o: { site: string; prompt: string; images: string[]; fresh: boolean; over?: boolean; signal: AbortSignal; onSent: () => void }): AsyncGenerator<string>
   close(): void
 }
 
@@ -38,6 +41,7 @@ export function answerLink(code: string, agentId: string, relayOnly: boolean, pa
   let peer = ''
   let channel: TermChannel | null = null
   let up = false
+  let canStartOver = false
   let joining = false
   let typing: AbortController | null = null
   let closed = false
@@ -124,6 +128,7 @@ export function answerLink(code: string, agentId: string, relayOnly: boolean, pa
     }
     if (f.type === core.F.STATE && !up) {
       up = true
+      canStartOver = (core.decodeJson(f.payload) as { over?: unknown } | null)?.over === true
       wrong = false
       settle('')
       // The computer drops a device that sends nothing.
@@ -185,6 +190,7 @@ export function answerLink(code: string, agentId: string, relayOnly: boolean, pa
     id: agentId,
     warm: (site) => void ready().then((why) => (why ? undefined : say({ op: 'warm', site }))),
     show: (site) => void ready().then((why) => (why ? undefined : say({ op: 'show', site }))),
+    startsOver: () => canStartOver,
     async *ask(o) {
       if (o.signal.aborted) return
       const why = await ready(o.signal)
@@ -212,7 +218,7 @@ export function answerLink(code: string, agentId: string, relayOnly: boolean, pa
           // The computer drops a connection that sends it more than a megabyte in a second.
           if (i && i % PARTS_A_SECOND === 0) await new Promise((r) => setTimeout(r, 1100))
           if (o.signal.aborted) break
-          await say({ op: 'ask', id, site: o.site, fresh: o.fresh, part, more: i < parts.length - 1 })
+          await say({ op: 'ask', id, site: o.site, fresh: o.fresh, over: o.over, part, more: i < parts.length - 1 })
         }
         for (;;) {
           if (!queue.length) {

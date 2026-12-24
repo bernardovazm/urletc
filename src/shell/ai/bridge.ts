@@ -24,6 +24,9 @@ export class SiteError extends Error {
   }
 }
 
+/** Faults of the site or of what it kept, which another site or a browser started over may not have. */
+export const AT_SITE = ['signin', 'busy', 'silent', 'long', 'load', 'fill', 'send', 'pictures', 'lost', 'failed']
+
 /** What to tell the person about a SiteError. `name` is the computer that was asking, if one was. */
 export function siteErrorText(code: string, site: string, name = ''): string {
   if (name) {

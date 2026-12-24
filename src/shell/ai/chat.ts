@@ -21,7 +21,7 @@ import { openScreens, screenOf } from '../../term/screens'
 import { watchShells, type ShellAgent } from '../../term/shells'
 import { icon } from '../icons'
 import { button, copyText, el, openModal, setLabel, toast, waitingText } from '../ui'
-import { askSite, findExtension, findWays, onExtension, showSite, SiteError, siteErrorText } from './bridge'
+import { AT_SITE, askSite, findExtension, findWays, onExtension, showSite, SiteError, siteErrorText } from './bridge'
 import { answerLink, type AnswerLink } from './computer'
 import { ACCESS_ON, clip, commandRules, redact, stripAnsi, systemPrompt, wrap } from './context'
 import { codeBox, commandFamily, commandText, firstWords, parts, pieces, prose } from './render'
@@ -143,6 +143,7 @@ export function mountAiChat(host: AiHost): AiChat {
     extension: null,
     autoSend: true,
     share: true,
+    textOnly: false,
     asks: 'each',
     on: { ...SOURCE_DEFAULTS },
   }
@@ -281,6 +282,7 @@ export function mountAiChat(host: AiHost): AiChat {
         noComputer: () => (runners.length ? [] : noComputer()),
         counts,
         choose,
+        pickSite,
         setShare,
         changed: () => {
           renderBar()
@@ -1105,13 +1107,14 @@ export function mountAiChat(host: AiHost): AiChat {
     return `${x.computer ?? ''}: ${x.reason || x.end || ''}`
   }
 
-  const errorNode = (message: string, ...fixes: Array<[label: string, fix: (node: HTMLElement) => void]>) => {
+  type Fix = [label: string, fix: (node: HTMLElement) => void, title?: string]
+  const errorNode = (message: string, ...fixes: Fix[]) => {
     const node = el('div', { class: 'ai-error', role: 'alert' }, [
       el('span', { text: message }),
       el(
         'div',
         { class: 'row tight' },
-        fixes.map(([label, fix]) => button(label, () => fix(node), 'ghost small')),
+        fixes.map(([label, fix, title]) => button(label, () => fix(node), 'ghost small', title)),
       ),
     ])
     return put(node)
@@ -1436,7 +1439,7 @@ export function mountAiChat(host: AiHost): AiChat {
   }
   /** The pictures of the question, the last ones when there are too many. */
   const pictures = (said: Turn[], site: string): string[] =>
-    (textOnly.get(site) ?? 0) > Date.now()
+    state.textOnly || (textOnly.get(site) ?? 0) > Date.now()
       ? []
       : unanswered(said)
           .flatMap((x) => (x.files ?? []).flatMap((f) => (f.picture ? [f.picture] : [])))
@@ -1507,7 +1510,8 @@ export function mountAiChat(host: AiHost): AiChat {
   const askQueued = () => {
     if (queued && !busyNow()) void ask(clipThen)
   }
-  const ask = async (clipboard = readClipboard()): Promise<void> => {
+  /** `over` asks in a browser started anew on the computer. */
+  const ask = async (clipboard = readClipboard(), over = false): Promise<void> => {
     if (answering || !isOpen || !unanswered(turns).length) return
     const ctrl = begin()
     const node = nodes.get(turns[turns.length - 1].id)
@@ -1515,19 +1519,19 @@ export function mountAiChat(host: AiHost): AiChat {
     // The files of what is asked: all that is read in them, or for a model that sees the pictures
     // themselves as much as is there after a moment.
     const r = route()
-    const sees = r.by === 'api' ? !!current().sees : r.by !== 'hand' && (textOnly.get(state.site) ?? 0) < Date.now()
+    const sees = !state.textOnly && (r.by === 'api' ? !!current().sees : r.by !== 'hand' && (textOnly.get(state.site) ?? 0) < Date.now())
     const enough = sees ? Promise.race([reading, pictured.then(() => new Promise((done) => setTimeout(done, TEXT_MS)))]) : reading
     await until(ctrl.signal, enough).catch(() => {})
     off?.()
     const ours = () => answering === ctrl
     if (!ours()) return
-    if (!ctrl.signal.aborted) return answer(ctrl, clipboard)
+    if (!ctrl.signal.aborted) return answer(ctrl, clipboard, over)
     answering = null
     settled()
     askQueued()
   }
 
-  const answer = async (ctrl: AbortController, clipboard: Promise<string | null> | null): Promise<void> => {
+  const answer = async (ctrl: AbortController, clipboard: Promise<string | null> | null, over: boolean): Promise<void> => {
     const mine = talk
     const p = current()
     // The settings can change while the page is being read: this answer keeps its own, or one
@@ -1594,7 +1598,7 @@ export function mountAiChat(host: AiHost): AiChat {
             wait(t('Thinking…'))
           }
           if (fresh) hold(chat, '')
-          const o = { prompt, images, fresh, signal: ctrl.signal, onSent }
+          const o = { prompt, images, fresh, over, signal: ctrl.signal, onSent }
           const replies = r.by === 'computer' ? linkTo(r.computer).ask({ ...o, site: r.drive }) : askSite({ ...o, site: (r as { drive: string }).drive, own })
           for await (const reply of replies) {
             sent()
@@ -1602,7 +1606,7 @@ export function mountAiChat(host: AiHost): AiChat {
             if (!frame) frame = requestAnimationFrame(paint)
           }
         }
-        let fresh = !known(chat)
+        let fresh = over || !known(chat)
         for (;;) {
           try {
             await go(fresh)
@@ -1614,10 +1618,11 @@ export function mountAiChat(host: AiHost): AiChat {
               textOnly.set(site, Date.now() + TEXT_ONLY_MS)
               await until(ctrl.signal, reading)
               put(el('div', { class: 'sys', text: t('{site} did not take the picture, which it limits without an account. The text read in it was sent instead.', { site }) }))
-            } else if (fresh || code !== 'lost') throw e
+            } else if (fresh || (code !== 'lost' && code !== 'signin')) throw e
             // Its tab was closed or shows something else, or a box over it is in the way: a new
             // chat, told this one.
             fresh = true
+            over = false
           }
         }
       }
@@ -1635,7 +1640,7 @@ export function mountAiChat(host: AiHost): AiChat {
         }
       }
       if (ctrl.signal.aborted) return
-      for await (const s of stream({ preset: p, key, model, system, messages: wire(said(), WIRE_BUDGET, !!p.sees), signal: ctrl.signal })) {
+      for await (const s of stream({ preset: p, key, model, system, messages: wire(said(), WIRE_BUDGET, !!p.sees && !state.textOnly), signal: ctrl.signal })) {
         x.text += s
         if (!frame) frame = requestAnimationFrame(paint)
       }
@@ -1681,7 +1686,7 @@ export function mountAiChat(host: AiHost): AiChat {
     // What had arrived of the failed answer goes, or it would count as the answer.
     x.text = ''
     take(node)
-    const again: [string, (error: HTMLElement) => void] = [
+    const again: Fix = [
       t('Ask again'),
       (error) => {
         take(error)
@@ -1690,6 +1695,7 @@ export function mountAiChat(host: AiHost): AiChat {
     ]
     if (err instanceof SiteError) {
       const name = r.by === 'computer' ? r.computer.name : ''
+      const others = AT_SITE.includes(err.code) ? SITES.filter((s) => s.drive && s.name !== site) : []
       errorNode(
         siteErrorText(err.code, site, name),
         ...(r.by === 'computer' && ['signin', 'silent', 'long', 'fill', 'send', 'busy'].includes(err.code)
@@ -1700,12 +1706,31 @@ export function mountAiChat(host: AiHost): AiChat {
                   if (!answerers.some((c) => c.id === r.computer.id)) return toast(t('{name} (not connected)', { name }))
                   if (!answering || link?.id === r.computer.id) linkTo(r.computer).show(r.drive)
                 },
-              ] as [string, () => void],
+              ] as Fix,
             ]
           : r.by === 'extension' && err.code !== 'reload'
-            ? [[t('Show {site}', { site }), () => showSite(r.drive)] as [string, () => void]]
+            ? [[t('Show {site}', { site }), () => showSite(r.drive)] as Fix]
             : []),
         err.code === 'reload' ? [t('Reload'), () => location.reload()] : again,
+        ...others.map(({ name: other }): Fix => [
+          t('Ask {site}', { site: other }),
+          (error) => {
+            take(error)
+            void pickSite(other).then(() => ask())
+          },
+        ]),
+        ...(r.by === 'computer' && (AT_SITE.includes(err.code) || err.code === 'browser') && link?.id === r.computer.id && link.startsOver()
+          ? [
+              [
+                t('Clear its browser and ask again'),
+                (error) => {
+                  take(error)
+                  void ask(undefined, true)
+                },
+                t('Clears everything the browser urletc uses on {name} has kept, sign-ins there included, and asks in a new chat', { name }),
+              ] as Fix,
+            ]
+          : []),
       )
     } else if (err instanceof ProviderError) errorNode(err.message, [t('Settings'), () => void settings('.ai-keys summary')], again)
     else errorNode(t('The answer failed: {error}', { error: err.message }), again)
@@ -1796,6 +1821,13 @@ export function mountAiChat(host: AiHost): AiChat {
     state.model = p.kind === 'openai' || p.kind === 'anthropic' ? ((await getItem<string>(`ai-model:${id}`)) ?? p.model) : ''
     renderBar()
   }
+  /** Asks at this chat site from now on. */
+  const pickSite = (name: string): Promise<void> => {
+    state.site = name
+    void setItem('ai-site', name)
+    void setItem('ai-provider', 'paste')
+    return choose('paste')
+  }
   const stop = () => {
     halted = true
     answering?.abort()
@@ -1840,12 +1872,13 @@ export function mountAiChat(host: AiHost): AiChat {
         if (!had && state.extension && added) toast(t('The extension is in: Gemini and ChatGPT answer here now.'))
       })
     })
-    const [pid, s, mine, back, share, asks, src, comp] = await Promise.all([
+    const [pid, s, mine, back, share, asText, asks, src, comp] = await Promise.all([
       getItem<ProviderId>('ai-provider'),
       getItem<string>('ai-site'),
       getItem<boolean>('ai-own'),
       getItem<boolean>('ai-autosend'),
       getItem<boolean>('ai-share'),
+      getItem<boolean>('ai-text-only'),
       getItem('ai-asks'),
       getItem<Partial<Record<SourceId, boolean>>>('ai-sources'),
       getItem<{ id?: unknown; name?: unknown }>('ai-computer'),
@@ -1855,6 +1888,7 @@ export function mountAiChat(host: AiHost): AiChat {
     state.own = mine === true
     state.autoSend = back ?? true
     state.share = share ?? true
+    state.textOnly = asText === true
     if (typeof share !== 'boolean') {
       untold = !!((await getItem(CHATS_KEY)) ?? (await getItem(ONE_CHAT_KEY)))
       if (!untold) void setItem('ai-share', true)

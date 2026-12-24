@@ -112,6 +112,9 @@ function serve(ui) {
   })
   const accept = (q) => {
     if (line(q).includes('needs-sign-in') && !sessionStorage.signed) return ui.dialog()
+    // Asked before in this browser, and wants an account until nothing of that is left.
+    if (line(q).includes('worn-out') && localStorage.before) return ui.dialog()
+    localStorage.before = '1'
     window.asked.push(q)
     window.pictures.push(document.querySelectorAll('img[data-up]').length)
     document.querySelectorAll('img').forEach((i) => i.remove())
@@ -627,10 +630,21 @@ with sync_playwright() as p:
           str(([q.evaluate('pictures.join()') for q in gpt], page.locator('.ai-error').all_inner_texts())))
     with_pictures('And these two?', 2, n + 2)
     check('pictures: two at once go together', gpt[0].evaluate('pictures.join()') == '1,2', gpt[0].evaluate('pictures.join()'))
-    with_pictures('One more?', 1, n + 3)
+    settings(page)
+    page.locator('.ai-text-only').check()
+    close_settings(page)
+    with_pictures('Its text alone?', 1, n + 3)
+    last = gpt[0].evaluate('asked').pop()
+    check('pictures: with only their text chosen, the picture stays here and what it says goes',
+          gpt[0].evaluate('pictures.join()') == '1,2,0' and '<attachment name="shot.png"' in last and 'Hello' in last and page.locator('.ai-assistant').count() == n + 3
+          and page.locator('.ai-user').last.locator('img.preview').count() == 1, str((gpt[0].evaluate('pictures.join()'), last[-200:], page.locator('.ai-error').all_inner_texts())))
+    settings(page)
+    page.locator('.ai-text-only').uncheck()
+    close_settings(page)
+    with_pictures('One more?', 1, n + 4)
     last = gpt[0].evaluate('asked').pop()
     check('pictures: one the site refuses goes as the text read in it, in a new chat, and the feed says so',
-          gpt[0].evaluate('pictures.join()') == '0' and '<attachment name="shot.png"' in last and 'Hello' in last and page.locator('.ai-assistant').count() == n + 3
+          gpt[0].evaluate('pictures.join()') == '0' and '<attachment name="shot.png"' in last and 'Hello' in last and page.locator('.ai-assistant').count() == n + 4
           and page.locator('.sys', has_text='did not take the picture').count() == 1, str((gpt[0].evaluate('pictures.join()'), last[-200:], page.locator('.ai-error').all_inner_texts())))
     gpt[0].close()
 
@@ -873,6 +887,35 @@ with sync_playwright() as p:
         check('off: turned on again, the same computer answers', 'Answer' in page.locator('.ai-assistant').last.inner_text() and page.locator('.ai-assistant').count() == n + 1,
               str(page.locator('.ai-error').all_inner_texts()))
 
+        # ChatGPT asks for an account from now on: the way out is another site, or that browser anew.
+        def error():
+            return [q.strip() for q in page.locator('.ai-error button').all_inner_texts()]
+        ask('worn-out', n + 2)
+        ways = ['Show it on desk', 'Ask again', 'Ask Gemini', 'Clear its browser and ask again']
+        check('errors: a site that wants an account comes with every way on', error() == ways, str((error(), page.locator('.ai-error').all_inner_texts())))
+        page.locator('.ai-error button', has_text='Ask Gemini').click()
+        poll(lambda: page.locator('.ai-assistant').count() == n + 2 and not busy(page), 40, page)
+        check('errors: Ask Gemini asks the same there, and stays with it',
+              'Gemini through desk' in page.locator('.ai-assistant').last.inner_text() and 'Gemini' in page.locator('.ai-provider').inner_text() and not error(),
+              str((page.locator('.ai-assistant').last.inner_text()[:80], page.locator('.ai-error').all_inner_texts())))
+        settings(page)
+        page.locator('.ai-settings .ai-site[data-site=ChatGPT]').click()
+        close_settings(page)
+        ask('worn-out again', n + 3)
+        with open(starts) as f:
+            began = len(f.readlines())
+        page.locator('.ai-error button', has_text='Clear its browser and ask again').click()
+        poll(lambda: page.locator('.ai-assistant').count() == n + 3 and not busy(page), 60, page)
+        with open(starts) as f:
+            again = len(f.readlines())
+        check('errors: its browser cleared and started anew, the site answers in a new chat',
+              again == began + 1 and 'Answer 1.' in page.locator('.ai-assistant').last.inner_text() and 'ChatGPT through desk' in page.locator('.ai-assistant').last.inner_text() and not error(),
+              str((began, again, page.locator('.ai-assistant').last.inner_text()[:80], page.locator('.ai-error').all_inner_texts())))
+        ask('And after that?', n + 4)
+        check('errors: and the next question goes on in that chat', 'Answer 2.' in page.locator('.ai-assistant').last.inner_text(), str(page.locator('.ai-error').all_inner_texts()))
+        page.locator('.ai-bar button[aria-label="New chat"]').click()  # Gemini's answer holds a command for another system
+        poll(lambda: page.locator('.ai-turn').count() == 0, 5, page)
+
         # Commands: each waits for Run until another level is picked.
         cli('access', 'on')
         poll(lambda: page.locator('.ai-asks').is_visible(), 90, page)
@@ -972,7 +1015,7 @@ with sync_playwright() as p:
         check("stored: with nothing but the chat's own messages stored, it says that they are in its card",
               poll(lambda: page.locator('.toast', has_text="They are in the AI chat's card.").count() == 1, 3, page) and page.locator('.history-card').count() == 0, str(page.locator('.toast').all_inner_texts()))
         args = subprocess.run(['ps', '-ww', '-eo', 'args'], capture_output=True, text=True).stdout
-        check("computer: one browser served all of it, with the room code on no command line of its own", open(starts).read().count('start') == 1
+        check("computer: one browser served all of it but the start over, with the room code on no command line of its own", open(starts).read().count('start') == 2
               and not any(code in x for x in args.lower().splitlines() if 'user-data-dir' in x), open(starts).read())
         # Another device: the site's page is opened there as soon as its chat is turned on, and the
         # first question finds it. With the browser gone meanwhile, typing does the same.

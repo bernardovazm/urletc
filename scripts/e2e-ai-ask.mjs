@@ -2,14 +2,16 @@
 // does (src/shell/ai/computer.ts), and prints what comes back, an event a line as JSON. For
 // e2e-windows.py: the page's own tests drive a browser, which that job has no driver for.
 //
-//   URLETC_NS=<ns> node scripts/e2e-ai-ask.mjs <room code> <site> <question>
+//   URLETC_NS=<ns> node scripts/e2e-ai-ask.mjs <room code> <site> <question> [over]
+//
+// With `over` the computer clears its browser and starts it anew first.
 
 import dgram from 'node:dgram'
 import { joinRoom } from 'trystero/nostr'
 import { RTCPeerConnection } from 'werift'
 import * as core from '../src/p2p/term-core.mjs'
 
-const [code, site, prompt] = process.argv.slice(2)
+const [code, site, prompt, over] = process.argv.slice(2)
 const WAIT_MS = 180_000 // a first start of a browser included
 const print = (o) => process.stdout.write(`${JSON.stringify(o)}\n`)
 const end = (rc) => setTimeout(() => process.exit(rc), 300)
@@ -63,7 +65,7 @@ const receive = async (data) => {
   if (f.type === core.F.STATE) {
     print({ ev: 'state', name: body.name, os: body.os })
     const parts = [...core.askParts(JSON.stringify({ prompt, images: [] }))]
-    for (const [i, part] of parts.entries()) await tf.send(await channel.seal(core.F.ASK, core.encodeJson({ op: 'ask', id: 'e2e', site, fresh: true, part, more: i < parts.length - 1 })), { target: peer })
+    for (const [i, part] of parts.entries()) await tf.send(await channel.seal(core.F.ASK, core.encodeJson({ op: 'ask', id: 'e2e', site, fresh: true, over: over === 'over', part, more: i < parts.length - 1 })), { target: peer })
   } else {
     print(f.type === core.F.ASK ? { ...body, id: undefined } : { ev: 'frame', type: f.type })
     if (f.type !== core.F.ASK || body.ev === 'done' || body.ev === 'error') end(0)

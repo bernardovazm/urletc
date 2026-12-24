@@ -116,7 +116,7 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
     if (error || p.gen !== gen) return drop(p)
     if ([...peers.values()].filter((x) => x.channel).length >= MAX_DEVICES) return drop(p)
     Object.assign(p, { channel, dev, code })
-    send(p, core.F.STATE, { name: cfg.name, device: code, os, agent: keys.id })
+    send(p, core.F.STATE, { name: cfg.name, device: code, os, agent: keys.id, over: true })
     // Its first frame shows it holds the key.
     p.timer = setTimeout(() => drop(p), HANDSHAKE_MS)
   }
@@ -163,7 +163,7 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
     const { prompt, images } = JSON.parse(q.parts.join(''))
     q.parts = []
     q.running = true
-    audit('ai', { device: p.code, site: String(m.site).slice(0, 20) })
+    audit('ai', { device: p.code, site: String(m.site).slice(0, 20), ...(m.over === true ? { over: true } : {}) })
     // The site's text comes whole each time; only what changed at its end is sent on.
     let shown = ''
     const write = (text) => {
@@ -176,7 +176,7 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
       }
       shown = text
     }
-    browser.ask({ key: q.key, chat: p.dev, site: String(m.site), fresh: m.fresh === true, prompt: String(prompt), images: Array.isArray(images) ? images.map(String) : [] }, (ev) => {
+    browser.ask({ key: q.key, chat: p.dev, site: String(m.site), fresh: m.fresh === true, over: m.over === true, prompt: String(prompt), images: Array.isArray(images) ? images.map(String) : [] }, (ev) => {
       if (ev.ev === 'text' || ev.ev === 'done') {
         // A device that is behind gets the text a little later, whole.
         if (ev.ev === 'text' && p.backlog > MAX_BACKLOG / 4) return

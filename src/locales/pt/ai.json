@@ -216,5 +216,9 @@
   "{site} opens with your question in it. Copy its answer, then bring it here.": "O {site} abre com a sua pergunta. Copie a resposta e traga para cá.",
   "Your question is copied: paste it into {site}, copy its answer, then bring it here.": "Sua pergunta foi copiada: cole no {site}, copie a resposta e traga para cá.",
   "{name} runs no commands now. If terminal access is off there, the urletc icon or {command} on that computer turns it on.": "{name} não executa comandos agora. Se o acesso ao terminal estiver desligado lá, o ícone do urletc ou {command} naquele computador liga.",
-  "Answering the AI chat is off on {name}. The urletc icon or {command} on that computer turns it on.": "Responder ao chat com IA está desligado em {name}. O ícone do urletc ou {command} naquele computador liga."
+  "Answering the AI chat is off on {name}. The urletc icon or {command} on that computer turns it on.": "Responder ao chat com IA está desligado em {name}. O ícone do urletc ou {command} naquele computador liga.",
+  "Ask {site}": "Perguntar ao {site}",
+  "Clear its browser and ask again": "Limpar o navegador de lá e perguntar de novo",
+  "Clears everything the browser urletc uses on {name} has kept, sign-ins there included, and asks in a new chat": "Apaga tudo o que o navegador usado pelo urletc em {name} guardou, inclusive os logins feitos nele, e pergunta em uma nova conversa",
+  "Send the text read in a picture instead of the picture": "Enviar o texto lido na imagem em vez da imagem"
 }

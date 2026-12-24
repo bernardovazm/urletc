@@ -12,6 +12,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sys32 } from './term-win.mjs'
@@ -135,6 +136,7 @@ function unpack(dir, files) {
  * A browser that asks chat sites, started when it is first needed and closed after `idle` ms
  * without a question. `ask` puts a question to `site` in the chat of `chat` (a device), and
  * `hear` gets what extension/background.js tells a page: opened, sent, text, then done or error.
+ * `over` asks in a browser started anew, with nothing left of what sites kept in the last one.
  * `key` names the question for stop, and for left, when nobody waits for it any more. `env` gives
  * the environment it starts with.
  */
@@ -225,18 +227,18 @@ export function chatBrowser({ dir, files, browser, idle = IDLE_MS, env = () => p
   /** The browser in use, started if there is none. Two on one profile folder hand over to each
    *  other, so one that is closing is waited for. */
   let last = Promise.resolve()
-  function start() {
+  function start(over = false) {
     if (now) return now
     const me = { hearing: new Map(), chats: [], child: null, say: null, closing: false, timer: null, ready: null, gone: null, ended: null, end: null }
     now = me
-    let over
-    me.gone = new Promise((r) => (over = r))
+    let done
+    me.gone = new Promise((r) => (done = r))
     me.ended = new Promise((_, reject) => {
       me.end = (why) => {
         if (now === me) now = null
         me.closing = true
         clearTimeout(me.timer)
-        over()
+        done()
         reject(new Error(why))
         const waiting = [...me.hearing.values()]
         me.hearing.clear()
@@ -244,8 +246,9 @@ export function chatBrowser({ dir, files, browser, idle = IDLE_MS, env = () => p
       }
     })
     me.ended.catch(() => {})
-    const before = last
-    last = Promise.all([before, me.gone])
+    // Windows lets go of a closed browser's files a moment after it ended.
+    const before = over ? last.then(() => rm(path.join(dir, 'profile'), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })) : last
+    last = Promise.allSettled([before, me.gone])
     me.ready = before.then(() => open(me))
     me.ready.catch((e) => {
       if (!me.closing) process.stderr.write(`AI chat: ${e.message}\n`)
@@ -274,8 +277,13 @@ export function chatBrowser({ dir, files, browser, idle = IDLE_MS, env = () => p
           })
           .catch(() => {})
     },
-    ask({ key, chat, site, fresh, prompt, images }, hear) {
-      const me = start()
+    ask({ key, chat, site, fresh, over, prompt, images }, hear) {
+      if (over && now) {
+        // Not under another device's question.
+        if (now.hearing.size) return hear({ ev: 'error', code: 'full' })
+        void shut(now)
+      }
+      const me = start(over)
       me.hearing.set(key, hear)
       me.ready
         .then((say) => {

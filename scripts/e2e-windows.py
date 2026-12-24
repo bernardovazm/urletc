@@ -1078,9 +1078,9 @@ def tray_suite():
     drop_run_value()
 
 
-def ask_ai(code, site):
+def ask_ai(code, site, *over):
     """What the AI chat of room `code` answers a question for `site`: (events, output)."""
-    r = subprocess.run([NODE, os.path.join(REPO, 'scripts', 'e2e-ai-ask.mjs'), code, site, 'Anyone there?'], cwd=WORK, env=CLIENT, stdin=subprocess.DEVNULL, capture_output=True, timeout=240)
+    r = subprocess.run([NODE, os.path.join(REPO, 'scripts', 'e2e-ai-ask.mjs'), code, site, 'Anyone there?', *over], cwd=WORK, env=CLIENT, stdin=subprocess.DEVNULL, capture_output=True, timeout=240)
     out = r.stdout.decode('utf-8', 'replace')
     return [json.loads(line) for line in out.splitlines()], (out + r.stderr.decode('utf-8', 'replace'))[-400:]
 
@@ -1111,6 +1111,17 @@ def ai_suite():
         check(f'ai: a question reaches the extension in {name}, and its answer comes back', [e.get('ev') for e in events] == ['state', 'error'] and events[1].get('code') == 'site', said)
         pids = browsers()
         check(f'ai: {name} shows no window for it', len(pids) == 1 and not shown(*pids), f'{pids} {shown(*pids)}')
+        # Cleared and started anew: Windows deletes no file a browser still holds.
+        left = os.path.join(env['URLETC_TERM_HOME'], 'ai', 'profile', 'left-behind')
+        with open(left, 'w') as f:
+            f.write('x')
+        events, said = ask_ai(code, 'nowhere', 'over')
+        again = browsers()
+        check(
+            f'ai: {name} cleared and started anew answers with nothing left of the one before',
+            [e.get('ev') for e in events] == ['state', 'error'] and events[1].get('code') == 'site' and not os.path.exists(left) and len(again) == 1 and again != pids,
+            f'{said} {os.path.exists(left)} {pids} {again}',
+        )
         r = cli('ai', 'off', env=env)
         check(f'ai: turned off, {name} ends', r.returncode == 0 and wait_for(lambda: not browsers(), 20) is True, f'{r.returncode} {browsers()}')
         cli('stop', env=env, timeout=60)

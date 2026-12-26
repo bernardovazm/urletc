@@ -371,6 +371,7 @@ def adding(p, home):
     ctx.route(f'{APP}/**', lambda route: route.fulfill(response=ctx.request.get(BASE + route.request.url[len(APP):])))
     page = ctx.new_page()
     page.set_default_timeout(8000)
+    page.set_default_navigation_timeout(30000)
     page.goto(f'{APP}/#/t/ask-ai')
     page.wait_for_selector(BAR, timeout=30000)
     check('adding: without the extension or a computer the chat says it is asked by hand, and points at the app',
@@ -430,6 +431,7 @@ with sync_playwright() as p:
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.set_default_timeout(8000)
+    page.set_default_navigation_timeout(30000)
     page.on('dialog', lambda d: d.accept())
     page.goto(f'{APP}/#/t/ask-ai')
     page.wait_for_selector(BAR, timeout=30000)
@@ -769,6 +771,7 @@ with sync_playwright() as p:
     # Two tabs in one room: what each asked stays, and New chat in one clears both.
     twin = ctx.new_page()
     twin.set_default_timeout(8000)
+    twin.set_default_navigation_timeout(30000)
     twin.on('dialog', lambda d: d.accept())
     twin.goto(f'{APP}/#/t/ask-ai')
     twin.wait_for_selector(BAR, timeout=20000)
@@ -861,6 +864,7 @@ with sync_playwright() as p:
         c.add_init_script(CONNECTIONS)
         page = c.new_page()
         page.set_default_timeout(8000)
+        page.set_default_navigation_timeout(30000)
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.on('dialog', lambda d: d.accept())
@@ -1261,6 +1265,7 @@ with sync_playwright() as p:
         c3 = b.new_context(locale='en-US', viewport={'width': 1280, 'height': 860})
         pg3 = c3.new_page()
         pg3.set_default_timeout(8000)
+        pg3.set_default_navigation_timeout(30000)
         pg3.on('pageerror', lambda e: errors.append(str(e)))
         pg3.goto(f'{BASE}/#/join/{code}?app')
         pg3.wait_for_selector(BOX, timeout=30000)

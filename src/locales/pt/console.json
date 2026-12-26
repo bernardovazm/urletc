@@ -199,6 +199,7 @@
   "Exit full screen": "Sair da tela cheia",
   "Full screen {label}": "Tela cheia {label}",
   "Spotlight {label}": "Destacar {label}",
+  "Show the whole picture (scroll over it to zoom, drag to move)": "Mostrar a imagem inteira (role sobre ela para aproximar, arraste para mover)",
   "Windowed mode was refused": "O modo em janela foi recusado",
   "Close the floating window for {label}": "Fechar a janela flutuante de {label}",
   "Windowed mode for {label}: float it above other applications": "Modo em janela para {label}: flutuar acima de outros aplicativos",

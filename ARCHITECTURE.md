@@ -1898,7 +1898,10 @@ the shell room derivation, the password key, the handshake transcripts and the f
   and stop. Same-kind sources from one sender are numbered from 1 on every stage once there
   are two, and a remote screen that carries sound says so on its nameplate. Expanded Focus keeps the
   other sources in a rail beside the main one (under it on a portrait screen) instead of below
-  the fold. Capture asks for `selfBrowserSurface: 'exclude'` and `surfaceSwitching:
+  the fold. The wheel over a picture, a pinch where it fills the window, or `+`, `-`, `0` and the
+  arrows on a focused tile draw it up to 8 times larger on this device only (`src/shell/zoom.ts`);
+  a drag moves it. A plain wheel is left alone where it would scroll the stage. Taking a source off
+  the stage is the first button of a tile, and gone in full screen. Capture asks for `selfBrowserSurface: 'exclude'` and `surfaceSwitching:
   'include'`, and keeps focus in the app after picking a tab where `CaptureController`
   exists. None of this changes the wire: which screen is main for viewers is still the first
   one, chosen on each viewer's stage. A chromeless `#/stage/<code>` route renders only the stage for use

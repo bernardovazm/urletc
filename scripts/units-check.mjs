@@ -1,8 +1,8 @@
 // Rules that need no browser: the AI chat's text (ARCHITECTURE 4.6: what is taken out before it
 // leaves for a model, how what is on the page is kept apart from the request, how an answer
 // splits into commands and into messages, which commands ask for a second look), the QR codes,
-// the names peers choose, which hosts belong to one site, and what an outgoing picture is asked to
-// be (ARCHITECTURE 6).
+// the names peers choose, which hosts belong to one site, what an outgoing picture is asked to be
+// (ARCHITECTURE 6), and what part of one a zoom shows.
 import { createHash } from 'node:crypto'
 import { rolldown } from 'rolldown'
 
@@ -23,7 +23,7 @@ const bundle = await rolldown({
       resolveId: (id) => (id === 'entry' ? '\0entry' : null),
       load: (id) =>
         id === '\0entry'
-          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts']
+          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts']
               .map((f) => `export * from ${JSON.stringify(new URL(`../src/${f}`, import.meta.url).pathname)}`)
               .join('\n')
           : null,
@@ -51,6 +51,11 @@ const {
   noteMotion,
   isBlocky,
   hardwareOrder,
+  WHOLE,
+  zoomAt,
+  panBy,
+  zoomKey,
+  wheelFactor,
 } = await import(`data:text/javascript;base64,${Buffer.from(output[0].code).toString('base64')}`)
 
 // ---------- what never leaves ----------
@@ -733,6 +738,24 @@ check(
   order.map((c) => c.sdpFmtpLine?.slice(-6) ?? c.mimeType).join() === '64001f,4d001f,42001f,42e01f,e-id=0',
   order.map((c) => c.sdpFmtpLine).join(' '),
 )
+
+// ---------- a closer look at a picture ----------
+{
+  const near = (a, b) => Math.abs(a - b) < 1e-9
+  const same = (v, scale, x, y) => near(v.scale, scale) && near(v.x, x) && near(v.y, y)
+  check('zoom: what is under the pointer stays there', same(zoomAt(WHOLE, 2, 0.25, 0.5), 2, -0.25, -0.5) && same(zoomAt(zoomAt(WHOLE, 2, 0.25, 0.5), 2, 0.75, 0.5), 4, -1.25, -1.5))
+  check('zoom: the picture is never dragged off its box', same(panBy({ scale: 2, x: -0.5, y: -0.5 }, 9, -9), 2, 0, -1))
+  check('zoom: out again it is whole, and never smaller', zoomAt(zoomAt(WHOLE, 2, 0.1, 0.9), 0.3, 0.5, 0.5) === WHOLE && zoomAt(WHOLE, 0.5, 0, 0) === WHOLE)
+  let slow = WHOLE
+  for (let n = 0; n < 60; n++) slow = zoomAt(slow, 1.01, 0.5, 0.5)
+  check('zoom: a slow pinch adds up', near(slow.scale, 1.01 ** 60), slow.scale)
+  check('zoom: at most 8 times', zoomAt(WHOLE, 100, 0, 0).scale === 8)
+  const wide = { x: 0, y: 0.25 } // a picture half as tall as its box
+  check('zoom: with bars over and under it, it stays in the middle until it fills the box', same(zoomAt(WHOLE, 1.5, 0, 0, wide), 1.5, 0, -0.25))
+  check('zoom: and then shows no bar', same(zoomAt(WHOLE, 4, 0, 0, wide), 4, 0, -1) && same(panBy({ scale: 4, x: 0, y: -1.5 }, 0, -9, wide), 4, 0, -2))
+  check('zoom: a mouse notch is about a quarter, with Ctrl too, and a pinch goes by small steps', [false, true].every((ctrlKey) => near(wheelFactor({ deltaY: -120, deltaMode: 0, ctrlKey }), Math.exp(0.24))) && near(wheelFactor({ deltaY: -3, deltaMode: 0, ctrlKey: true }), Math.exp(0.03)))
+  check('zoom: keys', zoomKey(WHOLE, '-') === null && zoomKey(WHOLE, 'ArrowLeft') === null && zoomKey(WHOLE, '+').scale === 1.25 && zoomKey({ scale: 2, x: 0, y: 0 }, '0') === WHOLE && zoomKey({ scale: 2, x: 0, y: 0 }, 'q') === null)
+}
 
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

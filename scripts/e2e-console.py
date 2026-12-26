@@ -1963,7 +1963,7 @@ with sync_playwright() as p:
       const bar = t && t.querySelector(':scope > .tile-foot, .tile-media > .tile-foot');
       const ctl = bar && bar.querySelector('.tile-ctl');
       const name = bar && bar.querySelector('.tile-name');
-      const bs = ctl ? [...ctl.querySelectorAll('button')] : [];
+      const bs = ctl ? [...ctl.querySelectorAll('button:not(.hidden)')] : [];
       const box = e => e.getBoundingClientRect();
       return { bar: !!bar, ctl: !!ctl,
         nameLeft: !!name && !!ctl && box(name).left < box(ctl).left,
@@ -8156,6 +8156,37 @@ with sync_playwright() as p:
     check('theater: expanded again, the chat is still hidden', not th_b.locator('.feed').is_visible() and th_b.locator(TH_CHAT).inner_text() == 'Show chat')
     th_b.locator(TH_CHAT).click()
     check('theater: Show chat brings it back', th_b.locator('.feed').is_visible() and th_b.evaluate(COMPOSER_VIS)['ta'])
+
+    # A closer look: the wheel over the picture, around the pointer.
+    th_tile = th_b.locator('.stage-tile.kind-screen:not(.own-screen)').first
+    th_box = th_tile.locator('video').bounding_box()
+    TH_BTNS = "(t) => [...t.querySelectorAll('.tile-ctl button')].filter((b) => b.offsetWidth).map((b) => b.className.split(' ').find((c) => c.startsWith('tile-')) || '')"
+    TH_ZOOM = "(v) => { const m = new DOMMatrix(getComputedStyle(v).transform); return Math.round(m.a * 100) }"
+    th_b.mouse.move(th_box['x'] + th_box['width'] / 2, th_box['y'] + th_box['height'] / 2)
+    th_row = th_tile.evaluate(TH_BTNS)
+    check('zoom: the button that takes a source off the stage is the first of its row, and full screen the last', th_row[0] == 'tile-leave' and th_row[-1] == 'tile-fs', str(th_row))
+    for _n in range(4):
+        th_b.mouse.wheel(0, -120)
+    th_in = poll(lambda: th_tile.locator('video').evaluate(TH_ZOOM) > 200, 5) and th_tile.locator('.tile-zoom').inner_text()
+    th_at = th_tile.locator('video').bounding_box()
+    check('zoom: the wheel makes the picture larger around the pointer, inside its tile, and says how much',
+          th_in == f"{th_tile.locator('video').evaluate(TH_ZOOM)}%" and abs(th_at['x'] + th_at['width'] / 2 - th_box['x'] - th_box['width'] / 2) < 3
+          and th_tile.evaluate("(t) => getComputedStyle(t).overflow") == 'hidden', f'{th_in} {th_at} {th_box}')
+    th_b.mouse.down()
+    th_b.mouse.move(th_box['x'] + th_box['width'] / 2 + 60, th_box['y'] + th_box['height'] / 2, steps=4)
+    th_b.mouse.up()
+    check('zoom: dragging moves it with the pointer', abs(th_tile.locator('video').bounding_box()['x'] - th_at['x'] - 60) < 3, str(th_tile.locator('video').bounding_box()))
+    th_tile.locator('.tile-fs').click()
+    poll(lambda: th_b.evaluate("!!document.fullscreenElement"), 5)
+    th_row = th_tile.evaluate(TH_BTNS)
+    check('zoom: in full screen the last button leaves it, and none takes the source away', th_row[-1] == 'tile-fs' and 'tile-leave' not in th_row and 'tile-zoom' in th_row, str(th_row))
+    th_tile.locator('.tile-fs').click()
+    poll(lambda: not th_b.evaluate("!!document.fullscreenElement"), 5)
+    th_leave = th_tile.locator('.tile-leave').bounding_box()
+    th_tile.locator('.tile-zoom').click()
+    check('zoom: pressing the number shows the whole picture', th_tile.locator('video').evaluate(TH_ZOOM) == 100 and not th_tile.locator('.tile-zoom').is_visible())
+    check('zoom: the other buttons stay where they were, and the tile has the focus',
+          th_tile.locator('.tile-leave').bounding_box() == th_leave and th_tile.evaluate('(t) => document.activeElement === t'), f"{th_leave} {th_tile.locator('.tile-leave').bounding_box()}")
 
     # What the browser is asked to send. By itself it stops at 2.5 Mb/s, which no game survives.
     ASKED = """() => window.__pcs.filter((c) => c.connectionState === 'connected').flatMap((c) => c.getSenders())

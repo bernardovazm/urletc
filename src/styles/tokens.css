@@ -1045,17 +1045,19 @@ button.refresh-rooms.busy > .ico {
   font-size: 0.78rem;
   flex: none;
 }
-/* The name wraps before the buttons beside it do. Sound takes a line of its own, under the name:
-   its mute icon starts where the name does and its slider ends where the buttons do. */
+/* The name wraps before the buttons beside it do. Sound takes a line of its own: the mute under
+   the avatar, the slider under the name and as far as the buttons reach. */
 .peer:has(.sound) {
   flex-wrap: wrap;
+  row-gap: 0;
 }
 .peer .sound {
   display: flex;
   flex: 1 0 100%;
   align-items: center;
-  gap: 0.25rem;
-  padding-inline: calc(8px + 28px + 2 * 0.5rem - 6px) 6px;
+  gap: 0.5rem;
+  padding-inline: calc(8px + 0.5rem) 6px;
+  color: var(--fg-mute);
 }
 .peer .sound input[type='range'] {
   flex: 1;
@@ -2016,6 +2018,41 @@ video.tile {
 }
 .stage-tile:fullscreen .tile-ctl {
   opacity: 1;
+}
+/* What takes the source off the stage stands apart from the rest, and is not there in full screen. */
+.tile-ctl .tile-leave {
+  margin-inline-end: 0.6rem;
+}
+.stage-tile:fullscreen .tile-leave {
+  display: none;
+}
+
+/* A closer look (zoom.ts): the picture is scaled inside its box, which cuts off the rest. */
+.stage-tile video.tile {
+  transform-origin: 0 0;
+}
+.stage-tile.zoomed,
+.tile-media.zoomed {
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  cursor: grab;
+}
+.stage-tile.dragged,
+.tile-media.dragged {
+  cursor: grabbing;
+}
+/* A pinch is the picture's where it fills the window, and the page's elsewhere. */
+.stage-tile:fullscreen,
+:root.stage-max .stage-tile.spot,
+.stage-tile.zoomed,
+.tile-media.zoomed {
+  touch-action: none;
+}
+.tile-ctl .tile-zoom {
+  min-height: 28px;
+  padding: 0 0.45rem;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
 }
 /* Over video, an overlay button needs its own ground or the icon sits on moving pixels.
    `button.icon.on` (0,2,1) still outranks this (0,1,1), so a pressed control (windowed

@@ -199,6 +199,7 @@
   "Exit full screen": "Salir de pantalla completa",
   "Full screen {label}": "Pantalla completa {label}",
   "Spotlight {label}": "Destacar {label}",
+  "Show the whole picture (scroll over it to zoom, drag to move)": "Mostrar la imagen completa (rueda sobre ella para acercar, arrastra para mover)",
   "Windowed mode was refused": "Se rechazó el modo de ventana",
   "Close the floating window for {label}": "Cerrar la ventana flotante de {label}",
   "Windowed mode for {label}: float it above other applications": "Modo de ventana para {label}: flótala sobre otras aplicaciones",

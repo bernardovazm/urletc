@@ -98,6 +98,7 @@ import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
 import { trackKeyboardInset } from './kb-inset'
 import { micFill, micLevel } from './mic-level'
+import { zoomable } from './zoom'
 import { icon, namedIcon, type IconNode } from './icons'
 
 type Tier = 'personal' | 'nearby' | 'code' | 'presence'
@@ -2614,12 +2615,36 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         fsBtn.title = on ? tr('Exit full screen') : tr('Full screen {label}', { label: tile.label })
         fsBtn.setAttribute('aria-label', fsBtn.title)
       })
+      // Ahead of the others, apart from them and gone in full screen (tokens.css): at the end of the
+      // row it was where the hand goes to leave full screen.
+      const leave =
+        opts.peerId === null
+          ? // Per-source stop: unpublish() is otherwise only reachable through "stop everything",
+            // so dropping just the screen while sharing cam + screen is impossible.
+            named(
+              button(icon(CircleStop), () => unpublish(opts.stream), 'icon sm tile-leave'),
+              () => tr('Stop sharing {label}', { label: tile.label }),
+            )
+          : named(
+              button(icon(X), () => removeStageTile(tile), 'icon sm tile-leave'),
+              () => tr('Remove {label} from the stage (they keep sending; re-appears if they restart)', { label: tile.label }),
+            )
+      const zoomBtn = button(
+        '',
+        () => {
+          zoom.reset()
+          wrap.focus({ preventScroll: true }) // the button is gone
+        },
+        'small tile-zoom hidden',
+        tr('Show the whole picture (scroll over it to zoom, drag to move)'),
+      )
       ctl.append(
+        zoomBtn, // before the others, which stay where they are when it goes
+        leave,
         named(
           button(icon(Pin), () => toggleSpot(tile.id), 'icon sm'),
           () => tr('Spotlight {label}', { label: tile.label }),
         ),
-        fsBtn,
       )
       // Windowed mode: PiP floats this source above other applications, which is the one
       // thing fullscreen cannot do. It is absent in some browsers and can be turned off
@@ -2677,23 +2702,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         relabelers.push(syncMb)
         ctl.append(mb)
       }
-      if (opts.peerId === null) {
-        // Per-source stop: unpublish() is otherwise only reachable through "stop everything",
-        // so dropping just the screen while sharing cam + screen is impossible.
-        ctl.append(
-          named(
-            button(icon(CircleStop), () => unpublish(opts.stream), 'icon sm'),
-            () => tr('Stop sharing {label}', { label: tile.label }),
-          ),
-        )
-      } else {
-        ctl.append(
-          named(
-            button(icon(X), () => removeStageTile(tile), 'icon sm'),
-            () => tr('Remove {label} from the stage (they keep sending; re-appears if they restart)', { label: tile.label }),
-          ),
-        )
-      }
+      ctl.append(fsBtn)
       // Double-click anywhere on the picture is the affordance people actually reach for.
       wrap.addEventListener('dblclick', (e) => {
         if ((e.target as HTMLElement).closest('button, input, select, label')) return
@@ -2702,9 +2711,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // On the tile itself only: Enter on a control inside it (the cover's checkbox, the share
       // bar's select) is that control's own key.
       wrap.addEventListener('keydown', (e) => {
-        if (e.target !== wrap || (e.key !== 'Enter' && e.key !== 'f')) return
+        if (e.target !== wrap || e.ctrlKey || e.metaKey || e.altKey) return
+        if (e.key === 'Enter' || e.key === 'f') toggleFs()
+        else if (!zoom.key(e.key)) return
         e.preventDefault()
-        toggleFs()
       })
       // Your own sources carry your name too, marked, so a screenshot or a second screen
       // showing this stage still says whose feed is whose. Name and controls share one bar
@@ -2752,6 +2762,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       } else {
         wrap.append(media, foot)
       }
+      const zoom = zoomable(media.parentElement as HTMLElement, vid, {
+        allowed: () => !wrap.classList.contains('covered'),
+        changed: ({ scale }) => {
+          zoomBtn.classList.toggle('hidden', scale === 1)
+          zoomBtn.textContent = `${Math.round(scale * 100)}%`
+        },
+      })
       tile.wrap = wrap
       tiles.append(wrap)
     } else {

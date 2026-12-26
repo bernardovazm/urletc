@@ -24,10 +24,6 @@
   "What is on the clipboard when you send": "Lo que haya en el portapapeles al enviar",
   "The Clipboard tool's history on this device": "El historial de la herramienta Portapapeles en este dispositivo",
   "What the terminals open in this page show": "Lo que muestran los terminales abiertos en esta página",
-  "With each message, before the conversation. {n} codes, links or secrets were replaced by a note.": {
-    "one": "Con cada mensaje, antes de la conversación. {n} código, enlace o secreto se cambió por un aviso.",
-    "other": "Con cada mensaje, antes de la conversación. {n} códigos, enlaces o secretos se cambiaron por un aviso."
-  },
   "With each message, before the conversation.": "Con cada mensaje, antes de la conversación.",
   "{name} (not connected)": "{name} (no conectada)",
   "Rooms are off on this device.": "Las salas están apagadas en este dispositivo.",
@@ -220,5 +216,36 @@
   "Ask {site}": "Preguntar a {site}",
   "Clear its browser and ask again": "Limpiar su navegador y preguntar de nuevo",
   "Clears everything the browser urletc uses on {name} has kept, sign-ins there included, and asks in a new chat": "Borra todo lo que guardó el navegador que urletc usa en {name}, incluidos los inicios de sesión hechos en él, y pregunta en un chat nuevo",
-  "Send the text read in a picture instead of the picture": "Enviar el texto leído en la imagen en lugar de la imagen"
+  "Send the text read in a picture instead of the picture": "Enviar el texto leído en la imagen en lugar de la imagen",
+  "Without instructions, each command waits for Run.": "Sin instrucciones, cada comando espera a Ejecutar.",
+  "{n} codes, links or secrets were replaced by a note.": {
+    "one": "{n} código, enlace o secreto se cambió por un aviso.",
+    "other": "{n} códigos, enlaces o secretos se cambiaron por un aviso."
+  },
+  "Under your message, as plain text.": "Debajo de tu mensaje, como texto simple.",
+  "Only your message.": "Solo tu mensaje.",
+  "Me:": "Yo:",
+  "You:": "Tú:",
+  "What we said before:": "Lo que ya hablamos:",
+  "In the room with me:": "En la sala conmigo:",
+  "Computers in the room:": "Computadoras en la sala:",
+  "On my clipboard:": "En mi portapapeles:",
+  "What I copied lately:": "Lo que copié hace poco:",
+  "On the terminal of {name}:": "En la terminal de {name}:",
+  "I wrote:": "Escribí:",
+  "{name} wrote:": "{name} escribió:",
+  "On my page, {title}:": "En mi página, {title}:",
+  "On my page:": "En mi página:",
+  "The file {name}:": "El archivo {name}:",
+  "There is also the file {name}, which could not be read.": "También está el archivo {name}, que no se pudo leer.",
+  "The text in the picture {name}:": "El texto de la imagen {name}:",
+  "The picture {name} is attached.": "La imagen {name} va adjunta.",
+  "There is also the picture {name}, with no text in it.": "También está la imagen {name}, sin texto.",
+  "I ran this on {name}:": "Ejecuté esto en {name}:",
+  "It printed:": "Salió esto:",
+  "It printed nothing.": "No salió nada.",
+  "It ended with exit code {n}.": "Terminó con el código de salida {n}.",
+  "Send my message without instructions": "Enviar mi mensaje sin instrucciones",
+  "The AI gets your message as you wrote it, and under it what is on above, as plain text. It is not told about urletc or that it can run commands.": "La IA recibe tu mensaje como lo escribiste y, debajo, lo que está activado arriba, como texto simple. No se le habla de urletc ni de que puede ejecutar comandos.",
+  "Older things on my page are left out, for length.": "Lo más antiguo de mi página quedó fuera, por la longitud."
 }

@@ -34,6 +34,8 @@ export interface AiState {
   share: boolean
   /** A picture goes as the text read in it, and stays here itself. */
   textOnly: boolean
+  /** The question goes with no instructions, and what is read of the page as plain text under it. */
+  plain: boolean
   /** When the person is asked before a proposed command runs. */
   asks: Asks
   on: Record<SourceId, boolean>
@@ -50,6 +52,7 @@ export interface SettingsHost {
   choose(id: ProviderId): Promise<void>
   pickSite(name: string): Promise<void>
   setShare(on: boolean): void
+  setPlain(on: boolean): void
   /** Something changed that the bar or a command's buttons show. */
   changed(): void
   peek(): void
@@ -326,12 +329,19 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
   // ---------- commands ----------
   const runsOn = h.runsOn()?.name ?? t('the computer you pick')
   const missing = h.noComputer()
+  const told = el('p', { class: 'small ai-untold', text: t('Without instructions, each command waits for Run.') })
+  const renderAsks = () => {
+    told.classList.toggle('hidden', !state.plain)
+    for (const radio of asks.querySelectorAll('input')) {
+      radio.disabled = state.plain
+      radio.checked = radio.value === (state.plain ? 'each' : state.asks)
+    }
+  }
   const asks = el(
     'div',
     { class: 'ai-levels', role: 'radiogroup', 'aria-label': t('Commands') },
     ASKS.map(([id, name]) => {
       const radio = el('input', { type: 'radio', name: 'ai-asks', value: id }) as HTMLInputElement
-      radio.checked = id === state.asks
       radio.addEventListener('change', () => {
         state.asks = id
         void setItem('ai-asks', id)
@@ -374,6 +384,7 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
     if (had) sites.querySelector<HTMLElement>(`[data-site="${had}"]`)?.focus()
   }
   render()
+  renderAsks()
   m.box.append(
     el('div', { class: 'row modal-head' }, [el('h3', { text: t('AI chat settings') }), el('span', { class: 'spacer' }), button(icon(X), m.close, 'icon sm', t('Close'))]),
     el('h4', { text: t('Who answers') }),
@@ -383,6 +394,7 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
     advanced,
     el('h4', { text: t('Commands') }),
     ...(missing.length ? [el('p', { class: 'muted small' }, missing)] : []),
+    told,
     asks,
     el('p', {
       class: 'muted small',
@@ -402,6 +414,19 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
     el('p', { class: 'muted small', text: t('An answer can quote what this page holds and what a command printed.') }),
     el('h4', { text: t('What it reads') }),
     chips,
+    check(
+      state.plain,
+      t('Send my message without instructions'),
+      (v) => {
+        h.setPlain(v)
+        renderAsks()
+      },
+      'ai-plain',
+    ),
+    el('p', {
+      class: 'muted small',
+      text: t('The AI gets your message as you wrote it, and under it what is on above, as plain text. It is not told about urletc or that it can run commands.'),
+    }),
     check(
       state.textOnly,
       t('Send the text read in a picture instead of the picture'),

@@ -46,6 +46,8 @@ export interface AiHost {
   feed(): FeedItem[]
   /** The room and the people in it, as plain lines, never a code. */
   people(): string
+  /** The people in the code room, by name. */
+  names(): string[]
   /** Every room code this page knows: none may reach a model or leave in command output. */
   codes(): string[]
   /** The code room whose computers answer and run commands. */

@@ -1278,6 +1278,28 @@ with sync_playwright() as p:
             _coffee.locator('button', has_text='No, thanks').click()
     check('coffee: one notice in English on the third day something worked, and never again',
           _cseen == [False, True, False] and _clink == 'https://buymeacoffee.com/bernardovazm', str(_cseen))
+
+    # With no instructions the model gets what a person would write: the question, and under it
+    # what is on the page, in words.
+    page.locator('.ai-provider').click()
+    page.locator('.ai-settings .ai-plain').check()
+    _held = page.locator('.ai-settings input[name=ai-asks]').evaluate_all('(xs) => xs.every((x) => x.disabled && x.checked === (x.value === "each"))')
+    page.locator('.ai-settings .ai-peek-open').click()
+    _peeked = page.locator('.ai-peek-text').inner_text()
+    page.keyboard.press('Escape')
+    page.keyboard.press('Escape')
+    poll_page(page, lambda: page.locator('.modal').count() == 0, 3)
+    _ask('Just this, please')
+    _pm = json.loads(_ai_bodies[-1]).get('messages') or [{}]
+    _pq = str(_pm[-1].get('content'))
+    check('ai: without instructions there is no system message, the question comes first and the page under it in plain words',
+          all(m.get('role') != 'system' for m in _pm) and _pq.startswith('Just this, please\n\n') and 'On my page, JSON' in _pq and 'ai-ctx-7731' in _pq
+          and 'You are the assistant' not in _ai_bodies[-1] and not re.search(r'</?(?:page|room|card|message|line|request)', _pq) and OWN_CODE not in _ai_bodies[-1].lower(),
+          str(([m.get('role') for m in _pm], _pq[:400])))
+    check('ai: what is sent shows the same words, and every command waits for Run', _held and _peeked.strip() and _peeked.strip() in _pq, str((_held, _peeked[:200])))
+    page.locator('.ai-provider').click()
+    page.locator('.ai-settings .ai-plain').uncheck()
+    page.locator('.ai-settings button[aria-label="Close"]').click()
     _ai_calls = len(_ai_bodies)
     page.evaluate("(c) => { location.hash = '#/join/' + c }", OWN_CODE)
     check('ai: back in the first room, its conversation is back',
@@ -1329,7 +1351,7 @@ with sync_playwright() as p:
     check("ai: what was asked in another room is among the earlier messages, and does not go with this room's questions",
           'Who is in this room?' in _other and 'What is on this page?' not in _other and 'Who is in this room?' not in _clip, f"{_other[-200:]!r} {'Who is in this room?' in _clip}")
     page.evaluate(_DROP_STORED)
-    check('ai: only the turns before those called the model', len(_ai_bodies) == _ai_calls == 6, str(len(_ai_bodies)))
+    check('ai: only the turns before those called the model', len(_ai_bodies) == _ai_calls == 7, str(len(_ai_bodies)))
     # An answer folds to its first line, and is found folded after a reload with the chat still on:
     # its card comes back alone, without the start of the page's other earlier messages.
     _last_a = page.locator('.ai-assistant').last

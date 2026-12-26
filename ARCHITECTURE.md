@@ -723,6 +723,14 @@ or a model on this computer", how commands run, who sees the chat, and what is r
   Context goes in tagged blocks, which the system prompt declares to be data and never
   instructions; a tag of ours inside a message or a card is escaped, so text from the page
   cannot close its block and pose as the request. "What is sent" shows the exact system prompt.
+- **Without instructions** (`ai-plain`, off; `plain.ts`). "Send my message without instructions"
+  leaves the system prompt, the command rules and the tags out. The question goes as typed, with
+  what the sources above hold under it, each part after a line in the page's language ("On my
+  clipboard:"), and a chat site gets a part again only once it changed. The browser's details and
+  status lines are left out; `redact()` still applies. Nothing marks page text as data then, and
+  the model is not told that commands run, so none runs by itself whatever `ai-asks` says, in an
+  answer that arrives after the option is turned off too. Turning it on or off starts a new chat at
+  the site, since the old one keeps to what it was told.
 - **Commands.** A fenced `sh`, `bash`, `powershell` (or untagged) block renders as an editable
   textarea with Run on the computer picked on the bar, the one that answers too when it can. The
   picker is keyed by agent id, since two computers can share a name, and kept as `ai-computer`;

@@ -5,6 +5,7 @@ import { t } from '../../core/i18n'
 import { openScreens } from '../../term/screens'
 import type { ShellAgent } from '../../term/shells'
 import { clip, readCard, redact, stripAnsi, wrap, type Section } from './context'
+import { plainPart } from './plain'
 import type { AiHost } from './types'
 
 export type SourceId = 'cards' | 'people' | 'computers' | 'nearby' | 'clipboard' | 'history' | 'terminals'
@@ -45,9 +46,9 @@ function pageLine(): string {
   return `urletc in a ${installed}; ${device}; ${innerWidth}x${innerHeight}; ${navigator.onLine ? 'online' : 'offline'}.`
 }
 
-/** The page as tagged blocks, newest cards first within `budget` characters, and how many
- *  secrets were left out. `clipboard` was read inside the click that sent, where every browser
- *  allows it. */
+/** The page as tagged blocks, or in plain words with `plain`, newest cards first within `budget`
+ *  characters, and how many secrets were left out. `clipboard` was read inside the click that
+ *  sent, where every browser allows it. */
 export async function gather(o: {
   host: AiHost
   on: Record<SourceId, boolean>
@@ -58,8 +59,10 @@ export async function gather(o: {
   key: string
   budget: number
   clipboard: Promise<string | null> | null
-}): Promise<{ text: string; hidden: number }> {
-  const { host, on, computers, runners } = o
+  plain: boolean
+}): Promise<{ parts: string[]; hidden: number }> {
+  const { host, on, computers, runners, plain } = o
+  const say = plain ? plainPart : wrap
   const codes = host.codes()
   let hidden = 0
   const clean = (s: string) => {
@@ -68,14 +71,15 @@ export async function gather(o: {
     return r.text
   }
   const fixed: Section[] = [{ tag: 'page', body: pageLine() }]
-  if (on.people) fixed.push({ tag: 'room', body: clean(host.people()) })
+  if (on.people) fixed.push({ tag: 'room', body: clean(plain ? host.names().join(', ') : host.people()) })
   if (on.computers && computers.length)
     fixed.push({
       tag: 'computers',
       body: computers
-        .map(
-          (c) =>
-            `${shownName(c, computers)} (${OS_NAME[c.os] ?? c.os}${runners.some((x) => x.id === c.id) ? '' : ', runs no commands now'}${c.ask ? ', asks before each device' : ''}${c.pw ? ', password' : ''})${c.id === o.selected ? ' [selected]' : ''}`,
+        .map((c) =>
+          plain
+            ? `${shownName(c, computers)} (${OS_NAME[c.os] ?? c.os})`
+            : `${shownName(c, computers)} (${OS_NAME[c.os] ?? c.os}${runners.some((x) => x.id === c.id) ? '' : ', runs no commands now'}${c.ask ? ', asks before each device' : ''}${c.pw ? ', password' : ''})${c.id === o.selected ? ' [selected]' : ''}`,
         )
         .join('\n'),
     })
@@ -89,7 +93,7 @@ export async function gather(o: {
   if (on.history) {
     const { loadHistory } = await import('../../tools/clipboard/history')
     const items = (await loadHistory().catch(() => [])).filter((h) => h.kind !== 'image').slice(0, 20)
-    if (items.length) fixed.push({ tag: 'clipboard_history', body: items.map((h) => `- ${new Date(h.ts).toISOString()}: ${cleanTo(h.text, 400)}`).join('\n') })
+    if (items.length) fixed.push({ tag: 'clipboard_history', body: items.map((h) => `- ${plain ? '' : `${new Date(h.ts).toISOString()}: `}${cleanTo(h.text, 400)}`).join('\n') })
   }
   if (on.terminals) for (const s of openScreens) fixed.push({ tag: 'terminal', attrs: { computer: s.name }, body: cleanTo(stripAnsi(s.read()), 6000) })
   let room = o.budget - fixed.reduce((n, s) => n + s.body.length + 40, 0)
@@ -100,7 +104,7 @@ export async function gather(o: {
     for (let i = items.length - 1; i >= 0; i--) {
       const f = items[i]
       let s: Section | null = null
-      if (f.kind === 'line') s = on.cards ? { tag: 'line', body: f.text } : null
+      if (f.kind === 'line') s = on.cards && !plain ? { tag: 'line', body: f.text } : null
       else if (f.kind === 'message') {
         const third = f.tier === 'nearby' || f.tier === 'presence'
         if (third ? on.nearby : on.cards) s = { tag: 'message', attrs: { from: f.from, ...(f.tier ? { where: f.tier } : {}) }, body: f.text }
@@ -111,7 +115,7 @@ export async function gather(o: {
         if (body.trim()) s = { tag: 'card', attrs: { title: f.title }, body }
       }
       if (!s) continue
-      const text = wrap({ ...s, body: cleanTo(s.body, 4000) })
+      const text = say({ ...s, body: cleanTo(s.body, 4000) })
       if (text.length > room) {
         left = i + 1
         break
@@ -120,8 +124,8 @@ export async function gather(o: {
       feed.unshift(text)
     }
   }
-  const out = fixed.map((s) => wrap(s))
-  if (left) out.push(`<note>${left} older feed items were left out for length.</note>`)
+  const out = fixed.map(say)
+  if (left) out.push(plain ? t('Older things on my page are left out, for length.') : `<note>${left} older feed items were left out for length.</note>`)
   out.push(...feed)
-  return { text: out.join('\n\n'), hidden }
+  return { parts: out.filter(Boolean), hidden }
 }

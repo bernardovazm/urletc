@@ -178,6 +178,7 @@ export interface StreamRequest {
   preset: Preset
   key: string
   model: string
+  /** '' for none. */
   system: string
   messages: Msg[]
   signal: AbortSignal
@@ -280,7 +281,7 @@ export async function* stream(r: StreamRequest): AsyncGenerator<string> {
     const res = await call(p, 'https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: headers(p, r.key),
-      body: JSON.stringify({ model: r.model, max_tokens: 8192, system: r.system, messages: turns, stream: true }),
+      body: JSON.stringify({ model: r.model, max_tokens: 8192, ...(r.system ? { system: r.system } : {}), messages: turns, stream: true }),
       signal: r.signal,
     })
     for await (const e of events(res)) {
@@ -303,7 +304,7 @@ export async function* stream(r: StreamRequest): AsyncGenerator<string> {
   const res = await call(p, `${p.base}/chat/completions`, {
     method: 'POST',
     headers: headers(p, r.key),
-    body: JSON.stringify({ model: r.model, messages: [{ role: 'system', content: r.system }, ...messages], stream: true }),
+    body: JSON.stringify({ model: r.model, messages: [...(r.system ? [{ role: 'system', content: r.system }] : []), ...messages], stream: true }),
     signal: r.signal,
   })
   // A server that ignores stream answers in one piece.
@@ -385,7 +386,7 @@ async function* onDeviceStream(r: StreamRequest): AsyncGenerator<string> {
   const session = await api.create({
     ...modelOptions(),
     signal: r.signal,
-    initialPrompts: [{ role: 'system', content: r.system }, ...r.messages.slice(0, -1)],
+    initialPrompts: [...(r.system ? [{ role: 'system' as const, content: r.system }] : []), ...r.messages.slice(0, -1)],
   })
   try {
     const reader = session.promptStreaming(last?.content ?? '', { signal: r.signal }).getReader()

@@ -5821,6 +5821,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         if (list.length) lines.push(`${AI_TIER[tier]}: ${list.map((p) => `${p.name}${verified.has(p.pubKeyHex) ? ' (verified)' : ''}`).join(', ')}`)
       return lines.join('\n')
     },
+    names: () => (rosters.get('code') ?? []).filter((p) => !dropped.has(p.deviceId)).map((p) => peerLabel(p, 'code')),
     codes: () => [...new Set([codeLabel, memberRoom?.code ?? '', pendingCode, ...knownCodes])].filter(Boolean),
     room: roomCaps,
     place: () => (memberRoom && codeLabel === memberRoom.code ? `log:${memberRoom.tag}` : codeLabel),

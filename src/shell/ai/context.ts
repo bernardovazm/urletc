@@ -2,6 +2,7 @@
 // as labelled blocks under the system prompt, so the conversation itself stays short and every
 // turn sees the current feed. Everything passes redact() first. The wording that goes to the
 // model is English whatever the page's language; only "Reply in <language>" follows the page.
+// Without instructions (plain.ts) all of it is in the page's language.
 
 import { currentLang } from '../../core/i18n'
 import { maskKeyLinks } from '../../core/key-links'

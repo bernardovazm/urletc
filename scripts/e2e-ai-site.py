@@ -142,7 +142,7 @@ function serve(ui) {
         box.textContent = words.slice(0, (i += 5)).join(' ')
         return me.stop || i >= words.length ? end() : ui.later(box, draw)
       }
-      if (/<\\/command_output[^>]*>\\s*$/.test(q)) box.textContent = 'Read it. Answer ' + n + '.'
+      if (/<\\/command_output[^>]*>\\s*$|^I ran this on desk:/.test(q)) box.textContent = 'Read it. Answer ' + n + '.'
       else {
         // One block, or an answer of several: a listing with no language, which a shell would read
         // as a file to empty, and a deletion before the last.
@@ -747,6 +747,25 @@ with sync_playwright() as p:
     check('files: a picture that cannot be read does not hold the question back',
           not busy(page) and page.locator('.ai-assistant').count() == 3 and 'broken.png' in last_asked()[-1], str((busy(page), page.locator('.ai-error').all_inner_texts())))
 
+    # With no instructions: the site gets the words alone, and a chat that had some is left behind.
+    settings(page)
+    page.locator('.ai-plain').check()
+    close_settings(page)
+    ask('In my own words', 4)
+    bare = last_asked()
+    ask('And the next', 5)
+    after = last_asked()
+    OURS = re.compile(r'You are the assistant|</?(?:page|room|card|message|line|attachment|command_output|user|assistant|request-\w+)\b')
+    check('plain: a new chat is told what was said before and the question, in no tags and with no instructions',
+          len(bare) == 1 and bare[0].startswith('What we said before:\n\nMe: Red one\n\nYou: ') and '\n\n---\n\nIn my own words' in bare[0] and not OURS.search(bare[0]), str(bare)[:600])
+    check('plain: and the next question goes there as it was typed', len(after) == 2 and after[1] == 'And the next', str(after[1:])[:300])
+    settings(page)
+    page.locator('.ai-plain').uncheck()
+    close_settings(page)
+    ask('With them again', 6)
+    check('plain: turned off, a new chat gets the instructions', len(last_asked()) == 1 and 'You are the assistant' in last_asked()[0] and said(last_asked()[0]).endswith('With them again'),
+          str(last_asked())[:300])
+
     # Two tabs in one room: what each asked stays, and New chat in one clears both.
     twin = ctx.new_page()
     twin.set_default_timeout(8000)
@@ -756,6 +775,13 @@ with sync_playwright() as p:
     enter(red, 'And without it', twin)
     there = poll(lambda: 'Red two' in turns(twin), 10, twin)
     page.bring_to_front()
+    settings(page)
+    page.locator('.ai-plain').check()
+    held = poll(lambda: twin.locator('.ai-asks').is_disabled(), 5, page)
+    page.locator('.ai-plain').uncheck()
+    freed = poll(lambda: twin.locator('.ai-asks').is_enabled(), 5, page)
+    close_settings(page)
+    check('two tabs: without instructions in one, no command runs by itself in the other either', held and freed, str((held, freed)))
     page.fill(BOX, 'long-story')
     page.press(BOX, 'Enter')
     poll(lambda: 'word20' in page.locator('.ai-assistant').last.inner_text(), 20, page)
@@ -986,6 +1012,23 @@ with sync_playwright() as p:
               page.locator('.ai-cmd textarea').nth(-3).input_value())
         kept = page.evaluate("[up.length, up.filter((p) => p.connectionState === 'connected').length]")
         check('commands: one runs after another with no connection closed', kept[0] > 0 and kept[0] == kept[1], str(kept))
+        # Without instructions the AI does not know that what it writes would run.
+        settings(page)
+        page.locator('.ai-plain').check()
+        close_settings(page)
+        n, r = page.locator('.ai-assistant').count(), page.locator('.ai-result').count()
+        ask('Which system?', n + 1)
+        page.wait_for_timeout(1500)
+        check('plain: on autopilot too a proposed command waits for its Run', page.locator('.ai-assistant .ai-cmd').count() > 0 and page.locator('.ai-result').count() == r
+              and page.locator('.ai-asks').input_value() == 'each' and page.locator('.ai-asks').is_disabled(), str((page.locator('.ai-result').count() - r, page.locator('.ai-asks').input_value())))
+        page.locator('.ai-run').last.click()
+        done = poll(lambda: page.locator('.ai-assistant').count() == n + 2 and not busy(page), 60, page)
+        check('plain: once pressed, its output goes back in plain words', done and 'Read it.' in page.locator('.ai-assistant').last.inner_text(),
+              str((page.locator('.ai-assistant').last.inner_text()[:120], page.locator('.ai-error').all_inner_texts())))
+        settings(page)
+        page.locator('.ai-plain').uncheck()
+        close_settings(page)
+        check('plain: turned off, the level picked before is back', page.locator('.ai-asks').input_value() == 'never' and page.locator('.ai-asks').is_enabled(), page.locator('.ai-asks').input_value())
         # Stop closes the connection a command ran on, and the computer comes back on a new one
         # within seconds: the list keeps it meanwhile.
         def run_last(mark):

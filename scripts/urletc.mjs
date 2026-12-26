@@ -1509,8 +1509,7 @@ async function agent(o) {
   }
 
   // ----- idle: access turns off after cfg.idle minutes with no shell, command or question -----
-  // With asking first on, turning access off ends the AI chat here too, so its answers count.
-  const busy = () => shells.size + runs.size + door.open().length > 0 || (asking() && answers.running())
+  const busy = () => shells.size + runs.size + door.open().length > 0
   /** Restarts the idle clock; called when access turns on and when the last session or question
    *  ends. A clock that runs out while something is busy does nothing: the end restarts it. */
   function armIdle() {
@@ -2121,7 +2120,6 @@ async function agent(o) {
     channelRoom,
     asking,
     door,
-    quiet: idleCheckpoint,
     browser: answering(),
     audit,
   })
@@ -2181,8 +2179,8 @@ async function agent(o) {
     return next
   }
   /** Forgets who was allowed and who guessed wrong: what they were allowed into is gone. */
-  const forgetDevices = () => {
-    door.forget()
+  const forgetDevices = (ai = true) => {
+    door.forget(ai)
     pwFails = []
     lockUntil = 0
   }
@@ -2210,7 +2208,6 @@ async function agent(o) {
     }
     persist({ access: true })
     cfg.access = true
-    void answers.sync()
     audit('access-on')
     showState()
     await rejoin(null)
@@ -2223,9 +2220,8 @@ async function agent(o) {
     if (!cfg.access) return info()
     audit('access-off', why ? { why } : {})
     cfg.access = false
-    void answers.sync()
     armIdle()
-    forgetDevices()
+    forgetDevices(false) // a yes to the AI chat alone opened no terminal
     const old = current
     current = null
     showState()
@@ -2297,10 +2293,10 @@ async function agent(o) {
 
   const setAsk = (on) =>
     inTurn(() => {
-      if (on === cfg.ask) return info()
-      persist({ ask: on })
-      cfg.ask = on
-      void answers.sync()
+      if (on ? cfg.ask && asking() : !asking()) return info()
+      const patch = askPatch(on, cfg)
+      persist(patch)
+      Object.assign(cfg, patch)
       audit(on ? 'ask-on' : 'ask-off')
       door.forgetRefusals()
       if (!asking()) door.letAll('ask turned off')
@@ -3008,7 +3004,9 @@ async function answerCommand(o) {
   process.stdout.write(
     o.cmd === 'deny'
       ? `Device ${o.device} was refused.\n`
-      : `Device ${o.device} is allowed${only ? ' to use the AI chat, and nothing else,' : ''} until terminal access turns off.\n`,
+      : only
+        ? `Device ${o.device} is allowed to use the AI chat, and nothing else, until the room or the password changes or urletc stops.\n`
+        : `Device ${o.device} is allowed until terminal access turns off.\n`,
   )
   return 0
 }

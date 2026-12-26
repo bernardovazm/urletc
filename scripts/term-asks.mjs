@@ -142,12 +142,13 @@ export function doorkeeper({ show, hide, locked, changed, audit, perDevice, now 
     letAll(why) {
       for (const q of [...questions.values()]) decide(q, true, why)
     },
-    /** What they were allowed into is gone: nobody is allowed, asked about or refused any more. */
-    forget() {
+    /** What they were allowed into is gone: nobody is allowed, asked about or refused any more.
+     *  Without `ai` that is the terminal, and what concerns the AI chat stays, refusals too. */
+    forget(ai = true) {
       allowed.clear()
-      allowedAi.clear()
-      for (const q of [...questions.values()]) decide(q, false, 'ended')
-      forgetRefusals()
+      if (ai) allowedAi.clear()
+      for (const q of [...questions.values()]) if (ai || !q.ai) decide(q, false, 'ended')
+      if (ai) forgetRefusals()
     },
     forgetAi: () => allowedAi.clear(),
     forgetRefusals,

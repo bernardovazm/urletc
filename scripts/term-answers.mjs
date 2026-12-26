@@ -36,9 +36,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
  * @param {ReturnType<typeof import('./term-asks.mjs').doorkeeper>} o.door who was let in, and how to ask
  * @param {any} o.browser term-ai.mjs's chatBrowser, or null where there is none to use
  * @param {(event: string, data?: object) => void} o.audit
- * @param {() => void} o.quiet the last question being answered here ended
  */
-export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, door, browser, audit, quiet }) {
+export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, door, browser, audit }) {
   let current = null
   let ended = false
   let queue = Promise.resolve()
@@ -46,11 +45,8 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
   const peers = new Map()
   const log = (what, e) => process.stderr.write(`${what}: ${e?.code || e?.name || 'error'}\n`)
 
-  // A computer that asks first and has terminal access off lets nobody in, so it does not offer
-  // to answer either.
-  const wanted = () => (!ended && cfg.ai && browser && (cfg.access || !asking()) ? cfg.code : '')
+  const wanted = () => (!ended && cfg.ai && browser ? cfg.code : '')
   const asks = (of = () => true) => [...peers.values()].reduce((n, p) => n + [...p.asks.values()].filter((q) => of(q, p)).length, 0)
-  const running = () => asks((q) => q.running) > 0
   /** Lets go of a question that was not put to the site yet. */
   function forget(p, id, why) {
     const q = p.asks.get(id)
@@ -67,12 +63,10 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
     p.gone = true
     clearTimeout(p.timer)
     if (peers.get(p.id) === p) peers.delete(p.id)
-    const answered = running()
     for (const [id, q] of p.asks) {
       if (q.running) browser.left(q.key)
       forget(p, id, ours ? 'ended' : 'left')
     }
-    if (answered && !running()) quiet()
     const pc = p.room.room.getPeers()[p.id]
     void p.sent.then(() => setTimeout(() => pc?.close(), p.channel ? 500 : 0))
   }
@@ -279,7 +273,7 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
           write(String(ev.text ?? ''))
           if (ev.ev === 'text') return
         }
-        if ((ev.ev === 'done' || ev.ev === 'error') && p.asks.delete(m.id) && !running()) quiet()
+        if (ev.ev === 'done' || ev.ev === 'error') p.asks.delete(m.id)
         tell(ev.ev === 'error' ? { ev: 'error', code: String(ev.code) } : { ev: ev.ev })
       },
     )
@@ -341,8 +335,6 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
       browser = b
       return this.sync()
     },
-    /** Whether a question is being answered. */
-    running,
     /** Whether a device is connected here now. */
     live: () => [...peers.values()].some((p) => p.channel && current?.room.getPeers()[p.id]?.connectionState === 'connected'),
     async end() {

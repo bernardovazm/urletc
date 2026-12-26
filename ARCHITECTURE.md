@@ -604,15 +604,14 @@ or a model on this computer", how commands run, who sees the chat, and what is r
   about the device ("Ask before a connection" in section 5.8), the chat shows whom it waits for
   and the code the device shows as there, and Stop takes the question back. Until the yes nothing
   of it is read and no browser starts; warming the browser up or bringing its window to the front
-  asks nobody and is ignored. With terminal access off as well, the computer stays out of the
-  room. An earlier version of the app refuses instead, and the page says to allow the device
+  asks nobody and is ignored. Terminal access has no part in it: with access off the computer
+  answers, and asks, all the same. An earlier version of the app refuses instead, and the page says to allow the device
   through its terminal. With no computer picked, one that asks nobody is preferred. The question
   goes in ASK frames, at most 8,000,000 characters with its pictures and 48 frames a second; the
   reply comes back as the changed end of the text. A computer takes 8 devices, 4 questions at once
   and 2 from one device, and drops one whose next part is 30 s late. When all 8 places are taken,
   devices nobody let in that ask nothing give theirs up. A device that connects anew while its
-  question is open (a reloaded page) keeps that one question. The idle turn-off counts these
-  answers as something running.
+  question is open (a reloaded page) keeps that one question.
 - **Its browser.** Chrome, else Edge, minimized, with a profile folder of its own (`ai/profile`
   in the state folder) that is signed in nowhere. It starts when a device turns the chat on or
   types into it, and opens the site for that device (`warm`), so the first question finds both
@@ -1402,8 +1401,9 @@ the shell room derivation, the password key, the handshake transcripts and the f
   shell or command its first frame opens and the agent sends WAIT, holds the frame and asks the
   person at the computer. That device key stays allowed until access turns off, the room or the
   password changes, or the agent stops; a reloaded tab reattaches without another question. A
-  question to the AI chat asks too, in words of its own, and its yes is for that alone: the
-  terminal is another question, while a yes to the terminal covers the chat, which can do less.
+  question to the AI chat asks too, in words of its own, and its yes is for that alone, so it
+  outlives terminal access: the terminal is another question, while a yes to the terminal covers
+  the chat, which can do less.
   Both kinds share one map, one limit and one count of refusals (`scripts/term-asks.mjs`), or
   going from one room to the other would double the windows. The answer carries the kind it was
   given to, and no terminal is asked about while an AI chat question is open or within 3 s of its
@@ -1444,7 +1444,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
 - **Changing the room, access and password.** A room change (op `room`, also the tray's Change
   room…), `access off` and a password change each send BYE first (room: `That computer moved to
   another room.`; password: `That computer's password changed.`), end every shell and command and
-  drop the allowed device keys before the new value is saved. The room is left and joined again
+  drop the allowed device keys (`access off` only those allowed into the terminal) before the new
+  value is saved. The room is left and joined again
   only after the kills, one change at a time, so a process those shells started cannot read the new
   code or password or ask the control channel, and no rejoin opens the old room during the kills.
   A password change re-sends hellos with the new flag once the old sessions are dead. `access on`

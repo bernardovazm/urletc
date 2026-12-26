@@ -1139,6 +1139,23 @@ check('exe: a manifest that already has windowsSettings, or none to extend, is r
   check('door: a question this end closed is not held against its device', !ask('c', true).heard.length)
 
   fresh()
+  ask('h')
+  door.answer('ch', true)
+  ask('i', true)
+  door.answer('ci', true, true)
+  const open = [ask('j', true)]
+  door.forget(false)
+  check('door: with terminal access off a yes to the AI chat stands, and a yes to the terminal is gone', door.allows('i', true) && !door.allows('h', true) && !door.allows('h') && !open[0].heard.length && door.open().length === 1)
+
+  fresh()
+  for (const dev of ['k', 'l', 'm']) {
+    ask(dev, true)
+    door.answer(`c${dev}`, false, true)
+  }
+  door.forget(false)
+  check('door: turning terminal access off forgets no refusal', ask('k', true).heard.join() === 'denied' && ask('n', true).heard.join() === 'denied' && !door.open().length)
+
+  fresh()
   const both = [ask('d'), ask('e', true)]
   door.letAll('ask turned off')
   check('door: with asking turned off who waits goes through, and is not remembered', both.every((k) => k.heard.length === 1 && k.heard[0] === '') && !door.allows('d') && !door.allows('e', true))

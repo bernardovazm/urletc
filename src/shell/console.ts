@@ -598,7 +598,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // only since 27. There the start screen leads with the code, and where the phone can share,
   // the composer's button does it.
   const sharesFirst = screenCapture && !matchMedia('(pointer: coarse)').matches
-  const allTools: HTMLElement = button([icon(Wrench), tr('See all tools')], () => openTools('', allTools, true), 'ghost')
+  const allTools: HTMLElement = button([icon(Wrench), tr('See the tools')], () => openTools('', allTools, true), 'ghost')
   const empty = el('div', { class: 'empty' }, [
     el('div', { class: 'big', text: 'urletc' }),
     el('p', {
@@ -3545,13 +3545,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       void setItem('pin-seeds', [...seeded, ...fresh])
     }
   }
+  // The tools for particular work (ToolManifest.more) are left out of the list until asked for.
+  let moreTools = (await getItem<boolean>('more-tools')) === true
+  let toolsInstalled = false
+  const readInstalled = async () => {
+    toolsInstalled = !!(await getItem<unknown[]>('tool:workshop:installed'))?.length
+  }
+  await readInstalled()
   const orderedTools = () => {
     const all = registry.list()
-    const pos = (id: string) => {
-      const i = toolOrder.indexOf(id)
-      return i === -1 ? toolOrder.length + all.findIndex((m) => m.id === id) : i
+    const pos = (m: ToolManifest) => {
+      const i = toolOrder.indexOf(m.id)
+      return i === -1 ? toolOrder.length + all.indexOf(m) + (m.more ? all.length : 0) : i
     }
-    return all.slice().sort((a, b) => pos(a.id) - pos(b.id))
+    return all.slice().sort((a, b) => pos(a) - pos(b))
   }
 
   let launcher: HTMLElement | null = null
@@ -3688,6 +3695,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       orderedTools().some((m) => has(m.name, m.id))
     const hit = (...names: string[]) => has(...names)
     const about = (words: string) => !named && has(words)
+    // A pinned tool stays listed, to be unpinned here; taken once, so that it does not leave from
+    // under the pointer. The Workshop card is the only way to the tools installed in it.
+    const kept = new Set(toolPins.map((id) => (id.startsWith(GEN_PIN) ? 'generators' : id)))
+    if (toolsInstalled) kept.add('workshop')
+    const listed = (m: ToolManifest) => !m.more || moreTools || !!wanted || kept.has(m.id)
     const renderItems = () => {
       menu.replaceChildren()
       if (screenCapture && hit('share screen', tr('Share screen'), tr('Stop sharing'), screenTitle())) {
@@ -3745,7 +3757,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         b.dataset.tool = CONNECT_ENTRY
         menu.append(el('div', { class: 'tool-item' }, [b, pinToggle(CONNECT_ENTRY, tr('Connect'))]))
       }
-      const list = orderedTools().filter((m) => hit(m.name, m.id) || about(`${m.keywords ?? ''} ${m.description ?? ''}`))
+      const list = orderedTools().filter((m) => listed(m) && (hit(m.name, m.id) || about(`${m.keywords ?? ''} ${m.description ?? ''}`)))
       for (const m of list) {
         const b = button(
           [icon(m.icon ?? Wrench), m.name],
@@ -3785,6 +3797,22 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         menu.append(el('div', { class: 'tool-item' }, [b, pinToggle(m.id, m.name)]))
       }
       if (!menu.children.length) menu.append(el('div', { class: 'muted small', text: tr('No tool matches.') }))
+      if (wanted) return
+      const more = button(
+        [
+          el('span', { text: moreTools ? tr('Show fewer tools') : tr('Show more tools') }),
+          ...(moreTools ? [] : [el('span', { class: 'muted small', text: tr('For working with text, code, links and files') })]),
+        ],
+        () => {
+          moreTools = !moreTools
+          void setItem('more-tools', moreTools)
+          renderItems()
+          menu.querySelector<HTMLElement>('.tool-more')?.focus()
+        },
+        'ghost tool-more',
+      )
+      more.addEventListener('mouseenter', scheduleGenClose)
+      menu.append(more)
     }
     renderItems()
     menu.addEventListener('pointerenter', (e) => e.pointerType === 'mouse' && window.clearTimeout(launcherCloseTimer))
@@ -3794,6 +3822,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     launcher = menu
     launcherAnchor = anchor ?? null
     launcherAnchor?.setAttribute('aria-expanded', 'true')
+    void readInstalled() // for the next opening
     // Opened by a press rather than a hover, focus goes into the menu: it is appended at the
     // end of the page, so a keyboard user otherwise had to Tab past every card to reach it.
     // Tabbing out of either end closes it and hands focus to its button before the browser
@@ -3803,8 +3832,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     menu.addEventListener('keydown', (e) => {
       const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
       if (step || e.key === 'Home' || e.key === 'End') {
-        const entries = [...menu.querySelectorAll<HTMLElement>('.tool-open')]
-        const at = entries.findIndex((x) => x.closest('.tool-item')?.contains(document.activeElement))
+        const entries = [...menu.querySelectorAll<HTMLElement>('.tool-open, .tool-more')]
+        const at = entries.findIndex((x) => (x.closest('.tool-item') ?? x).contains(document.activeElement))
         e.preventDefault()
         const next = step ? at + step : e.key === 'Home' ? 0 : entries.length - 1
         // Up from the first entry goes back to a filter being typed.
@@ -5809,7 +5838,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       [icon(LayoutGrid), el('span', { class: 'lbl', text: tr('Tools') })],
       () => openTools('', toolsBtn, true),
       'ghost tools-btn',
-      tr('All tools. Hover to open, drag to reorder'),
+      tr('Tools (hover to open, drag to reorder)'),
     ),
   )
 

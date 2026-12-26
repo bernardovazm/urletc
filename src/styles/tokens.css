@@ -2411,6 +2411,14 @@ pre {
     opacity: 1;
   }
 }
+.menu.tool-grid .tool-more {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.6rem;
+  text-align: left;
+}
 @media (max-width: 560px) {
   .menu.tool-grid {
     grid-template-columns: repeat(2, 1fr);

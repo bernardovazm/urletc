@@ -20,6 +20,9 @@ export interface ToolManifest {
   /** What people may type looking for it, beyond its name and description. */
   keywords?: string
   category: 'clipboard' | 'media' | 'p2p' | 'workshop' | 'util'
+  /** For particular work. Listed once somebody asks for more tools; a search, a link or a pin finds
+   *  it either way. */
+  more?: true
   version: string // semver
   icon?: IconNode // a Lucide icon node, drawn by shell/icons.ts
   permissions: Permission[]

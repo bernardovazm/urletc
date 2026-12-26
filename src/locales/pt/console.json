@@ -474,7 +474,6 @@
   "Room link copied": "Link da sala copiado",
   "Copy the room link to share": "Copiar o link da sala para compartilhar",
   "Tools": "Ferramentas",
-  "All tools. Hover to open, drag to reorder": "Todas as ferramentas. Passe o mouse para abrir, arraste para reordenar",
   "Connect to no one and use the tools alone": "Não se conectar a ninguém e usar só as ferramentas",
   "Devices & people": "Dispositivos e pessoas",
   "Hide this panel": "Ocultar este painel",
@@ -568,7 +567,6 @@
   "Share your screen, talk and chat with a link. No account, nothing to install.": "Compartilhe a tela, fale e converse com um link. Sem conta, sem instalar nada.",
   "Share my screen": "Compartilhar minha tela",
   "Join with a code": "Entrar com um código",
-  "See all tools": "Ver todas as ferramentas",
   "{n} B": "{n} B",
   "Nobody is here to see it yet.": "Ainda não há ninguém aqui para ver.",
   "Copy the link to send": "Copiar o link para enviar",
@@ -628,5 +626,9 @@
   "Message {names}": "Mensagem para {names}",
   "They are in the AI chat's card.": "Elas estão no card do chat de IA.",
   "Send again": "Enviar de novo",
-  "The Clipboard card stays closed now. Open it under Tools to have it back.": "O card Área de transferência fica fechado agora. Abra-o em Ferramentas para tê-lo de volta."
+  "The Clipboard card stays closed now. Open it under Tools to have it back.": "O card Área de transferência fica fechado agora. Abra-o em Ferramentas para tê-lo de volta.",
+  "See the tools": "Ver as ferramentas",
+  "Show more tools": "Mostrar mais ferramentas",
+  "Show fewer tools": "Mostrar menos ferramentas",
+  "For working with text, code, links and files": "Para trabalhar com texto, código, links e arquivos"
 }

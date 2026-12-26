@@ -105,6 +105,8 @@ def survey(pg, lang, label):
     pg.locator('.topbar button.tools-btn').first.hover()
     pg.wait_for_selector('.menu.tool-grid', timeout=5000)
     left = english_left(pg, english)
+    pg.locator('.menu.tool-grid .tool-more').click()
+    left += english_left(pg, english)
     check(f'{label}: the Tools launcher shows no English the catalog translates', not left, str(left[:20]))
     pg.keyboard.press('Escape')
     pg.mouse.click(5, 400)

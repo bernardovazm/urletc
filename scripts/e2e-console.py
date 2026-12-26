@@ -562,6 +562,15 @@ with sync_playwright() as p:
     page.wait_for_selector('.menu.tool-grid', timeout=3000)
     n_tools = page.locator('.menu.tool-grid button.tool-open').count()
     check('launcher opens on hover', n_tools >= 15, f'{n_tools} tools')
+    LISTED = "() => [...document.querySelectorAll('.menu.tool-grid .tool-open')].map((b) => b.dataset.tool)"
+    short = page.evaluate(LISTED)
+    check('the launcher leaves out the tools for particular work',
+          {'clipboard', 'board', 'settings'} <= set(short) and not {'base64', 'hash', 'ocr', 'generators', 'workshop'} & set(short), str(short))
+    page.locator('.menu.tool-grid .tool-more').click()
+    every = page.evaluate(LISTED)
+    check('and one press lists them too, with the focus left on it',
+          {'base64', 'hash', 'ocr', 'generators', 'workshop'} <= set(every) and set(short) < set(every)
+          and page.evaluate("document.activeElement.className").find('tool-more') >= 0, f'{len(short)} -> {len(every)}')
     no_scroll = page.eval_on_selector('.menu.tool-grid', 'e => e.scrollHeight <= e.clientHeight + 1')
     check('launcher not scrollable', no_scroll)
     first_before = page.locator('.menu.tool-grid button.tool-open').first.inner_text()
@@ -6149,6 +6158,7 @@ with sync_playwright() as p:
     lp.wait_for_selector('.composer', timeout=30000)
     lp.locator('.composer .bar button[title^="Tools (hover"]').hover()
     lp.wait_for_selector('.menu.tool-grid', timeout=5000)
+    lp.locator('.menu.tool-grid .tool-more').click()
     l_box = lp.locator('.menu.tool-grid').bounding_box()
     check('the launcher stays inside a 360px-tall viewport',
           l_box['y'] >= 0 and l_box['y'] + l_box['height'] <= 360, str(l_box))
@@ -6340,6 +6350,11 @@ with sync_playwright() as p:
 
     # Pinning a second tool has to reach the bar on the spot, not on the next load.
     open_launcher()
+    check('pin: a tool for particular work is not listed before it is asked for', pin_toggle('Base64').count() == 0)
+    pp.keyboard.press('Escape')
+    pp.locator('.composer textarea').fill('/base')
+    pp.wait_for_selector('.menu.tool-grid', timeout=3000)
+    check('pin: typing its name after "/" finds it', pin_toggle('Base64').count() == 1 and pp.locator('.menu.tool-grid .tool-more').count() == 0)
     check('pin: an unpinned tool offers to be pinned',
           pin_toggle('Base64').get_attribute('title') == 'Put Base64 on the topbar'
           and pin_toggle('Base64').get_attribute('aria-label') == 'Pin Base64'
@@ -6368,9 +6383,11 @@ with sync_playwright() as p:
     check('pin: both pins survive a reload', pin_ids() == [av_id, 'base64'], str(pin_ids()))
 
     open_launcher()
+    check('pin: while pinned it is listed, and it alone of those', pin_toggle('Base64').count() == 1 and pin_toggle('Hash').count() == 0)
     pin_toggle('Base64').click()
     pp.wait_for_timeout(500)
     check('pin: unpinning takes the button off the bar', pin_ids() == [av_id], str(pin_ids()))
+    check('pin: and leaves its row where it was until the list is opened again', pin_toggle('Base64').count() == 1)
     pin_toggle('Studio').click()
     pp.wait_for_timeout(500)
     check('pin: the last pin comes off like any other', pin_ids() == [], str(pin_ids()))
@@ -9321,7 +9338,7 @@ with sync_playwright() as p:
     # the code. This browser can, so only the pointer tells the two apart here.
     sstart = spg.locator('.empty-start button').all_inner_texts()
     check('start screen: a phone is offered joining first and no Share my screen',
-          [x.strip() for x in sstart] == ['Join with a code', 'See all tools']
+          [x.strip() for x in sstart] == ['Join with a code', 'See the tools']
           and spg.locator('.empty-start button.primary').inner_text().strip() == 'Join with a code'
           and 'Share your screen' not in spg.locator('.empty-what').inner_text(), str(sstart))
     for _i in range(26):

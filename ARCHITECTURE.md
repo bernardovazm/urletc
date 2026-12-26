@@ -277,6 +277,10 @@ export type Permission =
   names it in a toast, without opening the tool. The id is looked up among the national ids
   first and then the current region's generators, so a pinned CPF keeps working when the region
   is changed.
+- `more: true` in a manifest keeps a tool out of the Tools list until "Show more tools", the list's
+  last row, is pressed (`more-tools`, per device). It marks the tools for particular work, and the
+  ones whose everyday use the Clipboard card already covers. A search with "/", a link and a pin
+  find them either way, and Workshop is listed once a tool is installed in it.
 
 ---
 
@@ -1831,7 +1835,7 @@ the shell room derivation, the password key, the handshake transcripts and the f
   with their names on hover. Removing a device from the roster takes two presses within 3 s; the
   refresh button at the top of the people panel forgets removals, leaves every room, reconnects
   the rendezvous sockets and joins again.
-- **Finding things:** an empty feed offers Share my screen, Join with a code and See all tools;
+- **Finding things:** an empty feed offers Share my screen, Join with a code and See the tools;
   on a phone (`pointer: coarse`) joining comes first and sharing is left to the message box's
   button. Status lines nobody asked for (a device coming or going) do not scroll it away.
   The message box names who receives what is typed. "/" opens the tools list as it is typed and

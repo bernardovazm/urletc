@@ -87,6 +87,7 @@ export function registerBuiltins(): void {
       return t('password uuid random fake cpf phone')
     },
     category: 'util',
+    more: true,
     version: '0.4.0',
     icon: Dices,
     source: 'builtin',
@@ -103,6 +104,7 @@ export function registerBuiltins(): void {
       return t('Create, sign, share & run sandboxed tools')
     },
     category: 'workshop',
+    more: true,
     version: '0.1.0',
     icon: Toolbox,
     source: 'builtin',
@@ -198,6 +200,7 @@ export function registerBuiltins(): void {
       return t('image photo picture scan read translate translation')
     },
     category: 'media',
+    more: true,
     version: '0.1.0',
     icon: ScanText,
     source: 'builtin',
@@ -252,6 +255,7 @@ export function registerBuiltins(): void {
       return t('Strip HTML tags to plain text')
     },
     category: 'util',
+    more: true,
     version: '0.1.0',
     icon: CodeXml,
     source: 'builtin',
@@ -271,6 +275,7 @@ export function registerBuiltins(): void {
       return t('count words uppercase lowercase')
     },
     category: 'util',
+    more: true,
     version: '0.1.0',
     icon: Type,
     source: 'builtin',
@@ -287,6 +292,7 @@ export function registerBuiltins(): void {
       return t('Pretty-print or minify JSON')
     },
     category: 'util',
+    more: true,
     version: '0.1.0',
     icon: Braces,
     source: 'builtin',
@@ -303,6 +309,7 @@ export function registerBuiltins(): void {
       return t('Encode and decode Base64, UTF-8 safe')
     },
     category: 'util',
+    more: true,
     version: '0.1.0',
     icon: Binary,
     source: 'builtin',
@@ -322,6 +329,7 @@ export function registerBuiltins(): void {
       return t('checksum md5 sha')
     },
     category: 'util',
+    more: true,
     version: '0.2.0',
     icon: Hash,
     source: 'builtin',
@@ -341,6 +349,7 @@ export function registerBuiltins(): void {
       return t('compare difference')
     },
     category: 'util',
+    more: true,
     version: '0.1.0',
     icon: Diff,
     source: 'builtin',
@@ -360,6 +369,7 @@ export function registerBuiltins(): void {
       return t('date time clock')
     },
     category: 'util',
+    more: true,
     version: '0.1.0',
     icon: Clock,
     source: 'builtin',
@@ -398,6 +408,7 @@ export function registerBuiltins(): void {
       return t('webcam camera microphone sound test')
     },
     category: 'media',
+    more: true,
     version: '0.1.0',
     icon: SlidersHorizontal,
     source: 'builtin',
@@ -414,6 +425,7 @@ export function registerBuiltins(): void {
       return t('How long this tab has been open, and when it was opened')
     },
     category: 'util',
+    more: true,
     version: '0.1.0',
     icon: Timer,
     source: 'builtin',
@@ -473,6 +485,7 @@ export function registerBuiltins(): void {
       return t('phishing safe virus link')
     },
     category: 'util',
+    more: true,
     version: '0.2.0',
     icon: ShieldCheck,
     source: 'builtin',
@@ -533,6 +546,7 @@ export function registerBuiltins(): void {
       return t('captions video')
     },
     category: 'util',
+    more: true,
     version: '0.1.0',
     icon: Captions,
     source: 'builtin',

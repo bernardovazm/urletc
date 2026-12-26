@@ -312,6 +312,44 @@ input[type='range'] {
   padding: 0;
   accent-color: var(--fg);
 }
+/* A thin line with a small knob: the browser's own slider is the heaviest thing in any row it is
+   in. The part before the knob is not told apart, which only one engine can do without script.
+   A contrast theme keeps the browser's. */
+@media (forced-colors: none) {
+  input[type='range'] {
+    appearance: none;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+  }
+  input[type='range']::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--border-strong);
+  }
+  input[type='range']::-moz-range-track {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--border-strong);
+  }
+  input[type='range']::-webkit-slider-thumb {
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    margin-top: -4.5px;
+    border-radius: 50%;
+    background: var(--fg);
+  }
+  input[type='range']::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--fg);
+  }
+}
 /* Author CSS cannot reach the box a checkbox paints, only its tick. Monochrome, to match
    the palette instead of the browser's blue. The empty-vs-ticked contrast comes from
    `color-scheme` above. */

@@ -6872,15 +6872,20 @@ with sync_playwright() as p:
     mkp.keyboard.press('Enter')
     check('markets: a keyboard Unpin moves focus to the row that took its place',
           bool(poll_page(mkp, lambda: mkp.evaluate(MK_FOCUS)[:2] == [mk_next, 'unpin'], 5)), str(mkp.evaluate(MK_FOCUS)))
+    # Read at once: the status chip grows and shrinks as rooms connect, and the bar is fitted again.
+    MK_DONE = "() => [!document.querySelector('.menu.ticker-menu'), !!document.activeElement?.classList.contains('ticker'), !document.querySelector('.topbar .ticker-more')?.offsetParent]"
+    mk_done = [False]
     for _ in range(8):
-        if mkp.locator('.menu.ticker-menu').count() == 0:
-            break
         mk_menu.first.locator('[data-part="unpin"]').focus()
         mkp.keyboard.press('Enter')
-        mkp.wait_for_timeout(400)
-    check('markets: once everything fits the list closes and focus moves to the first ticker',
-          mkp.locator('.menu.ticker-menu').count() == 0 and mkp.evaluate(MK_FOCUS)[2]
-          and mkp.locator('.topbar .ticker-more').is_hidden(), str(mkp.evaluate(MK_FOCUS)))
+        for _ in range(8):
+            mk_done = mkp.evaluate(MK_DONE)
+            if mk_done[0]:
+                break
+            mkp.wait_for_timeout(50)
+        if mk_done[0]:
+            break
+    check('markets: once everything fits the list closes and focus moves to the first ticker', mk_done == [True, True, True], str(mk_done))
     mkp.keyboard.press('Escape')
     check('markets: no page error on the markets path', not mk_errs, ' | '.join(mk_errs)[:200])
     mkc.close()

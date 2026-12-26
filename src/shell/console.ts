@@ -2359,8 +2359,33 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const title = on ? tr('Shrink the stage back into the feed') : tr('Expand the stage to fill the window')
     expandBtn.title = title
     expandBtn.setAttribute('aria-label', title)
+    chatMissed = 0
+    syncChatBtn()
   }
   const stageMaxOn = () => document.documentElement.classList.contains('stage-max')
+  // The chat column beside an expanded stage can be put away (tokens.css, .chat-off), and stays
+  // away on this device until it is asked back. What arrives meanwhile is counted on the button.
+  let chatMissed = 0
+  const chatOff = () => document.documentElement.classList.contains('chat-off')
+  const chatBtn = button('', () => setChatOff(!chatOff()), 'ghost small stage-chat')
+  function syncChatBtn(): void {
+    chatBtn.textContent = !chatOff() ? tr('Hide chat') : chatMissed ? tr('Show chat ({n})', { n: chatMissed }) : tr('Show chat')
+    chatBtn.title = chatOff() ? tr('Show the messages beside the stage') : tr('Hide the messages beside the stage. New ones are counted here')
+  }
+  function setChatOff(off: boolean, keep = true): void {
+    document.documentElement.classList.toggle('chat-off', off)
+    chatMissed = 0
+    syncChatBtn()
+    if (keep) void setItem('stage-chat-off', off)
+  }
+  /** Something a person in the room sent has arrived. */
+  function arrived(): void {
+    markActivity()
+    if (!chatOff() || !stageMaxOn()) return
+    chatMissed++
+    syncChatBtn()
+  }
+  setChatOff((await getItem<boolean>('stage-chat-off')) ?? false, false)
   // The tile whose screen share expanded the stage, or null when the expansion is the
   // user's own. Only the tile that turned it on may turn it off, so a spontaneous share
   // never undoes a choice made by hand.
@@ -2375,7 +2400,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     tr('Expand the stage to fill the window'),
   )
   expandBtn.setAttribute('aria-label', tr('Expand the stage to fill the window'))
-  tilesHead.insertBefore(el('span', { class: 'row tight' }, [...layoutEls.map((x) => x.el), expandBtn]), tilesCollapseBtn)
+  tilesHead.insertBefore(el('span', { class: 'row tight' }, [...layoutEls.map((x) => x.el), chatBtn, expandBtn]), tilesCollapseBtn)
 
   /** A screen share arriving is the one event that re-aims the stage: it pins the source
    *  and expands the stage, but only while nothing is pinned, so a spotlight the user
@@ -4451,7 +4476,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         )
       }
       addCard(node)
-      markActivity()
+      arrived()
     },
     // A device met on two tiers at once (paired, and in the same code room) completes a
     // handshake on each. The second says nothing new, so it is left out when that same
@@ -4488,7 +4513,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         offerCards.set(`${o.peerId}:${o.id}`, card)
         addCard(card, () => o.decline())
         announce(tr('{who} wants to send you a file: {name}', { who: senderLabel(o.from), name: o.name }))
-        markActivity()
+        arrived()
       }
       if (verified.has(o.pubKeyHex)) void accept().then((ok) => ok || ask())
       else ask()
@@ -4505,7 +4530,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // Download link keeps working after the room that delivered the file is left.
       addCard(fileCard(f, provenance(tier, f.from)), () => URL.revokeObjectURL(f.url))
       announce(tr('File received: {name}', { name: f.name }))
-      markActivity()
+      arrived()
     },
     onHistoryRequest: (peerId) => {
       if (isDropped(peerId)) return // `dropped` is keyed by deviceId, so ask through the peerId helper

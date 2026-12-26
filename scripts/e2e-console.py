@@ -8111,6 +8111,27 @@ with sync_playwright() as p:
           th_b.evaluate(TH_MAX) and th_feed['feed'] and th_feed['beside'] and th_w['ta']
           and 'Send to every connected device (Enter)' in th_w['shown'] and 'Attach a file' in th_w['shown']
           and 'Attach an image' not in th_w['shown'], f'{th_feed} {th_w}')
+    TH_CHAT = '.tiles-head button.stage-chat'
+    TH_WIDE = "() => document.querySelector('.tiles-region').getBoundingClientRect().right"
+    th_right = th_b.evaluate(TH_WIDE)
+    th_b.locator(TH_CHAT).click()
+    th_h = th_b.evaluate(COMPOSER_VIS)
+    check('theater: Hide chat gives the stage its column, and leaves the live mic its mute',
+          not th_b.locator('.feed').is_visible() and not th_h['ta'] and th_h['shown'] == ['Mute your microphone']
+          and th_b.evaluate(TH_WIDE) > th_right + 250, f'{th_h} {th_right} {th_b.evaluate(TH_WIDE)}')
+    th_a.locator('.tiles-head button.stage-expand').click()
+    for _n in range(2):
+        th_a.fill('.composer textarea', f'are you there {_n}')
+        th_a.press('.composer textarea', 'Enter')
+    check('theater: and what arrives meanwhile is counted on the button',
+          bool(poll(lambda: th_b.locator(TH_CHAT).inner_text() == 'Show chat (2)', 10)), th_b.locator(TH_CHAT).inner_text())
+    th_b.locator('.tiles-head button.stage-expand').click()
+    check('theater: shrinking the stage brings the messages back, with no chat button',
+          th_b.locator('.feed').is_visible() and not th_b.locator(TH_CHAT).is_visible())
+    th_b.locator('.tiles-head button.stage-expand').click()
+    check('theater: expanded again, the chat is still hidden', not th_b.locator('.feed').is_visible() and th_b.locator(TH_CHAT).inner_text() == 'Show chat')
+    th_b.locator(TH_CHAT).click()
+    check('theater: Show chat brings it back', th_b.locator('.feed').is_visible() and th_b.evaluate(COMPOSER_VIS)['ta'])
     thctx_a.close()
     thctx_b.close()
 

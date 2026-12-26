@@ -1534,6 +1534,38 @@ button.icon.on {
   :root.stage-max .composer .bar > :not(.live-toggle):not(.beside-stage):not(.primary):not(.spacer) {
     display: none;
   }
+  /* Hide chat leaves what a narrow window does: the stage, and under it the toggles of your own
+     live mic or camera. */
+  :root.stage-max.chat-off .feed,
+  :root.stage-max.chat-off .composer :is(textarea, .tray),
+  :root.stage-max.chat-off .composer .bar > :not(.live-toggle),
+  :root.stage-max.chat-off .composer-wrap:not(:has(.live-toggle:not(.hidden))) {
+    display: none;
+  }
+  :root.stage-max.chat-off .center {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root.stage-max.chat-off .center > .tiles-region {
+    grid-row: 1;
+  }
+  :root.stage-max.chat-off .center > .composer-wrap {
+    grid-column: 1;
+    padding: 0 0 0.5rem;
+    border-left: 0;
+  }
+  :root.stage-max.chat-off .composer {
+    width: max-content;
+    padding: 0.2rem;
+  }
+}
+/* There is a chat to hide only where one is beside the stage. */
+.stage-chat {
+  display: none;
+}
+@media (min-width: 1000px) and (min-aspect-ratio: 5/4) {
+  :root.stage-max .stage-chat {
+    display: inline-flex;
+  }
 }
 :root.stage-max .tiles.stage {
   max-width: 100%;

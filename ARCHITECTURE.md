@@ -2343,8 +2343,8 @@ than through Vercel.
   people who run it (`src/core/metrics.ts`). It does nothing until analytics is enabled for
   the project in Vercel's dashboard, and nothing on previews, forks or local builds. A view is
   counted under a fixed class rebuilt by `countedPath` (`src/core/metrics-core.mjs`): `/`,
-  `/room`, `/read`, `/live` or `/pair` for the kind of link the page opened at, and `/t/<id>`
-  when a built-in tool opens. Automatic tracking is off and every view passes `beforeSend`,
+  `/room`, `/read`, `/live` or `/pair` for the kind of link the page opened at, `/t/<id>`
+  when a built-in tool opens, and `/t/screen` when a screen is shared. Automatic tracking is off and every view passes `beforeSend`,
   since Vercel's script otherwise reports `location.href`, fragment included, and room keys
   live in the fragment. The script and its endpoints are under `/_vercel/insights/`,
   same-origin, so `script-src` and `connect-src` need no new origin and the Trusted Types

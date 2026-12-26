@@ -3247,7 +3247,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const tile = addStageTile({ peerId: null, kind, label: sourceLabel(null, kind), stream, localMuted: true })
     if (kind === 'screen') {
       screenTookStage(tile)
-      void worked()
+      countView(SCREEN_ENTRY)
     }
     // The browser ends a source on its own: the "Stop sharing" bar, the OS sharing
     // indicator, an unplugged camera. None of those pass through the stop controls, and a

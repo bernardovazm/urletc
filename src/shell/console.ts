@@ -3679,6 +3679,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         () => {
           savePins(pinned ? toolPins.filter((x) => x !== id) : [...toolPins, id])
           renderItems()
+          // The rows are new ones: with the focus gone, a list opened by typing "/" would close.
+          const row = [...menu.querySelectorAll<HTMLElement>('.tool-open')].find((x) => x.dataset.tool === id)
+          ;(row?.nextElementSibling as HTMLElement | null | undefined)?.focus()
         },
         'ghost icon sm pin-toggle',
         pinned ? tr('Take {name} off the topbar', { name }) : tr('Put {name} on the topbar', { name }),

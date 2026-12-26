@@ -999,7 +999,7 @@ with sync_playwright() as p:
     page.locator('.gen-flyout').hover()
     page.wait_for_timeout(700)
     check('flyout stays while hovered', page.locator('.gen-flyout').count() == 1)
-    page.mouse.move(640, 650)  # over the composer, safely outside both menu and flyout
+    page.mouse.move(150, 700)  # left of both the menu and the flyout
     try:
         page.wait_for_selector('.gen-flyout', state='detached', timeout=4000)
     except Exception:
@@ -6370,6 +6370,7 @@ with sync_playwright() as p:
           and pin_toggle('Base64').get_attribute('aria-pressed') == 'true'
           and pin_toggle('Base64').locator('svg.ico.filled').count() == 1,
           '%r' % pin_toggle('Base64').get_attribute('title'))
+    check('pin: and keeps the focus', pp.evaluate("document.activeElement.getAttribute('aria-label')") == 'Pin Base64')
     pp.keyboard.press('Escape')
     pp.wait_for_timeout(300)
     pp.locator('.topbar button.tool-pin[data-tool="base64"]').click()

@@ -90,6 +90,44 @@ export function watchMotion(track: MediaStreamTrack, now: number, r: Reading): v
   if (s.mode === 'auto') hint(track, noteMotion(s, now, r) ? 'motion' : '')
 }
 
+// --- Sound ---
+// Left alone, Chromium codes any sound as speech: Opus in mono at 32 kbit/s, and once a twentieth of
+// the packets are lost it narrows what is heard to make room for a second copy of it.
+
+/** Marks a track as music rather than speech, before it is sent. */
+export function markSound(stream: MediaStream): void {
+  for (const track of stream.getAudioTracks()) if ('contentHint' in track) track.contentHint = 'music'
+}
+export const isSound = (track: MediaStreamTrack | null | undefined): boolean => track?.kind === 'audio' && track.contentHint === 'music'
+/** Bits for the sound of a share, stereo. `link` is what the connection is thought to carry, 0 when
+ *  unknown: on a poor one the picture needs them more. */
+export const soundBits = (mode: ShareMode, relayed: boolean, link: number): number => (link > 0 && link < 800_000 ? 64_000 : relayed ? 96_000 : mode === 'max' ? 256_000 : 160_000)
+
+/** A description with the Opus parameters of each audio section passed through `edit`, which gets the
+ *  section's mid. They say what the side that made the description wants to receive. */
+export function opusLines(sdp: string, edit: (params: string[], mid: string) => string[]): string {
+  return sdp
+    .split(/^(?=m=)/m)
+    .map((section) => {
+      if (!section.startsWith('m=audio')) return section
+      const mid = /^a=mid:(\S+)/m.exec(section)?.[1] ?? ''
+      const type = /^a=rtpmap:(\d+) opus\/48000\/2/im.exec(section)?.[1]
+      return section.replace(
+        new RegExp(`^(a=fmtp:${type} )(.*?)(\r?)$`, 'm'),
+        (_line, head: string, params: string, end: string) => head + edit(params.split(';'), mid).join(';') + end,
+      )
+    })
+    .join('')
+}
+/** Both channels are asked for: without it Chromium decodes to one. */
+export const wantStereo = (params: string[]): string[] => (params.includes('stereo=1') ? params : [...params, 'stereo=1'])
+/** What the other side asks for, read for what goes there: both channels and no second copy for the
+ *  sound of a share, and speech as it always was for a microphone. */
+export const sendAs = (params: string[], sound: boolean): string[] => [
+  ...params.filter((p) => !/^stereo=/.test(p) && !(sound && /^useinbandfec=/.test(p))),
+  ...(sound ? ['stereo=1'] : []),
+]
+
 // --- The target ---
 export interface Target {
   /** The picture may not stutter: frames are kept and pixels given up. */

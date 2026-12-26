@@ -5181,6 +5181,9 @@ with sync_playwright() as p:
     check('screen share asks for a window its own sound and leaves the room out of system sound',
           dm_opts.get('windowAudio') == 'window' and dm_opts.get('systemAudio') == 'include'
           and (dm_opts.get('audio') or {}).get('restrictOwnAudio') is True, str(dm_opts))
+    check('and asks for the sound as it is played, in stereo, with nothing a microphone needs done to it',
+          all(dm_opts['audio'].get(k) is False for k in ('echoCancellation', 'noiseSuppression', 'autoGainControl'))
+          and dm_opts['audio'].get('channelCount') == {'ideal': 2}, str(dm_opts))
     check('the same button then stops it',
           TOP_SCREEN.inner_text() == 'Stop sharing' and TOP_SCREEN.get_attribute('aria-pressed') == 'true',
           '%r pressed=%r' % (TOP_SCREEN.inner_text(), TOP_SCREEN.get_attribute('aria-pressed')))
@@ -8235,10 +8238,39 @@ with sync_playwright() as p:
       for (const c of window.__pcs) if (c.connectionState === 'connected') (await c.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === kind) n += r.packetsReceived })
       return n
     }"""
+    # Each screen has a sound of its own on either side.
+    SCREEN_SOUND = FAKE_SCREEN + """
+      const bare = navigator.mediaDevices.getDisplayMedia
+      navigator.mediaDevices.getDisplayMedia = async () => {
+        const s = await bare(), a = new AudioContext(), both = a.createChannelMerger(2), out = new MediaStreamAudioDestinationNode(a, { channelCount: 2 })
+        for (const [side, f] of [[0, 440], [1, 900]]) { const o = a.createOscillator(); o.frequency.value = f; o.connect(both, 0, side); o.start() }
+        both.connect(out)
+        s.addTrack(out.stream.getAudioTracks()[0])
+        return s
+      }
+    """
+    # [[left at 440 Hz, left at 900], [right at 440, right at 900]] of the screen on the stage, in dB.
+    HEARD = """async () => {
+      const t = document.querySelector('.tiles .stage-tile.kind-screen video')?.srcObject?.getAudioTracks()[0]
+      if (!t) return null
+      const x = new AudioContext(), split = x.createChannelSplitter(2)
+      x.createMediaStreamSource(new MediaStream([t])).connect(split)
+      const sides = [0, 1].map((n) => { const a = x.createAnalyser(); a.fftSize = 8192; a.smoothingTimeConstant = 0; split.connect(a, n); return a })
+      await new Promise((r) => setTimeout(r, 1000))
+      const got = sides.map((a) => { const d = new Float32Array(a.frequencyBinCount); a.getFloatFrequencyData(d); return [440, 900].map((f) => { const i = Math.round(f / (x.sampleRate / 8192)); return Math.round(Math.max(...d.slice(i - 6, i + 7), -200)) }) })
+      await x.close()
+      return got
+    }"""
+    # What each sound sent goes out as: [its Opus parameters, bits a second].
+    SOUNDS_OUT = """async () => {
+      const out = []
+      for (const c of window.__pcs) if (c.connectionState === 'connected') for (const from of c.getSenders()) if (from.track?.kind === 'audio') { const s = await from.getStats(); s.forEach((r) => { if (r.type === 'outbound-rtp') out.push([s.get(r.codecId)?.sdpFmtpLine, r.targetBitrate]) }) }
+      return out
+    }"""
     ao_ctx = [browser.new_context(viewport={'width': 900, 'height': 800}, permissions=['microphone', 'camera']) for _ in range(2)]
     ao = []
     for _c in ao_ctx:
-        _c.add_init_script(LAG + FAKE_SCREEN + COVER_OFF)
+        _c.add_init_script(LAG + SCREEN_SOUND + COVER_OFF)
         ao.append(_c.new_page())
         ao[-1].goto(f'{BASE}/#/join/{AT_ONCE}')
         ao[-1].wait_for_selector('.composer', timeout=30000)
@@ -8261,6 +8293,17 @@ with sync_playwright() as p:
     ao_scr = poll(lambda: ao[0].locator('.tiles .stage-tile.kind-screen').count() == 1 and ao[0].evaluate(GOT, 'video') > 10, 20)
     ao_mic = poll(lambda: ao[1].evaluate(GOT, 'audio') > ao_was + 10, 20)
     check('at once: and so do the next two', bool(ao_scr) and bool(ao_mic), str((ao_scr, ao_mic)))
+
+    # --- what the sound of a share and a microphone go out as ---
+    # Chromium's own choice for both is one channel of 32 kbit/s, coded as speech.
+    ao_heard = poll(lambda: (lambda h: h if h and h[0][0] > -60 and h[1][1] > -60 else None)(ao[0].evaluate(HEARD)), 15) or ao[0].evaluate(HEARD)
+    check('share sound: left and right arrive apart', bool(ao_heard) and ao_heard[0][0] - ao_heard[0][1] > 40 and ao_heard[1][1] - ao_heard[1][0] > 40, str(ao_heard))
+    ao_out = poll(lambda: (lambda s: s if any(x[1] == 160000 for x in s) else None)(ao[1].evaluate(SOUNDS_OUT)), 15) or ao[1].evaluate(SOUNDS_OUT)
+    check('share sound: 160 kbit/s of stereo, with no second copy taking from it',
+          any(x[1] == 160000 and 'stereo=1' in (x[0] or '') and 'useinbandfec' not in x[0] for x in ao_out), str(ao_out))
+    ao_mic_out = ao[0].evaluate(SOUNDS_OUT)
+    check('a microphone still goes out as speech',
+          bool(ao_mic_out) and all('useinbandfec=1' in (x[0] or '') and 'stereo' not in x[0] and x[1] <= 40000 for x in ao_mic_out), str(ao_mic_out))
     for _c in ao_ctx:
         _c.close()
 

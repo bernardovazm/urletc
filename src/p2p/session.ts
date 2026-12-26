@@ -30,7 +30,26 @@ import { ManifestSchema, verifyManifest, type Manifest } from '../workshop/manif
 import { normalizeJoinCode } from './discovery'
 import { SecureChannel, type SealedMessage } from './ratchet'
 import { deploymentRelay, validateIceServers } from './turn'
-import { canClimb, isBlocky, isMoving, noteRate, pickHardware, rung, sentRates, shareMode, targetFor, watchMotion, type SentRate, type SourceClass, type Target } from './uplink'
+import {
+  canClimb,
+  isBlocky,
+  isMoving,
+  isSound,
+  noteRate,
+  opusLines,
+  pickHardware,
+  rung,
+  sendAs,
+  sentRates,
+  shareMode,
+  soundBits,
+  targetFor,
+  wantStereo,
+  watchMotion,
+  type SentRate,
+  type SourceClass,
+  type Target,
+} from './uplink'
 
 // Trystero namespace. Every room id derives from it, so changing this value moves the
 // whole app to a fresh namespace and older clients can no longer see newer ones.
@@ -151,7 +170,7 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
     // pending one, which keeps the data channel and gathers again (Trystero 0.26 does the
     // same).
     override setLocalDescription(description?: RTCLocalSessionDescriptionInit): Promise<void> {
-      const set = this.describe(description)
+      const set = this.hasAudio() ? this.described.then(() => this.describe(description)) : this.describe(description)
       this.described = set.then(
         () => {
           for (const [, id, uri] of (this.localDescription?.sdp ?? '').matchAll(EXTMAP)) this.extensions.set(id, uri)
@@ -163,6 +182,7 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
 
     private describe(description?: RTCLocalSessionDescriptionInit): Promise<void> {
       if (description?.type === 'rollback' && this.signalingState === 'have-local-offer' && !this.remoteDescription) return Promise.resolve()
+      if (!description && this.hasAudio()) return this.describeSound()
       if (description || this.localDescription) return super.setLocalDescription(description)
       if (this.signalingState !== 'stable') return super.createAnswer().then((d) => super.setLocalDescription(d))
       this.offering ??= super
@@ -170,6 +190,21 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
         .then((d) => super.setLocalDescription(d))
         .finally(() => (this.offering = null))
       return this.offering
+    }
+
+    // The one way to ask for stereo is the text of the description, which takes two steps where the
+    // browser has one. The next local description and a remote offer wait for this.described, so
+    // that each still finds the state it would have found.
+    private async describeSound(): Promise<void> {
+      try {
+        const made = await (this.signalingState === 'have-remote-offer' ? super.createAnswer() : super.createOffer())
+        await super.setLocalDescription({ type: made.type, sdp: opusLines(made.sdp ?? '', wantStereo) })
+      } catch {
+        await super.setLocalDescription()
+      }
+    }
+    private hasAudio(): boolean {
+      return this.getTransceivers().some((t) => t.receiver.track.kind === 'audio')
     }
 
     // Two sides that start a source at the same moment both make an offer, and one of them takes
@@ -180,10 +215,12 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
     // that give a number of ours another meaning are left out before the browser sees them. An
     // extension left out of an answer is not used, and media flows without any of them.
     override async setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
-      if (description.type !== 'offer') return super.setRemoteDescription(description)
-      await this.described
-      const sdp = description.sdp?.replace(EXTMAP, (line, id: string, uri: string) => ((this.extensions.get(id) ?? uri) === uri ? line : ''))
-      return super.setRemoteDescription({ type: 'offer', sdp })
+      if (description.type === 'offer') await this.described
+      else if (description.type === 'rollback') return super.setRemoteDescription(description)
+      let sdp = description.sdp ?? ''
+      if (description.type === 'offer') sdp = sdp.replace(EXTMAP, (line, id: string, uri: string) => ((this.extensions.get(id) ?? uri) === uri ? line : ''))
+      const sounds = new Set(this.getTransceivers().flatMap((t) => (isSound(t.sender.track) ? [t.mid] : [])))
+      return super.setRemoteDescription({ type: description.type, sdp: opusLines(sdp, (params, mid) => sendAs(params, sounds.has(mid))) })
     }
     /** What each header extension number stands for in the descriptions this side has set. */
     private readonly extensions = new Map<string, string>()
@@ -2083,6 +2120,7 @@ export async function joinRoomSession(opts: {
     }
     const live = new Set<string>()
     const sending: Array<{ peerId: string; sender: RTCRtpSender; track: MediaStreamTrack; kind: SourceClass }> = []
+    const sounds: Array<{ peerId: string; sender: RTCRtpSender; picture: MediaStreamTrack }> = []
     const viewers = new Map<string, number>() // by track id
     for (const [peerId, pc] of Object.entries(conns)) {
       let senders: RTCRtpSender[]
@@ -2093,13 +2131,17 @@ export async function joinRoomSession(opts: {
       }
       for (const sender of senders) {
         const track = sender.track
-        if (!track || track.kind !== 'video' || track.readyState !== 'live') continue
+        if (!track || track.readyState !== 'live') continue
+        const picture = isSound(track) && [...activeStreams.keys()].find((s) => s.getTracks().includes(track))?.getVideoTracks()[0]
+        if (picture) sounds.push({ peerId, sender, picture })
+        if (track.kind !== 'video') continue
         const kind = classOf(track)
         if (!kind) continue
         sending.push({ peerId, sender, track, kind })
         viewers.set(track.id, (viewers.get(track.id) ?? 0) + 1)
       }
     }
+    const links = new Map<string, number>() // what each connection is thought to carry
     for (const { peerId, sender, track, kind } of sending) {
       const now = Date.now()
       const key = `${peerId}|${track.id}`
@@ -2125,6 +2167,7 @@ export async function joinRoomSession(opts: {
         adaptState.set(key, st)
       }
       const s = await readOutbound(sender)
+      if (s?.bps && now - st.since > ADAPT_SETTLE) links.set(peerId, s.bps)
       // Counters that went back belong to an encoder made anew: this reading is its first.
       const before = st.last && s && (s.frames < st.last.frames || s.bytes < st.last.bytes) ? null : st.last
       // A tick out of turn (a viewer joined) only asserts the target: half a second says nothing.
@@ -2211,6 +2254,10 @@ export async function joinRoomSession(opts: {
       await applyTarget(sender, st, target, width, height)
     }
     for (const key of adaptState.keys()) if (!live.has(key)) adaptState.delete(key)
+    for (const { peerId, sender, picture } of sounds) {
+      const maxBitrate = soundBits(shareMode(picture), !!peers.get(peerId)?.info.relay, links.get(peerId) ?? 0)
+      if (sender.getParameters().encodings?.[0]?.maxBitrate !== maxBitrate) await write(sender, (p) => p.encodings.forEach((e) => (e.maxBitrate = maxBitrate)))
+    }
   }
 
   let adaptAgain = false

@@ -46,6 +46,10 @@ const {
   registrableDomain,
   targetFor,
   bitsFor,
+  soundBits,
+  opusLines,
+  wantStereo,
+  sendAs,
   rung,
   canClimb,
   noteMotion,
@@ -651,6 +655,24 @@ for (const [host, site] of [
   ['com.pt', 'com.pt'],
 ])
   check(`${host} belongs to ${site}`, registrableDomain(host) === site, registrableDomain(host))
+
+// ---------- the sound of a share ----------
+{
+  const opus = (mid, params) => `m=audio 9 UDP/TLS/RTP/SAVPF 111 63\r\na=mid:${mid}\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 ${params}\r\na=rtpmap:63 red/48000/2\r\na=fmtp:63 111/111\r\n`
+  const video = 'm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:2\r\na=rtpmap:96 VP8/90000\r\na=fmtp:96 max-fs=1\r\n'
+  const speech = 'minptime=10;useinbandfec=1'
+  const sdp = `v=0\r\ns=-\r\n${opus(0, speech)}${video}${opus(3, speech)}`
+  check('sound: both channels are asked for in every audio section and nothing else changes', opusLines(sdp, wantStereo) === sdp.replaceAll(speech, `${speech};stereo=1`), opusLines(sdp, wantStereo))
+  check('sound: asked for once', opusLines(opusLines(sdp, wantStereo), wantStereo) === opusLines(sdp, wantStereo))
+  const asked = opusLines(sdp, wantStereo)
+  check(
+    'sound: a share goes out in stereo without a second copy, and a microphone as speech',
+    opusLines(asked, (p, mid) => sendAs(p, mid === '3')) === `v=0\r\ns=-\r\n${opus(0, speech)}${video}${opus(3, 'minptime=10;stereo=1')}`,
+  )
+  check('sound: a description without sound stays as it is', opusLines(`v=0\r\n${video}`, wantStereo) === `v=0\r\n${video}`)
+  check('sound: 160 kbit/s, 256 at the best quality', soundBits('auto', false, 0) === 160_000 && soundBits('detail', false, 5_000_000) === 160_000 && soundBits('max', false, 5_000_000) === 256_000)
+  check('sound: less through a relay and on a poor link', soundBits('max', true, 2_000_000) === 96_000 && soundBits('max', false, 500_000) === 64_000)
+}
 
 // ---------- what a shared picture is asked to be ----------
 const share = (over = {}) => targetFor({ kind: 'screen', mode: 'auto', moving: false, width: 2560, height: 1440, viewers: 1, relayed: false, hardware: false, ...over })

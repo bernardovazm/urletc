@@ -35,6 +35,9 @@ const split = () => t('Chrome, Edge and Brave capture the audio of a shared tab.
  *   platform has it.
  * - restrictOwnAudio: that system sound leaves out what this tab plays, the room's own
  *   voices, which would otherwise reach the room again as an echo.
+ * - echoCancellation, noiseSuppression, autoGainControl off and two channels: Chromium treats
+ *   shared sound as a microphone unless told not to, on by default and in mono, and what is
+ *   made to pull a voice out of a room takes music for noise.
  * - selfBrowserSurface 'exclude': this tab is left out of the list. Sharing it shows the
  *   stage inside itself, endlessly, and it is never what anyone meant to pick.
  * - surfaceSwitching 'include': Chrome offers "Share this tab instead" on its bar, so the
@@ -42,7 +45,7 @@ const split = () => t('Chrome, Edge and Brave capture the audio of a shared tab.
  */
 export const DISPLAY_MEDIA_OPTIONS = {
   video: { frameRate: { ideal: 60, max: 60 } },
-  audio: { restrictOwnAudio: true },
+  audio: { restrictOwnAudio: true, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } },
   windowAudio: 'window',
   systemAudio: 'include',
   selfBrowserSurface: 'exclude',

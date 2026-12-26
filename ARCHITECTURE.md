@@ -1912,6 +1912,20 @@ the shell room derivation, the password key, the handshake transcripts and the f
   media still honours section 5.4: trusted tiers only, never nearby. Deferred and not built:
   virtual-camera output and directed one-way push/pull
   tokens, since all peers here authenticate and view-only is a role rather than a token.
+- **The sound of a share.** Chromium treats shared sound as a microphone unless told not to: echo
+  cancellation, noise suppression and automatic gain on, in mono, then Opus coded as speech at
+  32 kbit/s, which it narrows further once a twentieth of the packets are lost, to fit a second
+  copy. Measured 2026-12-26 in Chromium 159 with a tab playing 440 Hz and 9 kHz on the left, 900 Hz
+  and 13 kHz on the right: the viewer got all four on both sides, 25 dB quieter than now. The
+  capture now asks for none of that and two channels (`DISPLAY_MEDIA_OPTIONS`), and the track is
+  marked `contentHint: 'music'`. The Opus parameters in a description say what its maker wants to
+  receive, and the text of the description is the only way to set them, so the connection class in
+  `session.ts` edits both: its own ask for stereo, without which the browser decodes to one
+  channel, and the other side's are read per track, `stereo=1` without `useinbandfec` for the sound
+  of a share and as before for a microphone. The bitrate is 160 kbit/s, 256 at Maximum quality, 96
+  through a relay and 64 on a link under 800 kbit/s (`soundBits`). A viewer on an earlier version
+  gets the better sound in mono. Where `restrictOwnAudio` does nothing (Windows 10), sharing the
+  whole system's sound also carries the room's voices, which the echo canceller used to take out.
 - **What a shared picture is asked to be** (`src/p2p/uplink.ts` decides, the loop in `session.ts`
   measures every 2 s and writes the sender's parameters). Left alone, Chromium stops at 2.5 Mb/s
   for anything above 960x540, keeps a screen's size and drops its frames; `'balanced'` means

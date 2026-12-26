@@ -79,7 +79,7 @@ import { ensurePersonalSecret, onSecretReplaced, pairLink, personalRoom, resetPe
 import type { Link, LogRecord, PageMessage, RoomLog } from '../p2p/log'
 import { cleanFileName } from '../p2p/name-core.mjs'
 import type { ChatMessage, HistoryRecord, InviteSignal, PeerTransport, ReceivedFile, RoomSession, RosterPeer, SessionEvents, TransportState } from '../p2p/session'
-import { sentRates, setShareMode, shareMode, type ShareMode } from '../p2p/uplink'
+import { markSound, sentRates, setShareMode, shareMode, type ShareMode } from '../p2p/uplink'
 import { setTransientGuard } from '../tools/close-guard'
 import { markActivity } from './attention'
 import type { CaptionsHandle } from './captions'
@@ -3352,6 +3352,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const Controller = (globalThis as { CaptureController?: new () => { setFocusBehavior(b: string): void } }).CaptureController
     const controller = Controller ? new Controller() : undefined
     const stream = await navigator.mediaDevices.getDisplayMedia({ ...DISPLAY_MEDIA_OPTIONS, ...(controller ? { controller } : {}) } as DisplayMediaStreamOptions)
+    markSound(stream)
     try {
       controller?.setFocusBehavior('no-focus-change')
     } catch {

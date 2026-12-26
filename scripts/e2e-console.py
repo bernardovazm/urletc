@@ -3572,20 +3572,24 @@ with sync_playwright() as p:
     # reason or fails forever. Fetched out of band through Playwright's request context,
     # so choosing the sample is independent of what the page can reach.
     OPENPHISH = 'https://raw.githubusercontent.com/openphish/public_feed/main/feed.txt'
-    sample, feed_lines = None, 0
-    try:
-        fr = page.request.get(OPENPHISH, timeout=30000)
-        if fr.ok:
-            for ln in fr.text().splitlines():
-                ln = ln.strip()
-                if ln.startswith(('http://', 'https://')) and ' ' not in ln:
-                    feed_lines += 1
-                    if sample is None:
-                        sample = ln
-    except Exception:
-        sample = None
-    check('url-check: the OpenPhish feed is reachable and non-empty', bool(sample) and feed_lines > 10,
-          f'{feed_lines} usable lines')
+    # Asked again after a pause: one refused request there says nothing about the app.
+    sample, feed_lines, feed_said = None, 0, []
+    for _wait in (0, 5, 20, 60):
+        page.wait_for_timeout(_wait * 1000)
+        try:
+            fr = page.request.get(OPENPHISH, timeout=30000)
+            feed_said.append(fr.status)
+            lines = [ln.strip() for ln in fr.text().splitlines()] if fr.ok else []
+        except Exception as e:
+            feed_said.append(type(e).__name__)
+            continue
+        listed = [ln for ln in lines if ln.startswith(('http://', 'https://')) and ' ' not in ln]
+        feed_lines = len(listed)
+        if feed_lines > 10:
+            sample = listed[0]
+            break
+    check('url-check: the OpenPhish feed is reachable and non-empty', bool(sample),
+          f'{feed_lines} usable lines, answers {feed_said}')
     sample_host = re.sub(r'^https?://', '', sample or '').split('/')[0].split(':')[0] if sample else ''
 
     # Every structural trick at once: credentials before the @, a brand in a subdomain, a

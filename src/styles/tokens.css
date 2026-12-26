@@ -1045,14 +1045,25 @@ button.refresh-rooms.busy > .ico {
   font-size: 0.78rem;
   flex: none;
 }
-/* A volume control leaves no width for the name, so there the controls take a line of their
-   own. In the other rows the name wraps before the buttons do. */
-.peer:has(input[type='range']) {
+/* The name wraps before the buttons beside it do. Sound takes a line of its own, under the name:
+   its mute icon starts where the name does and its slider ends where the buttons do. */
+.peer:has(.sound) {
   flex-wrap: wrap;
+}
+.peer .sound {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  gap: 0.25rem;
+  padding-inline: calc(8px + 28px + 2 * 0.5rem - 6px) 6px;
+}
+.peer .sound input[type='range'] {
+  flex: 1;
+  min-width: 0;
 }
 /* The state goes under the name: beside it, the name had 70px and broke at every hyphen. */
 .peer .who {
-  flex: 1 1 7rem;
+  flex: 1 1 0;
   min-width: 0;
 }
 /* Generated names (three hyphenated parts) tell devices apart only whole, so a longer one wraps
@@ -1091,9 +1102,6 @@ button.refresh-rooms.busy > .ico {
   align-items: center;
   gap: 0.05rem;
   margin-inline-start: auto;
-}
-.peer input[type='range'] {
-  width: 56px;
 }
 .dot {
   width: 8px;

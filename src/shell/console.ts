@@ -1536,6 +1536,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const who = peerLabel(p, tier)
     const isVerified = verified.has(p.pubKeyHex)
     const ctl = el('div', { class: 'ctl' })
+    const sound = el('div', { class: 'sound' })
     if (media.length) {
       const showMuted = (muted: boolean) => {
         setLabel(muteBtn, icon(muted ? VolumeX : Volume2))
@@ -1573,7 +1574,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       vol.addEventListener('input', () => {
         for (const m of media) m.volume = Number(vol.value)
       })
-      ctl.append(muteBtn, vol)
+      sound.append(muteBtn, vol)
     }
     // The link button that answers "do I have to connect to these, and how". A presence peer
     // is already WebRTC-connected and authenticated, which is how the fingerprint next to it
@@ -1613,6 +1614,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         ...(states.length ? [el('div', { class: 'peer-states' }, states)] : []),
       ]),
       ctl,
+      ...(media.length ? [sound] : []),
     ])
   }
 

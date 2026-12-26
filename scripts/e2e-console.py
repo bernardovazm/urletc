@@ -5920,6 +5920,17 @@ with sync_playwright() as p:
         rm_fit = rm_b.evaluate("() => { const r = document.querySelector('.sidebar .peer:has(input[type=range])'), n = r.querySelector('.name');"
                                " return [r.scrollWidth <= r.clientWidth, Math.round(n.getBoundingClientRect().height / parseFloat(getComputedStyle(n).lineHeight))] }")
         check('a row with a volume control fits, its name still on one line', rm_fit == [True, 1], str(rm_fit))
+        rm_vrow = rm_b.evaluate(RM_ROWS)
+        check('and its buttons stay beside the name', bool(rm_vrow) and all(r == [True, 1] for r in rm_vrow), str(rm_vrow))
+        rm_b.evaluate("document.documentElement.style.fontSize = '20px'")
+        rm_vrow = rm_b.evaluate(RM_ROWS)
+        rm_b.evaluate("document.documentElement.style.fontSize = ''")
+        check('with larger text too', bool(rm_vrow) and all(r[0] for r in rm_vrow), str(rm_vrow))
+        rm_line = rm_b.evaluate("() => { const r = document.querySelector('.sidebar .peer:has(input[type=range])'), box = (q) => r.querySelector(q).getBoundingClientRect();"
+                                " const [n, c, m, v] = [box('.name'), box('.ctl'), box('.sound svg'), box('.sound input')];"
+                                " return [Math.round(m.left - n.left), Math.round(c.right - v.right), m.top >= n.bottom, Math.round(v.width)] }")
+        check('its sound is a line under the name, from where the name starts to where the buttons end',
+              abs(rm_line[0]) <= 1 and 0 <= rm_line[1] <= 8 and rm_line[2] and rm_line[3] >= 90, str(rm_line))
         rm_vol.fill('0.3')
         rm_b.locator('.sidebar .peer button[title^="Mute "]').click()
         rm_new = 'rn' + os.urandom(3).hex()

@@ -82,7 +82,7 @@ import type { ChatMessage, HistoryRecord, InviteSignal, PeerTransport, ReceivedF
 import { setTransientGuard } from '../tools/close-guard'
 import { markActivity } from './attention'
 import type { CaptionsHandle } from './captions'
-import { worked } from './coffee'
+import { streamed, worked } from './coffee'
 import { createContext } from './context'
 import { currentId, registry, type RoomCaps, type ToolManifest, type ToolModule } from './registry'
 import type { AiChat, AiHost, FeedItem } from './ai/types'
@@ -2492,6 +2492,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   /** Own tiles' audience counts, refreshed with the roster; a tile gone from the page drops out. */
   const audienceSyncs = new Set<() => void>()
+  /** How long somebody got each screen of ours: the time so far, and since when they do now. */
+  const got = new WeakMap<MediaStream, { ms: number; since: number }>()
+  const countGot = (stream: MediaStream, now: boolean): number => {
+    const { ms, since } = got.get(stream) ?? { ms: 0, since: 0 }
+    const sum = ms + (since ? Date.now() - since : 0)
+    got.set(stream, { ms: sum, since: now ? Date.now() : 0 })
+    return sum
+  }
   const syncAudience = () => {
     for (const f of [...audienceSyncs]) f()
     syncStageInvite()
@@ -2682,6 +2690,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           }
           built = true
           const names = audience()
+          if (opts.kind === 'screen') countGot(opts.stream, names.length > 0)
           reach.replaceChildren(icon(Eye, 'xs'), String(names.length))
           reach.title = names.length
             ? tr('Goes to {names}. Devices other than yours show it covered until they press Show.', {
@@ -3444,8 +3453,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     syncMediaButtons()
   }
 
+  // A screen somebody got for this long was a stream, and not a try.
+  const STREAM_MS = 60_000
   /** Stop one own stream (leave others running). */
   function unpublish(stream: MediaStream) {
+    if (countGot(stream, false) >= STREAM_MS) void streamed()
     for (const sess of mediaTiers()) sess.removeMedia(stream)
     stream.getTracks().forEach((t) => t.stop())
     if (captions?.stream === stream) endCaptions() // its clone would keep the mic open

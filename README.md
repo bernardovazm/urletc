@@ -109,8 +109,11 @@ validation, the relay check and the `relay` roster badge.
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md): prerequisites, pre-pull-request checks,
   conventions.
 - [`SECURITY.md`](./SECURITY.md): private vulnerability reporting.
-- [GitHub Sponsors](https://github.com/sponsors/bernardovazm) and
-  [Buy Me a Coffee](https://buymeacoffee.com/bernardovazm): funding for the project.
+
+## Support
+
+[GitHub Sponsors](https://github.com/sponsors/bernardovazm) or
+[Buy Me a Coffee](https://buymeacoffee.com/bernardovazm).
 
 ## License
 

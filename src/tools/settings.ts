@@ -3,7 +3,7 @@ import { OCR_MODE_EVENT, getOcrMode, getTranslateMode, setOcrMode, setTranslateM
 import { disablePassphrase, enablePassphrase, getItem, getStoreMode, lockAll, removeItem, setItem, wipeAll } from '../core/store'
 import { relayOnlyAtLoad } from '../p2p/policy'
 import { checkRelay, deploymentRelay, describeRelay, parseIceServers, validateIceServers, type RelayCheck } from '../p2p/turn'
-import { coffeeLink, inEnglish } from '../shell/coffee'
+import { coffeeLink } from '../shell/coffee'
 import type { ToolModule } from '../shell/registry'
 import { currentTheme, toggleTheme } from '../shell/theme'
 import { button, el, toast } from '../shell/ui'
@@ -381,7 +381,8 @@ const tool: ToolModule = {
           el('a', { href: SOURCE, target: '_blank', rel: 'noopener noreferrer', text: t('Source code') }),
           ' · ',
           el('a', { href: SPONSOR, target: '_blank', rel: 'noopener noreferrer', text: t('Sponsor') }),
-          ...(inEnglish() ? [' · ', coffeeLink()] : []),
+          ' · ',
+          coffeeLink(),
         ]),
       )
     }

@@ -1823,10 +1823,12 @@ the shell room derivation, the password key, the handshake transcripts and the f
   sends the ones still waiting. Connect lists joining, inviting and pairing first, shows either
   link as a QR code drawn by `src/shell/qr.ts` (byte mode, level M, versions 1 to 10), and puts
   going offline last.
-- **Support:** Settings ends with the source and sponsor links. With browser and page both in
-  English, and nowhere else, Buy Me a Coffee stands beside them and one notice asks for it, once
-  per browser, after something worked on three different days (a message or file delivered, a
-  screen shared, an AI answer) and never over a call or a shared screen (`src/shell/coffee.ts`).
+- **Support:** Settings ends with the source, sponsor and Buy Me a Coffee links. With browser and
+  page both in English, one notice asks for a coffee, once per browser: when a screen share that
+  somebody got for a minute or more ends, or after something else worked on three different days (a
+  message or file delivered, an AI answer). It waits for a call or another share to end, gives way
+  to one begun under it within seconds, and waits for the tab to be looked at, since a share is
+  often stopped from the browser's own bar (`src/shell/coffee.ts`).
 - **VoIP and screen-share:** `getUserMedia` and `getDisplayMedia` (HTTPS is satisfied;
   `getDisplayMedia` is missing in every Android browser and in iOS Safari before 27, where no
   screen button is built). Lazy-acquire tracks

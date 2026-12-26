@@ -1872,7 +1872,7 @@ with sync_playwright() as p:
           about.count() == 1 and about_links == [
               ['Source code', 'https://github.com/bernardovazm/urletc', '_blank', 'noopener noreferrer'],
               ['Sponsor', 'https://github.com/sponsors/bernardovazm', '_blank', 'noopener noreferrer'],
-              ['Buy me a coffee', 'https://buymeacoffee.com/bernardovazm', '_blank', 'noopener noreferrer'],
+              ['Buy Me a Coffee', 'https://buymeacoffee.com/bernardovazm', '_blank', 'noopener noreferrer'],
           ] and about.evaluate('p => p === p.parentElement.lastElementChild'),
           str(about_links))
     st2.locator('select.ocr-select').select_option('show')  # restore the default for reruns
@@ -5947,6 +5947,57 @@ with sync_playwright() as p:
               rm_row.locator('button[title^="Unmute "]').count() == 1)
     mctx_a.close()
     mctx_b.close()
+
+    # --- a coffee is asked for once a stream ends: one that somebody got for a minute, and only in English ---
+    CF_CODE = 'x' + os.urandom(3).hex()
+    cf_pages = []
+    for _loc in ('en-US', 'pt-BR'):
+        _cx = browser.new_context(locale=_loc, permissions=['microphone'])
+        _cx.add_init_script(FAKE_SCREEN)
+        _cx.add_init_script('{ const now = Date.now.bind(Date); window.__later = 0; Date.now = () => now() + window.__later }')
+        cf_pages.append(_cx.new_page())
+        cf_pages[-1].goto(f'{BASE}/#/join/{CF_CODE}')
+        cf_pages[-1].wait_for_selector('.composer', timeout=30000)
+    cf_a, cf_b = cf_pages
+
+    def cf_share(pg):
+        pg.locator('.topbar button.screen-share').click()
+        return poll(lambda: pg.locator('.tile-audience').count() == 1 and pg.locator('.tile-audience').inner_text().strip() == '1', 30)
+
+    def cf_stop(pg, later):
+        pg.evaluate("(ms) => { window.__later = ms; document.querySelector('.topbar button.screen-share').click(); window.__later = 0 }", later)
+
+    def cf_asked(pg, secs=5):
+        return bool(poll(lambda: pg.locator('.toast.coffee').count() == 1, secs))
+    cf_met = poll(lambda: all('Secure channel' in feed_text(cf_a) and q.locator('.peer').count() >= 1 for q in cf_pages), 150)
+    cf_got = [bool(cf_share(cf_a))]
+    cf_stop(cf_a, 0)
+    cf_try = cf_asked(cf_a)
+    check('coffee: a share of a few seconds asks nothing', bool(cf_met) and cf_got == [True] and not cf_try, str((bool(cf_met), cf_got, cf_try)))
+    cf_got = [bool(cf_share(cf_b))]
+    cf_stop(cf_b, 61_000)
+    cf_other = cf_asked(cf_b)
+    check('coffee: a browser in another language is not asked', cf_got == [True] and not cf_other, str((cf_got, cf_other)))
+    cf_got = [bool(cf_share(cf_a))]
+    cf_a.locator('.composer .bar button[title^="Share your microphone"]').click()
+    poll(lambda: cf_a.locator('.composer .bar button.live-toggle:visible').count() == 1, 10)
+    cf_stop(cf_a, 61_000)
+    cf_call = cf_asked(cf_a)
+    cf_a.locator('.composer .bar button[title="Stop sharing cam/mic/screen"]').click()
+    cf_after = cf_asked(cf_a, 8)
+    check('coffee: after a stream somebody got it is asked for, once the microphone is off too', cf_got == [True] and not cf_call and cf_after, str((cf_got, cf_call, cf_after)))
+    cf_got = [bool(cf_share(cf_a))]
+    cf_under = poll(lambda: cf_a.locator('.toast.coffee').count() == 0, 6)
+    cf_stop(cf_a, 0)
+    cf_back = cf_asked(cf_a, 6)
+    check('coffee: it gives way to the next share, and is back after it', cf_got == [True] and bool(cf_under) and cf_back, str((cf_got, bool(cf_under), cf_back)))
+    cf_a.locator('.toast.coffee button', has_text='No, thanks').click()
+    cf_got = [bool(cf_share(cf_a))]
+    cf_stop(cf_a, 61_000)
+    cf_again = cf_asked(cf_a)
+    check('coffee: and never again after the next one', cf_got == [True] and not cf_again, str((cf_got, cf_again)))
+    for _pg in cf_pages:
+        _pg.context.close()
 
     # --- who got it: a sent message, a live tile, and the two-press remove with its way back ---
     # People took a message or a pasted image for one everyone got; each now says which

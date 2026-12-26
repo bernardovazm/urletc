@@ -176,7 +176,7 @@ with sync_playwright() as p:
     check('settings: the choice survives a reload', pg.evaluate("localStorage.getItem('urletc-lang')") == 'en' and pg.evaluate('document.documentElement.lang') == 'en')
     open_tool(pg, 'settings')
     links = pg.locator('.settings-about a').all_inner_texts()
-    check('settings: a browser in another language is not asked for a coffee, on an English page either', links == ['Source code', 'Sponsor'], str(links))
+    check('settings: the links to support urletc are there in every language', links == ['Source code', 'Sponsor', 'Buy Me a Coffee'], str(links))
     sel = pg.locator('details.card[data-tool="settings"] select.lang-select').last
     with pg.expect_navigation():
         sel.select_option('auto')

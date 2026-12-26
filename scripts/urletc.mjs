@@ -552,16 +552,17 @@ function machineId() {
 const CONFIG_VERSION = 3
 
 function saveConfig(c) {
-  const { machine, code, name, lan, allowRoot, access, ask, password, idle, ai, key } = c
+  const { machine, code, name, lan, allowRoot, access, ask, askOffIn, password, idle, ai, key } = c
   writePrivate(
     statePath('agent.json'),
-    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, noLan: !lan, allowRoot, access, ask, password: password || null, idle, ai, key }, null, 2)}\n`,
+    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, noLan: !lan, allowRoot, access, ask, askOffIn: askOffIn || undefined, password: password || null, idle, ai, key }, null, 2)}\n`,
   )
 }
 
 /**
- * agent.json as {v, machine, code, name, lan, allowRoot, access, ask, password, idle, key}; code
- * is '' when no room is known and password null when none is required. A file of the version
+ * agent.json as {v, machine, code, name, lan, allowRoot, access, ask, askOffIn, password, idle, key};
+ * code is '' when no room is known, askOffIn is the short code asking was turned off in (askPatch),
+ * and password null when none is required. A file of the version
  * before shell rooms (v 1) keeps its name, options and key, so the pins devices hold and the
  * control pipe's name stay; its room and password reach nothing now and are dropped, and the
  * settings it did not have take their defaults. A file that is missing, broken or was written
@@ -597,6 +598,7 @@ async function loadConfig() {
     allowRoot: same && !!c.allowRoot,
     access: same && typeof c.access === 'boolean' ? c.access : ACCESS_DEFAULT,
     ask: v3 && typeof c.ask === 'boolean' ? c.ask : ASK_DEFAULT,
+    askOffIn: (v3 && core.normCode(c.askOffIn)) || '',
     password: (v3 && core.normPassword(c.password)) || null,
     idle: v3 && Number.isInteger(c.idle) && c.idle >= 0 && c.idle <= IDLE_MAX ? c.idle : IDLE_DEFAULT,
     ai: !(v3 && c.ai === false),
@@ -611,6 +613,7 @@ async function loadConfig() {
     allowRoot: c.allowRoot,
     access: c.access,
     ask: c.ask,
+    askOffIn: c.askOffIn || '',
     password: c.password,
     idle: c.idle,
     ai: c.ai,
@@ -619,6 +622,15 @@ async function loadConfig() {
   if (JSON.stringify(stored) !== JSON.stringify(cfg)) saveConfig(cfg)
   return cfg
 }
+
+/** Whether a room asks by itself: its code is short enough to guess (core.weakCode), no password
+ *  guards it, and asking was not turned off in that very room. */
+export const askForcedIn = (c) => core.weakCode(c.code) && !c.password && c.askOffIn !== c.code
+/** Whether each device is asked about, by the ask setting or by the room. */
+export const asksFirst = (c) => askForcedIn(c) || (c.ask && !(c.askOffIn && c.askOffIn === c.code))
+/** What turning that on or off saves. Off where the room asks by itself counts for that room alone:
+ *  the setting stays as it is for the others, and the next short code asks again. */
+export const askPatch = (on, c) => (on ? { ask: true, askOffIn: '' } : askForcedIn(c) ? { askOffIn: c.code } : { ask: false, askOffIn: '' })
 
 /** agent.json as it is on disk now when it is still the file `cfg` came from (this version,
  *  this machine, this key), with lan as saveConfig takes it, else null. */
@@ -1349,10 +1361,8 @@ async function agent(o) {
     ...[...peers.values()].filter((p) => p.mode).map((p) => ({ code: p.code, kind: p.mode, since: p.since, connected: true })),
     ...[...shells.values()].filter((s) => !s.peer).map((s) => ({ code: s.code, kind: 'shell', since: s.since, connected: false })),
   ]
-  // A room whose code is short enough to guess (core.weakCode) asks before each connection
-  // unless a password guards it too; the ask setting is kept for the next room.
-  const askForced = () => core.weakCode(cfg.code) && !cfg.password
-  const asking = () => cfg.ask || askForced()
+  const askForced = () => askForcedIn(cfg)
+  const asking = () => asksFirst(cfg)
   const info = () => ({
     v: core.TERM_VERSION,
     pid: process.pid,
@@ -2627,7 +2637,7 @@ function printInfo(i, extra = []) {
       `Room             ${i.code ? roomLabel(i.code) : `none (\`${RUN} room <code>\` sets one)`}`,
       `Name             ${i.name}`,
       `Terminal access  ${i.access ? 'on' : `off (\`${RUN} access on\` turns it on)`}`,
-      `Ask first        ${i.ask ? (i.askForced ? `on: a room code shorter than ${core.STRONG_CODE} characters can be guessed, so this room asks unless a password is set` : 'on') : `off (\`${RUN} ask on\` turns it on)`}`,
+      `Ask first        ${i.ask ? (i.askForced ? `on: a room code shorter than ${core.STRONG_CODE} characters can be guessed (\`${RUN} ask off\` stops it for this room)` : 'on') : `off (\`${RUN} ask on\` turns it on)`}`,
       `Password         ${i.password ? `required (\`${RUN} password show\` prints it)` : 'off'}`,
       `Idle turn-off    ${idleLabel(i.idle)}`,
       `AI chat          ${!i.aiBrowser ? 'not answered: it takes Chrome or Edge on a desktop' : i.ai ? `answered through ${i.aiBrowser}` : `not answered (\`${RUN} ai on\` turns it on)`}`,
@@ -2959,7 +2969,7 @@ async function settingCommand(op, args, offline) {
 }
 
 const askCommand = async (o) =>
-  (await settingCommand('ask', { on: o.ask }, () => [{ ask: o.ask }, `Ask before each connection is ${o.ask ? 'on' : 'off'} from its next start.`])).code
+  (await settingCommand('ask', { on: o.ask }, (cfg) => [askPatch(o.ask, cfg), `Ask before each connection is ${o.ask ? 'on' : 'off'} from its next start.`])).code
 
 const aiCommand = async (o) =>
   (await settingCommand('ai', { on: o.ai }, () => [{ ai: o.ai }, `This computer ${o.ai ? 'answers' : 'does not answer'} the AI chat from its next start.`])).code

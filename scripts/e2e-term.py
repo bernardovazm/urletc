@@ -1421,6 +1421,19 @@ try:
         check('control: a bad room is refused with its reason', json.loads(control_request(state_b, {'op': 'room', 'code': 'not a code!'}) or b'{}').get('error', '').startswith('That is not a room link or code'))
         ans = json.loads(control_request(state_b, {'op': 'ask', 'on': True}) or b'{}')
         check('control: ask {on} turns asking on again', not ans.get('error') and control_status(ENV_B).get('ask') is True, str(ans)[:200])
+        # A short code turns asking on by itself; turned off there, it is off in that room alone.
+        short = ['q' + os.urandom(2).hex(), 'q' + os.urandom(2).hex()]
+        secrets.extend(short)
+        for op in ({'op': 'ask', 'on': False}, {'op': 'room', 'code': short[0]}):
+            control_request(state_b, op)
+        said = [control_status(ENV_B)]
+        control_request(state_b, {'op': 'ask', 'on': False})
+        said.append(control_status(ENV_B))
+        for code in short[::-1]:
+            control_request(state_b, {'op': 'room', 'code': code})
+            said.append(control_status(ENV_B))
+        check('control: a room with a short code asks first until that is turned off there, and the next one asks again',
+              [(x.get('ask'), x.get('askForced')) for x in said] == [(True, True), (False, False), (True, True), (False, False)], str([(x.get('ask'), x.get('askForced')) for x in said]))
         ans = json.loads(control_request(state_b, {'op': 'name', 'name': '--'}) or b'{}')
         check('control: a name normName refuses is refused with its reason', bool(ans.get('error')) and control_status(ENV_B).get('name') == 'bravo-two', str(ans)[:200])
 

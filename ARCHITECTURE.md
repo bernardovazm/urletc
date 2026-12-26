@@ -1370,8 +1370,9 @@ the shell room derivation, the password key, the handshake transcripts and the f
   4090, some US$2,000 rented, and is done once for every room, since the salt is fixed. Codes typed
   by hand are weaker. `normCode` takes 1 to 32 characters, since the app makes a room of any
   code and older app rooms have 6; in a room whose code is under 8 characters (`weakCode`) the
-  agent asks before each device unless a password is set, and `status` and the tray say why. A
-  computer's name comes from the host name, lowercased, other characters made dashes, cut to 32
+  agent asks before each device unless a password is set, and `status` and the tray say why.
+  Turning that off, on the computer itself, counts for that room alone (`askOffIn` holds its code),
+  so a move to another short code asks again. A computer's name comes from the host name, lowercased, other characters made dashes, cut to 32
   (`defaultName`, "computer" when nothing is left), and is announced in every hello, so it carries
   no secret. Holding the code lets a device list the room's computers under Tools > Shells and ask to
   open them; with ask on, the person at the computer allows each device key first, as below. Every
@@ -1725,8 +1726,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   `urletc · <name> · room <CODE> · N connected` (or `no room`, or `terminal access off`). The
   menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Details…`, `Open room in browser`,
   `Terminal access`
-  (checked), `Ask before each connection` (unchecked by default; checked, disabled and marked
-  `(short room code)` while a short code forces it), a `Password` submenu with `Require a password`,
+  (checked), `Ask before each connection` (unchecked by default; checked and marked
+  `(short room code)` where a short code turned it on), a `Password` submenu with `Require a password`,
   `Show password…` and `New password…` behind a confirmation, a `Turn off when idle` submenu
   with `After 15 minutes`, `After 1 hour`, `After 4 hours` and `Never`, `Rename…`, `Copy link`,
   `Change room…`, `Start with Windows` (checked) and `Quit`. The Join window ("Join a room",

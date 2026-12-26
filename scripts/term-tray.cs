@@ -349,8 +349,7 @@ public static class UrletcTray
         header.Text = code.Length > 0 ? string.Format(L.RoomHeader, room, name) : L.NoRoom;
         accessItem.Checked = access;
         askItem.Checked = ask;
-        // A short room code makes the agent ask whatever the setting says; the item says why.
-        askItem.Enabled = !askForced;
+        // On by itself in a room with a short code; the item says why, and turns it off there.
         askItem.Text = askForced ? L.AskForcedItem : L.AskBefore;
         requirePassword.Checked = password.Length > 0;
         showPassword.Enabled = password.Length > 0;

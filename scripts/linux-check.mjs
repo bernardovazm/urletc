@@ -308,7 +308,7 @@ try {
   await until(() => updates.length)
   const forced = await me.find(it, 'Ask before each connection (short room code)')
   check('menu: a change is told with a higher revision', updates.length === 1 && updates[0] > before && (await me.layout(it)).revision === updates[0], [before, updates])
-  check('menu: asking that a short code forces is checked and cannot be pressed', forced?.enabled === false && forced['toggle-state'] === 1, forced)
+  check('menu: asking that a short code turned on is checked, says so and can be turned off', forced?.enabled !== false && forced?.['toggle-state'] === 1, forced)
   check('menu: with no browser to answer the AI chat in, that entry is gone', !(await me.labels(it)).includes('Answer the AI chat'))
   check('menu: the idle time in use is marked', (await me.find(it, 'After 1 hour'))['toggle-state'] === 1 && (await me.find(it, 'Never'))['toggle-state'] === 0)
   check('icon: a device connected changes the picture and the tooltip', !(await me.get(it, ITEM)).IconPixmap[0][2].equals(p.IconPixmap[0][2]) && (await me.get(it, ITEM)).ToolTip[2].endsWith('1 connected'))

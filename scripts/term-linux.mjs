@@ -529,7 +529,7 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
       { id: 3, label: t.Details, press: () => onLine(['details', '1']) },
       { id: 4, line: true },
       { id: 5, label: t.TerminalAccess, check: access, press: toggle('access', access) },
-      { id: 6, label: s?.askForced ? t.AskForcedItem : t.AskBefore, check: s?.ask ?? false, off: s?.askForced, press: toggle('ask', s?.ask) },
+      { id: 6, label: s?.askForced ? t.AskForcedItem : t.AskBefore, check: s?.ask ?? false, press: toggle('ask', s?.ask) },
       {
         id: 7,
         label: t.Password,

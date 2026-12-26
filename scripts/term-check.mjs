@@ -29,6 +29,9 @@ import {
   oscFilter,
   parseArgs,
   rootAction,
+  askPatch,
+  asksFirst,
+  askForcedIn,
   rootEquivalence,
   rootQuestion,
   runCommand,
@@ -85,7 +88,7 @@ check(
 )
 check(
   'codes: one shorter than 8 characters is weak, so its room asks unless a password is set; 8 and more are not',
-  core.weakCode('8b69s9') && core.weakCode('abc1234') && !core.weakCode('abc12345') && !core.weakCode('forsenforsen') && !core.weakCode('') && !core.weakCode(null),
+  core.weakCode('abc234') && core.weakCode('abc1234') && !core.weakCode('abc12345') && !core.weakCode('forsenforsen') && !core.weakCode('') && !core.weakCode(null),
 )
 check(
   'names: typed text becomes lowercase words joined by single dashes, 1 to 32 of them',
@@ -1028,6 +1031,20 @@ check(
   ) && withPolicy.startsWith(nodeManifest.slice(0, nodeManifest.lastIndexOf('</assembly>'))),
 )
 check('exe: a manifest that already has windowsSettings, or none to extend, is refused', refuses(withPolicy) && refuses('<assembly/>') && refuses(`${nodeManifest}<!-- -->`))
+
+// ---------- when a computer asks before each device ----------
+{
+  const strong = { code: 'abcd2345', ask: false, askOffIn: '', password: null }
+  const short = { ...strong, code: 'abc234' }
+  const turn = (on, c) => ({ ...c, ...askPatch(on, c) })
+  check('ask: a short code asks by itself, unless a password is set', asksFirst(short) && !asksFirst(strong) && !asksFirst({ ...short, password: 'x' }) && !asksFirst({ ...strong, code: '' }) && asksFirst({ ...strong, code: '', ask: true }))
+  const off = turn(false, short)
+  check('ask: turned off in a room with a short code, it is off in that room alone', !asksFirst(off) && !askForcedIn(off) && asksFirst({ ...off, code: 'xyz234' }))
+  const kept = turn(false, { ...short, ask: true })
+  check('ask: and one that was turned on for every room stays on in the others', !asksFirst(kept) && asksFirst({ ...kept, code: strong.code }), json(kept))
+  check('ask: turned off while a password guards a short code, it is back once the password is gone', asksFirst({ ...turn(false, { ...short, ask: true, password: 'x' }), password: null }))
+  check('ask: turned on again it is on, there and elsewhere', [off, kept, strong].every((c) => asksFirst(turn(true, c)) && asksFirst({ ...turn(true, c), code: strong.code })))
+}
 
 // ---------- who is let in (scripts/term-asks.mjs) ----------
 {

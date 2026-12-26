@@ -67,7 +67,7 @@ async function hkdf(ikm, salt, info, n) {
 // can be any letters and digits, as in the app, and older rooms have 6. A shell room takes any
 // of them, but a code shorter than STRONG_CODE can be guessed (31^6 codes behind the room KDF are
 // a few GPU-hours, see src/p2p/discovery.ts), so in such a room the agent asks before each
-// device connects unless a password guards it too (weakCode).
+// device connects unless a password guards it too (weakCode) or that was turned off in that room.
 export const ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'
 export const CODE_MIN = 1
 export const CODE_MAX = 32

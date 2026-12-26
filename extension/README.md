@@ -1,15 +1,18 @@
 # urletc browser extension
 
-Lets the AI chat in [urletc](https://urletc.vercel.app) ask ChatGPT or Gemini with no API key.
-The question goes to a tab the extension opens, and the reply comes back into the chat, with a
-Run button on each command.
+Part of the urletc program, which opens it in a Chrome or Edge window of its own, signed in
+nowhere, and so answers the AI chat in [urletc](https://urletc.vercel.app) for every device in the
+room. With urletc.exe, or `node urletc.mjs`, on one computer there is nothing to install in your
+browser. "Answer the AI chat" in the menu of its icon, or `urletc ai off`, turns that off.
 
-- Your account is left out by default. With Allow in Incognito on (the extension's Details page
-  in the browser), each question goes to a private window. With it off, ChatGPT is asked in a
-  temporary chat if you are signed in, which your history does not keep; Gemini has none to
-  open, so it is asked as you are there. "Use my account there" in the chat's settings changes
-  that.
+It asks ChatGPT or Gemini with no API key: the question goes to a tab the extension opens, and the
+reply comes back into the chat, with a Run button on each command.
 
+- Your account is left out by default. The program's window is signed in nowhere. In your own
+  browser, with Allow in Incognito on (the extension's Details page there), each question goes to a
+  private window. With it off, ChatGPT is asked in a temporary chat if you are signed in, which
+  your history does not keep; Gemini has none to open, so it is asked as you are there. "Use my
+  account there" in the chat's settings changes that.
 - It works only on `urletc.vercel.app`, `gemini.google.com` and `chatgpt.com`, and only in chat
   tabs it opened itself. Chats you have open are neither read nor typed into.
 - It sends nothing anywhere else and keeps only which tab belongs to which urletc page, until
@@ -18,16 +21,10 @@ Run button on each command.
   shows that tab. The extension presses nothing there for you.
 - Each site's own terms apply to what is asked there. Some restrict automated use.
 
-## With urletc on a computer
+## In your own browser
 
-A computer in the room running urletc (urletc.exe, or `node urletc.mjs`) answers the chat for
-every device there, in a Chrome or Edge window of its own with this extension in it, signed in
-nowhere. Nothing is then needed in your own browser. "Answer the AI chat" in the menu of its icon
-by the clock, or `urletc ai off`, turns that off.
-
-## Install
-
-Chrome, Edge or another Chromium browser, 116 or later:
+Only for a room where no computer runs the program. Chrome, Edge or another Chromium browser, 116
+or later:
 
 1. Download [urletc-extension.zip](https://urletc.vercel.app/urletc-extension.zip). Leave it zipped.
 2. Open `chrome://extensions` and turn on Developer mode, at the top right.

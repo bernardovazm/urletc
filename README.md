@@ -19,11 +19,11 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   as well as to everyone connected, and so does the answer, unless you keep the chat to yourself.
   It reads the open cards, the room and its computers, and the commands it proposes run on a
   computer with urletc when you press Run, or by themselves if you say so, with the output sent
-  back. No key and no account: urletc on a computer in the room asks, in a browser window of its
-  own, for every device there. Without one, the
-  [browser extension](extension/README.md) does it, or you copy and paste. API keys (Gemini,
-  OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek) and local models (Ollama, LM Studio)
-  are in its settings. Room codes, links and keys are masked first.
+  back. No key and no account: the urletc program on a computer in the room asks for every device
+  there, in a browser window of its own, with nothing to install in yours. Without the program you
+  copy and paste. API keys (Gemini, OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek) and
+  local models (Ollama, LM Studio) are in its settings. Room codes, links and keys are masked
+  first.
 - Dictation (`#/dictate`): a page of its own that keeps listening through pauses, takes
   spoken punctuation and autosaves notes; the browser's recognizer or Whisper on the device.
 - Discovery: same network, a join code for anyone anywhere, or permanent pairing of your
@@ -38,8 +38,9 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
 - Terminal access: urletc on Windows (urletc.exe from GitHub releases) or Linux
   (`node urletc.mjs`), an icon with a menu on either, joins the room's shell room, opened
   from Tools > Shells. Options, off by default: asking before each device, a password and
-  idle turn-off; codes under 8 characters always ask unless a password is set; it asks
-  before starting on an administrator/root-equivalent account. See ARCHITECTURE 5.8.
+  idle turn-off; codes under 8 characters ask unless a password is set or asking is turned off
+  for that room; it asks before starting on an administrator/root-equivalent account. See
+  ARCHITECTURE 5.8.
 - Stage: video from outside your devices arrives covered until you press Show;
   `#/join/<code>?private` opens the room uncovered; the stage link is an OBS browser
   source.

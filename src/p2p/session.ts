@@ -30,6 +30,7 @@ import { ManifestSchema, verifyManifest, type Manifest } from '../workshop/manif
 import { normalizeJoinCode } from './discovery'
 import { SecureChannel, type SealedMessage } from './ratchet'
 import { deploymentRelay, validateIceServers } from './turn'
+import { canClimb, isBlocky, isMoving, noteRate, pickHardware, rung, shareMode, targetFor, watchMotion, type SentRate, type SourceClass, type Target } from './uplink'
 
 // Trystero namespace. Every room id derives from it, so changing this value moves the
 // whole app to a fresh namespace and older clients can no longer see newer ones.
@@ -421,38 +422,34 @@ const withoutBy = (text: string, by?: string) => (by && text.startsWith(`${by}: 
 
 // --- Uplink adaptation ----------------------------------------------------------------
 // Transport tuning only. It reads this room's own senders and never changes who receives
-// what, so the tier rules in the console still decide routing on their own.
-//
-// The browser default turns a screen share into a slideshow: the spec asks for
-// 'maintain-resolution' there, so the encoder keeps every pixel and spends frame rate
-// instead. These profiles pick a preference per source kind, and the loop below adds the
-// fps floor that no preference value can express on its own.
-//
-//   cam    A face stays readable at half resolution and unwatchable when it stutters, so
-//          resolution is the first thing to spend and the fps floor sits high.
-//   screen Downscaling mostly static text makes it unreadable, which is worse than a
-//          slower cadence. 'balanced' keeps a detail bias while still letting the encoder
-//          shed pixels, and the low fps floor means the loop only intervenes once the
-//          share has become a slideshow rather than merely idling on an unchanged screen.
-const ADAPT_PROFILES: Record<'cam' | 'screen', { degradation: RTCDegradationPreference; minFps: number }> = {
-  cam: { degradation: 'maintain-framerate', minFps: 18 },
-  screen: { degradation: 'balanced', minFps: 8 },
-}
-const ADAPT_INTERVAL = 3000 // stats poll cadence
-const ADAPT_STEP = 1.5 // multiplicative move on scaleResolutionDownBy
+// what, so the tier rules in the console still decide routing on their own. What a picture is
+// asked to be, and what it gives up first, is decided in uplink.ts; the loop below reads the
+// statistics, goes down a rung when a picture is slow or made of blocks, and back up when there
+// is room.
+const ADAPT_INTERVAL = 2000 // stats poll cadence
 const ADAPT_MAX_SCALE = 4 // ratio floor: never below a quarter of each dimension
 const ADAPT_MIN_WIDTH = 320 // absolute floor, so a small source is not scaled into uselessness
-const ADAPT_DOWN_STRIKES = 2 // about 6s of trouble before shedding resolution
-const ADAPT_UP_STRIKES = 5 // about 15s of health before taking any back; recovery is slower than shedding
-const ADAPT_COOLDOWN = 9_000 // ms of quiet after any change, so one step cannot chase the next
+const ADAPT_DOWN_STRIKES = 3 // about 6s of trouble before shedding anything
+const ADAPT_UP_STRIKES = 8 // about 16s of health before taking any back; recovery is slower than shedding
+const ADAPT_COOLDOWN = 8_000 // ms of quiet after any change, so one step cannot chase the next
 const ADAPT_RECOVER_BPS = 600_000 // estimator headroom required before spending bits on pixels again
+const ADAPT_SETTLE = 10_000 // ms a new connection gets to find out what its link carries
+const ADAPT_RELAPSE = 40_000 // trouble this soon after a rung was taken back says it was too soon
 
 /** Control state for one outbound video sender, meaning one peer and one track. */
 interface AdaptEntry {
-  scale: number // current scaleResolutionDownBy
-  bad: number // consecutive polls that were encoder-limited and under the fps floor
-  good: number // consecutive polls the encoder reported unlimited
+  since: number // when the sender was first seen
+  step: number // rungs given up (uplink.ts rung)
+  bad: number // consecutive polls that were slow or blocky
+  good: number // consecutive polls with neither, and no limit reported
   until: number // no further change before this timestamp
+  upAt: number // when a rung was last taken back
+  relapses: number // times that did not hold: each makes the next try wait longer
+  hardware: boolean // the graphics card codes it, or is about to
+  cardAt: number // when the graphics card's codec was asked for; 0 while it is not
+  noCard: boolean // it was, and the processor coded that too
+  written: string // what was last asked for, so an unchanged target writes nothing
+  last: { at: number; bytes: number; frames: number; qp: number; ms: number } | null
 }
 
 /** The one field of the opaque per-stream metadata that transport tuning needs. */
@@ -1917,6 +1914,7 @@ export async function joinRoomSession(opts: {
     await Promise.all(room.addStream(stream, { target: peerId, metadata: meta as Record<string, string> | undefined }))
     runAdaptTick() // the new senders start on the browser default until this asserts the profile
     await negotiated(pc, stream)
+    runAdaptTick() // and only now is there a list of codecs to pick from
   }
 
   /** Resolve once every sender of `stream` has a negotiated direction, or after `ms`.
@@ -1960,16 +1958,14 @@ export async function joinRoomSession(opts: {
   let adaptTimer: ReturnType<typeof setInterval> | null = null
   let adapting = false
 
-  /** Which profile governs a sender's track, or null when it is not this session's to tune. */
-  function profileFor(track: MediaStreamTrack): (typeof ADAPT_PROFILES)['cam'] | null {
+  /** What a sender's track is tuned as, or null when it is not this session's to tune. */
+  function classOf(track: MediaStreamTrack): SourceClass | null {
     for (const [stream, meta] of activeStreams) {
       if (!stream.getVideoTracks().some((t) => t.id === track.id)) continue
-      const k = metaKind(meta)
       // An unlabelled video source is treated as a camera, the assumption that fails
-      // safe, since a mislabelled screen share only loses pixels and never cadence. A
-      // screen marked for motion (a video playing in the shared tab) is tuned like a camera.
-      if (k === 'screen' && track.contentHint === 'motion') return ADAPT_PROFILES.cam
-      return k === 'mic' ? null : ADAPT_PROFILES[k === 'screen' ? 'screen' : 'cam']
+      // safe, since a mislabelled screen share only loses pixels and never cadence.
+      const k = metaKind(meta)
+      return k === 'mic' ? null : k === 'screen' ? 'screen' : 'cam'
     }
     return null // a sender for a stream this session no longer publishes
   }
@@ -1979,38 +1975,79 @@ export async function joinRoomSession(opts: {
    * object getParameters() returned, encodings can be empty while a renegotiation is in
    * flight, and the promise rejects benignly when the transaction has gone stale. All
    * three are non-events and all three are swallowed, because a rejection here must
-   * neither kill the loop nor reach the console.
+   * neither kill the loop nor reach the console. True when it took.
    */
-  async function applyEncoding(sender: RTCRtpSender, scale: number, degradation: RTCDegradationPreference): Promise<void> {
-    let params: RTCRtpSendParameters
+  async function write(sender: RTCRtpSender, change: (p: RTCRtpSendParameters) => void): Promise<boolean> {
     try {
-      params = sender.getParameters()
-    } catch {
-      return
-    }
-    if (!params.encodings?.length) return
-    if (params.degradationPreference === degradation && params.encodings.every((e) => (e.scaleResolutionDownBy ?? 1) === scale)) return
-    params.degradationPreference = degradation
-    for (const e of params.encodings) e.scaleResolutionDownBy = scale
-    try {
+      const params = sender.getParameters()
+      if (!params.encodings?.length) return false
+      change(params)
       await sender.setParameters(params)
+      return true
     } catch {
-      // Stale transaction or mid-renegotiation. The next tick re-reads and retries.
+      return false // stale transaction or mid-renegotiation: the next tick re-reads and retries
     }
   }
 
+  /** Ask a sender for its target. The codec goes in a transaction of its own: one the peer did not
+   *  agree to is refused, and would take the bitrate down with it. */
+  async function applyTarget(sender: RTCRtpSender, st: AdaptEntry, t: Target, width: number, height: number): Promise<void> {
+    const r = rung(st.step, t)
+    const scale = t.baseScale * r.scale
+    const want = [t.maxBitrate, r.fps, scale.toFixed(3), t.degradation].join()
+    const now = sender.getParameters()
+    const e0 = now.encodings?.[0] as (RTCRtpEncodingParameters & { codec?: RTCRtpCodec }) | undefined
+    if (!e0) return
+    // Compared with the sender too: one made anew by a renegotiation starts on the defaults.
+    if (st.written !== want || e0.maxBitrate !== t.maxBitrate) {
+      const ok = await write(sender, (p) => {
+        p.degradationPreference = t.degradation
+        for (const e of p.encodings) Object.assign(e, { scaleResolutionDownBy: scale, maxBitrate: t.maxBitrate, maxFramerate: r.fps })
+      })
+      if (ok) st.written = want
+    }
+    // The list is empty until the track is negotiated.
+    const card = t.hardware && !st.noCard ? await pickHardware(now.codecs ?? [], width / scale, height / scale, r.fps, t.maxBitrate) : null
+    // Back to the first one by name: with the choice merely taken out, Chromium stays on the last.
+    const codec = card ?? (e0.codec ? now.codecs.find((c) => !/\/(rtx|red|ulpfec|flexfec)/i.test(c.mimeType)) : undefined)
+    if (!codec || (codec.mimeType === e0.codec?.mimeType && codec.sdpFmtpLine === e0.codec.sdpFmtpLine)) return
+    const ok = await write(sender, (p) => {
+      for (const e of p.encodings) Object.assign(e, { codec })
+    })
+    if (!ok) return
+    st.cardAt = card ? Date.now() : 0
+    if (card) st.hardware = true
+  }
+
+  interface Outbound {
+    limit: SentRate['limit']
+    codec: string
+    hardware?: boolean
+    fps?: number
+    sourceFps?: number
+    width?: number
+    height?: number
+    bytes: number
+    frames: number
+    qp: number
+    ms: number // spent encoding
+    bps?: number
+  }
   /** outbound-rtp for one sender plus the active pair's estimate, reduced to plain numbers. */
-  async function readOutbound(sender: RTCRtpSender): Promise<{ limited: boolean; fps?: number; width?: number; bps?: number } | null> {
+  async function readOutbound(sender: RTCRtpSender): Promise<Outbound | null> {
     let report: RTCStatsReport
     try {
       report = await sender.getStats()
     } catch {
       return null
     }
-    const outs: RTCOutboundRtpStreamStats[] = []
+    type Out = RTCOutboundRtpStreamStats & { powerEfficientEncoder?: boolean }
+    const outs: Out[] = []
     let bps: number | undefined
+    let sourceFps: number | undefined
     report.forEach((s) => {
-      if (s.type === 'outbound-rtp' && s.kind === 'video') outs.push(s as RTCOutboundRtpStreamStats)
+      if (s.type === 'outbound-rtp' && s.kind === 'video') outs.push(s as Out)
+      else if (s.type === 'media-source' && s.kind === 'video') sourceFps = s.framesPerSecond
       else if (s.type === 'candidate-pair' && (s.nominated || s.state === 'succeeded') && typeof s.availableOutgoingBitrate === 'number') bps = s.availableOutgoingBitrate
     })
     if (!outs.length) return null
@@ -2018,10 +2055,23 @@ export async function joinRoomSession(opts: {
     // resolution scaleResolutionDownBy actually moves.
     const best = outs.reduce((a, b) => ((b.frameWidth ?? 0) > (a.frameWidth ?? 0) ? b : a))
     const reason = best.qualityLimitationReason
-    return { limited: reason === 'bandwidth' || reason === 'cpu', fps: best.framesPerSecond, width: best.frameWidth, bps }
+    return {
+      limit: reason === 'bandwidth' || reason === 'cpu' ? reason : 'none',
+      codec: String((report.get(best.codecId ?? '') as { mimeType?: string } | undefined)?.mimeType ?? '').slice(6),
+      hardware: best.powerEfficientEncoder,
+      fps: best.framesPerSecond,
+      sourceFps,
+      width: best.frameWidth,
+      height: best.frameHeight,
+      bytes: best.bytesSent ?? 0,
+      frames: best.framesEncoded ?? 0,
+      qp: best.qpSum ?? 0,
+      ms: (best.totalEncodeTime ?? 0) * 1000,
+      bps,
+    }
   }
 
-  /** One pass. Asserts the profile on every outbound video sender, then acts on its stats. */
+  /** One pass. Asserts the target on every outbound video sender, then acts on its stats. */
   async function adaptTick(): Promise<void> {
     let conns: Record<string, RTCPeerConnection>
     try {
@@ -2030,7 +2080,8 @@ export async function joinRoomSession(opts: {
       return
     }
     const live = new Set<string>()
-    const now = Date.now()
+    const sending: Array<{ peerId: string; sender: RTCRtpSender; track: MediaStreamTrack; kind: SourceClass }> = []
+    const viewers = new Map<string, number>() // by track id
     for (const [peerId, pc] of Object.entries(conns)) {
       let senders: RTCRtpSender[]
       try {
@@ -2041,65 +2092,112 @@ export async function joinRoomSession(opts: {
       for (const sender of senders) {
         const track = sender.track
         if (!track || track.kind !== 'video' || track.readyState !== 'live') continue
-        const profile = profileFor(track)
-        if (!profile) continue
-        const key = `${peerId}|${track.id}`
-        live.add(key)
-        let st = adaptState.get(key)
-        if (!st) {
-          st = { scale: 1, bad: 0, good: 0, until: 0 }
-          adaptState.set(key, st)
-        }
-        // Re-asserted every tick, and idempotent, so a sender recreated by renegotiation
-        // cannot silently fall back to the browser default.
-        await applyEncoding(sender, st.scale, profile.degradation)
-        const s = await readOutbound(sender)
-        if (!s) continue
-        const slow = s.fps !== undefined && s.fps < profile.minFps
-        if (s.limited && slow) {
-          st.bad++
-          st.good = 0
-        } else if (!s.limited) {
-          // Health is judged by the encoder rather than the frame rate. A static screen
-          // share legitimately emits almost no frames while reporting no limitation, and
-          // reading that as distress would scale a readable document to unreadable.
-          st.good++
-          st.bad = 0
-        } else {
-          st.bad = 0
-          st.good = 0 // limited but still fast enough, so hold where we are
-        }
-        if (now < st.until) continue
-        // Only scaleResolutionDownBy moves. maxBitrate is left alone because fewer pixels
-        // is what buys frames back, while capping the rate fights the bandwidth estimator,
-        // which already reads the link far more often than a 3s poll.
-        const roomToShrink = st.scale < ADAPT_MAX_SCALE && (s.width === undefined || s.width / ADAPT_STEP >= ADAPT_MIN_WIDTH)
-        if (st.bad >= ADAPT_DOWN_STRIKES && roomToShrink) {
-          st.scale = Math.min(ADAPT_MAX_SCALE, st.scale * ADAPT_STEP)
-          st.bad = 0
-          st.until = now + ADAPT_COOLDOWN
-          await applyEncoding(sender, st.scale, profile.degradation)
-        } else if (st.good >= ADAPT_UP_STRIKES && st.scale > 1 && (s.bps === undefined || s.bps >= ADAPT_RECOVER_BPS)) {
-          // Taking pixels back costs bits, so it waits for the estimator to show headroom.
-          // Without that gate the loop walks up onto a link with no room and immediately
-          // walks back down.
-          st.scale = Math.max(1, st.scale / ADAPT_STEP)
-          st.good = 0
-          st.until = now + ADAPT_COOLDOWN
-          await applyEncoding(sender, st.scale, profile.degradation)
-        }
+        const kind = classOf(track)
+        if (!kind) continue
+        sending.push({ peerId, sender, track, kind })
+        viewers.set(track.id, (viewers.get(track.id) ?? 0) + 1)
       }
+    }
+    for (const { peerId, sender, track, kind } of sending) {
+      const now = Date.now()
+      const key = `${peerId}|${track.id}`
+      live.add(key)
+      let st = adaptState.get(key)
+      if (!st) {
+        st = { since: now, step: 0, bad: 0, good: 0, until: 0, upAt: 0, relapses: 0, hardware: false, cardAt: 0, noCard: false, written: '', last: null }
+        adaptState.set(key, st)
+      }
+      const s = await readOutbound(sender)
+      const before = st.last
+      if (s) st.last = { at: now, bytes: s.bytes, frames: s.frames, qp: s.qp, ms: s.ms }
+      const secs = before ? (now - before.at) / 1000 : 0
+      const frames = s && before ? s.frames - before.frames : 0
+      const bps = s && before && secs > 0 ? Math.max(0, ((s.bytes - before.bytes) * 8) / secs) : 0
+      if (s && kind === 'screen' && secs > 0) watchMotion(track, now, s.sourceFps ?? 0, bps)
+      if (s?.hardware !== undefined && frames > 0) {
+        st.hardware = s.hardware
+        // The browser lists what the card can do, not what its driver will start.
+        if (!s.hardware && st.cardAt && now - st.cardAt > 2 * ADAPT_INTERVAL) st.noCard = true
+      }
+
+      const { width = 1280, height = 720 } = track.getSettings()
+      const target = targetFor({
+        kind,
+        mode: shareMode(track),
+        moving: isMoving(track),
+        width,
+        height,
+        viewers: viewers.get(track.id) ?? 1,
+        relayed: !!peers.get(peerId)?.info.relay,
+        hardware: st.hardware,
+      })
+      // The estimate of a new link starts low, and an encoder told to keep its frames answers with a
+      // thumbnail that takes half a minute to grow back. It keeps its size until the estimate is up.
+      const settling = now - st.since < ADAPT_SETTLE
+      if (settling && kind === 'screen' && (s?.bps ?? 0) < target.maxBitrate / 2) target.degradation = 'maintain-resolution'
+      await applyTarget(sender, st, target, width, height)
+      if (!s || !before || secs <= 0) continue
+      if (s.width && s.height) noteRate(track, key, { width: s.width, height: s.height, fps: Math.round(frames / secs), bps, hardware: !!s.hardware, limit: s.limit, at: now })
+
+      const floor = Math.min(target.minFps, 0.7 * (s.sourceFps ?? 60)) // a source of 20 frames is not slow at 15
+      const slow = s.fps !== undefined && s.fps < floor
+      // A document is only ever slow while the encoder says it is limited: a still screen sends
+      // almost no frames. A moving picture is judged by what viewers see.
+      const qp = frames > 0 ? (s.qp - before.qp) / frames : 0
+      const blocky = target.moving && isBlocky(s.codec, qp)
+      const ms = frames > 0 ? (s.ms - before.ms) / frames : 0
+      const behind = ms * floor > 800 // of a second spent encoding: not something the link will cure
+      if (settling && !behind) st.bad = st.good = 0
+      else if (blocky || (slow && (s.limit !== 'none' || (target.moving && kind === 'screen')))) {
+        st.bad++
+        st.good = 0
+      } else if (s.limit === 'none') {
+        st.good++
+        st.bad = 0
+      } else {
+        st.bad = 0
+        st.good = 0 // limited but still good enough, so hold where we are
+      }
+      if (now < st.until) continue
+      const here = rung(st.step, target)
+      // Halving 60 frames gives nothing to a picture that does not reach 30: straight to the size.
+      const down = rung(st.step + 1, target).scale === here.scale && (s.fps ?? 0) <= 30 ? 2 : 1
+      const next = rung(st.step + down, target)
+      const roomToShrink =
+        target.baseScale * next.scale <= Math.max(ADAPT_MAX_SCALE, target.baseScale) && (next.scale === here.scale || (s.width ?? width) / 1.5 >= ADAPT_MIN_WIDTH)
+      if (st.bad >= ADAPT_DOWN_STRIKES && roomToShrink) {
+        if (st.upAt && now - st.upAt < ADAPT_RELAPSE) st.relapses = Math.min(6, st.relapses + 1)
+        st.step += down
+      } else if (
+        st.step > 0 &&
+        st.good >= ADAPT_UP_STRIKES * (1 + st.relapses) &&
+        (s.bps === undefined || s.bps >= Math.max(ADAPT_RECOVER_BPS, 1.3 * bps)) &&
+        canClimb(st.step, target, { hardware: st.hardware, msPerFrame: ms, codec: s.codec, qp })
+      ) {
+        // Taking anything back costs bits, so it waits for the estimator to show headroom.
+        // Without that gate the loop walks up onto a link with no room and immediately
+        // walks back down.
+        st.step--
+        st.upAt = now
+      } else continue
+      st.bad = st.good = 0
+      st.until = now + ADAPT_COOLDOWN
+      await applyTarget(sender, st, target, width, height)
     }
     for (const key of adaptState.keys()) if (!live.has(key)) adaptState.delete(key)
   }
 
+  let adaptAgain = false
   function runAdaptTick(): void {
-    if (adapting) return // a slow getStats() must not let ticks pile up on each other
+    if (adapting) return void (adaptAgain = true) // a slow getStats() must not let ticks pile up on each other
     adapting = true
     void adaptTick()
       .catch(() => {})
       .finally(() => {
         adapting = false
+        if (!adaptAgain || adaptTimer === null) return
+        adaptAgain = false
+        runAdaptTick()
       })
   }
 

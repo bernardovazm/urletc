@@ -8066,7 +8066,9 @@ with sync_playwright() as p:
     # one keeps the chat beside it, checked at the end of this block.
     TH_CODE = 'x' + os.urandom(3).hex()
     thctx_a = browser.new_context(viewport={'width': 900, 'height': 800})
-    thctx_a.add_init_script(FAKE_SCREEN)
+    thctx_a.add_init_script(FAKE_SCREEN + '''
+      window.__pcs = []
+      window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); window.__pcs.push(this) } }''')
     thctx_b = browser.new_context(viewport={'width': 900, 'height': 800}, permissions=['microphone', 'camera'])
     th_a, th_b = thctx_a.new_page(), thctx_b.new_page()
     for _pg in (th_a, th_b):
@@ -8132,6 +8134,31 @@ with sync_playwright() as p:
     check('theater: expanded again, the chat is still hidden', not th_b.locator('.feed').is_visible() and th_b.locator(TH_CHAT).inner_text() == 'Show chat')
     th_b.locator(TH_CHAT).click()
     check('theater: Show chat brings it back', th_b.locator('.feed').is_visible() and th_b.evaluate(COMPOSER_VIS)['ta'])
+
+    # What the browser is asked to send. By itself it stops at 2.5 Mb/s, which no game survives.
+    ASKED = """() => window.__pcs.filter((c) => c.connectionState === 'connected').flatMap((c) => c.getSenders())
+      .filter((s) => s.track?.kind === 'video').map((s) => { const e = s.getParameters().encodings[0]; return { hint: s.track.contentHint, bits: e.maxBitrate, fps: e.maxFramerate } })"""
+    TH_MODE = '.stage-tile.own-screen select.share-mode'
+    th_rate = th_a.locator('.stage-tile.own-screen .share-rate')
+    check('share quality: the line under the picture says what the viewer gets',
+          bool(poll(lambda: re.fullmatch(r'\d+p · \d+ fps · \d+\.\d Mb/s', th_rate.inner_text()), 12)), th_rate.inner_text())
+    check('share quality: and its title says who does the work', 'Encoded by the' in (th_rate.get_attribute('title') or ''), str(th_rate.get_attribute('title')))
+    th_auto = th_a.evaluate(ASKED)
+    check('share quality: it starts on Auto, with a limit of its own',
+          th_a.locator(TH_MODE).input_value() == 'auto' and len(th_auto) == 1 and th_auto[0]['hint'] == '' and th_auto[0]['bits'] >= 1e6 and th_auto[0]['fps'] == 30, str(th_auto))
+    th_a.locator(TH_MODE).select_option('max')
+    th_max = poll(lambda: [e for e in th_a.evaluate(ASKED) if e['fps'] == 60], 6)
+    check('share quality: Maximum quality asks for 60 frames and more bits',
+          bool(th_max) and th_max[0]['hint'] == 'motion' and th_max[0]['bits'] > 1.5 * th_auto[0]['bits'], f'{th_auto} {th_a.evaluate(ASKED)}')
+    th_kept = []
+    for th_next in ('detail', None):
+        for _n in range(2):
+            th_a.locator('.topbar button.screen-share').click()
+            poll(lambda: th_a.locator('.stage-tile.own-screen').count() == _n, 10)
+        th_kept.append(th_a.locator(TH_MODE).input_value())
+        if th_next:
+            th_a.locator(TH_MODE).select_option(th_next)
+    check('share quality: the next share starts with the same choice, unless that was Text and detail', th_kept == ['max', 'max'], str(th_kept))
     thctx_a.close()
     thctx_b.close()
 

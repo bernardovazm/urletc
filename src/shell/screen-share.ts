@@ -26,6 +26,9 @@ const split = () => t('Chrome, Edge and Brave capture the audio of a shared tab.
 
 /**
  * What getDisplayMedia is asked for. Members a browser does not know are ignored.
+ * - frameRate 60: the browser takes 30 when nothing is asked, and a share with sound cannot be
+ *   raised later. What is sent is limited per viewer (p2p/uplink.ts), and a still screen makes
+ *   no frames at any rate.
  * - windowAudio 'window' (Chrome 141): a shared window offers its own sound rather than
  *   the whole system's, so a game can be shared without the call playing beside it.
  * - systemAudio 'include': an entire screen still offers the system's sound where the
@@ -38,7 +41,7 @@ const split = () => t('Chrome, Edge and Brave capture the audio of a shared tab.
  *   shared tab can be changed without stopping and starting again.
  */
 export const DISPLAY_MEDIA_OPTIONS = {
-  video: true,
+  video: { frameRate: { ideal: 60, max: 60 } },
   audio: { restrictOwnAudio: true },
   windowAudio: 'window',
   systemAudio: 'include',

@@ -1861,7 +1861,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   box as a chat column beside it; that expansion is released when the share ends, unless the
   expand control has been pressed in between, which hands the state to the person. A narrower
   window waits for Expand, which shows the stage alone: there the messages would be hidden for a
-  picture hardly larger than in the feed. The message box offers either starting the microphone or
+  picture hardly larger than in the feed. Hide chat gives the stage the column too
+  (`stage-chat-off`, per device), and the button then counts the messages and files that arrive. The message box offers either starting the microphone or
   camera or muting the one that is live, and Stop only while something is shared. The live
   microphone's icon fills with its loudness (`shell/mic-level.ts`), measured here on the track
   being sent, and its audio context is closed while the microphone is muted. Several screens
@@ -1870,8 +1871,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   stop, each entry named by number, surface and sound. Each of your own screens carries a bar
   under the picture: the surface (tab, window, entire screen), whether sound was captured and
   a switch that sends silence on that track ("Viewers hear it" / "Muted for viewers"), an
-  Optimize for choice that sets `contentHint` and a frame-rate constraint (a motion screen is
-  then tuned like a camera, `session.ts` `profileFor`), "Large here" for this stage only, add,
+  Optimize for choice ("What a shared picture is asked to be" below), what the viewer with the
+  least gets now, "Large here" for this stage only, add,
   and stop. Same-kind sources from one sender are numbered from 1 on every stage once there
   are two, and a remote screen that carries sound says so on its nameplate. Expanded Focus keeps the
   other sources in a rail beside the main one (under it on a portrait screen) instead of below
@@ -1882,8 +1883,39 @@ the shell room derivation, the password key, the handshake transcripts and the f
   as an OBS Browser source or a second screen. It is view-only: it authenticates like any peer
   but publishes nothing, and it joins only that code room, never personal or nearby. Local
   media still honours section 5.4: trusted tiers only, never nearby. Deferred and not built:
-  virtual-camera output, per-source bitrate and codec control, and directed one-way push/pull
+  virtual-camera output and directed one-way push/pull
   tokens, since all peers here authenticate and view-only is a role rather than a token.
+- **What a shared picture is asked to be** (`src/p2p/uplink.ts` decides, the loop in `session.ts`
+  measures every 2 s and writes the sender's parameters). Left alone, Chromium stops at 2.5 Mb/s
+  for anything above 960x540, keeps a screen's size and drops its frames; `'balanced'` means
+  `'maintain-resolution'` for a screen there. A game at 2560x1440 reached viewers at 4 to 10
+  frames a second that way on a 4-core computer, at the highest compression VP8 has; under these
+  rules, on the same computer, at 20 to 26 and 5 to 7.5 Mb/s, in the 720 lines its processor
+  codes in time.
+  - *Auto* watches what is sent: 10 frames and 1.2 Mb/s for 4 s is a moving picture, until 30 s
+    without. A pointer over a page makes frames too, but no bits. *Text and detail* never gives
+    up size and asks for 15 frames. *Games and video* is what Auto finds. *Maximum quality* is 60
+    frames, the whole picture and half as many bits again. The choice is kept for the next share
+    (`share-mode`), except Text and detail.
+  - The limit is 8 Mb/s for 1080p30, 13 for 1080p60 and 21 for 1440p60, 30 at most. Every viewer
+    costs an encoder and an upload, so from the third on they share what two would take, above
+    three the picture is 30 frames, and above five 720 lines. Through a relay it stays at
+    2.5 Mb/s. Without the graphics card a moving picture is 1080 lines at 30 frames, unless
+    Maximum quality asked for more.
+  - The graphics card is used where `mediaCapabilities.encodingInfo` calls a negotiated codec
+    power efficient: H.264 High, Main, Baseline, then AV1 and VP9. Chromium codes *Constrained*
+    Baseline (`42e01f`) on the processor in Windows, so a codec is never picked by its MIME type
+    alone. If the statistics then say the processor does it, the first codec comes back, by name:
+    Chromium stays on the last one when the choice is only removed. H.265 is left out, having no
+    software to fall back on.
+  - When a picture is slow or made of blocks (its average quantizer) for 6 s it goes down a rung:
+    60 frames to 30, then two thirds of each side. A rung comes back after 16 s of health, and
+    only if the time a frame takes the processor, grown with its pixels, still fits; each return
+    that did not hold makes the next wait longer. For the first 10 s a connection's own estimate is still
+    climbing, and an encoder told to keep its frames would answer it with a 480x270 picture that
+    takes half a minute to grow back, so it is told to keep its size until then.
+  - Capture asks for 60 frames up front: `applyConstraints` cannot raise it on a share with sound.
+    A game in exclusive fullscreen may hand Windows no picture at all; borderless works.
 - **Covered video:** a room link shown on a stream lets anyone watching join and share onto the
   stage being broadcast, so video from a device that is neither one of your paired devices
   nor verified by safety number arrives blurred and muted, with its name and a Show button

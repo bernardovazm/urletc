@@ -79,6 +79,7 @@ import { ensurePersonalSecret, onSecretReplaced, pairLink, personalRoom, resetPe
 import type { Link, LogRecord, PageMessage, RoomLog } from '../p2p/log'
 import { cleanFileName } from '../p2p/name-core.mjs'
 import type { ChatMessage, HistoryRecord, InviteSignal, PeerTransport, ReceivedFile, RoomSession, RosterPeer, SessionEvents, TransportState } from '../p2p/session'
+import { sentRates, setShareMode, shareMode, type ShareMode } from '../p2p/uplink'
 import { setTransientGuard } from '../tools/close-guard'
 import { markActivity } from './attention'
 import type { CaptionsHandle } from './captions'
@@ -2767,14 +2768,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const screen = nth ? tr('Screen {n}', { n: nth }) : tr('Screen')
     return [screen, surface, withSound && stream.getAudioTracks().length ? tr('sound') : ''].filter(Boolean).join(' · ')
   }
-  type ShareMode = 'auto' | 'detail' | 'motion'
-  /** What each "Optimize for" choice asks of the capture. contentHint also picks the
-   *  sender's degradation profile (session.ts profileFor): detail keeps resolution and
-   *  lets the frame rate drop, motion keeps the frame rate and sheds resolution. */
-  const SHARE_MODES: Record<ShareMode, { label: () => string; hint: string; frameRate?: MediaTrackConstraints['frameRate'] }> = {
-    auto: { label: () => tr('Auto'), hint: '' },
-    detail: { label: () => tr('Text and detail'), hint: 'detail', frameRate: { max: 15 } },
-    motion: { label: () => tr('Motion and video'), hint: 'motion', frameRate: { ideal: 30, max: 30 } },
+  /** What each "Optimize for" choice is called; what it does is p2p/uplink.ts. */
+  const SHARE_MODES: Record<ShareMode, string> = {
+    auto: tr('Auto'),
+    detail: tr('Text and detail'),
+    motion: tr('Games and video'),
+    max: tr('Maximum quality'),
   }
 
   /** The control bar under one of your own screens: which surface it is and whether it
@@ -2815,15 +2814,35 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
 
     const mode = el('select', { class: 'share-mode', 'aria-label': tr('Optimize this screen for') }) as HTMLSelectElement
-    for (const [k, m] of Object.entries(SHARE_MODES)) mode.append(el('option', { value: k, text: m.label() }))
-    mode.value = (['detail', 'motion'] as const).find((k) => SHARE_MODES[k].hint === video?.contentHint) ?? 'auto'
-    mode.title = tr('Text and detail keeps small text sharp at a lower frame rate. Motion and video keeps playback smooth and gives up resolution first.')
+    for (const [k, name] of Object.entries(SHARE_MODES)) mode.append(el('option', { value: k, text: name }))
+    if (video) mode.value = shareMode(video)
+    mode.title = tr(
+      'Auto tells a game or a video from a page. Text and detail keeps small text sharp at a lower frame rate. Games and video keeps movement smooth and gives up size first. Maximum quality sends up to 60 frames a second and half as many bits again: it takes a fast upload, and work from this computer.',
+    )
     mode.addEventListener('change', () => {
-      const m = SHARE_MODES[mode.value as ShareMode] ?? SHARE_MODES.auto
       if (!video) return
-      video.contentHint = m.hint
-      void video.applyConstraints(m.frameRate ? { frameRate: m.frameRate } : {}).catch(() => {})
+      setShareMode(video, mode.value as ShareMode)
+      // Text is what one share is about. The other choices are about this computer and its link,
+      // so the next share starts with them.
+      if (mode.value !== 'detail') void setItem('share-mode', mode.value)
     })
+    // What viewers get now, for whoever wonders why a game looks bad over there.
+    const rate = el('span', { class: 'muted small share-rate' })
+    const LIMITS = { cpu: tr('This computer is the limit now.'), bandwidth: tr('The connection is the limit now.'), none: '' }
+    const rateTimer = window.setInterval(() => {
+      if (!stageTiles.includes(tile)) return window.clearInterval(rateTimer)
+      const least = video && sentRates(video).sort((a, b) => a.width * a.fps - b.width * b.fps)[0]
+      rate.textContent = least ? tr('{height}p · {fps} fps · {mbps} Mb/s', { height: least.height, fps: least.fps, mbps: (least.bps / 1e6).toFixed(1) }) : ''
+      rate.title = least
+        ? [
+            tr('What the viewer with the least gets from here: {width}x{height}.', { width: least.width, height: least.height }),
+            least.hardware ? tr('Encoded by the graphics card.') : tr('Encoded by the processor.'),
+            LIMITS[least.limit],
+          ]
+            .filter(Boolean)
+            .join(' ')
+        : ''
+    }, 2000)
 
     // "Large here": it changes this screen's own stage only, which "Main" did not say.
     const main = button(tr('Large here'), () => toggleSpot(tile.id), 'ghost small share-main')
@@ -2850,6 +2869,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       name,
       sound,
       el('label', { class: 'share-mode-label small muted' }, [el('span', { text: tr('Optimize for') }), mode]),
+      rate,
       el('span', { class: 'spacer' }),
       main,
       add,
@@ -3269,6 +3289,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // wire is for a client that shows it as sent: English, naming this device in the third person.
     const meta: StreamMeta = { kind, label: `${displayName}'s ${kind === 'cam' ? 'camera' : kind}` } // i18n-ignore
     localStreams.set(stream, meta)
+    if (kind === 'screen') {
+      const kept = await getItem<ShareMode>('share-mode')
+      for (const t of stream.getVideoTracks()) setShareMode(t, kept && kept in SHARE_MODES ? kept : 'auto')
+    }
     setTransientGuard(true) // a live source dies with the tab, so closing it asks first
     const targets = mediaTiers()
     for (const s of targets) await s.addMedia(stream, meta)

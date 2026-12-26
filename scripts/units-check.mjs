@@ -1,7 +1,8 @@
 // Rules that need no browser: the AI chat's text (ARCHITECTURE 4.6: what is taken out before it
 // leaves for a model, how what is on the page is kept apart from the request, how an answer
 // splits into commands and into messages, which commands ask for a second look), the QR codes,
-// the names peers choose and which hosts belong to one site.
+// the names peers choose, which hosts belong to one site, and what an outgoing picture is asked to
+// be (ARCHITECTURE 6).
 import { createHash } from 'node:crypto'
 import { rolldown } from 'rolldown'
 
@@ -22,7 +23,7 @@ const bundle = await rolldown({
       resolveId: (id) => (id === 'entry' ? '\0entry' : null),
       load: (id) =>
         id === '\0entry'
-          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts']
+          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts']
               .map((f) => `export * from ${JSON.stringify(new URL(`../src/${f}`, import.meta.url).pathname)}`)
               .join('\n')
           : null,
@@ -30,9 +31,27 @@ const bundle = await rolldown({
   ],
 })
 const { output } = await bundle.generate({ format: 'esm', codeSplitting: false })
-const { redact, wrap, clip, parts, pieces, firstWords, commandText, risksOf, qrMatrix, cleanName, cleanFileName, registrableDomain } = await import(
-  `data:text/javascript;base64,${Buffer.from(output[0].code).toString('base64')}`
-)
+const {
+  redact,
+  wrap,
+  clip,
+  parts,
+  pieces,
+  firstWords,
+  commandText,
+  risksOf,
+  qrMatrix,
+  cleanName,
+  cleanFileName,
+  registrableDomain,
+  targetFor,
+  bitsFor,
+  rung,
+  canClimb,
+  noteMotion,
+  isBlocky,
+  hardwareOrder,
+} = await import(`data:text/javascript;base64,${Buffer.from(output[0].code).toString('base64')}`)
 
 // ---------- what never leaves ----------
 // Each is put together here, so that no scanner takes this file for a leak.
@@ -85,7 +104,11 @@ check('parts: a longer fence holds a shorter one', nested.length === 1 && nested
 check('pieces: a short answer goes whole', JSON.stringify(pieces('One.\n\n```sh\nls\n```\n', 4000, 10)) === JSON.stringify(['One.\n\n```sh\nls\n```\n']))
 const told = Array.from({ length: 900 }, (_, i) => `Line ${i} of a long answer.`).join('\n')
 const cut = pieces(told, 4000, 10)
-check('pieces: a long one is cut at the ends of lines', cut.length > 5 && cut.every((p) => p.length <= 4000) && cut.join('\n') === told, cut.map((p) => p.length))
+check(
+  'pieces: a long one is cut at the ends of lines',
+  cut.length > 5 && cut.every((p) => p.length <= 4000) && cut.join('\n') === told,
+  cut.map((p) => p.length),
+)
 const script = Array.from({ length: 400 }, (_, i) => `  echo ${i} >> list.txt`)
 const inTwo = pieces(`Run:\n\n\`\`\`bash\n${script.join('\n')}\n\`\`\`\nThen look.`, 4000, 10)
 const blocks = inTwo.flatMap(parts).filter((p) => p.kind === 'code')
@@ -97,7 +120,11 @@ check(
 const faces = pieces('\u{1F600}'.repeat(3001), 4000, 10)
 check('pieces: a line longer than one is never cut inside a character', faces.length > 1 && faces.every((p) => p.isWellFormed()) && faces.join('') === '\u{1F600}'.repeat(3001))
 const most = pieces(told, 1000, 3)
-check('pieces: past the last one it says that there is more', most.length === 3 && most.every((p) => p.length <= 1000) && most[2].endsWith('\n…'), most.map((p) => p.length))
+check(
+  'pieces: past the last one it says that there is more',
+  most.length === 3 && most.every((p) => p.length <= 1000) && most[2].endsWith('\n…'),
+  most.map((p) => p.length),
+)
 const first = [
   ['neither a mark nor a fence', '\n```sh\n## **Two** `files`\nmore', 'Two files'],
   ['a name keeps its underscores', '- Set MAX_FILE_SIZE in `user_data.csv`', 'Set MAX_FILE_SIZE in user_data.csv'],
@@ -619,6 +646,82 @@ for (const [host, site] of [
   ['com.pt', 'com.pt'],
 ])
   check(`${host} belongs to ${site}`, registrableDomain(host) === site, registrableDomain(host))
+
+// ---------- what a shared picture is asked to be ----------
+const share = (over = {}) => targetFor({ kind: 'screen', mode: 'auto', moving: false, width: 2560, height: 1440, viewers: 1, relayed: false, hardware: false, ...over })
+const mbps = (t) => Math.round(t.maxBitrate / 1e5) / 10
+const still = share()
+check(
+  'share: a still screen keeps every pixel, and more than the browser allows by itself',
+  still.baseScale === 1 && still.degradation === 'balanced' && mbps(still) > 10,
+  JSON.stringify(still),
+)
+const game = share({ moving: true })
+check(
+  'share: a game coded by the processor is 1080 lines at 30 frames, frames first',
+  game.baseScale === 1440 / 1080 && game.maxFps === 30 && mbps(game) === 8 && game.degradation === 'maintain-framerate' && game.hardware,
+  JSON.stringify(game),
+)
+const card = share({ moving: true, hardware: true })
+check('share: with the graphics card it is whole, at 60', card.baseScale === 1 && card.maxFps === 60 && mbps(card) > 20, JSON.stringify(card))
+const best = share({ mode: 'max' })
+check(
+  'share: "maximum quality" is that and half again up to 30 Mb/s, card or not',
+  best.baseScale === 1 &&
+    best.maxFps === 60 &&
+    best.maxBitrate === 30e6 &&
+    share({ mode: 'max', width: 1920, height: 1080 }).maxBitrate > 1.4 * share({ mode: 'motion', width: 1920, height: 1080, hardware: true }).maxBitrate,
+  JSON.stringify(best),
+)
+check(
+  'share: "text and detail" gives up frames and never size',
+  share({ mode: 'detail' }).degradation === 'maintain-resolution' && share({ mode: 'detail', moving: true }).moving === false,
+)
+const four = share({ mode: 'max', viewers: 4 })
+check(
+  'share: four viewers together take what two would',
+  four.maxFps === 30 && four.baseScale > 1 && four.maxBitrate * 4 <= share({ mode: 'max', viewers: 1, height: 1080, width: 1920 }).maxBitrate * 2,
+  `${mbps(four)} each`,
+)
+check('share: through a relay it stays at what the browser would send', share({ mode: 'max', relayed: true }).maxBitrate === 2_500_000)
+check('share: bits grow slower than pixels', bitsFor(3840, 2160, 30) < 4 * bitsFor(1920, 1080, 30) && bitsFor(1920, 1080, 30) === 8e6)
+check(
+  'share: 60 frames go to 30 before the size does',
+  JSON.stringify([0, 1, 2].map((n) => rung(n, card))) ===
+    JSON.stringify([
+      { fps: 60, scale: 1 },
+      { fps: 30, scale: 1 },
+      { fps: 30, scale: 1.5 },
+    ]),
+)
+const busy = { moving: false, busyFrom: 0, busyAt: 0 }
+const at = (t, fps, bps) => noteMotion(busy, 1e6 + t * 1000, fps, bps)
+check('share: a pointer over a still page is not motion', ![0, 2, 4, 6, 8].some((t) => at(t, 30, 200_000)))
+check('share: four seconds of a moving picture are', !at(10, 28, 2.4e6) && !at(12, 28, 2.4e6) && at(14, 28, 2.4e6))
+check('share: and it is one until half a minute without', at(30, 2, 50_000) && at(43, 2, 50_000) && !at(45, 2, 50_000))
+const soft = (msPerFrame, qp = 50) => canClimb(1, game, { hardware: false, msPerFrame, codec: 'VP8', qp })
+check(
+  'share: size comes back when the processor has the time for it',
+  soft(6) && !soft(12) && !soft(6, 80) && canClimb(1, { ...game, maxFps: 30 }, { hardware: true, msPerFrame: 25, codec: 'H264', qp: 24 }),
+)
+check("share: blocks are told by each codec's own scale", isBlocky('H264', 42) && !isBlocky('VP8', 42) && isBlocky('VP8', 106) && !isBlocky('other', 999))
+const h264 = (id, mode = 1) => ({ mimeType: 'video/H264', sdpFmtpLine: `level-asymmetry-allowed=1;packetization-mode=${mode};profile-level-id=${id}` })
+const order = hardwareOrder([
+  { mimeType: 'video/VP8' },
+  { mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=0' },
+  h264('42e01f'),
+  h264('42001f', 0),
+  h264('42001f'),
+  h264('4d001f'),
+  h264('64001f'),
+  { mimeType: 'video/H265' },
+  { mimeType: 'video/rtx' },
+])
+check(
+  'share: the graphics card is asked for H.264 High first, and never for H.265 or VP8',
+  order.map((c) => c.sdpFmtpLine?.slice(-6) ?? c.mimeType).join() === '64001f,4d001f,42001f,42e01f,e-id=0',
+  order.map((c) => c.sdpFmtpLine).join(' '),
+)
 
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

@@ -79,7 +79,7 @@ check(
   core.normCode('abc12345') === 'abc12345' &&
     core.normCode('o0il1o0i') === 'o0il1o0i' &&
     core.normCode('a'.repeat(32)) === 'a'.repeat(32) &&
-    core.normCode('8b69s9') === '8b69s9' &&
+    core.normCode('1b23c4') === '1b23c4' &&
     core.normCode('x') === 'x' &&
     core.normCode('a'.repeat(33)) === null &&
     core.normCode('') === null &&
@@ -178,7 +178,7 @@ check(
 )
 check(
   'room input: a short code, typed or in a #/join/ or #/shell/ link, is a room, as the app makes and takes them',
-  core.parseRoomInput('8B69S9') === '8b69s9' && core.parseRoomInput(`${ORIGIN}/#/join/8b69s9`) === '8b69s9' && core.parseRoomInput(`${ORIGIN}/#/shell/8b69s9`) === '8b69s9',
+  core.parseRoomInput('1B23C4') === '1b23c4' && core.parseRoomInput(`${ORIGIN}/#/join/1b23c4`) === '1b23c4' && core.parseRoomInput(`${ORIGIN}/#/shell/1b23c4`) === '1b23c4',
 )
 check(
   "clipboard: Windows start takes only a whole <origin>/#/shell/<code> link, what Download App copies, not a computer's link",

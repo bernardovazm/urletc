@@ -1853,7 +1853,9 @@ the shell room derivation, the password key, the handshake transcripts and the f
   expand control has been pressed in between, which hands the state to the person. A narrower
   window waits for Expand, which shows the stage alone: there the messages would be hidden for a
   picture hardly larger than in the feed. The message box offers either starting the microphone or
-  camera or muting the one that is live, and Stop only while something is shared. Several screens
+  camera or muting the one that is live, and Stop only while something is shared. The live
+  microphone's icon fills with its loudness (`shell/mic-level.ts`), measured here on the track
+  being sent, and its audio context is closed while the microphone is muted. Several screens
   can be shared at once (a game table and a music tab). While one is live the top bar and the stage head offer
   Add screen, and with several live the top bar reads "Sharing 2 screens" and asks which to
   stop, each entry named by number, surface and sound. Each of your own screens carries a bar

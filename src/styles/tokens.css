@@ -4351,6 +4351,19 @@ a.button {
   color: var(--ok);
   border-color: color-mix(in oklab, var(--ok) 55%, transparent);
 }
+/* How loud the microphone is (shell/mic-level.ts): the head of the icon fills from its foot, and
+   the button takes on more of the green. The head spans 2 to 15 of the icon's 24 units. */
+.composer .bar .live-toggle:has(> .mic-fill) {
+  position: relative;
+  /* An image, so that hovering still changes the colour under it. */
+  background-image: linear-gradient(0deg, color-mix(in oklab, var(--ok) calc(var(--level, 0) * 30%), transparent) 100%, transparent 100%);
+}
+.mic-fill {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  clip-path: inset(calc(62.5% - var(--level, 0) * 54.2%) 0 0 0);
+}
 .composer .bar .live-toggle[aria-pressed='true'] {
   color: var(--danger);
   border-color: color-mix(in oklab, var(--danger) 55%, transparent);

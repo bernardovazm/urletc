@@ -96,6 +96,7 @@ import { countView } from '../core/metrics'
 import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
 import { trackKeyboardInset } from './kb-inset'
+import { micFill, micLevel } from './mic-level'
 import { icon, namedIcon, type IconNode } from './icons'
 
 type Tier = 'personal' | 'nearby' | 'code' | 'presence'
@@ -3192,6 +3193,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // composer (tokens.css): a running mic has to stay mutable during a share. Stopping is
   // left to the topbar's screen button and each of your own tiles' stop control.
   const micToggle = button(icon(Mic), () => setLocalEnabled('audio', !localTracksOf('audio').some((t) => t.enabled)), 'icon live-toggle', tr('Mute your microphone'))
+  const showMicLevel = micLevel(micToggle)
   const camToggle = button(icon(Video), () => setLocalEnabled('video', !localTracksOf('video').some((t) => t.enabled)), 'icon live-toggle', tr('Turn your camera off'))
   const micStart = button(
     icon(Mic),
@@ -3219,7 +3221,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     micStart.classList.toggle('hidden', !!a.length)
     camStart.classList.toggle('hidden', !!v.length)
     stopAll.classList.toggle('hidden', !localStreams.size)
-    setLabel(micToggle, icon(aOn ? Mic : MicOff))
+    setLabel(micToggle, aOn ? [icon(Mic), micFill()] : icon(MicOff))
+    showMicLevel(a)
     setLabel(camToggle, icon(vOn ? Video : VideoOff))
     micToggle.title = aOn ? tr('Mute your microphone') : tr('Unmute your microphone')
     camToggle.title = vOn ? tr('Turn your camera off') : tr('Turn your camera on')

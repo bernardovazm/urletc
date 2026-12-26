@@ -1719,6 +1719,20 @@ with sync_playwright() as p:
           page.locator('.composer .bar button[title="Mute your microphone"]').is_visible()
           and not page.locator('.composer .bar button[title^="Share your microphone"]').is_visible()
           and page.locator('.composer .bar button[title*="Stop sharing"]').is_visible())
+    # The browser's stand-in microphone beeps.
+    MIC_LEVEL = """() => {
+      const b = document.querySelector('.composer .bar .live-toggle:not(.hidden)'), f = b?.querySelector('.mic-fill')
+      return b && { level: +b.style.getPropertyValue('--level'), cut: f && +getComputedStyle(f).clipPath.match(/[\\d.]+/)[0] }
+    }"""
+    mic_top = poll_page(page, lambda: (lambda m: m if m and m['level'] > 0.2 else None)(page.evaluate(MIC_LEVEL)), 10, 0.05)
+    check('the microphone fills with the sound it picks up', bool(mic_top) and mic_top['cut'] is not None and mic_top['cut'] < 55, str(mic_top))
+    page.locator('.composer .bar button[title="Mute your microphone"]').click()
+    page.wait_for_timeout(700)
+    mic_off = page.evaluate(MIC_LEVEL)
+    check('and shows no level while it is muted', mic_off == {'level': 0, 'cut': None}, str(mic_off))
+    page.locator('.composer .bar button[title="Unmute your microphone"]').click()
+    mic_again = poll_page(page, lambda: (lambda m: m if m and m['level'] > 0.2 else None)(page.evaluate(MIC_LEVEL)), 10, 0.05)
+    check('and fills again once it is back on', bool(mic_again), str(page.evaluate(MIC_LEVEL)))
     check('captions stay off until opted in', not page.locator('.captions').is_visible())
     # The captions strip is collapsible (minimize keeps transcribing) as well as
     # dismissable. Both controls are wired while the strip is hidden, since opt-in gates

@@ -2379,6 +2379,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     syncChatBtn()
     if (keep) void setItem('stage-chat-off', off)
   }
+  /** What somebody opens goes in the feed, which has to be there to show it. */
+  const showFeed = () => void (chatOff() && stageMaxOn() && setChatOff(false, false))
   /** Something a person in the room sent has arrived. */
   function arrived(): void {
     markActivity()
@@ -2411,6 +2413,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  and is left alone. */
   function screenTookStage(tile: StageTile): void {
     if (spotId) return
+    // With the chat put away, expanding would take the message box from under who is typing.
+    if (chatOff() && (ta.value.trim() || document.activeElement === ta)) setChatOff(false, false)
     toggleSpot(tile.id)
     // Only where the chat stays beside the expanded stage (the same query as in tokens.css).
     // On a phone it hid the messages for a picture hardly larger than in the feed.
@@ -3822,7 +3826,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     launcher = menu
     launcherAnchor = anchor ?? null
     launcherAnchor?.setAttribute('aria-expanded', 'true')
-    void readInstalled() // for the next opening
+    void readInstalled().then(() => {
+      if (!toolsInstalled || kept.has('workshop')) return
+      kept.add('workshop')
+      if (launcher === menu) renderItems()
+    })
     // Opened by a press rather than a hover, focus goes into the menu: it is appended at the
     // end of the page, so a keyboard user otherwise had to Tab past every card to reach it.
     // Tabbing out of either end closes it and hands focus to its button before the browser
@@ -3897,6 +3905,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   async function launchTool(m: ToolManifest, focus = false, byItself = false) {
     // Built-in tools only: a Workshop tool's id is whatever its author typed.
     if (m.source === 'builtin' && !byItself) countView(m.id)
+    if (!byItself) showFeed()
     // The AI chat is on or off: its links, pins and launcher entry turn it on.
     if (m.id === 'ask-ai' && m.source === 'builtin') return setAiOpen(true)
     const isClipboard = m.id === 'clipboard' && m.source === 'builtin'

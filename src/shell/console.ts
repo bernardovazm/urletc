@@ -3136,6 +3136,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  Metadata (kind/label) rides alongside so it survives the buffering. */
   function maybeAttachStream(peerId: string, stream: MediaStream, meta?: unknown) {
     if (isDropped(peerId)) return // else it would occupy a pendingStreams slot for good
+    // When both sides start a source at once, the sound of a screen can come in an answer, ahead of
+    // the picture, and Trystero names the stream for its first track alone.
+    const kind = asMeta(meta)?.kind
+    if ((kind === 'screen' || kind === 'cam') && !stream.getVideoTracks().length)
+      return stream.addEventListener('addtrack', () => maybeAttachStream(peerId, stream, meta), { once: true })
     if (mergedPeers().some((x) => x.peer.peerId === peerId && x.peer.ready)) {
       attachPeerStream(peerId, stream, meta)
       return

@@ -695,10 +695,21 @@ check(
     ]),
 )
 const busy = { moving: false, busyFrom: 0, busyAt: 0 }
-const at = (t, fps, bps) => noteMotion(busy, 1e6 + t * 1000, fps, bps)
+const at = (t, sourceFps, bps, more, s = busy) => noteMotion(s, 1e6 + t * 1000, { sourceFps, bps, asked: 8e6, link: 0, starved: false, ...more })
 check('share: a pointer over a still page is not motion', ![0, 2, 4, 6, 8].some((t) => at(t, 30, 200_000)))
 check('share: four seconds of a moving picture are', !at(10, 28, 2.4e6) && !at(12, 28, 2.4e6) && at(14, 28, 2.4e6))
 check('share: and it is one until half a minute without', at(30, 2, 50_000) && at(43, 2, 50_000) && !at(45, 2, 50_000))
+{
+  const after = (bps, more) => {
+    const s = { moving: false, busyFrom: 0, busyAt: 0 }
+    return [0, 2, 4].map((t) => at(t, 25, bps, more, s)).at(-1)
+  }
+  check('share: where many viewers leave a sender little, taking most of that little is motion', after(8e5, { asked: 1.2e6 }) && !after(2e5, { asked: 1.2e6 }))
+  check(
+    'share: so is filling a slow link and wanting more, and not filling it with bits to spare',
+    after(5e5, { link: 7e5, starved: true }) && !after(5e5, { link: 7e5 }) && !after(5e5, { link: 5e6, starved: true }),
+  )
+}
 const soft = (msPerFrame, qp = 50) => canClimb(1, game, { hardware: false, msPerFrame, codec: 'VP8', qp })
 check(
   'share: size comes back when the processor has the time for it',

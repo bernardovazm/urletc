@@ -1897,7 +1897,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   rules, on the same computer, at 20 to 26 and 5 to 7.5 Mb/s, in the 720 lines its processor
   codes in time.
   - *Auto* watches what is sent: 10 frames and 1.2 Mb/s for 4 s is a moving picture, until 30 s
-    without. A pointer over a page makes frames too, but no bits. *Text and detail* never gives
+    without. A pointer over a page makes frames too, but no bits. A sender held to less, by many
+    viewers or a slow link, is judged by how much of that it fills. *Text and detail* never gives
     up size and asks for 15 frames. *Games and video* is what Auto finds. *Maximum quality* is 60
     frames, the whole picture and half as many bits again. The choice is kept for the next share
     (`share-mode`), except Text and detail.

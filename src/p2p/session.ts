@@ -30,7 +30,7 @@ import { ManifestSchema, verifyManifest, type Manifest } from '../workshop/manif
 import { normalizeJoinCode } from './discovery'
 import { SecureChannel, type SealedMessage } from './ratchet'
 import { deploymentRelay, validateIceServers } from './turn'
-import { canClimb, isBlocky, isMoving, noteRate, pickHardware, rung, shareMode, targetFor, watchMotion, type SentRate, type SourceClass, type Target } from './uplink'
+import { canClimb, isBlocky, isMoving, noteRate, pickHardware, rung, sentRates, shareMode, targetFor, watchMotion, type SentRate, type SourceClass, type Target } from './uplink'
 
 // Trystero namespace. Every room id derives from it, so changing this value moves the
 // whole app to a fresh namespace and older clients can no longer see newer ones.
@@ -449,6 +449,8 @@ interface AdaptEntry {
   cardAt: number // when the graphics card's codec was asked for; 0 while it is not
   noCard: boolean // it was, and the processor coded that too
   written: string // what was last asked for, so an unchanged target writes nothing
+  maxBitrate: number
+  as: string // what the picture was treated as: rungs given up for a game are not a document's
   last: { at: number; bytes: number; frames: number; qp: number; ms: number } | null
 }
 
@@ -2004,7 +2006,7 @@ export async function joinRoomSession(opts: {
         p.degradationPreference = t.degradation
         for (const e of p.encodings) Object.assign(e, { scaleResolutionDownBy: scale, maxBitrate: t.maxBitrate, maxFramerate: r.fps })
       })
-      if (ok) st.written = want
+      if (ok) Object.assign(st, { written: want, maxBitrate: t.maxBitrate })
     }
     // The list is empty until the track is negotiated.
     const card = t.hardware && !st.noCard ? await pickHardware(now.codecs ?? [], width / scale, height / scale, r.fps, t.maxBitrate) : null
@@ -2104,30 +2106,56 @@ export async function joinRoomSession(opts: {
       live.add(key)
       let st = adaptState.get(key)
       if (!st) {
-        st = { since: now, step: 0, bad: 0, good: 0, until: 0, upAt: 0, relapses: 0, hardware: false, cardAt: 0, noCard: false, written: '', last: null }
+        st = {
+          since: now,
+          step: 0,
+          bad: 0,
+          good: 0,
+          until: 0,
+          upAt: 0,
+          relapses: 0,
+          hardware: false,
+          cardAt: 0,
+          noCard: false,
+          written: '',
+          maxBitrate: Infinity,
+          as: '',
+          last: null,
+        }
         adaptState.set(key, st)
       }
       const s = await readOutbound(sender)
-      const before = st.last
-      if (s) st.last = { at: now, bytes: s.bytes, frames: s.frames, qp: s.qp, ms: s.ms }
-      const secs = before ? (now - before.at) / 1000 : 0
+      // Counters that went back belong to an encoder made anew: this reading is its first.
+      const before = st.last && s && (s.frames < st.last.frames || s.bytes < st.last.bytes) ? null : st.last
+      // A tick out of turn (a viewer joined) only asserts the target: half a second says nothing.
+      const early = !!before && now - before.at < ADAPT_INTERVAL / 2
+      if (s && !early) st.last = { at: now, bytes: s.bytes, frames: s.frames, qp: s.qp, ms: s.ms }
+      const secs = before && !early ? (now - before.at) / 1000 : 0
       const frames = s && before ? s.frames - before.frames : 0
       const bps = s && before && secs > 0 ? Math.max(0, ((s.bytes - before.bytes) * 8) / secs) : 0
-      if (s && kind === 'screen' && secs > 0) watchMotion(track, now, s.sourceFps ?? 0, bps)
+      const qp = s && before && frames > 0 ? (s.qp - before.qp) / frames : 0
+      if (s && kind === 'screen' && secs > 0) {
+        const starved = s.limit === 'bandwidth' || isBlocky(s.codec, qp)
+        watchMotion(track, now, { sourceFps: s.sourceFps ?? 0, bps, asked: st.maxBitrate, link: s.bps ?? 0, starved })
+      }
       if (s?.hardware !== undefined && frames > 0) {
         st.hardware = s.hardware
         // The browser lists what the card can do, not what its driver will start.
         if (!s.hardware && st.cardAt && now - st.cardAt > 2 * ADAPT_INTERVAL) st.noCard = true
       }
 
+      const mode = shareMode(track)
+      const as = mode !== 'auto' ? mode : isMoving(track) ? 'motion' : 'still'
+      if (kind === 'screen' && as !== st.as) Object.assign(st, { as, step: 0, bad: 0, good: 0, until: 0, upAt: 0, relapses: 0 })
       const { width = 1280, height = 720 } = track.getSettings()
       const target = targetFor({
         kind,
-        mode: shareMode(track),
+        mode,
         moving: isMoving(track),
         width,
         height,
-        viewers: viewers.get(track.id) ?? 1,
+        // The same share goes out in the room of one's own devices too, a session of its own.
+        viewers: Math.max(viewers.get(track.id) ?? 1, sentRates(track).length),
         relayed: !!peers.get(peerId)?.info.relay,
         hardware: st.hardware,
       })
@@ -2143,7 +2171,6 @@ export async function joinRoomSession(opts: {
       const slow = s.fps !== undefined && s.fps < floor
       // A document is only ever slow while the encoder says it is limited: a still screen sends
       // almost no frames. A moving picture is judged by what viewers see.
-      const qp = frames > 0 ? (s.qp - before.qp) / frames : 0
       const blocky = target.moving && isBlocky(s.codec, qp)
       const ms = frames > 0 ? (s.ms - before.ms) / frames : 0
       const behind = ms * floor > 800 // of a second spent encoding: not something the link will cure
@@ -2163,8 +2190,7 @@ export async function joinRoomSession(opts: {
       // Halving 60 frames gives nothing to a picture that does not reach 30: straight to the size.
       const down = rung(st.step + 1, target).scale === here.scale && (s.fps ?? 0) <= 30 ? 2 : 1
       const next = rung(st.step + down, target)
-      const roomToShrink =
-        target.baseScale * next.scale <= Math.max(ADAPT_MAX_SCALE, target.baseScale) && (next.scale === here.scale || (s.width ?? width) / 1.5 >= ADAPT_MIN_WIDTH)
+      const roomToShrink = mode !== 'detail' && next.scale <= ADAPT_MAX_SCALE && (next.scale === here.scale || (s.width ?? width) / 1.5 >= ADAPT_MIN_WIDTH)
       if (st.bad >= ADAPT_DOWN_STRIKES && roomToShrink) {
         if (st.upAt && now - st.upAt < ADAPT_RELAPSE) st.relapses = Math.min(6, st.relapses + 1)
         st.step += down

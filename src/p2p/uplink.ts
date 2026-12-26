@@ -62,18 +62,32 @@ const BUSY_FOR = 4_000 // this long before it counts as moving
 const BUSY_GAP = 5_000 // a pause this short does not start the count again
 const STILL_FOR = 30_000 // and this long without before it counts as still
 
+/** One reading of a sender. */
+export interface Reading {
+  sourceFps: number
+  /** What it sends, what it may send at most, and what the link is thought to carry (0: unknown). */
+  bps: number
+  asked: number
+  link: number
+  /** The encoder has fewer bits than it wants: limited by the link, or the picture is in blocks. */
+  starved: boolean
+}
+/** Whether that much goes out only for a picture that moves. A sender held to little, by its limit
+ *  or by its link, is judged by how much of that little it takes. */
+const isBusy = (r: Reading) => r.sourceFps >= BUSY_FPS && (r.bps >= Math.min(BUSY_BPS, r.asked / 2) || (r.starved && r.link > 0 && r.bps >= 0.6 * r.link))
+
 /** One reading of a track in auto. True while its picture counts as moving. */
-export function noteMotion(s: { moving: boolean; busyFrom: number; busyAt: number }, now: number, sourceFps: number, bps: number): boolean {
-  if (sourceFps >= BUSY_FPS && bps >= BUSY_BPS) {
+export function noteMotion(s: { moving: boolean; busyFrom: number; busyAt: number }, now: number, r: Reading): boolean {
+  if (isBusy(r)) {
     if (now - s.busyAt > BUSY_GAP) s.busyFrom = now
     s.busyAt = now
     if (now - s.busyFrom >= BUSY_FOR) s.moving = true
   } else if (s.moving && now - s.busyAt >= STILL_FOR) s.moving = false
   return s.moving
 }
-export function watchMotion(track: MediaStreamTrack, now: number, sourceFps: number, bps: number): void {
+export function watchMotion(track: MediaStreamTrack, now: number, r: Reading): void {
   const s = stateOf(track)
-  if (s.mode === 'auto') hint(track, noteMotion(s, now, sourceFps, bps) ? 'motion' : '')
+  if (s.mode === 'auto') hint(track, noteMotion(s, now, r) ? 'motion' : '')
 }
 
 // --- The target ---

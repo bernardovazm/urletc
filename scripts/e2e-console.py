@@ -8114,6 +8114,50 @@ with sync_playwright() as p:
     thctx_a.close()
     thctx_b.close()
 
+    # --- two devices start a source at the same moment, over a slow link ---
+    # Each offers its own before the other's arrives, and one of the two has to take its offer
+    # back. Everything sent between them is held for as long as that takes to happen every time.
+    AT_ONCE = 'x' + os.urandom(3).hex()
+    LAG = """
+      const send = RTCDataChannel.prototype.send
+      RTCDataChannel.prototype.send = function (d) { window.__lag ? setTimeout(() => { try { send.call(this, d) } catch {} }, window.__lag) : send.call(this, d) }
+      window.__pcs = []
+      window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); window.__pcs.push(this) } }
+    """
+    GOT = """async (kind) => {
+      let n = 0
+      for (const c of window.__pcs) if (c.connectionState === 'connected') (await c.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === kind) n += r.packetsReceived })
+      return n
+    }"""
+    ao_ctx = [browser.new_context(viewport={'width': 900, 'height': 800}, permissions=['microphone', 'camera']) for _ in range(2)]
+    ao = []
+    for _c in ao_ctx:
+        _c.add_init_script(LAG + FAKE_SCREEN + COVER_OFF)
+        ao.append(_c.new_page())
+        ao[-1].goto(f'{BASE}/#/join/{AT_ONCE}')
+        ao[-1].wait_for_selector('.composer', timeout=30000)
+    ao_meet = poll(lambda: all('connected' in (q.locator('.topbar .badge').inner_text() or '') for q in ao), 150)
+    check('at once: the two contexts reach each other', bool(ao_meet))
+    for q in ao:
+        q.evaluate('window.__lag = 600')
+    ao[0].locator('.topbar button.screen-share').click()
+    ao[1].locator('.composer .bar button[title^="Share your microphone"]').click()
+    ao_scr = poll(lambda: ao[1].locator('.tiles .stage-tile.kind-screen').count() == 1 and ao[1].evaluate(GOT, 'video') > 10, 20)
+    ao_mic = poll(lambda: ao[0].evaluate(GOT, 'audio') > 10, 20)
+    check('at once: a screen and a microphone started together both arrive', bool(ao_scr) and bool(ao_mic), str((ao_scr, ao_mic)))
+    # The other way round, on the connection that has been through it once.
+    for q in ao:
+        q.locator('.composer .bar button[title*="Stop sharing"]').click()
+    poll(lambda: all(q.locator('.stage-tile').count() == 0 for q in ao), 10)
+    ao_was = ao[1].evaluate(GOT, 'audio')
+    ao[1].locator('.topbar button.screen-share').click()
+    ao[0].locator('.composer .bar button[title^="Share your microphone"]').click()
+    ao_scr = poll(lambda: ao[0].locator('.tiles .stage-tile.kind-screen').count() == 1 and ao[0].evaluate(GOT, 'video') > 10, 20)
+    ao_mic = poll(lambda: ao[1].evaluate(GOT, 'audio') > ao_was + 10, 20)
+    check('at once: and so do the next two', bool(ao_scr) and bool(ao_mic), str((ao_scr, ao_mic)))
+    for _c in ao_ctx:
+        _c.close()
+
     # --- video from outside your own devices arrives covered ---
     # A room link shown on a stream lets anyone watching join and share onto the stage being
     # broadcast. Their video arrives blurred and silent until Show is pressed, and once shown,

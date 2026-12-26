@@ -122,6 +122,7 @@ let policyFixed = false
 // (its rtcPolyfill option), and a relay change is pushed to each one still open with
 // setConfiguration. A pooled offer older than 57 s is ICE-restarted when it is handed out,
 // and that restart gathers from the new list; a younger one goes out with what it gathered.
+const EXTMAP = /^a=extmap:(\d+)\S* (\S+).*\r?\n/gm
 const openConnections = new Set<RTCPeerConnection>()
 let trackedPc: typeof RTCPeerConnection | undefined
 /** Built on first use: a browser with WebRTC disabled has no RTCPeerConnection to extend,
@@ -149,6 +150,17 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
     // pending one, which keeps the data channel and gathers again (Trystero 0.26 does the
     // same).
     override setLocalDescription(description?: RTCLocalSessionDescriptionInit): Promise<void> {
+      const set = this.describe(description)
+      this.described = set.then(
+        () => {
+          for (const [, id, uri] of (this.localDescription?.sdp ?? '').matchAll(EXTMAP)) this.extensions.set(id, uri)
+        },
+        () => {},
+      )
+      return set
+    }
+
+    private describe(description?: RTCLocalSessionDescriptionInit): Promise<void> {
       if (description?.type === 'rollback' && this.signalingState === 'have-local-offer' && !this.remoteDescription) return Promise.resolve()
       if (description || this.localDescription) return super.setLocalDescription(description)
       if (this.signalingState !== 'stable') return super.createAnswer().then((d) => super.setLocalDescription(d))
@@ -158,6 +170,24 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
         .finally(() => (this.offering = null))
       return this.offering
     }
+
+    // Two sides that start a source at the same moment both make an offer, and one of them takes
+    // its own back for the other's. Chromium (157, 159) keeps the numbers the withdrawn offer gave
+    // to the RTP header extensions. A microphone's offer numbers them unlike a screen's, so the
+    // other offer is refused ("RTP extension ID reassignment not supported"), and so is every
+    // later one: neither side gets a new source of the other until they connect again. The lines
+    // that give a number of ours another meaning are left out before the browser sees them. An
+    // extension left out of an answer is not used, and media flows without any of them.
+    override async setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
+      if (description.type !== 'offer') return super.setRemoteDescription(description)
+      await this.described
+      const sdp = description.sdp?.replace(EXTMAP, (line, id: string, uri: string) => ((this.extensions.get(id) ?? uri) === uri ? line : ''))
+      return super.setRemoteDescription({ type: 'offer', sdp })
+    }
+    /** What each header extension number stands for in the descriptions this side has set. */
+    private readonly extensions = new Map<string, string>()
+    /** Settles once the latest setLocalDescription has, and its numbers are noted. */
+    private described: Promise<void> = Promise.resolve()
 
     // A connection's first description is made in one step and set in another. Chromium 159 can
     // make and set it at once, which is what Trystero asks for, before the certificate has reached

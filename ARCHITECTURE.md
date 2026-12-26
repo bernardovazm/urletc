@@ -803,6 +803,15 @@ not met again until one side reloaded. It was 1 offer in 1,000 on an idle comput
 100 on a busy one, against none in 5,000 in two steps, and 3 in 479 reconnections of a page
 to a computer's urletc against none in 306.
 
+It also edits the offers it is given. Two devices that start a source at the same moment both
+make an offer, and the one that answered first when they met takes its own back. Chromium
+(157 and 159; Firefox is unaffected) keeps the RTP header extension numbers of the withdrawn
+offer, a microphone's offer numbers them unlike a screen's, and the other device's offer is then
+refused for giving a number a second meaning, as is every offer after it: until they connect
+again, neither gets a source the other starts. The lines that clash are left out of the offer
+before the browser sees it, so those extensions go unused on that connection. For a screen
+that includes transport-wide congestion control, which falls back to receiver estimates.
+
 Trystero stamps each Nostr event with the device's clock and subscribes with `since` set to
 the device's "now", so a device with a skewed clock is late to meet its room. Its relays drop
 the others' answers until their clocks reach its `since` when it runs ahead, and the others

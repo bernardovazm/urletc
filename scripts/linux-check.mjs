@@ -469,6 +469,11 @@ try {
   await until(async () => (await me.labels(it)).includes('Allow 00AA11BB'))
   tray.send(['unask', '00AA11BB'])
   check('ask: one answered elsewhere is taken away', !!(await until(async () => !(await me.labels(it)).includes('Allow 00AA11BB'))) && answers().length === 2)
+  tray.send(['ask', 'CC11DD22', 'zoe', 'ai'])
+  const chat = await until(() => service.shown.at(-1)?.body.includes('CC11DD22') && service.shown.at(-1))
+  check('ask: one about the AI chat says so, and that it opens no terminal', chat?.body.includes('wants to ask the AI chat') && chat.body.includes('does not open the terminal') && !chat.body.includes('zoe'), chat?.body)
+  await me.press(it, 'Allow CC11DD22 to ask the AI chat')
+  check('ask: and its answer carries what was asked', (await said('allow CC11DD22 1 ai')) === true, answers())
 
   tray.send(['notify', 'changed', 'ab12cd34', ['~/.bashrc', OWN_RUN_LABEL].join('\u001f')])
   await until(() => service.shown.at(-1).body.startsWith('Changed'))

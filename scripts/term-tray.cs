@@ -15,7 +15,7 @@
 //           <last failure HH:MM, or empty> <devices waiting for an answer> <version>
 //   notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw | refused
 //          | error <access|setting|autostart|room> <detail>
-//   ask <DEVICE> <account> | unask <DEVICE> | join [bad | failed <detail>]
+//   ask <DEVICE> <account> [ai: the AI chat, not the terminal] | unask <DEVICE> | join [bad | failed <detail>]
 //   rename [bad] | show
 // The tray answers ready, access, ask, password, idle, name, room, allow, autostart, details
 // (asking for one, 1 to open the window) and quit. The state is in the menu, the tooltip, the
@@ -216,11 +216,16 @@ public static class UrletcTray
     {
         public readonly string Code;
         public bool Silent;
+        /// <summary>Allow takes no click before this: the window opens over whatever is being
+        /// clicked or typed.</summary>
+        const int SettleMs = 1200;
+        readonly bool ai;
         Button deny;
 
-        public AskForm(string code, string account)
+        public AskForm(string code, string account, bool ai)
         {
             Code = code;
+            this.ai = ai;
             Text = L.Title;
             Icon = (Icon)SystemIcons.Warning.Clone();
             Font = SystemFonts.MessageBoxFont;
@@ -235,10 +240,15 @@ public static class UrletcTray
 
             int em = Font.Height;
             TableLayoutPanel grid = NewGrid();
-            grid.Controls.Add(Line(string.Format(L.AskPrompt, code, account), em));
+            grid.Controls.Add(Line(string.Format(ai ? L.AskAiPrompt : L.AskPrompt, code, account), em));
             FlowLayoutPanel buttons = NewButtons();
             deny = AddButton(buttons, L.Deny, em, AnswerNo);
-            AddButton(buttons, L.Allow, em, AnswerYes);
+            Button allow = AddButton(buttons, L.Allow, em, AnswerYes);
+            allow.Enabled = false;
+            System.Windows.Forms.Timer settle = new System.Windows.Forms.Timer();
+            settle.Interval = SettleMs;
+            settle.Tick += delegate { settle.Stop(); allow.Enabled = true; };
+            Shown += delegate { settle.Start(); };
             deny.TabIndex = 0;
             grid.Controls.Add(buttons);
             Controls.Add(grid);
@@ -249,6 +259,7 @@ public static class UrletcTray
             ActiveControl = deny;
             FormClosed += delegate (object sender, FormClosedEventArgs e)
             {
+                settle.Dispose();
                 if (!Silent && e.CloseReason != CloseReason.ApplicationExitCall)
                 {
                     Silent = true;
@@ -278,7 +289,8 @@ public static class UrletcTray
         {
             if (Silent) return;
             Silent = true;
-            Say("allow\t" + Code + "\t" + (yes ? "1" : "0"));
+            // With what was asked: a yes to the AI chat is none to the terminal.
+            Say("allow\t" + Code + "\t" + (yes ? "1" : "0") + (ai ? "\tai" : ""));
             Close();
         }
     }
@@ -300,7 +312,7 @@ public static class UrletcTray
         else if (f[0] == "state" && f.Length >= 10) SetState(f);
         else if (f[0] == "details" && f.Length >= 13) SetDetails(f);
         else if (f[0] == "notify" && f.Length >= 2) Notification(f);
-        else if (f[0] == "ask" && f.Length >= 3) OpenAsk(f[1], f[2]);
+        else if (f[0] == "ask" && f.Length >= 3) OpenAsk(f[1], f[2], f.Length > 3 && f[3] == "ai");
         else if (f[0] == "unask" && f.Length >= 2) Unask(f[1]);
         else if (f[0] == "join") OpenJoin(JoinReason(f));
         else if (f[0] == "rename" && f.Length >= 2 && f[1] == "bad") OpenRename(L.BadName);
@@ -665,10 +677,10 @@ public static class UrletcTray
         return yes;
     }
 
-    static void OpenAsk(string code, string account)
+    static void OpenAsk(string code, string account, bool ai)
     {
         if (asks.ContainsKey(code) || asks.Count >= 3) return;
-        AskForm form = new AskForm(code, account);
+        AskForm form = new AskForm(code, account, ai);
         asks.Add(code, form);
         UpdateIcon();
         Reveal(form);

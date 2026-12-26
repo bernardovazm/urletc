@@ -8,7 +8,7 @@
 //   urletc [start] [--room <code|link>] [--name N] [--lan] [--allow-root]
 //   urletc status | stop | access on|off | room <code|link|->
 //   urletc ask on|off | password on|off|new|show | idle <minutes>|never | name <name>
-//   urletc allow <device> | deny <device>
+//   urletc allow <device> [ai] | deny <device>
 //   urletc agent [--no-tray] [options]           the agent in the foreground
 //   urletc connect [<link> | -]                   another computer's terminal, here
 //   urletc run [<link> | -] -- <command…>         one command there
@@ -22,7 +22,8 @@
 // protection. Every option below is off by default, which leaves the code as the only key
 // until one is turned on:
 //   - Before a device's first shell or command, someone at this computer allows that device
-//     (ask): the tray asks, `allow` and `deny` answer anywhere. A key
+//     (ask): the tray asks, `allow` and `deny` answer anywhere. Before its first question to the
+//     AI chat they allow it that alone (scripts/term-asks.mjs). A key
 //     allowed stays allowed until access turns off, the room or password changes, or the agent
 //     stops.
 //   - An optional generated password salts the channel key, so a holder of the code without it
@@ -81,6 +82,7 @@ import { syncClock } from '../src/p2p/clock-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
 import { appExtension, browserName, chatBrowser, findBrowser } from './term-ai.mjs'
 import { answersRoom } from './term-answers.mjs'
+import { ASK_MS, doorkeeper, MAX_QUESTIONS, REFUSED_MS } from './term-asks.mjs'
 // Namespace imports: each is called only on its own system.
 import * as linux from './term-linux.mjs'
 import * as win from './term-win.mjs'
@@ -169,14 +171,6 @@ export const IDLE_DEFAULT = 0
 export const IDLE_MAX = 7 * 24 * 60
 // Tests only: an idle minute lasts this many seconds.
 const IDLE_UNIT_MS = Number(process.env.URLETC_TERM_IDLE_SECONDS) > 0 ? Number(process.env.URLETC_TERM_IDLE_SECONDS) * 1000 : 60_000
-const ASK_MS = 120_000 // a question nobody answers in this time is a no
-const MAX_QUESTIONS = 3
-// A device refused is not asked about again for REFUSED_MS, and after ASK_TRIES questions
-// refused or left unanswered in ASK_WINDOW_MS no device is: each question is a window over
-// whatever the person is doing, and whoever holds the room code can ask with key after key.
-const REFUSED_MS = 5 * 60_000
-const ASK_TRIES = 3
-const ASK_WINDOW_MS = 10 * 60_000
 // Wrong passwords: this many joins that never opened a frame in PW_WINDOW_MS refuse every join
 // for PW_LOCK_MS.
 const PW_TRIES = 5
@@ -186,6 +180,7 @@ const PW_LOCK_MS = 60_000
 export const BYE = {
   denied: 'Someone at that computer said no.',
   noAnswer: 'Nobody at that computer answered.',
+  chatFirst: 'Someone at that computer is being asked about the AI chat first. Try again in a moment.',
   accessOff: 'Terminal access was turned off on that computer.',
   moved: 'That computer moved to another room.',
   password: "That computer's password changed.",
@@ -205,7 +200,7 @@ const NO_ASK = 'URLETC_TERM_NO_ASK'
 const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--no-lan] [--allow-root] [--hidden]
        ${RUN} status | stop | access on|off | room <code|link|->
        ${RUN} ask on|off | password on|off|new|show | idle <minutes>|never | name <name>
-       ${RUN} allow <device> | deny <device>
+       ${RUN} allow <device> [ai] | deny <device>
        ${RUN} agent [--no-tray] [--room <code|link>] [--name N] [--no-lan] [--allow-root]
        ${RUN} connect [<link> | -] [--no-lan] [--timeout S]
        ${RUN} run [<link> | -] [--no-lan] [--timeout S] -- <command…>
@@ -225,7 +220,9 @@ On a desktop start also puts urletc in the applications menu, with a copy of thi
 takes it out again.`
 }
 With ask on, someone here allows each device before its first shell or command: the icon asks,
-and allow or deny answers the device code status lists. password on makes devices give this
+and allow or deny answers the device code status lists. A device's first question to the AI chat
+is asked about too, and a yes to that lets it use nothing else: allow <device> ai says it is meant
+for that. password on makes devices give this
 computer's password too; show prints it, new replaces it. idle turns terminal access off after
 that many minutes with nothing running. All three are off by default, and each is saved.
 On an account that can become root or administrator without a password, start and access on
@@ -302,7 +299,8 @@ export function parseArgs(argv) {
   }
   if (cmd === 'allow' || cmd === 'deny') {
     o.device = String(argv[1] ?? '').toLowerCase()
-    if (argv.length !== 2 || !DEVICE_CODE.test(o.device)) return { error: `${cmd} takes the 8-character code of a device waiting, as status lists it` }
+    o.ai = cmd === 'allow' && argv[2] === 'ai'
+    if (argv.length !== (o.ai ? 3 : 2) || !DEVICE_CODE.test(o.device)) return { error: `${cmd} takes the 8-character code of a device waiting, as status lists it` }
     return o
   }
   if (cmd === 'room') {
@@ -1320,10 +1318,6 @@ async function agent(o) {
   const shells = new Map()
   /** @type {Set<any>} commands running */
   const runs = new Set()
-  /** @type {Map<string, any>} questions to the person at this computer, by device key */
-  const questions = new Map()
-  /** Device keys someone here allowed since access was last turned on. */
-  const allowed = new Set()
   const work = new Set() // kills and persistence reports in flight
   let current = null // the joined room
   let roomQ = Promise.resolve()
@@ -1335,9 +1329,6 @@ async function agent(o) {
   let checkTimer = null
   let idleTimer = null
   let pwFails = [] // when joins under the password ended without opening a frame
-  const refused = new Map() // device keys refused lately, and until when
-  let asksRefused = []
-  let asksLockedUntil = 0
   let lockUntil = 0
   let pwChanging = false // no hello goes out while the password changes
 
@@ -1374,7 +1365,11 @@ async function agent(o) {
     idle: cfg.idle,
     ai: cfg.ai,
     aiBrowser: browser ? browserName(browser) : '',
-    waiting: [...questions.values()].map((q) => q.code),
+    waiting: door.open().map((q) => q.code),
+    waitingAi: door
+      .open()
+      .filter((q) => q.ai)
+      .map((q) => q.code),
     link: link(),
     agent: keys.id,
     os: OS,
@@ -1419,7 +1414,10 @@ async function agent(o) {
       String(NET.connected),
       String(NET.failed),
       NET.lastFailed ? hhmm(NET.lastFailed) : '',
-      [...questions.values()].map((q) => q.code.toUpperCase()).join(','),
+      door
+        .open()
+        .map((q) => q.code.toUpperCase())
+        .join(','),
       VERSION,
     ])
   }
@@ -1501,7 +1499,8 @@ async function agent(o) {
   }
 
   // ----- idle: access turns off after cfg.idle minutes with no shell, command or question -----
-  const busy = () => shells.size + runs.size + questions.size > 0
+  // With asking first on, turning access off ends the AI chat here too, so its answers count.
+  const busy = () => shells.size + runs.size + door.open().length > 0 || (asking() && answers.running())
   /** Restarts the idle clock; called when access turns on and when the last session or question
    *  ends. A clock that runs out while something is busy does nothing: the end restarts it. */
   function armIdle() {
@@ -1568,7 +1567,8 @@ async function agent(o) {
     const pc = p.room.room.getPeers()[p.peerId]
     // What is queued for the device leaves first.
     void p.q.then(() => setTimeout(() => pc?.close(), p.channel ? 500 : 0))
-    if (p.question) withdraw(p, why)
+    p.unask?.(why)
+    p.unask = p.held = null
     if (p.pw && p.channel && !p.opened && NO_KEY.has(why)) wrongPassword(p)
     const s = p.shell
     if (s?.peer === p) {
@@ -1600,96 +1600,46 @@ async function agent(o) {
   }
 
   // ----- questions: someone at this computer allows each device key once per run -----
-  /** Holds the device's first request and asks about its key: one question per key, at most
-   *  MAX_QUESTIONS open, each with a code no other open question shows, since the person
-   *  answers by that code. */
-  function askFor(p, req) {
-    let q = questions.get(p.dev)
-    if (!q) {
-      if (Math.max(asksLockedUntil, refused.get(p.dev) ?? 0) > Date.now()) {
-        audit('refused', { device: p.code })
-        return drop(p, 'denied', BYE.denied)
-      }
-      if (questions.size >= MAX_QUESTIONS || [...questions.values()].some((x) => x.code === p.code)) {
-        audit('busy', { device: p.code })
-        return drop(p, 'busy', 'busy')
-      }
-      q = { dev: p.dev, code: p.code, peers: new Set(), since: Date.now(), timer: null }
-      q.timer = setTimeout(() => decide(q, false, 'no answer'), ASK_MS)
-      questions.set(p.dev, q)
+  const door = doorkeeper({
+    perDevice: MAX_SHELLS,
+    audit,
+    show(q) {
+      const [what, ai] = q.ai ? ["this computer's AI chat", ' ai'] : [`this computer's terminal as ${account}`, '']
       announce(
-        ['ask', p.code.toUpperCase(), account],
-        `Device ${p.code} wants this computer's terminal as ${account}: \`${RUN} allow ${p.code}\` lets it in, \`${RUN} deny ${p.code}\` refuses. It waits ${ASK_MS / 60_000} minutes.`,
-        `urletc: device ${p.code} wants this computer's terminal. Run: ${RUN} allow ${p.code}`,
+        askLine(q),
+        `Device ${q.code} wants ${what}: \`${RUN} allow ${q.code}${ai}\` lets it in, \`${RUN} deny ${q.code}\` refuses. It waits ${ASK_MS / 60_000} minutes.`,
+        `urletc: device ${q.code} wants ${what}. Run: ${RUN} allow ${q.code}${ai}`,
       )
-    } else if (q.peers.size >= MAX_SHELLS) return drop(p, 'busy', 'busy')
+    },
+    hide: (q) => tray?.send(['unask', q.code.toUpperCase()]),
+    locked: () =>
+      announce(['notify', 'refused'], `Several devices asked for this computer and none was allowed: new ones are refused for ${REFUSED_MS / 60_000} minutes.`, 'urletc'),
+    changed() {
+      idleCheckpoint()
+      showState()
+    },
+  })
+  const askLine = (q) => ['ask', q.code.toUpperCase(), account, ...(q.ai ? ['ai'] : [])]
+  /** Holds the device's first request until somebody here answers about its key. */
+  function askFor(p, req) {
     p.held = { ...req, input: [], inputBytes: 0 }
-    p.question = q
-    q.peers.add(p)
-    send(p, core.F.WAIT, core.encodeJson({}))
-    showState()
+    p.unask = door.ask(p.dev, p.code, false, (why) => {
+      const held = p.held
+      p.unask = p.held = null
+      if (p.gone || why === 'ended') return
+      if (why === 'busy') return drop(p, 'busy', 'busy')
+      if (why) return drop(p, why, why === 'no answer' ? BYE.noAnswer : why === 'chat first' ? BYE.chatFirst : BYE.denied)
+      // For a command that prints nothing: its limit counts from here, not the question's.
+      send(p, core.F.STATE, core.encodeJson({}))
+      void Promise.resolve()
+        .then(() => begin(p, held))
+        .catch((e) => {
+          process.stderr.write(`could not start: ${e?.code || e?.name || 'error'}\n`)
+          drop(p, 'could not start')
+        })
+    })
+    if (p.unask) send(p, core.F.WAIT, core.encodeJson({}))
   }
-  function noteRefusal(dev, why) {
-    const now = Date.now()
-    for (const [k, until] of refused) if (until < now) refused.delete(k)
-    asksRefused = [...asksRefused.filter((a) => now - a.t < ASK_WINDOW_MS), { t: now, dev }]
-    if ((why !== 'no answer' && why !== 'left') || asksRefused.filter((a) => a.dev === dev).length >= ASK_TRIES) refused.set(dev, now + REFUSED_MS)
-    // Devices, not questions: one that keeps asking is refused alone.
-    if (new Set(asksRefused.map((a) => a.dev)).size < ASK_TRIES) return
-    asksRefused = []
-    asksLockedUntil = now + REFUSED_MS
-    announce(['notify', 'refused'], `Several devices asked for this computer's terminal and none was allowed: new ones are refused for ${REFUSED_MS / 60_000} minutes.`, 'urletc')
-  }
-  /** Answers a question: yes lets its held requests through and, unless `why` says the setting
-   *  did it, allows the key until access turns off; no ends them with the reason. */
-  function decide(q, yes, why = '') {
-    if (questions.get(q.dev) !== q) return false
-    questions.delete(q.dev)
-    clearTimeout(q.timer)
-    tray?.send(['unask', q.code.toUpperCase()])
-    audit(yes ? 'allow' : 'deny', { device: q.code, ...(why ? { why } : {}) })
-    if (yes) {
-      asksRefused = []
-      if (!why) allowed.add(q.dev)
-    } else noteRefusal(q.dev, why)
-    for (const p of [...q.peers]) {
-      p.question = null
-      const req = p.held
-      p.held = null
-      if (p.gone) continue
-      if (!yes) drop(p, why || 'denied', why === 'no answer' ? BYE.noAnswer : BYE.denied)
-      else {
-        // For a command that prints nothing: its limit counts from here, not the question's.
-        send(p, core.F.STATE, core.encodeJson({}))
-        void Promise.resolve()
-          .then(() => begin(p, req))
-          .catch((e) => {
-            process.stderr.write(`could not start: ${e?.code || e?.name || 'error'}\n`)
-            drop(p, 'could not start')
-          })
-      }
-    }
-    q.peers.clear()
-    idleCheckpoint()
-    showState()
-    return true
-  }
-  /** A question whose devices all left is withdrawn. It counts as one not allowed: leaving and
-   *  coming back would otherwise put a new one on this screen each time. */
-  function withdraw(p, why) {
-    const q = p.question
-    p.question = null
-    p.held = null
-    q.peers.delete(p)
-    if (q.peers.size || questions.get(q.dev) !== q) return
-    questions.delete(q.dev)
-    clearTimeout(q.timer)
-    tray?.send(['unask', q.code.toUpperCase()])
-    if (why !== 'ended' && why !== 'room left') noteRefusal(q.dev, 'left') // not when this end closed it
-    idleCheckpoint()
-  }
-  /** The open question shown as `code`, or null. */
-  const questionOf = (code) => [...questions.values()].find((q) => q.code === code) ?? null
 
   // ----- shells -----
   /** Makes room for one more shell or command: the oldest shell waiting for its device goes when
@@ -2129,7 +2079,7 @@ async function agent(o) {
       clearTimeout(p.timer)
       const req = readRequest(f)
       if (!req) return drop(p, 'bad request')
-      if (asking() && !allowed.has(p.dev)) return askFor(p, req)
+      if (asking() && !door.allows(p.dev)) return askFor(p, req)
       return begin(p, req)
     }
     const s = p.mode === 'shell' && p.shell
@@ -2160,7 +2110,8 @@ async function agent(o) {
     join: (d) => joinShellRoom(joinRoom, PC, d),
     channelRoom,
     asking,
-    allowed: (dev) => allowed.has(dev),
+    door,
+    quiet: idleCheckpoint,
     browser: answering(),
     audit,
   })
@@ -2221,15 +2172,9 @@ async function agent(o) {
   }
   /** Forgets who was allowed and who guessed wrong: what they were allowed into is gone. */
   const forgetDevices = () => {
-    allowed.clear()
+    door.forget()
     pwFails = []
     lockUntil = 0
-    forgetRefusals()
-  }
-  const forgetRefusals = () => {
-    refused.clear()
-    asksRefused = []
-    asksLockedUntil = 0
   }
 
   /** Turns terminal access on or off; resolves to info(), or to {error} when on was refused. */
@@ -2347,9 +2292,8 @@ async function agent(o) {
       cfg.ask = on
       void answers.sync()
       audit(on ? 'ask-on' : 'ask-off')
-      forgetRefusals()
-      // Off means nobody is asked: the devices waiting go through as a new one would now.
-      if (!asking()) for (const q of [...questions.values()]) decide(q, true, 'ask turned off')
+      door.forgetRefusals()
+      if (!asking()) door.letAll('ask turned off')
       rehello()
       answers.changed()
       showState()
@@ -2376,6 +2320,7 @@ async function agent(o) {
         persist({ ai: on })
         cfg.ai = on
         audit(on ? 'ai-on' : 'ai-off')
+        if (!on) door.forgetAi()
         rehello()
         void answers.sync()
       }
@@ -2400,11 +2345,9 @@ async function agent(o) {
     })
 
   /** allow or deny the device waiting as `code`. */
-  const answerDevice = (code, yes) => {
-    const q = questionOf(String(code ?? '').toLowerCase())
-    if (!q) return { error: `No device ${String(code ?? '').slice(0, 16)} is waiting to be allowed.` }
-    decide(q, yes)
-    return info()
+  const answerDevice = (code, yes, ai) => {
+    const error = door.answer(code, yes, ai)
+    return error ? { error } : info()
   }
 
   async function shutdown(why, code = 0) {
@@ -2413,7 +2356,7 @@ async function agent(o) {
     audit('stop', { why })
     clearInterval(checkTimer)
     clearTimeout(idleTimer)
-    for (const q of questions.values()) clearTimeout(q.timer)
+    door.end()
     endAll(BYE.stopped)
     if (WIN) win.coolHelper()
     await Promise.all([answers.end(), sleep(600)])
@@ -2480,7 +2423,7 @@ async function agent(o) {
         return setAi(req.on)
       }
       if (op === 'name') return setName(req.name)
-      if (op === 'allow' || op === 'deny') return answerDevice(req.device, op === 'allow')
+      if (op === 'allow' || op === 'deny') return answerDevice(req.device, op === 'allow', req.ai === true)
       if (op === 'stop') {
         setImmediate(() => void shutdown('stopped'))
         return { ok: true }
@@ -2512,7 +2455,7 @@ async function agent(o) {
     else if (f[0] === 'password') fromTray('setting', setPassword(f[1]))
     else if (f[0] === 'idle') fromTray('setting', setIdle(Number(f[1])))
     else if (f[0] === 'allow') {
-      const r = answerDevice(f[1], f[2] === '1')
+      const r = answerDevice(f[1], f[2] === '1', f[3] === 'ai')
       if (r.error) showState()
     } else if (f[0] === 'name') {
       // The tray checks the name too; this is the check that counts, and a refusal reopens the
@@ -2577,7 +2520,7 @@ async function agent(o) {
       await putTray(env)
       if (!browser && (browser = await findBrowser(linux.inSession(env)))) void answers.use(answering())
       showState()
-      for (const q of questions.values()) tray.send(['ask', q.code.toUpperCase(), account])
+      for (const q of door.open()) tray.send(askLine(q))
     } catch (e) {
       process.stderr.write(`No icon: ${e?.message ?? e}\n`)
     }
@@ -2693,7 +2636,12 @@ function printInfo(i, extra = []) {
       ...(i.build ? [`Version          ${i.build}`] : []),
       `Devices          ${now || 'none connected'}`,
       ...(waiting ? [`Waiting          ${waiting}: kept 2 minutes for the device to come back`] : []),
-      ...(asking.length ? [`Asking about     ${asking.join(', ')}: \`${RUN} allow <device>\` lets one in, \`${RUN} deny <device>\` refuses it`] : []),
+      // With the command that answers this question and no other: the next one of that device may be
+      // about the terminal.
+      ...asking.map((d, n) => {
+        const ai = i.waitingAi?.includes(d)
+        return `${n ? '                 ' : 'Asking about     '}${d}${ai ? ' (AI chat only)' : ''}: \`${RUN} allow ${d}${ai ? ' ai' : ''}\` lets it in, \`${RUN} deny ${d}\` refuses it`
+      }),
       '',
       ...(i.access
         ? [
@@ -3044,9 +2992,14 @@ async function answerCommand(o) {
   const i = await control('status')
   if (!i) return fail('urletc is not running.', 3)
   if (!current3(i)) return fail(EARLIER(i), 1)
-  const r = await control(o.cmd, 60_000, { device: o.device })
+  const r = await control(o.cmd, 60_000, { device: o.device, ai: o.ai })
   if (!current3(r)) return fail(r?.error ?? 'urletc did not answer.', 1)
-  process.stdout.write(o.cmd === 'allow' ? `Device ${o.device} is allowed until terminal access turns off.\n` : `Device ${o.device} was refused.\n`)
+  const only = i.waitingAi?.includes(o.device)
+  process.stdout.write(
+    o.cmd === 'deny'
+      ? `Device ${o.device} was refused.\n`
+      : `Device ${o.device} is allowed${only ? ' to use the AI chat, and nothing else,' : ''} until terminal access turns off.\n`,
+  )
   return 0
 }
 
@@ -3354,7 +3307,7 @@ async function client(o) {
     }
     if (reason === 'busy') return void finish(255, `${label} is busy: it has ${MAX_SHELLS} devices connected, or ${MAX_QUESTIONS} waiting to be allowed.`)
     // Refused before anything ran: a failure for connect too.
-    const refused = [BYE.denied, BYE.noAnswer, BYE.locked].includes(reason)
+    const refused = [BYE.denied, BYE.noAnswer, BYE.chatFirst, BYE.locked].includes(reason)
     void finish(o.cmd === 'run' || refused ? 255 : 0, reason || 'The other side ended the session.')
   }
   // WAIT: the request opened and someone at the computer is being asked, for up to ASK_MS; the

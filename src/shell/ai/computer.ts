@@ -19,12 +19,23 @@ export interface AnswerLink {
   /** Whether it can start its browser over, as an earlier version cannot. */
   startsOver(): boolean
   /** Asks and yields the reply so far, whole each time. `fresh` starts a new chat there, and `over`
-   *  a new browser, with nothing left of the one before. */
-  ask(o: { site: string; prompt: string; images: string[]; fresh: boolean; over?: boolean; signal: AbortSignal; onSent: () => void }): AsyncGenerator<string>
+   *  a new browser, with nothing left of the one before. `onWait` hears that somebody at the
+   *  computer is being asked about this device, shown there as `mark`, and `onAllowed` the yes. */
+  ask(o: {
+    site: string
+    prompt: string
+    images: string[]
+    fresh: boolean
+    over?: boolean
+    signal: AbortSignal
+    onWait: (mark: string) => void
+    onAllowed: () => void
+    onSent: () => void
+  }): AsyncGenerator<string>
   close(): void
 }
 
-type Event = { id?: unknown; ev?: unknown; at?: unknown; add?: unknown; code?: unknown }
+type Event = { id?: unknown; ev?: unknown; at?: unknown; add?: unknown; code?: unknown; why?: unknown }
 
 const CONNECT_MS = 30_000
 const PARTS_A_SECOND = 48
@@ -193,6 +204,8 @@ export function answerLink(code: string, agentId: string, relayOnly: boolean, pa
     startsOver: () => canStartOver,
     async *ask(o) {
       if (o.signal.aborted) return
+      // In capitals, as the window there shows it.
+      const mark = (await core.deviceCode((await deviceKey()).pub)).toUpperCase()
       const why = await ready(o.signal)
       if (o.signal.aborted) return
       if (why) throw new SiteError(why)
@@ -232,6 +245,8 @@ export function answerLink(code: string, agentId: string, relayOnly: boolean, pa
           const e = queue.shift()
           if (!e) continue
           if (e.ev === 'sent') o.onSent()
+          else if (e.ev === 'wait') o.onWait(mark)
+          else if (e.ev === 'allowed') o.onAllowed()
           else if (e.ev === 'text') {
             text = text.slice(0, Number(e.at)) + String(e.add ?? '')
             if (!queue.length || queue[0].ev !== 'text') yield text
@@ -240,7 +255,8 @@ export function answerLink(code: string, agentId: string, relayOnly: boolean, pa
             return
           } else if (e.ev === 'error') {
             over = true
-            throw new SiteError(String(e.code ?? ''))
+            // An earlier version says no without a reason, having asked nobody.
+            throw new SiteError(e.code === 'ask' && e.why ? `ask-${String(e.why)}` : String(e.code ?? ''))
           }
         }
       } finally {

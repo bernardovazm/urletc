@@ -520,7 +520,7 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
     const toggle = (name, on) => () => onLine([name, on ? '0' : '1'])
     return [
       ...[...asks].flatMap(([device, a]) => [
-        { id: a.id, label: fill(t.AllowDevice, device), press: () => answer(device, true) },
+        { id: a.id, label: fill(a.ai ? t.AllowDeviceAi : t.AllowDevice, device), press: () => answer(device, true) },
         { id: a.id + 1, label: fill(t.DenyDevice, device), press: () => answer(device, false) },
       ]),
       ...(asks.size ? [{ id: 90, line: true }] : []),
@@ -720,8 +720,9 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
   /** The person's answer: from the notice, the menu or a window. */
   function answer(device, yes) {
     if (!asks.has(device)) return
+    const { ai } = asks.get(device)
     forget(device)
-    onLine(['allow', device, yes ? '1' : '0'])
+    onLine(['allow', device, yes ? '1' : '0', ...(ai ? ['ai'] : [])])
   }
   const unnotice = (id) => void notifier(bus, 'CloseNotification', 'u', [id]).catch(() => {})
   function forget(device) {
@@ -733,12 +734,13 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
     if (a.notice) unnotice(a.notice)
     refresh()
   }
-  async function askAbout(device, account) {
+  /** `ai`: about the AI chat and not the terminal. */
+  async function askAbout(device, account, ai) {
     if (asks.has(device)) return
-    const a = { id: (nextAsk += 2), notice: 0, window: null, over: false }
+    const a = { id: (nextAsk += 2), ai, notice: 0, window: null, over: false }
     asks.set(device, a)
     refresh()
-    const text = fill(t.AskPrompt, device, account)
+    const text = fill(ai ? t.AskAiPrompt : t.AskPrompt, device, account)
     if ((await can)?.includes('actions')) a.notice = await notice(text, ['allow', t.Allow, 'deny', t.Deny], true)
     if (a.notice && a.over) unnotice(a.notice)
     if (a.notice || a.over) return
@@ -771,7 +773,7 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
       if (what === 'refused') return notice(t.NotifyRefused)
       return problem(a === 'access' ? t.TerminalAccess : a === 'autostart' ? t.StartWithComputer : t.ErrorSetting, reason(b))
     },
-    ask: ([device, account]) => askAbout(device, account),
+    ask: ([device, account, what]) => askAbout(device, account, what === 'ai'),
     unask: ([device]) => forget(device),
     join: ([why, text]) => join(why === 'bad' ? t.NotARoom : why === 'failed' ? reason(text) : ''),
     rename: ([why]) => why === 'bad' && rename(t.BadName),

@@ -209,7 +209,7 @@ export function mountAiChat(host: AiHost): AiChat {
     const extension = state.extension?.sites.includes(drive) ?? false
     if (extension && state.own) return { by: 'extension', drive }
     const able = answerers.filter((c) => (unable.get(c.id) ?? 0) < Date.now())
-    const computer = able.find((c) => c.id === wanted.id) ?? able[0]
+    const computer = able.find((c) => c.id === wanted.id) ?? able.find((c) => !c.ask) ?? able[0]
     if (computer) return { by: 'computer', computer, drive }
     return extension ? { by: 'extension', drive } : { by: 'hand' }
   }
@@ -1650,7 +1650,12 @@ export function mountAiChat(host: AiHost): AiChat {
           }
           if (fresh) hold(chat, '')
           const o = { prompt, images, fresh, over, signal: ctrl.signal, onSent }
-          const replies = r.by === 'computer' ? linkTo(r.computer).ask({ ...o, site: r.drive }) : askSite({ ...o, site: (r as { drive: string }).drive, own })
+          const name = r.by === 'computer' ? r.computer.name : ''
+          const asked = {
+            onWait: (mark: string) => wait(t('Waiting for someone at {name} to allow this device. It shows there as {mark}...', { name, mark })),
+            onAllowed: () => wait(t('Asking {site}…', { site })),
+          }
+          const replies = r.by === 'computer' ? linkTo(r.computer).ask({ ...o, ...asked, site: r.drive }) : askSite({ ...o, site: (r as { drive: string }).drive, own })
           for await (const reply of replies) {
             sent()
             x.text = reply

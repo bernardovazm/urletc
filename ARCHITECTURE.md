@@ -600,11 +600,19 @@ or a model on this computer", how commands run, who sees the chat, and what is r
   room is for one shell or command, while a chat's stays for as long as the chat is on, and because
   it is joined with terminal access off too: a question runs nothing there. The handshake is the
   shell room's (signed hello, join, sealed frames, the computer's password). While the computer
-  asks before each device, only one already allowed is answered, and with terminal access off too,
-  when nobody can be allowed, it stays out of the room. The question goes in ASK frames,
-  at most 8,000,000 characters with its pictures and 48 frames a second; the reply comes back as
-  the changed end of the text. A computer takes 8 devices, 4 questions at once and
-  2 from one device, and drops one whose next part is 30 s late.
+  asks before each device, the first question of an unknown one waits: the person there is asked
+  about the device ("Ask before a connection" in section 5.8), the chat shows whom it waits for
+  and the code the device shows as there, and Stop takes the question back. Until the yes nothing
+  of it is read and no browser starts; warming the browser up or bringing its window to the front
+  asks nobody and is ignored. With terminal access off as well, the computer stays out of the
+  room. An earlier version of the app refuses instead, and the page says to allow the device
+  through its terminal. With no computer picked, one that asks nobody is preferred. The question
+  goes in ASK frames, at most 8,000,000 characters with its pictures and 48 frames a second; the
+  reply comes back as the changed end of the text. A computer takes 8 devices, 4 questions at once
+  and 2 from one device, and drops one whose next part is 30 s late. When all 8 places are taken,
+  devices nobody let in that ask nothing give theirs up. A device that connects anew while its
+  question is open (a reloaded page) keeps that one question. The idle turn-off counts these
+  answers as something running.
 - **Its browser.** Chrome, else Edge, minimized, with a profile folder of its own (`ai/profile`
   in the state folder) that is signed in nowhere. It starts when a device turns the chat on or
   types into it, and opens the site for that device (`warm`), so the first question finds both
@@ -1392,13 +1400,21 @@ the shell room derivation, the password key, the handshake transcripts and the f
   idle turn-off, so until one is on the join code is the only key. With ask on, before the device's first
   shell or command its first frame opens and the agent sends WAIT, holds the frame and asks the
   person at the computer. That device key stays allowed until access turns off, the room or the
-  password changes, or the agent stops; a reloaded tab reattaches without another question. The
-  question waits 120 s, at most 3 are open, and one whose devices all left is withdrawn. On
-  Windows the tray shows a topmost dialog `Device 86DA36FB wants to use this computer's terminal
-  as <account>. Allow?` with Allow and Deny and no default focus on Allow; on a Linux desktop a
+  password changes, or the agent stops; a reloaded tab reattaches without another question. A
+  question to the AI chat asks too, in words of its own, and its yes is for that alone: the
+  terminal is another question, while a yes to the terminal covers the chat, which can do less.
+  Both kinds share one map, one limit and one count of refusals (`scripts/term-asks.mjs`), or
+  going from one room to the other would double the windows. The answer carries the kind it was
+  given to, and no terminal is asked about while an AI chat question is open or within 3 s of its
+  end, so that a yes meant for the one does not land on the other: that device gets BYE `Someone at
+  that computer is being asked about the AI chat first. Try again in a moment.` The question waits
+  120 s, at most 3 are open, and one whose devices all left is withdrawn. On Windows the tray shows a topmost dialog `Device 86DA36FB wants to use this computer's terminal
+  as <account>. Allow?` with Allow and Deny, Allow disabled for the first 1.2 s and never the default; on a Linux desktop a
   notice asks the same, and the icon's menu has both answers too; an agent with no icon sends a
   notify-send, `urletc: device xxxx wants this computer's terminal. Run: urletc allow xxxx`.
-  `status` lists the question and `urletc allow|deny <device>` answers it on either. Deny sends
+  `status` lists each question with the command that answers it, `urletc allow|deny <device>`;
+  `allow <device> ai`, for an AI chat question, is refused when the terminal is what is asked for.
+  Deny sends
   BYE `Someone at that computer said no.`, no answer sends `Nobody at that computer answered.`,
   and a fourth question gets BYE `busy`. Turning ask off lets the waiting devices through. A
   denied device gets the same BYE without a question for 5 minutes, as does one that asked 3
@@ -1699,9 +1715,9 @@ the shell room derivation, the password key, the handshake transcripts and the f
   `show` (a balloon with the state), `details` (agent id, relays open of all, the route
   interface's IPv4, whether STUN gave a public address, whether local addresses are shared,
   connections tried, connected and failed with the last failure's time, devices waiting; its
-  first field opens the window), `ask <device> <account>` and `unask <device>`; the tray sends
+  first field opens the window), `ask <device> <account> [ai]` and `unask <device>`; the tray sends
   `ready`, `access 0|1`, `room <code>`, `autostart 0|1`, `ai`, `quit`, `ask 0|1`, `password
-  on|off|new`, `idle <minutes>`, `name <name>`, `allow <code> 0|1` and `details`, every 2 s while
+  on|off|new`, `idle <minutes>`, `name <name>`, `allow <code> 0|1 [ai]` and `details`, every 2 s while
   the Details window is open. Details lists the state and those counts with a hint when no relay
   answers, access is off, or devices found the computer and none connected; a start with nothing
   to change on a running agent (a second launch of the exe) opens it, and one that changes
@@ -1720,7 +1736,9 @@ the shell room derivation, the password key, the handshake transcripts and the f
   window with the password in a
   read-only large monospace TextBox, Copy and Close. The approval dialog is topmost with a warning
   icon, `Device <CODE> wants to use this computer's terminal as <account>. Allow?`, Allow and Deny
-  with no default focus on Allow; its answer is `allow <code> 0|1`, and `unask` closes a withdrawn
+  with no default focus on Allow, or `Device <CODE> wants to ask the AI chat through this computer.
+  … This does not open the terminal. Allow?`; its answer is `allow <code> 0|1`, with `ai` after it
+  for the second, and `unask` closes a withdrawn
   or timed-out question. Balloons give `Device <CODE> opened a terminal on this computer.` once
   per device per 10 minutes, `Changed while <devices> was connected: <items>`, `Terminal access
   turned off after <n> unused.`, `Several wrong passwords for this computer.`, and errors. Every

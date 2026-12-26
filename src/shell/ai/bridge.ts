@@ -32,6 +32,10 @@ export function siteErrorText(code: string, site: string, name = ''): string {
   if (name) {
     if (code === 'signin') return t('{site} wants something first on {name}, usually a check or signing in. Do it in its window there, then ask again.', { site, name })
     if (code === 'ask') return t('{name} asks before each device. Open its terminal once under Shells and allow this device there, then ask again.', { name })
+    if (code === 'ask-no answer') return t('Nobody at {name} answered. Ask again, and allow this device in the window that opens there.', { name })
+    if (code === 'ask-ended') return t('{name} went away before the answer ended.', { name })
+    if (code === 'ask-busy') return t('{name} is already asking about other devices. Try again in a moment.', { name })
+    if (code.startsWith('ask-')) return t('{name} did not allow this device.', { name })
     if (code === 'password') return t('No password given.')
     if (code === 'wrong') return t('Wrong password.')
     if (code === 'browser') return t('The browser on {name} did not start.', { name })

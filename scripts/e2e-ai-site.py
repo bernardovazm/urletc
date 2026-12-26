@@ -876,10 +876,23 @@ with sync_playwright() as p:
         found = poll(lambda: 'on desk' in where(page), 90, page)
         check('computer: it is found, and the chat says it asks there', found, where(page))
         check('computer: its browser is not started before it is needed', not os.path.exists(starts))
-        ask('Anyone there?', 1)
-        check('computer: while it asks before each device, an unknown one is not answered',
-              page.locator('.ai-error', has_text='desk asks before each device').count() == 1 and page.locator('.ai-assistant').count() == 0 and not os.path.exists(starts),
-              str(page.locator('.ai-error').all_inner_texts()))
+        def waiting(text):
+            """Sends `text` and waits: the device the chat says is asked about, and the one `status` names there."""
+            page.fill(BOX, text)
+            page.press(BOX, 'Enter')
+            here = lambda: re.findall(r'Waiting for someone at desk to allow this device\. It shows there as (\w{8})', page.locator('.feed').inner_text())
+            there = lambda: re.findall(r'Asking about\s+(\w{8}) \(AI chat only\)', cli('status').stdout)
+            poll(here, 40, page)
+            return [''.join(here()[-1:]).lower(), ''.join(there())]
+        seen = waiting('Anyone there?')
+        check('computer: while it asks before each device, the first question waits for somebody there, who sees the same device',
+              seen[0] and seen[0] == seen[1] and not os.path.exists(starts), str((seen, page.locator('.ai-error').all_inner_texts())))
+        page.locator('.composer .bar button.primary').click()
+        check('computer: Stop takes that back there too', poll(lambda: 'Asking about' not in cli('status').stdout, 10, page) and not busy(page), cli('status').stdout[-400:])
+        seen = waiting('Anyone there?')
+        cli('deny', seen[1])
+        check('computer: refused there, the chat says so, and no browser was started', poll(lambda: page.locator('.ai-error', has_text='desk did not allow this device').count() == 1, 10, page)
+              and page.locator('.ai-assistant').count() == 0 and not os.path.exists(starts), str((seen, page.locator('.ai-error').all_inner_texts())))
         cli('access', 'off')
         check('computer: asking first with terminal access off, when nobody can be allowed, it does not offer to answer', poll(lambda: 'on desk' not in where(page), 30, page), where(page))
         cli('ask', 'off')
@@ -950,6 +963,24 @@ with sync_playwright() as p:
         # Commands: each waits for Run until another level is picked.
         cli('access', 'on')
         poll(lambda: page.locator('.ai-asks').is_visible(), 90, page)
+        # Asking first, once more: a yes is for what was asked.
+        cli('ask', 'on')
+        seen = waiting('Which system?')
+        said = cli('allow', seen[1], 'ai').stdout
+        done = poll(lambda: page.locator('.ai-assistant .ai-cmd').count() > 0 and not busy(page), 60, page)
+        check('computer: allowed there, the question that waited is answered', done and 'to use the AI chat, and nothing else,' in said, str((seen, said, page.locator('.ai-error').all_inner_texts())))
+        page.wait_for_timeout(3000)  # no terminal is asked for right after a yes to the AI chat
+        page.locator('.ai-run').last.click()
+        poll(lambda: re.search(r'Asking about\s+\w{8}:', cli('status').stdout), 40, page)
+        shell = re.findall(r'Asking about\s+(\w{8}):', cli('status').stdout)
+        wrong = cli('allow', seen[1], 'ai')
+        check('computer: its command is asked about again, as the terminal it needs', shell == [seen[1]] and wrong.returncode == 1 and 'asking for the terminal now' in wrong.stderr + wrong.stdout,
+              str((shell, wrong.stdout, wrong.stderr)))
+        cli('deny', seen[1])
+        check('computer: and refused, it does not run', poll(lambda: 'said no' in page.locator('.ai-result').last.inner_text(), 20, page), str(page.locator('.ai-result').all_inner_texts()))
+        cli('ask', 'off')
+        page.locator('.ai-bar button[aria-label="New chat"]').click()
+        poll(lambda: page.locator('.ai-turn').count() == 0, 5, page)
         n = page.locator('.ai-assistant').count()
         ask('Which system?', n + 1)
         page.wait_for_timeout(1500)
@@ -1339,10 +1370,12 @@ with sync_playwright() as p:
         for q in ('One of two', 'And the other'):
             page.fill(BOX, q)
             page.press(BOX, 'Enter')
-        done = poll(lambda: page.locator('.ai-assistant').count() == n + 3 and not busy(page), 60, page)
+        # Where the computer takes longer than the 9 s the page looks for it, both go in one message.
+        done = poll(lambda: in_order().endswith(('QAQA', 'AQQA')) and page.locator('.ai-hand').count() == 0 and not busy(page), 60, page)
         page.wait_for_timeout(1500)
+        apart = in_order().endswith('QAQA')
         check('reload: of two asked while the computer is still looked for, each is asked once',
-              done and page.locator('.ai-assistant').count() == n + 3 and in_order().endswith('QAQA') and number(-1) == number(-2) + 1, str((done, page.locator('.ai-assistant').count() - n, in_order(), turns(page)[-300:])))
+              done and page.locator('.ai-assistant').count() == n + (3 if apart else 2) and number(-1) == number(-2) + 1, str((done, apart, page.locator('.ai-assistant').count() - n, in_order(), turns(page)[-300:])))
         # Run pressed while the computer is still away belongs to the conversation it stands in. The
         # agent is held still meanwhile: a slow page would find it before the press.
         run.send_signal(signal.SIGSTOP)

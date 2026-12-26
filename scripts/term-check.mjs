@@ -12,6 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
 import * as core from '../src/p2p/term-core.mjs'
+import { ASK_MS, doorkeeper, MAX_QUESTIONS, REFUSED_MS } from './term-asks.mjs'
 import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
 import { questionTexts as linuxQuestion } from './term-linux.mjs'
 import { cleanWinEnv, execScript, OWN_RUN_LABEL, questionAnswer, questionArgs, questionTexts, splitOwnRun, traySource, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
@@ -1027,6 +1028,108 @@ check(
   ) && withPolicy.startsWith(nodeManifest.slice(0, nodeManifest.lastIndexOf('</assembly>'))),
 )
 check('exe: a manifest that already has windowsSettings, or none to extend, is refused', refuses(withPolicy) && refuses('<assembly/>') && refuses(`${nodeManifest}<!-- -->`))
+
+// ---------- who is let in (scripts/term-asks.mjs) ----------
+{
+  let clock = 1e9
+  let log = []
+  let timers = []
+  let written = []
+  const door = doorkeeper({
+    perDevice: 2,
+    now: () => clock,
+    later: (fn, ms) => void timers.push({ fn, at: clock + ms }),
+    show: (q) => log.push(`show ${q.code}${q.ai ? ' ai' : ''}`),
+    hide: (q) => log.push(`hide ${q.code}`),
+    locked: () => log.push('locked'),
+    changed: () => {},
+    audit: (what, { device }) => written.push(`${what} ${device}`),
+  })
+  const pass_ = (ms) => {
+    clock += ms
+    const due = timers.filter((t) => t.at <= clock)
+    timers = timers.filter((t) => t.at > clock)
+    for (const t of due) t.fn()
+  }
+  /** Asks, and returns what was heard and how to take it back. */
+  const ask = (dev, ai = false) => {
+    const heard = []
+    return { heard, back: door.ask(dev, `c${dev}`, ai, (why) => heard.push(why)) }
+  }
+  const fresh = () => {
+    door.forget()
+    pass_(10 * 60_000)
+    log = []
+    written = []
+  }
+
+  let a = ask('1', true)
+  let refusal = door.answer('C1', true, true)
+  check('door: a yes to the AI chat lets that through, and no terminal', !refusal && a.heard.join() === '' && a.heard.length === 1 && door.allows('1', true) && !door.allows('1') && json(log) === json(['show c1 ai', 'hide c1']), json([refusal, a.heard, log]))
+  const soon = ask('1').heard.join()
+  pass_(3_001)
+  a = ask('1')
+  check('door: the terminal is not asked for in the moment after, when a second click would land on it', soon === 'chat first' && !a.heard.length, json([soon, a.heard]))
+  refusal = door.answer('c1', true, true)
+  check('door: the terminal is a question of its own, which a yes meant for the AI chat does not answer', refusal.includes('asking for the terminal now') && !a.heard.length && !door.allows('1') && door.open().length === 1, refusal)
+  door.answer('c1', true)
+  check('door: a yes to the terminal covers both', a.heard.join() === '' && door.allows('1') && door.allows('1', true))
+  door.forgetAi()
+  check('door: with the AI chat turned off its own yes is gone', door.allows('1'))
+
+  fresh()
+  a = ask('2')
+  const joined = ask('2', true)
+  check('door: the AI chat of a device asking for the terminal waits on that one question', door.open().length === 1 && log.length === 1 && !joined.heard.length)
+  door.answer('c2', false)
+  check('door: and one no ends both, for a while', a.heard.join() === 'denied' && joined.heard.join() === 'denied' && ask('2', true).heard.join() === 'denied' && log.length === 2, json([a.heard, joined.heard, log]))
+  pass_(REFUSED_MS + 1)
+  check('door: after which it can be asked about again', !ask('2').heard.length)
+
+  fresh()
+  a = ask('3', true)
+  check('door: no terminal is asked for while the AI chat is', ask('3').heard.join() === 'chat first')
+  a.back()
+  check('door: nor in the place of a question its device just took back', ask('4').heard.join() === 'chat first' && !ask('4', true).heard.length && !door.open().some((q) => q.code === 'c3'))
+  door.answer('c4', false, true)
+  pass_(3_001)
+  check('door: and is from then on', !ask('3').heard.length)
+
+  fresh()
+  const kinds = [ask('6'), ask('5', true), ask('7', true)]
+  check('door: at most three questions at once, of both kinds together', MAX_QUESTIONS === 3 && kinds.every((k) => !k.heard.length) && ask('8').heard.join() === 'chat first' && ask('9', true).heard.join() === 'busy' && log.length === 3, json(log))
+  pass_(ASK_MS)
+  check('door: nobody answering is a no, and three devices nobody let in close it to all others', kinds.every((k) => k.heard.join() === 'no answer') && log.at(-1) === 'locked' && ask('8', true).heard.join() === 'denied', json(log))
+
+  fresh()
+  for (let n = 0; n < 3; n++) ask('a', true).back()
+  check('door: a device that asks and leaves three times is refused, and only that one', ask('a', true).heard.join() === 'denied' && !ask('b', true).heard.length && !log.includes('locked'), json(log))
+
+  fresh()
+  ask('g')
+  door.answer('cg', false)
+  for (let n = 0; n < 50; n++) ask('g')
+  const once = written.filter((x) => x === 'refused cg').length
+  pass_(60_001)
+  ask('g')
+  check('door: a device that keeps asking after a no is written down once a minute', once === 1 && written.filter((x) => x === 'refused cg').length === 2, json(written))
+
+  fresh()
+  a = ask('c', true)
+  a.back('ended')
+  ask('c', true).back('ended')
+  ask('c', true).back('ended')
+  check('door: a question this end closed is not held against its device', !ask('c', true).heard.length)
+
+  fresh()
+  const both = [ask('d'), ask('e', true)]
+  door.letAll('ask turned off')
+  check('door: with asking turned off who waits goes through, and is not remembered', both.every((k) => k.heard.length === 1 && k.heard[0] === '') && !door.allows('d') && !door.allows('e', true))
+  a = ask('f', true)
+  door.forget()
+  a.back()
+  check('door: when the room or the password changes, open questions end in the same moment', a.heard.join() === 'ended' && !door.open().length && !ask('f', true).heard.length)
+}
 
 console.log(`\n=== term: ${pass} passed, ${fail} failed ===`)
 process.exit(fail ? 1 : 0)

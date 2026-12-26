@@ -1008,6 +1008,8 @@ def tray_suite():
         f'{question_windows} {[t for _, t in parts]} {tray_pids(env)} {shown(pid)}',
     )
     if allow:
+        # Disabled for its first moment, when a click meant for what was under it would land on it.
+        wait_for(lambda: user32.IsWindowEnabled(allow[0]), 10)
         user32.PostMessageW(allow[0], 0x00F5, 0, 0)  # BM_CLICK
     runner.join(150)
     rc, out, err = asked.get('r', (-1, '', 'run did not end'))
@@ -1111,6 +1113,28 @@ def ai_suite():
         check(f'ai: a question reaches the extension in {name}, and its answer comes back', [e.get('ev') for e in events] == ['state', 'error'] and events[1].get('code') == 'site', said)
         pids = browsers()
         check(f'ai: {name} shows no window for it', len(pids) == 1 and not shown(*pids), f'{pids} {shown(*pids)}')
+        if name == 'Chrome':
+            # With asking first on, the window that opens here says what the device may do, and
+            # that is no terminal.
+            cli('ask', 'on', env=env, timeout=90)
+            answered = {}
+            asker = threading.Thread(target=lambda: answered.update(r=ask_ai(code, 'nowhere')), daemon=True)
+            asker.start()
+            tray = tray_pids(env)
+            question = wait_for(lambda: [w for w in shown(*tray) if w[2] == 'urletc'], 90) or []
+            parts = child_texts(question[0][0]) if question else []
+            allow = [h for h, t in parts if t == 'Allow']
+            if allow:
+                wait_for(lambda: user32.IsWindowEnabled(allow[0]), 10)
+                user32.PostMessageW(allow[0], 0x00F5, 0, 0)  # BM_CLICK
+            asker.join(200)
+            events, said = answered.get('r', ([], 'no answer'))
+            check(
+                'ai: asking first, a window here names the AI chat and no terminal, and Allow answers the question that waited',
+                len(allow) == 1 and any('ask the AI chat' in t and 'does not open the terminal' in t for _, t in parts) and [e.get('ev') for e in events] == ['state', 'wait', 'allowed', 'error'],
+                f'{[t for _, t in parts]} {said}',
+            )
+            cli('ask', 'off', env=env, timeout=90)
         # Cleared and started anew: Windows deletes no file a browser still holds.
         left = os.path.join(env['URLETC_TERM_HOME'], 'ai', 'profile', 'left-behind')
         with open(left, 'w') as f:

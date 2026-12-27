@@ -4,7 +4,7 @@
 // authenticated peer across all tiers (personal/nearby/code) is enumerated into a lobby;
 // you invite one and they accept, and mutual invites fast-start. The peer with the smaller
 // id is the physics host, authoritative for ball and score, while the other sends its
-// paddle and renders host state with light dead-reckoning. Coordinates are normalized 0..1
+// paddle and carries the ball on between the host's states. Coordinates are normalized 0..1
 // in a canonical space where the host is the left paddle, so both sides agree at any canvas
 // size. Game state is transport-encrypted by the room password, like media, and carries no
 // secrets.
@@ -18,8 +18,10 @@ import { addGameHandler } from './room-handlers'
 const PADDLE_X = 0.04 // paddle distance from its wall
 const PADDLE_HALF = 0.11 // paddle half-height
 const BALL_R = 0.02
-const MAX_SPEED = 1.15
-const WIN = 7
+const SERVE_SPEED = 0.62 // board widths a second
+const HIT_GAIN = 1.15 // from the serve to the top speed in nine hits
+const MAX_SPEED = 2
+const WIN = 2 // best of 3
 
 type Msg =
   | { t: 'invite' | 'accept' | 'decline' | 'cancel' | 'bye' | 'rematch' }
@@ -74,7 +76,10 @@ const tool: ToolModule = {
       scoreEl,
       canvas,
       el('div', { class: 'row' }, [leaveBtn, rematchBtn]),
-      el('div', { class: 'muted small', text: t('Move with the mouse or a touch on the board, or the arrow keys and W/S once it is focused. First to 7.') }),
+      el('div', {
+        class: 'muted small',
+        text: t('Move with the mouse or a touch on the board, or the arrow keys and W/S once it is focused. Best of 3: two points win. Every hit makes the ball faster.'),
+      }),
       el('div', { class: 'group-label', text: t('Quick chat') }),
       chatLog,
       quickRow,
@@ -217,8 +222,8 @@ const tool: ToolModule = {
       ball.x = 0.5
       ball.y = 0.5
       const a = (Math.random() - 0.5) * 0.7
-      ball.vx = (towardHost ? -1 : 1) * 0.62 * Math.cos(a)
-      ball.vy = 0.62 * Math.sin(a)
+      ball.vx = (towardHost ? -1 : 1) * SERVE_SPEED * Math.cos(a)
+      ball.vy = SERVE_SPEED * Math.sin(a)
     }
     const setScore = () => {
       const me = host ? sh : sg
@@ -278,7 +283,7 @@ const tool: ToolModule = {
       showView()
     }
 
-    // --- physics on the host, dead-reckoning on the guest ---
+    // --- physics, on both sides; only the host counts points ---
     const wallBounce = () => {
       if (ball.y < BALL_R) {
         ball.y = BALL_R
@@ -290,7 +295,7 @@ const tool: ToolModule = {
     }
     const bounce = (center: number, dir: 1 | -1) => {
       const off = clamp((ball.y - center) / PADDLE_HALF, -1, 1)
-      const speed = Math.min(MAX_SPEED, Math.hypot(ball.vx, ball.vy) * 1.06)
+      const speed = Math.min(MAX_SPEED, Math.hypot(ball.vx, ball.vy) * HIT_GAIN)
       const angle = off * 1.1
       ball.vx = dir * Math.abs(speed * Math.cos(angle))
       ball.vy = speed * Math.sin(angle)
@@ -305,32 +310,30 @@ const tool: ToolModule = {
       }
       setScore()
     }
-    const stepHost = (dt: number) => {
+    // The guest's ball turns at the paddles too, between two states of the host: at the top speed it
+    // would be a tenth of the board past its paddle before the next one said that it was hit.
+    const step = (dt: number) => {
+      const [left, right] = host ? [myY, oppY] : [oppY, myY]
       ball.x += ball.vx * dt
       ball.y += ball.vy * dt
       wallBounce()
       if (ball.vx < 0 && ball.x < PADDLE_X + BALL_R) {
-        if (Math.abs(ball.y - myY) < PADDLE_HALF + BALL_R) {
+        if (Math.abs(ball.y - left) < PADDLE_HALF + BALL_R) {
           ball.x = PADDLE_X + BALL_R
-          bounce(myY, 1)
-        } else if (ball.x < -0.06) {
+          bounce(left, 1)
+        } else if (host && ball.x < -0.06) {
           sg += 1
           afterScore(true)
         }
       } else if (ball.vx > 0 && ball.x > 1 - PADDLE_X - BALL_R) {
-        if (Math.abs(ball.y - oppY) < PADDLE_HALF + BALL_R) {
+        if (Math.abs(ball.y - right) < PADDLE_HALF + BALL_R) {
           ball.x = 1 - PADDLE_X - BALL_R
-          bounce(oppY, -1)
-        } else if (ball.x > 1.06) {
+          bounce(right, -1)
+        } else if (host && ball.x > 1.06) {
           sh += 1
           afterScore(false)
         }
       }
-    }
-    const reckon = (dt: number) => {
-      ball.x += ball.vx * dt
-      ball.y += ball.vy * dt
-      wallBounce()
     }
 
     let palette = readPalette()
@@ -476,10 +479,7 @@ const tool: ToolModule = {
       const dt = Math.min(0.045, (now - last) / 1000)
       last = now
       if (opp) {
-        if (playing && !over) {
-          if (host) stepHost(dt)
-          else reckon(dt)
-        }
+        if (playing && !over) step(dt)
         draw()
         netAcc += dt
         // The host keeps sending the final state after the match ends. The guest learns the

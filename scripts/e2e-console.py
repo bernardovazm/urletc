@@ -2895,8 +2895,8 @@ with sync_playwright() as p:
         def _score(t):
             m = re.match(r'You (\d+), .* (\d+), you', t)
             return (int(m.group(1)), int(m.group(2))) if m else None
-        check('pong: the two players agree on a final score of 7',
-              _score(_sa) is not None and _score(_sb) == _score(_sa)[::-1] and max(_score(_sa)) == 7, f'{_sa!r} | {_sb!r}')
+        check('pong: the two players agree on a best of 3',
+              _score(_sa) is not None and _score(_sb) == _score(_sa)[::-1] and max(_score(_sa)) == 2, f'{_sa!r} | {_sb!r}')
     else:
         check('pong: both players see the result when the match ends', False, f'{_nb} never reached the lobby of {_na}')
     _ca.close()

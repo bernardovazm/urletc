@@ -235,7 +235,7 @@
   "Reset the score and serve again": "Zerar o placar e sacar de novo",
   "Quick message": "Mensagem rápida",
   "Send \"{text}\"": "Enviar \"{text}\"",
-  "Move with the mouse or a touch on the board, or the arrow keys and W/S once it is focused. First to 7.": "Mova com o mouse ou tocando no tabuleiro, ou com as setas e W/S quando estiver em foco. Quem fizer 7 primeiro vence.",
+  "Move with the mouse or a touch on the board, or the arrow keys and W/S once it is focused. Best of 3: two points win. Every hit makes the ball faster.": "Mova com o mouse ou tocando no tabuleiro, ou com as setas e W/S quando estiver em foco. Melhor de 3: vence quem fizer dois pontos. A cada rebatida, a bola acelera.",
   "Quick chat": "Chat rápido",
   "peer": "par",
   "You": "Você",

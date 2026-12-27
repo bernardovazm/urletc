@@ -861,9 +861,10 @@ with sync_playwright() as p:
     twin.bring_to_front()
     twin.locator('.ai-toggle').click()
     same = poll(lambda: twin.locator('.ai-turn').count() == 1 and 'word20' in turns(twin), 10, twin)
-    page.bring_to_front()
     check('two tabs: a card removed in one while the other is busy stays removed, and turns the chat off there', off and gone and same, str((off, gone, same, turns(page)[:200], turns(twin)[:200])))
+    # Pressed in the tab in front, as a person does: it asks first.
     twin.locator('.ai-bar button[aria-label="New chat"]').click()
+    page.bring_to_front()
     check('two tabs: New chat in one empties the other', poll(lambda: page.locator('.ai-turn').count() == 0, 8, page), str(page.locator('.ai-turn').count()))
     ask('After that', 1)
     check('two tabs: and what comes next is shown in both', poll(lambda: twin.locator('.ai-turn').count() == 2, 8, page) and page.locator('.ai-turn').count() == 2,

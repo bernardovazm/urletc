@@ -2068,7 +2068,11 @@ heard at once on the stream that is out, with nothing published again.
   the fold. The wheel over a picture, a pinch where it fills the window, or `+`, `-`, `0` and the
   arrows on a focused tile draw it up to 8 times larger on this device only (`src/shell/zoom.ts`);
   a drag moves it. A plain wheel is left alone where it would scroll the stage. Taking a source off
-  the stage is the first button of a tile, and gone in full screen. Capture asks for `selfBrowserSurface: 'exclude'` and `surfaceSwitching:
+  the stage is the first button of a tile, and gone in full screen. A device's voice and what its
+  screen plays have a mute and a volume each, in its row of the people list, and a screen's is also
+  on its picture, in full screen too; a thumbnail has the mute alone. The volumes are kept on this
+  device by the other's identity key (`volumes`), so a share started again is as loud as it was
+  left. iOS lets no page set one, so there only the mute shows. Capture asks for `selfBrowserSurface: 'exclude'` and `surfaceSwitching:
   'include'`, and keeps focus in the app after picking a tab where `CaptureController`
   exists. None of this changes the wire: which screen is main for viewers is still the first
   one, chosen on each viewer's stage. A chromeless `#/stage/<code>` route renders only the stage for use

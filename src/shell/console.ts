@@ -318,10 +318,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** The P2P engine once loaded. Its relay state is read from it when a failure is
    *  reported, since Settings can change the relay at any moment. */
   let engine: typeof import('../p2p/session') | null = null
-  const peerMedia = new Map<string, HTMLMediaElement[]>()
-  // Peers muted from the roster. Showing a covered source is about the picture, so it must
-  // not give their sound back, and a stream they add later starts muted too.
-  const peerMuted = new Set<string>()
+  // Sounds muted from the roster, as `${peerId} ${Sound}`. Showing a covered source is about the
+  // picture, so it must not give the sound back, and a stream they add later starts muted too.
+  const mutedSounds = new Set<string>()
+  const soundSyncs = new Set<() => void>() // the roster's sound controls, which follow those on the pictures
   const pendingStreams = new Map<string, Array<[MediaStream, unknown]>>()
   const localStreams = new Map<MediaStream, StreamMeta>() // own published streams and their metadata
   const micLines = new Map<MediaStream, MicLine>() // what is done to the microphone in them
@@ -1549,51 +1549,41 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return b
   }
 
+  /** The mute and the volume of a device's voice, or of what its screens play. */
+  const soundLine = (peerId: string, sound: Sound): HTMLElement => {
+    const label = sourceLabel(peerId, sound === 'screen' ? 'screen' : 'mic')
+    const all = () => soundsOf(peerId, sound)
+    // A covered one is held muted, and so is one the browser holds back.
+    // The press does what the button says: the first one on the page also gives back what the browser
+    // held, before it gets here.
+    let on = false
+    const mute = button(
+      icon(Volume2),
+      () => {
+        if (!on) return unmute(all())
+        mutedSounds.add(`${peerId} ${sound}`)
+        for (const x of all()) x.media.muted = true
+      },
+      'icon sm',
+    )
+    const { slider, sync: syncSlider } = volumeSlider(all, () => label)
+    const sync = () => {
+      on = all().some((x) => !coveredMedia.has(x.media) && !x.media.muted)
+      setLabel(mute, icon(on ? Volume2 : VolumeX))
+      mute.title = on ? tr('Mute {label}', { label }) : tr('Unmute {label}', { label })
+      mute.setAttribute('aria-label', mute.title)
+      syncSlider()
+    }
+    sync()
+    soundSyncs.add(sync)
+    return el('div', { class: 'sound' }, [mute, el('span', { class: 'small', text: sound === 'screen' ? tr('Screen') : tr('Voice') }), slider])
+  }
+
   const peerRow = (p: RosterPeer, tier: Tier) => {
-    const media = peerMedia.get(p.peerId) ?? []
     const who = peerLabel(p, tier)
     const isVerified = verified.has(p.pubKeyHex)
     const ctl = el('div', { class: 'ctl' })
-    const sound = el('div', { class: 'sound' })
-    if (media.length) {
-      const showMuted = (muted: boolean) => {
-        setLabel(muteBtn, icon(muted ? VolumeX : Volume2))
-        muteBtn.title = muted ? tr('Unmute {who}', { who }) : tr('Mute {who}', { who })
-        muteBtn.setAttribute('aria-label', muteBtn.title)
-      }
-      const muteBtn = button(
-        icon(Volume2),
-        () => {
-          // Read from a stream that is not covered: a covered one is held muted, and reading
-          // it made the button a no-op for the same peer's audible microphone.
-          const audible = media.find((m) => !coveredMedia.has(m))
-          if (!audible) return
-          const muted = !audible.muted
-          for (const m of media) if (muted || !coveredMedia.has(m)) m.muted = muted
-          if (muted) peerMuted.add(p.peerId)
-          else peerMuted.delete(p.peerId)
-          showMuted(muted)
-        },
-        'icon sm',
-        tr('Mute {who}', { who }),
-      )
-      showMuted(!media.some((m) => !coveredMedia.has(m) && !m.muted)) // held back by the browser, or covered
-      // The row is rebuilt on every roster event, so the slider starts from the element's
-      // volume: starting at full, it read full while the peer stayed turned down.
-      const vol = el('input', {
-        type: 'range',
-        min: '0',
-        max: '1',
-        step: '0.05',
-        value: String(media[0].volume),
-        title: tr('Volume for {who}', { who }),
-        'aria-label': tr('Volume for {who}', { who }),
-      }) as HTMLInputElement
-      vol.addEventListener('input', () => {
-        for (const m of media) m.volume = Number(vol.value)
-      })
-      sound.append(muteBtn, vol)
-    }
+    const sounds = SOUNDS.filter((x) => soundsOf(p.peerId, x).length).map((x) => soundLine(p.peerId, x))
     // The link button that answers "do I have to connect to these, and how". A presence peer
     // is already WebRTC-connected and authenticated, which is how the fingerprint next to it
     // is known; what it lacks is a room that carries traffic. This hands them one.
@@ -1632,7 +1622,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         ...(states.length ? [el('div', { class: 'peer-states' }, states)] : []),
       ]),
       ctl,
-      ...(media.length ? [sound] : []),
+      ...sounds,
     ])
   }
 
@@ -1655,6 +1645,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     button(tr('Turn rooms on'), () => void setOffline(false).then(then), 'ghost small', tr('Join your own devices, nearby, the online list if it is on, and your code room again'))
   const renderRosterRows = () => {
     peersBox.replaceChildren()
+    soundSyncs.clear()
     if (offline) {
       peersBox.append(el('div', { class: 'muted small', text: tr('Rooms are off. This device is connected to no one.') }), roomsOnButton())
       return
@@ -2508,11 +2499,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       setStageMax(false)
       autoMaxBy = null
     }
-    if (tile.peerId) {
-      const rest = (peerMedia.get(tile.peerId) ?? []).filter((x) => x !== tile.media)
-      if (rest.length) peerMedia.set(tile.peerId, rest)
-      else peerMedia.delete(tile.peerId)
-    }
     notifyStage()
     renderRoster()
   }
@@ -2572,6 +2558,66 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   tilesHead.after(stageInvite)
   const syncStageInvite = () =>
     stageInvite.classList.toggle('hidden', !localStreams.size || offline || stageView || mergedPeers().some((x) => x.peer.ready && MEDIA_TIERS.includes(x.tier)))
+
+  // ---------- how loud others are ----------
+  // Someone's voice and what their screen plays are set apart: a game is turned down so that its
+  // player can be heard. The volumes are kept by identity key, so a share started again is as loud
+  // as it was left, on this device only.
+  type Sound = 'voice' | 'screen'
+  const SOUNDS: Sound[] = ['voice', 'screen']
+  const soundOfKind = (kind: SourceKind): Sound => (kind === 'screen' ? 'screen' : 'voice')
+  const MAX_VOLUMES = 200
+  let volumes: Record<string, number> = {} // by `${identity key} ${Sound}`, those not at full
+  // iOS leaves the volume to the buttons of the phone: what is set there reads as full again.
+  const canSetVolume = (() => {
+    const a = el('audio') as HTMLAudioElement
+    a.volume = 0.5
+    return a.volume === 0.5
+  })()
+  const volumeKey = (x: StageTile) => `${mergedPeers().find((y) => y.peer.peerId === x.peerId)?.peer.pubKeyHex || x.peerId} ${soundOfKind(x.kind)}`
+  /** What of a device can be heard here: its sources of that sound that carry any. */
+  const soundsOf = (peerId: string, sound: Sound) => stageTiles.filter((x) => x.peerId === peerId && soundOfKind(x.kind) === sound && x.stream.getAudioTracks().length > 0)
+  /** Makes a source as loud as its device was left. */
+  const applyVolume = (x: StageTile) => {
+    if (x.peerId !== null) x.media.volume = volumes[volumeKey(x)] ?? 1
+  }
+  void getItem<Record<string, number>>('volumes').then((kept) => {
+    for (const [k, v] of Object.entries(kept ?? {})) if (typeof v === 'number' && v >= 0 && v < 1) volumes[k] ??= v
+    stageTiles.forEach(applyVolume)
+  })
+  /** By hand, which ends the roster's mute too: the next source of theirs would arrive muted while
+   *  the roster says they are not. */
+  const unmute = (list: StageTile[]) => {
+    for (const x of list) {
+      mutedSounds.delete(`${x.peerId} ${soundOfKind(x.kind)}`)
+      if (!coveredMedia.has(x.media)) x.media.muted = false
+    }
+  }
+  /** For all of a device's sources of a sound in the roster, and on a picture for its own. */
+  function volumeSlider(list: () => StageTile[], label: () => string): { slider: HTMLInputElement; sync: () => void } {
+    const slider = el('input', { type: 'range', class: `volume${canSetVolume ? '' : ' hidden'}`, min: '0', max: '1', step: '0.05' }) as HTMLInputElement
+    const sync = () => {
+      slider.title = tr('Volume: {label}', { label: label() })
+      slider.setAttribute('aria-label', slider.title)
+      slider.value = String(list()[0]?.media.volume ?? 1)
+    }
+    slider.addEventListener('input', () => {
+      const v = Number(slider.value)
+      for (const x of list()) {
+        x.media.volume = v
+        const key = volumeKey(x)
+        delete volumes[key] // the newest go last
+        if (v < 1) volumes[key] = v
+      }
+      if (v > 0) unmute(list()) // moved to be heard
+    })
+    slider.addEventListener('change', () => {
+      volumes = Object.fromEntries(Object.entries(volumes).slice(-MAX_VOLUMES))
+      void setItem('volumes', volumes)
+    })
+    return { slider, sync }
+  }
+  document.addEventListener('volumechange', () => soundSyncs.forEach((f) => f()), true)
 
   /** Re-read every source's name. Names change after a tile is built (a rename, or the
    *  roster catching up), and a nameplate fixed at build time kept the old one. A sender
@@ -2726,28 +2772,26 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       const hasSound = () => opts.stream.getAudioTracks().length > 0
       if (opts.peerId) {
-        const peerId = opts.peerId
-        const mb = button(
-          icon(Volume2),
-          () => {
-            media.muted = !media.muted
-            // Unmuting one of a peer's sources by hand ends the roster mute too, or the next
-            // source they share would arrive muted while the roster says they are not.
-            if (!media.muted) peerMuted.delete(peerId)
-          },
-          'icon sm tile-mute',
-        )
+        const own = () => [tile]
+        let saysMuted = false // what a press goes by, as in the roster
+        const mb = button(icon(Volume2), () => (saysMuted ? unmute(own()) : void (media.muted = true)), 'icon sm tile-mute')
+        const { slider, sync: syncSlider } = volumeSlider(own, () => tile.label)
+        const volume = el('span', { class: 'tile-volume' }, [slider])
         // Driven by volumechange rather than by the click, because the roster row and a
         // playback start that had to fall back to muted also change `muted`.
         const syncMb = () => {
-          setLabel(mb, icon(media.muted ? VolumeX : Volume2))
-          mb.title = media.muted ? tr('Unmute {label}', { label: tile.label }) : tr('Mute {label}', { label: tile.label })
+          saysMuted = media.muted
+          setLabel(mb, icon(saysMuted ? VolumeX : Volume2))
+          mb.title = saysMuted ? tr('Unmute {label}', { label: tile.label }) : tr('Mute {label}', { label: tile.label })
           mb.setAttribute('aria-label', mb.title)
-          mb.classList.toggle('hidden', !hasSound()) // a share can get its sound later
+          syncSlider()
+          // A share can get its sound later.
+          mb.classList.toggle('hidden', !hasSound())
+          volume.classList.toggle('hidden', !hasSound() || !canSetVolume)
         }
         media.addEventListener('volumechange', syncMb)
         relabelers.push(syncMb)
-        ctl.append(mb)
+        ctl.append(volume, mb)
       }
       ctl.append(fsBtn)
       // Double-click anywhere on the picture is the affordance people actually reach for.
@@ -3154,7 +3198,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (tile.kind === 'screen' && stageTiles.includes(tile)) screenTookStage(tile)
       notifyStage() // Studio offers recording once a source is shown
       if (soundHeld.has(media)) return // the autoplay notice gives the sound back
-      media.muted = tile.peerId !== null && peerMuted.has(tile.peerId)
+      media.muted = mutedSounds.has(`${tile.peerId} ${soundOfKind(tile.kind)}`)
       startRemote(media)
     })
   }
@@ -3182,12 +3226,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     for (const tile of stageTiles.filter((t) => t.peerId && streamTier.get(t.stream) === tier)) {
       removeStageTile(tile)
-      const arr = peerMedia.get(tile.peerId!)
-      if (arr)
-        peerMedia.set(
-          tile.peerId!,
-          arr.filter((m) => m !== tile.media),
-        )
       promoteSpare(tile.peerId!, tile.id)
     }
   }
@@ -3205,17 +3243,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const m = asMeta(meta)
     const kind: SourceKind = m?.kind ?? (stream.getVideoTracks().length ? 'cam' : 'mic')
     const tile = addStageTile({ peerId, kind, label: sourceLabel(peerId, kind), stream })
+    applyVolume(tile)
     const coverKey = needsCover(peerId)
     if (coverKey) coverTile(tile, coverKey)
-    else if (peerMuted.has(peerId)) tile.media.muted = true
+    else if (mutedSounds.has(`${peerId} ${soundOfKind(kind)}`)) tile.media.muted = true
     startRemote(tile.media)
     // A covered screen takes the stage only once shown (coverTile's reveal), so a stranger
     // sharing cannot rearrange the stage, or hide the feed, before anyone chose to see it.
     if (kind === 'screen' && !coverKey) screenTookStage(tile)
-    // Keep peerMedia so the roster's per-peer mute/volume control still works.
-    const arr = peerMedia.get(peerId) ?? []
-    arr.push(tile.media)
-    peerMedia.set(peerId, arr)
     // Drop the tile once the sender stops. Otherwise a stopped screen-share stays frozen on
     // its last frame.
     const gone = () => {
@@ -3270,7 +3305,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     for (const id of [...sharedScreens.keys()]) if (id.startsWith(`${peerId}:`)) sharedScreens.delete(id)
     for (const id of [...spareStreams.keys()]) if (id.startsWith(`${peerId}:`)) spareStreams.delete(id)
     for (const t of stageTiles.filter((t) => t.peerId === peerId)) removeStageTile(t)
-    peerMedia.delete(peerId)
     pendingStreams.delete(peerId)
   }
 
@@ -5510,7 +5544,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   /** Drop a peer locally: the row goes, their media is torn down through the same path
-   *  the stage uses (so peerMedia and the row's mute/volume controls stay consistent),
+   *  the stage uses (so the row's mute/volume controls stay consistent),
    *  and anything they send from now on is ignored. */
   /** End invites this device sent without an answer, retracting each from its invitee. */
   function withdrawInvites(which: (pend: { peerId: string; code: string }) => boolean): Promise<unknown> {

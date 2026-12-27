@@ -4977,6 +4977,15 @@ with sync_playwright() as p:
         check('the first click gives the sound back', bool(ap_back), str(ap_state))
         check('and takes both notices away',
               bool(poll(lambda: not ap_state.get('notice') and not ap_state.get('card'), 5)), str(ap_state))
+        # Any first click gives it back, so one on the mute in the list of people, which stays open
+        # from one visit to the next, must not mute it again.
+        ap_b.locator('.topbar button.roster-toggle').click()
+        ap_state.clear()
+        ap_b.reload()
+        ap_held = poll(lambda: ap_state.get('notice') and (ap_state.get('vid') or {}).get('muted') and not ap_state.get('active'), 150)
+        ap_b.locator('.sidebar .peer .sound button').click()
+        ap_b.wait_for_timeout(600)
+        check('and one on their mute in the list of people does too', bool(ap_held) and (ap_state.get('vid') or {}).get('muted') is False, str(ap_state))
     actx_a.close()
     actx_b.close()
     ap_browser.close()
@@ -6118,10 +6127,20 @@ with sync_playwright() as p:
 
     # --- a peer's roster controls keep their setting across a re-render ---
     # Every roster event rebuilds the rows, and the volume slider was rebuilt at full while
-    # the peer stayed turned down. The sender's rename is the roster event here.
+    # the peer stayed turned down. The sender's rename is the roster event here. What their screen
+    # plays has a mute and a volume of its own, in the roster and on the picture.
     RM_CODE = 'x' + os.urandom(3).hex()
     mctx_a = browser.new_context()
-    mctx_b = browser.new_context()
+    mctx_a.add_init_script(FAKE_SCREEN + """{
+      const picture = navigator.mediaDevices.getDisplayMedia
+      navigator.mediaDevices.getDisplayMedia = async () => {
+        const ac = new AudioContext(), osc = ac.createOscillator(), dst = ac.createMediaStreamDestination()
+        osc.connect(dst); osc.start()
+        return new MediaStream([...(await picture()).getTracks(), ...dst.stream.getTracks()])
+      }
+    }""")
+    mctx_b = browser.new_context(viewport={'width': 1280, 'height': 860})
+    mctx_b.add_init_script(COVER_OFF)
     rm_a, rm_b = mctx_a.new_page(), mctx_b.new_page()
     for _pg in (rm_a, rm_b):
         _pg.goto(f'{BASE}/#/join/{RM_CODE}')
@@ -6136,7 +6155,7 @@ with sync_playwright() as p:
     rm_plain = rm_b.evaluate(RM_ROWS)
     check('a device row keeps its buttons beside a one-line name', bool(rm_plain) and all(r == [True, 1] for r in rm_plain), str(rm_plain))
     rm_a.locator('.composer .bar button[title^="Share your microphone"]').click()
-    rm_vol = rm_b.locator('.sidebar .peer input[type=range][aria-label^="Volume for"]')
+    rm_vol = rm_b.locator('.sidebar .peer input[type=range][aria-label^="Volume: "]')
     check("the viewer's roster offers the sender's volume", bool(poll(lambda: rm_vol.count() == 1, 150)),
           rm_b.locator('.sidebar').inner_text()[:200])
     if rm_vol.count() == 1:
@@ -6150,9 +6169,9 @@ with sync_playwright() as p:
         rm_b.evaluate("document.documentElement.style.fontSize = ''")
         check('with larger text too', bool(rm_vrow) and all(r[0] for r in rm_vrow), str(rm_vrow))
         rm_line = rm_b.evaluate("() => { const r = document.querySelector('.sidebar .peer:has(input[type=range])'), box = (q) => r.querySelector(q).getBoundingClientRect();"
-                                " const [n, c, m, v, a] = [box('.name'), box('.ctl'), box('.sound svg'), box('.sound input'), box('.avatar')];"
-                                " return [Math.round(v.left - n.left), Math.round(c.right - v.right), m.top >= n.bottom, Math.round(v.width), Math.round(m.left + m.width / 2 - a.left - a.width / 2)] }")
-        check('its sound is a line of its own: the mute under the avatar, the slider under the name and the buttons',
+                                " const [n, c, m, v, a] = [box('.name'), box('.ctl'), box('.sound svg'), box('.sound input'), box('.avatar')], w = box('.sound span');"
+                                " return [Math.round(w.left - n.left), Math.round(c.right - v.right), m.top >= n.bottom, Math.round(v.width), Math.round(m.left + m.width / 2 - a.left - a.width / 2)] }")
+        check('its sound is a line of its own: the mute under the avatar, what it is under the name, the slider as far as the buttons',
               abs(rm_line[0]) <= 2 and 0 <= rm_line[1] <= 8 and rm_line[2] and rm_line[3] >= 90 and abs(rm_line[4]) <= 2, str(rm_line))
         rm_vol.fill('0.3')
         rm_b.locator('.sidebar .peer button[title^="Mute "]').click()
@@ -6168,6 +6187,35 @@ with sync_playwright() as p:
               rm_row.locator('input[type=range]').input_value() if rm_row.count() else '')
         check('and the rebuilt mute button still offers to unmute',
               rm_row.locator('button[title^="Unmute "]').count() == 1)
+        # The voice is at 0.3 and muted. Now a screen that plays something.
+        rm_a.locator('.topbar button.screen-share').click()
+        rm_line = lambda kind: rm_b.locator('.sidebar .peer .sound', has=rm_b.locator(f'input[aria-label$="{kind}"]'))
+        rm_has = lambda: rm_b.evaluate("() => ['audio', '.stage-tile video'].map(q => { const m = document.querySelector(q); return m && [m.volume, m.muted] })")
+        check("their screen's sound comes on a line of its own, at full and not muted",
+              bool(poll(lambda: rm_line('screen').count() == 1, 150)) and rm_b.locator('.sidebar .peer .sound > span').all_inner_texts() == ['Voice', 'Screen']
+              and rm_has() == [[0.3, True], [1, False]], str((rm_b.locator('.sidebar .peer .sound').all_inner_texts(), rm_has())))
+        rm_line('screen').locator('input').fill('0.2')
+        rm_tile = rm_b.locator('.stage-tile.kind-screen')
+        check('turning the screen down leaves the voice, and shows on the picture', rm_has() == [[0.3, True], [0.2, False]] and rm_tile.locator('.tile-volume input').input_value() == '0.2',
+              str((rm_has(), rm_tile.locator('.tile-volume input').input_value())))
+        rm_line('mic').locator('button').click()
+        check('the voice is heard again by itself', rm_has() == [[0.3, False], [0.2, False]], str(rm_has()))
+        rm_line('screen').locator('button').click()
+        rm_was = rm_has()
+        rm_tile.hover()
+        rm_tile.locator('.tile-volume input').fill('0.6')
+        check('muted in the list, the screen is heard once its slider on the picture moves', rm_was == [[0.3, False], [0.2, True]] and rm_has() == [[0.3, False], [0.6, False]]
+              and bool(poll(lambda: rm_line('screen').locator('input').input_value() == '0.6' and rm_line('screen').locator('button[title^="Mute "]').count() == 1, 5)), str((rm_was, rm_has())))
+        rm_fits = rm_tile.evaluate("t => { const a = t.getBoundingClientRect(), b = t.querySelector('.tile-volume').getBoundingClientRect(), m = t.querySelector('.tile-mute').getBoundingClientRect();"
+                                   " return [b.left >= a.left, b.right <= m.left, Math.abs(b.height - m.height) < 1, b.width > 80] }")
+        check('the slider on the picture is beside its mute, as high', rm_fits == [True] * 4, str(rm_fits))
+        rm_a.locator('.topbar button.screen-share').click()
+        check('a screen that ends takes its line along', bool(poll(lambda: rm_line('screen').count() == 0, 30)) and rm_line('mic').count() == 1)
+        rm_a.locator('.topbar button.screen-share').click()
+        check('shared again, it is as loud as it was left', bool(poll(lambda: rm_line('screen').count() == 1, 60)) and rm_has() == [[0.3, False], [0.6, False]], str(rm_has()))
+        rm_b.reload()
+        rm_b.wait_for_selector('.composer', timeout=30000)
+        check('and so are both after a reload', bool(poll(lambda: [m and m[0] for m in rm_has()] == [0.3, 0.6], 150)), str(rm_has()))
     mctx_a.close()
     mctx_b.close()
 

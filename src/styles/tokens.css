@@ -1110,11 +1110,16 @@ button.refresh-rooms.busy > .ico {
 }
 .peer .sound {
   display: flex;
-  flex: 1 0 100%;
+  flex: 1 1 100%;
+  min-width: 0; /* else Firefox makes room for a slider's own width, past the edge */
   align-items: center;
   gap: 0.5rem;
   padding-inline: calc(8px + 0.5rem) 6px;
   color: var(--fg-mute);
+}
+.peer .sound > span {
+  flex: none;
+  min-width: 3.3rem;
 }
 .peer .sound input[type='range'] {
   flex: 1;
@@ -1775,6 +1780,7 @@ video.tile {
   gap: 0.25rem;
   padding: 0.3rem;
   pointer-events: none;
+  container: tile-foot / inline-size;
 }
 .tile-name {
   min-width: 0;
@@ -1821,6 +1827,23 @@ video.tile {
   pointer-events: auto;
   opacity: 0;
   transition: opacity 0.12s;
+}
+/* A thumbnail has room for the mute alone: its volume is in the list of people. */
+.tile-volume {
+  display: flex;
+  align-items: center;
+  padding: 0 0.5rem;
+  background: var(--elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.tile-volume input {
+  width: 6rem;
+}
+@container tile-foot (max-width: 400px) {
+  .tile-volume {
+    display: none;
+  }
 }
 .stage-tile:hover .tile-ctl,
 .stage-tile:focus-within .tile-ctl {
@@ -1967,6 +1990,7 @@ video.tile {
 .stage-tile.covered .tile-pip,
 .stage-tile.covered .tile-control,
 .stage-tile.covered .tile-mute,
+.stage-tile.covered .tile-volume,
 .stage-tile.covered .tile-sound,
 .stage-tile.covered .tile-name {
   display: none;

@@ -139,3 +139,6 @@ text; see [`public/tesseract/README.md`](./public/tesseract/README.md) for versi
 The microphone's voice isolation is [RNNoise](https://github.com/xiph/rnnoise) (BSD-3-Clause,
 [`public/licenses/rnnoise.txt`](./public/licenses/rnnoise.txt)) in the build of
 [`@jitsi/rnnoise-wasm`](https://github.com/jitsi/rnnoise-wasm) (Apache-2.0).
+
+The ringtone is Oberon from the Android Open Source Project (Apache-2.0,
+[`public/licenses/ringtone.txt`](./public/licenses/ringtone.txt)).

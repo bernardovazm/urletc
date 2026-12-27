@@ -47,6 +47,24 @@ LOUD = """async ([where, ms]) => {
   for (const s of from) s.disconnect()
   return Math.round(20 * Math.log10(top + 1e-6))
 }"""
+# What the page plays itself from now on, through no element: its contexts, and how loud they are.
+TAP = """() => {
+  const connect = AudioNode.prototype.connect
+  window.__tap = []
+  AudioNode.prototype.connect = function (to, ...rest) {
+    if (to === this.context.destination) {
+      const an = new AnalyserNode(this.context, { fftSize: 2048 })
+      connect.call(this, an)
+      window.__tap.push(an)
+    }
+    return connect.call(this, to, ...rest)
+  }
+}"""
+TAPPED = """() => window.__tap.filter((an) => an.context.state === 'running').map((an) => {
+  const f = new Float32Array(2048)
+  an.getFloatTimeDomainData(f)
+  return Math.round(20 * Math.log10(Math.max(...f.map(Math.abs)) + 1e-6))
+})"""
 PASTE = """(el) => {
   const d = new DataTransfer()
   d.items.add(new File(['x'], 'held.txt', { type: 'text/plain' }))
@@ -360,14 +378,20 @@ def calls(browser):
     before = cid.evaluate(ARRIVES)
     call = me.locator('.to-call')
     only(me, 'ana')
+    ana.evaluate(TAP)
     call.click()
     check('it rings at the other side', poll(lambda: ring(ana).is_visible(), 20, ana) and 'moss is calling you' in ring(ana).inner_text(), everything(ana)[-200:])
     check('and at nobody else', not ring(cid).is_visible() and 'calling' not in everything(cid))
     check('nothing is sent while it rings', me.locator('.direct-media audio').count() == 0 and (loud(ana, '.direct-media audio', 300) is None))
+    ringtone = lambda: max(ana.evaluate(TAPPED) or [-120])
+    check('with a ringtone, not too loud', poll(lambda: -30 < ringtone() < -5, 5, ana), str(ana.evaluate(TAPPED)))
+    ana.wait_for_timeout(3500)
+    check('that goes on', poll(lambda: ringtone() > -30, 4, ana), str(ana.evaluate(TAPPED)))
     answer = ring(ana).locator('.direct-answer')
     poll(answer.is_enabled, 5, ana)
     answer.click()
     check('answered, it is on at both', poll(lambda: live(me).is_visible() and live(ana).is_visible(), 20, me))
+    check('and the ringtone is over', poll(lambda: not ana.evaluate(TAPPED), 3, ana), str(ana.evaluate(TAPPED)))
     check('both hear each other', hears(ana) and hears(me), str((loud(ana, '.direct-media audio'), loud(me, '.direct-media audio'))))
     check('the room does not hear it', silent(cid), str(loud(cid, 'audio')))
     check('and gets no stream of it', cid.evaluate(ARRIVES) <= before and cid.locator('.direct-media audio, .direct-media video').count() == 0, f'{before} {cid.evaluate(ARRIVES)}')

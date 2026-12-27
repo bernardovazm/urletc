@@ -2057,8 +2057,9 @@ be called. The others neither get nor learn any of it (`src/shell/direct/`).
   the lower id. No answer ends it after 45 s. Leaving the room or closing the page ends it for both.
   Another microphone goes into the stream that is out, so nothing is negotiated. One that was
   unplugged shows as off, and the next one opens only at the button: it may hear more of the place.
-  It rings with a recording of a bell telephone (`bell.mp3`, 29 KB, CC0, cut from
-  freesound.org/s/456433, loaded at the first ring), and the caller hears the tone of a line.
+  It rings with half of Android's Oberon ringtone (`ring.mp3`, 28 KB, Apache-2.0, loaded at the
+  first ring), whose energy is all below 2.5 kHz, where a bell's is above and reads as noise on small
+  speakers. The caller hears the tone of a line.
 - **Against a slip in a call.** Calling takes two presses, the person and Call. The card of a call
   takes no focus, Answer is off for its first 0.7 s, and it opens the microphone alone: the camera
   and the screen are only ever started by their own buttons, and a camera is covered at the other

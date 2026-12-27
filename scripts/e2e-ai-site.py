@@ -77,6 +77,7 @@ window.RTCPeerConnection = class extends RTCPeerConnection {
 SITE_JS = """
 window.asked = []
 window.asks = [] // the address each question was asked at
+window.sheets = 0
 // The person's words come last, in a tag of their own when the page goes with them.
 const line = (q) => q.trim().replace(/\\s*<\\/request-\\w+>$/, '').split('\\n').pop()
 function serve(ui) {
@@ -115,6 +116,8 @@ function serve(ui) {
     if (line(q).includes('needs-sign-in') && !sessionStorage.signed) return ui.dialog()
     // Asked before in this browser, and wants an account until nothing of that is left.
     if (line(q).includes('worn-out') && localStorage.before) return ui.dialog()
+    // The box a visitor gets with an X on it: the question stays unsent behind it.
+    if (line(q).includes('box-for-good') || (line(q).includes('box-at-press') && !window.held)) return (window.held = true), ui.sheet()
     localStorage.before = '1'
     window.asked.push(q)
     window.pictures.push(document.querySelectorAll('img[data-up]').length)
@@ -135,7 +138,11 @@ function serve(ui) {
     const words = half || line(q).includes('long-story') ? Array.from({ length: 4000 }, (_, i) => 'word' + i) : null
     const me = (writing = { stop: false })
     ui.busy(true)
-    const end = () => { writing = null; ui.busy(false) }
+    const end = () => {
+      writing = null
+      ui.busy(false)
+      if (line(q).includes('box-after')) ui.sheet()
+    }
     let i = 0
     const draw = () => {
       if (words) {
@@ -233,6 +240,13 @@ serve({
   busy: (b) => send.toggleAttribute('data-stop-generating', b),
   later: (el, fn) => { const o = new ResizeObserver(() => { o.disconnect(); fn() }); o.observe(log) },
   dialog: () => { const d = document.body.appendChild(document.createElement('dialog')); d.textContent = 'Log in or sign up'; d.showModal() },
+  sheet: () => {
+    sheets++
+    const d = document.body.appendChild(document.createElement('dialog'))
+    d.innerHTML = '<div data-mobile-auth-dialog><form method="dialog"><button aria-label="Close" data-bottom-sheet-close="" value="close-button" type="submit">x</button></form><h2>Thanks for trying</h2><button type="button">Log in</button></div>'
+    d.addEventListener('close', () => d.remove())
+    d.showModal()
+  },
 })
 </script>""" % SITE_JS
 
@@ -612,6 +626,25 @@ with sync_playwright() as p:
     check('chatgpt: a page slow to take the question is asked once, and its reply still arrives',
           gpt[0].evaluate('asked.length') == 2 and 'Answer 2.' in page.locator('.ai-assistant').last.inner_text(),
           str((gpt[0].evaluate('asked.length'), page.locator('.ai-error').all_inner_texts())))
+
+    # The box asking a visitor to sign in, which has an X.
+    ask('box-after', n + 3)
+    shut = lambda: gpt[0].evaluate("!document.querySelector('dialog')")
+    covered = not shut()
+    ask('And now?', n + 4)
+    check('chatgpt: its box asking to sign in is closed by its own X, and the same chat goes on',
+          covered and shut() and len(sites('chatgpt.com')) == 1 and gpt[0].evaluate('[asked.length, sheets].join()') == '4,1',
+          str((covered, len(sites('chatgpt.com')), gpt[0].evaluate('[asked.length, sheets].join()'), page.locator('.ai-error').all_inner_texts())))
+    ask('box-at-press', n + 5)
+    check('chatgpt: one that comes as the question is sent is closed too, and the question goes once',
+          shut() and gpt[0].evaluate('[asked.length, sheets].join()') == '5,2', str((gpt[0].evaluate('[asked.length, sheets].join()'), page.locator('.ai-error').all_inner_texts())))
+    page.fill(BOX, 'box-for-good')
+    page.press(BOX, 'Enter')
+    meant = poll(lambda: page.locator('.ai-error', has_text='signing in').count() == 1, 40, page)
+    # Asked again in a new chat first, as after any chat that takes no more questions.
+    gpt = sites('chatgpt.com')
+    check('chatgpt: one that keeps coming back is left open, and the feed says the site wants an account',
+          meant and len(gpt) == 1 and not shut() and gpt[0].evaluate('[asked.length, sheets].join()') == '0,3', str(([q.evaluate('[asked.length, sheets].join()') for q in gpt], page.locator('.ai-error').all_inner_texts())))
     gpt[0].close()
 
     # Pictures go along with the question until the site refuses one, which then goes as text.
@@ -1302,7 +1335,7 @@ with sync_playwright() as p:
         waits = poll(lambda: page.locator('.ai-warn:visible', has_text='It was written for desk.').count() == 1, 30, page)
         page.wait_for_timeout(1500)
         check('two computers: another one picked in the middle of an answer does not get its commands', began and waits and os.path.exists(gone_file) and page.locator('.ai-assistant').count() == n + 1,
-              str((began, page.locator('.ai-warn:visible').all_inner_texts(), os.path.exists(gone_file), page.locator('.ai-assistant').count() - n, page.locator('.ai-assistant').last.inner_text()[:30], page.locator('.ai-computer option').all_inner_texts(), page.locator('.ai-result').last.inner_text()[:200])))
+              str((began, page.locator('.ai-warn:visible').all_inner_texts(), os.path.exists(gone_file), page.locator('.ai-assistant').count() - n, page.locator('.ai-assistant').last.inner_text()[:30], page.locator('.ai-computer option').all_inner_texts(), page.locator('.ai-result').all_inner_texts()[-1:])))
         page.reload()
         stopped = page.locator('.ai-cmd', has_text="The answer's commands stopped here.")
         back = poll(lambda: stopped.count() == 1 and page.locator('.ai-computer option', has_text='desk').count() == 1, 90, page)

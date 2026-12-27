@@ -724,7 +724,9 @@ is read.
   another conversation answers `lost`, and a new chat starts with the conversation so far.
   Selectors read structure, never labels, so they hold in every interface language. A site that
   shows a dialog or no box (sign-in, terms, a check) is reported with a button to that tab, and
-  nothing in it is pressed for the person. A hidden tab gets no animation frames or resize
+  nothing in it is pressed for the person but the X of the box in which ChatGPT asks a visitor to
+  sign in, which the chat goes on behind: at most twice for a question in one chat, and one that
+  comes back after that is reported too. A hidden tab gets no animation frames or resize
   notices and one timer run a second, and both sites wait on those to draw: `awake.js` runs all
   three on the worker's ticks, in that tab only. Measured 2026-12-22 in Chromium 159, signed
   out, with the chat tab hidden: a first question of 24,000 characters is answered in 12 to 18 s

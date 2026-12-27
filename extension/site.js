@@ -24,6 +24,8 @@ const DRIVERS = {
     body: '[data-assistant-markdown-root], .markdown',
     picture: '[data-composer-image-attachment-preview], form img[src^="blob:"]',
     uploading: '[data-composer-image-upload-status]',
+    // The X of the box that asks a visitor to sign in; the chat goes on behind it.
+    close: 'dialog[open]:has([data-mobile-auth-dialog]) button[data-bottom-sheet-close]',
   },
 }
 const EDITOR_MS = 40_000 // a site that shows no box by then wants a sign-in or a check
@@ -33,6 +35,8 @@ const UPLOAD_MS = 45_000
 const START_MS = 60_000
 const SETTLE_MS = 1_200
 const REFILL_MS = 12_000
+const CLOSING_MS = 1_500
+const CLOSINGS = 2 // a question; a box that comes back after that is meant
 const LONGEST_MS = 10 * 60_000
 
 // A box over the page: signing in to go on, terms to accept, a check.
@@ -98,6 +102,18 @@ chrome.runtime.onConnect.addListener((port) => {
     let before = 0
     let askedBefore = 0
     let sent = 0
+    let closings = 0
+    let closedAt = 0
+    /** Presses the X the site itself gives its box, and says whether the box is on its way out. */
+    const closing = () => {
+      if (Date.now() - closedAt < CLOSING_MS) return true
+      const x = site.close && one(site.close)
+      if (!x || closings >= CLOSINGS) return false
+      closings++
+      closedAt = Date.now()
+      x.click()
+      return true
+    }
     const waitEditor = () => {
       const editor = one(site.editor)
       // A conversation already begun, whose messages are not on the page yet or not any more:
@@ -105,6 +121,7 @@ chrome.runtime.onConnect.addListener((port) => {
       const missing = m.path && !lastNode?.isConnected && (location.pathname !== m.path || !answers().length)
       // ChatGPT asks a visitor to sign in after a few answers, in a box over a chat that takes
       // nothing more until it is closed.
+      if (editor && asking() && closing()) return
       // Pictures a stopped question left in the box would go with this one.
       if (editor && m.path && (asking() || one(site.picture))) return fail('lost')
       if (editor && !missing) {
@@ -135,7 +152,9 @@ chrome.runtime.onConnect.addListener((port) => {
       return () => {
         const now = Date.now()
         const shown = document.querySelectorAll(site.picture).length
-        if (asking() || (!shown && now - from > PICTURE_MS) || now - from > UPLOAD_MS) return fail('pictures')
+        // Closed for the next question; the pictures are not taken either way.
+        if (asking()) closing()
+        if (asking() || closedAt > from || (!shown && now - from > PICTURE_MS) || now - from > UPLOAD_MS) return fail('pictures')
         if (shown) {
           if (shown < m.images.length || (site.uploading && one(site.uploading))) whole = 0
           else if (!whole) whole = now
@@ -170,8 +189,10 @@ chrome.runtime.onConnect.addListener((port) => {
       const quiet = Date.now() - sent
       if (taken()) return
       if (late()) fail('send')
-      else if (quiet > 2_000 && asking()) fail('signin')
-      else if (one(site.stop)) return
+      else if (quiet > 2_000 && asking()) {
+        // What the box held back is still to be sent, and is pressed again below.
+        if (!closing()) fail('signin')
+      } else if (one(site.stop)) return
       else if (squash(boxText(one(site.editor)))) {
         if (quiet > 3_000) step = waitSend
       } else if (quiet > REFILL_MS) step = waitEditor

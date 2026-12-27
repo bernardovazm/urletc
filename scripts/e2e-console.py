@@ -5,6 +5,7 @@ every text tool driven with real input, and the service worker precache install.
 import base64
 import glob
 import hashlib
+import http.server
 import io
 import json
 import math
@@ -13,7 +14,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -443,9 +446,7 @@ with sync_playwright() as p:
     check('the message box loads tall enough to read its placeholder',
           page.evaluate("document.querySelector('.composer textarea').getBoundingClientRect().height") >= 28,
           str(page.evaluate("document.querySelector('.composer textarea').getBoundingClientRect().height")))
-    # The system lines of every load no longer remove the first-run hint.
-    check('the empty-feed hint shows beside the system lines',
-          page.locator('.feed .empty').is_visible() and page.locator('.feed .sys').count() > 0)
+    check('the start screen shows', page.locator('.feed .empty').is_visible())
     # The CSP sets require-trusted-types-for 'script', which makes the Worker constructor
     # a TrustedScriptURL sink. With no default policy installed every worker throws, and
     # OCR, speech to text, live captions and the regex engine all die while the rest of
@@ -1871,7 +1872,7 @@ with sync_playwright() as p:
     page.evaluate("location.hash = '#/t/device-check'")
     page.wait_for_timeout(500)
     dc = page.locator('details.card').last
-    check('device check renders', 'Device Check' in dc.locator('summary').inner_text())
+    check('device check renders', 'Device Check' in dc.locator('summary').first.inner_text())
     dc.locator('button', has_text='Start test').click()
     live = False
     for _ in range(30):
@@ -5856,7 +5857,7 @@ with sync_playwright() as p:
     fc_pg.goto(BASE)
     fc_pg.wait_for_selector('.composer', timeout=30000)
     check('the feed cap context drops the shared nearby tier', nearby_off(fc_pg))
-    FC_FILL = """([n, log]) => { const to = document.querySelector('.feed .feed-item').parentElement
+    FC_FILL = """([n, log]) => { const to = document.querySelector('.feed-inner')
       for (let i = 0; i < n; i++) { const w = document.createElement('div'); w.className = 'feed-item'; const m = document.createElement('div'); m.className = 'msg'
         m.textContent = (log ? 'log ' : 'plain ') + i; if (log) m.dataset.logOrder = String(i); w.append(m); to.append(w) } }"""
 
@@ -8318,15 +8319,16 @@ with sync_playwright() as p:
     check('at once: and so do the next two', bool(ao_scr) and bool(ao_mic), str((ao_scr, ao_mic)))
 
     # --- what the sound of a share and a microphone go out as ---
-    # Chromium's own choice for both is one channel of 32 kbit/s, coded as speech.
+    # Chromium's own choice for both is one channel of 32 kbit/s, coded as speech. A microphone gets
+    # twice that, for what else is heard beside the voice.
     ao_heard = poll(lambda: (lambda h: h if h and h[0][0] > -60 and h[1][1] > -60 else None)(ao[0].evaluate(HEARD)), 15) or ao[0].evaluate(HEARD)
     check('share sound: left and right arrive apart', bool(ao_heard) and ao_heard[0][0] - ao_heard[0][1] > 40 and ao_heard[1][1] - ao_heard[1][0] > 40, str(ao_heard))
     ao_out = poll(lambda: (lambda s: s if any(x[1] == 160000 for x in s) else None)(ao[1].evaluate(SOUNDS_OUT)), 15) or ao[1].evaluate(SOUNDS_OUT)
     check('share sound: 160 kbit/s of stereo, with no second copy taking from it',
           any(x[1] == 160000 and 'stereo=1' in (x[0] or '') and 'useinbandfec' not in x[0] for x in ao_out), str(ao_out))
-    ao_mic_out = ao[0].evaluate(SOUNDS_OUT)
-    check('a microphone still goes out as speech',
-          bool(ao_mic_out) and all('useinbandfec=1' in (x[0] or '') and 'stereo' not in x[0] and x[1] <= 40000 for x in ao_mic_out), str(ao_mic_out))
+    ao_mic_out = poll(lambda: (lambda s: s if s and all(x[1] == 64000 for x in s) else None)(ao[0].evaluate(SOUNDS_OUT)), 15) or ao[0].evaluate(SOUNDS_OUT)
+    check('a microphone still goes out as speech, at 64 kbit/s',
+          bool(ao_mic_out) and all('useinbandfec=1' in (x[0] or '') and 'stereo' not in x[0] and x[1] == 64000 for x in ao_mic_out), str(ao_mic_out))
     for _c in ao_ctx:
         _c.close()
 
@@ -9446,8 +9448,9 @@ with sync_playwright() as p:
     sstart = spg.locator('.empty-start button').all_inner_texts()
     check('start screen: a phone is offered joining first and no Share my screen',
           [x.strip() for x in sstart] == ['Join with a code', 'See the tools']
-          and spg.locator('.empty-start button.primary').inner_text().strip() == 'Join with a code'
-          and 'Share your screen' not in spg.locator('.empty-what').inner_text(), str(sstart))
+          and spg.locator('.empty-start button.primary').inner_text().strip() == 'Join with a code', str(sstart))
+    swho = spg.locator('.start-field').evaluate_all('l => l.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.right] })')
+    check('start screen: the name and the room fit a phone', len(swho) == 2 and all(l >= 0 and r <= 390 for l, r in swho), str(swho))
     for _i in range(26):
         spg.locator('.composer textarea').fill(f'scroll filler line {_i}')
         spg.locator('.composer textarea').press('Enter')
@@ -9559,14 +9562,19 @@ with sync_playwright() as p:
     hpg.add_init_script("navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('', 'NotFoundError') }")
     hpg.goto(BASE)
     hpg.wait_for_selector('.composer', timeout=30000)
-    poll(lambda: hpg.locator('.feed .sys').count() >= 1, 30)
     HOME = ("() => { const f = document.querySelector('.feed'), b = document.querySelector('.empty-start button').getBoundingClientRect(), r = f.getBoundingClientRect();"
             " return {top: f.scrollTop, below: f.scrollHeight - f.scrollTop - f.clientHeight, height: f.clientHeight, first: b.top >= r.top && b.bottom <= r.bottom,"
             " jump: getComputedStyle(document.querySelector('.feed .jump-latest')).visibility} }")
     hst = hpg.evaluate(HOME)
     check('start screen: a computer leads with Share my screen, a narrow window too',
           hpg.locator('.empty-start button.primary').inner_text().strip() == 'Share my screen')
-    check('start screen: status lines leave it in view in a short window', hst['top'] == 0 and hst['first'] and hst['below'] > 0, str(hst))
+    gctx = browser.new_context()
+    gpg = gctx.new_page()
+    gpg.goto(f"{BASE}/#/join/{hpg.locator('.start-field input').nth(1).input_value()}")
+    hcame = poll_page(hpg, lambda: hpg.locator('.feed .sys', has_text='Secure channel').count() == 1, 150)
+    hst = hpg.evaluate(HOME)
+    check('start screen: status lines leave it in view in a short window', bool(hcame) and hst['top'] == 0 and hst['first'] and hst['below'] > 0, str(hst))
+    gctx.close()
     hpg.evaluate("() => { const d = document.createElement('div'); d.id = 'filler'; d.style.height = '600px'; document.querySelector('.feed-inner').append(d) }")
     hpg.wait_for_timeout(300)
     hst = hpg.evaluate(HOME)
@@ -9579,6 +9587,65 @@ with sync_playwright() as p:
               "() => { const n = document.querySelector('.feed .media-note').getBoundingClientRect(), f = document.querySelector('.feed').getBoundingClientRect(); return n.bottom <= f.bottom + 1 }"),
           str(hpg.evaluate(HOME)))
     hctx.close()
+
+    # The name and the room are changed where the start screen shows them.
+    wctx = browser.new_context()
+    wpg = wctx.new_page()
+    werrs = []
+    wpg.on('pageerror', lambda e: werrs.append(str(e)))
+    wpg.goto(BASE)
+    wname, wroom = wpg.locator('.start-field input').first, wpg.locator('.start-field input').nth(1)
+    wroom.wait_for(timeout=30000)
+    wchip = lambda: wpg.locator('.code-chip').first.inner_text().strip().upper()
+    poll_page(wpg, lambda: wroom.input_value() and wchip() == wroom.input_value(), 20)
+    was = wroom.input_value()
+    check('start screen: the room it shows is the one in the top bar', len(was) >= 4 and was == wchip(), f'{was} {wchip()}')
+    wname.fill('desk by the door')
+    wname.press('Enter')
+    wpg.get_by_role('button', name='Join with a code').click()
+    check('start screen: Join with a code empties the room to be typed in', wroom.input_value() == '' and wroom.evaluate('e => e === document.activeElement'))
+    wroom.press('Tab')
+    check('start screen: left as it was, the room comes back', bool(poll_page(wpg, lambda: wroom.input_value() == was, 3)) and wchip() == was, wroom.input_value())
+    # Half a code, and the window left to read the rest of it: the field goes with the page's focus.
+    wroom.fill('zhalf')
+    wpg.evaluate("document.activeElement.blur()")
+    wpg.wait_for_timeout(1500)
+    check('start screen: half a code left there is joined by nobody', wchip() == was and wroom.input_value().lower() == 'zhalf', f'{wchip()} {wroom.input_value()}')
+    wjoin = wpg.locator('.start-field button')
+    check('start screen: and Join stands beside it', wjoin.is_visible() and wjoin.inner_text() == 'Join')
+    wroom.fill('')
+    wroom.press('Tab')
+    check('start screen: until it is taken out', bool(poll_page(wpg, lambda: wroom.input_value() == was, 3)) and not wjoin.is_visible(), wroom.input_value())
+    wroom.fill('ab')
+    wroom.press('Enter')
+    check('start screen: a code too short is refused', bool(poll_page(wpg, lambda: wpg.locator('.toast', has_text='at least 4').count() == 1, 3)) and wroom.input_value() == was)
+    wcode = 'z' + os.urandom(3).hex()
+    wroom.fill(wcode)
+    wroom.press('Enter')
+    check('start screen: a code typed over it is the room', bool(poll_page(wpg, lambda: wchip() == wcode.upper(), 15)) and wroom.input_value() == wcode.upper(), wchip())
+    check('start screen: and the field keeps the focus', wroom.evaluate('e => e === document.activeElement') and not wjoin.is_visible())
+    wnext = 'z' + os.urandom(3).hex()
+    wroom.fill(wnext)
+    wjoin.click()
+    check('start screen: Join joins what was typed', bool(poll_page(wpg, lambda: wchip() == wnext.upper() and not wjoin.is_visible(), 15)) and wroom.input_value() == wnext.upper(), wchip())
+    wroom.fill(wcode)
+    wroom.press('Enter')
+    poll_page(wpg, lambda: wchip() == wcode.upper(), 15)
+    check('start screen: which says so and stays', wpg.locator('.feed .sys', has_text=f'Joined room {wcode.upper()}').count() == 2 and wpg.locator('.feed .empty').is_visible())
+    wpg.locator('.composer textarea').fill('hello')
+    wpg.locator('.composer textarea').press('Enter')
+    poll_page(wpg, lambda: wpg.locator('.feed .empty').count() == 0, 5)
+    wside = wpg.locator('.sidebar input[aria-label="This device name"]')
+    wside.evaluate("e => { e.value = 'desk by the window'; e.dispatchEvent(new Event('change')) }")  # the list is closed with nobody there
+    wpg.locator('.topbar button[aria-label="Clear everything in the feed"]').click()
+    wpg.locator('.topbar button.armed').click()
+    check('start screen: back after the feed is cleared, with the name of now', bool(poll_page(wpg, lambda: wpg.locator('.feed .empty').is_visible(), 5)) and wname.input_value() == 'desk by the window', wname.input_value())
+    wpg.reload()
+    wroom.wait_for(timeout=30000)
+    check('start screen: both are there after a reload', bool(poll_page(wpg, lambda: wroom.input_value() == wcode.upper(), 10)) and wname.input_value() == 'desk by the window',
+          f'{wroom.input_value()} {wname.input_value()}')
+    check('start screen: no page error', not werrs, ' | '.join(werrs)[:200])
+    wctx.close()
 
     # --- clipboard: the app opens on the Clipboard tool, and keeps it current ---
     # Driven with real clipboard content through the real boot path rather than by mounting
@@ -10193,6 +10260,78 @@ with sync_playwright() as p:
     check('update: a worker of the build the page runs neither reloads it nor says an update is ready',
           cu_pg.evaluate('window.__cuAlive') == 1 and cu_pg.locator('.toast.update-ready').count() == 0)
     cu_ctx.close()
+
+    # A tab just opened has nothing to lose, so an old build gives way even with people in the
+    # room, where it used to stay until everybody left. evaluate() counts as the person pressing
+    # something, so the page does all of it by itself and only its loads are counted.
+    ju_ctx = browser.new_context()
+    ju_ctx.add_init_script("""addEventListener('load', async () => {
+      const go = sessionStorage.getItem('e2e-go')
+      if (!go) return
+      sessionStorage.removeItem('e2e-go')
+      while (!document.querySelector('.composer') || !navigator.serviceWorker.controller) await new Promise((r) => setTimeout(r, 100))
+      const peer = document.createElement('div')
+      peer.className = 'peer'
+      peer.append(Object.assign(document.createElement('i'), { className: 'dot ok' }))
+      document.body.append(peer)
+      if (go === 'pressed') await new Promise((r) => addEventListener('click', r, { once: true }))
+      document.querySelector('script[type=module][src]').setAttribute('src', '/assets/index-e2e-stale.js')
+      navigator.serviceWorker.register('/sw.js?e2e=' + Math.random().toString(36).slice(2))
+    })""")
+    ju_pg = ju_ctx.new_page()
+    ju_loads = []
+    ju_pg.on('load', lambda _: ju_loads.append(1))
+    ju_pg.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
+    ju_pg.wait_for_function('() => !!navigator.serviceWorker.controller', timeout=20000)
+    for how, ends in (('', 2), ('pressed', 1)):
+        ju_pg.evaluate('(how) => sessionStorage.setItem("e2e-go", how || "opened")', how)
+        ju_loads.clear()
+        ju_pg.reload()
+        if how:
+            ju_pg.wait_for_timeout(1500)
+            ju_pg.mouse.click(5, 300)
+        poll_page(ju_pg, lambda: len(ju_loads) >= 2, 8 if how else 20)
+        check('update: an old build in use stays while somebody is in the room' if how else 'update: an old build just opened gives way even then', len(ju_loads) == ends, str(len(ju_loads)))
+    ju_ctx.close()
+
+    # Back, like a tab the browser brings back at its next start, asks for the page as it was
+    # stored however old it is. A host that numbers its pages tells which one is shown.
+    class Numbered(http.server.BaseHTTPRequestHandler):
+        served = 1
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            r = urllib.request.urlopen(urllib.request.Request(BASE + self.path, headers={'accept': self.headers.get('accept', '*/*')}))
+            body, page_ = r.read(), 'text/html' in r.headers.get('content-type', '')
+            if page_:
+                body = body.replace(b'<head>', f'<head><meta name="served" content="{Numbered.served}">'.encode(), 1)
+            self.send_response(200)
+            for k, v in r.headers.items():
+                if k.lower() not in ('content-length', 'transfer-encoding', 'connection', 'etag', 'last-modified', 'cache-control', 'date'):
+                    self.send_header(k, v)
+            self.send_header('content-length', str(len(body)))
+            self.send_header('cache-control', 'public, max-age=0, must-revalidate')
+            self.send_header('etag', f'"{Numbered.served if page_ else 0}"')
+            self.end_headers()
+            self.wfile.write(body)
+    bk_srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Numbered)
+    threading.Thread(target=bk_srv.serve_forever, daemon=True).start()
+    bk_at = f'http://localhost:{bk_srv.server_address[1]}/'
+    bk_ctx = browser.new_context()
+    bk_pg = bk_ctx.new_page()
+    bk_no = lambda: bk_pg.locator('meta[name=served]').get_attribute('content')
+    bk_pg.goto(bk_at)
+    bk_pg.wait_for_function('() => !!navigator.serviceWorker.controller', timeout=30000)
+    bk_pg.reload()
+    bk_first = bk_no()
+    bk_pg.goto('about:blank')
+    Numbered.served = 2
+    bk_pg.go_back()
+    check('update: Back opens the page the server has now, not the stored one', (bk_first, bk_no()) == ('1', '2'), f'{bk_first} then {bk_no()}')
+    bk_ctx.close()
+    bk_srv.shutdown()
 
     # --- service worker: the runtime cache follows the build ---
     # One constant cache name meant nothing was ever evicted or revalidated: public/ files

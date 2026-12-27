@@ -280,6 +280,12 @@ button:disabled {
   cursor: default;
 }
 
+/* Pressed, and waiting for the browser or a download. */
+button[aria-busy='true'] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 input,
 textarea,
 select {
@@ -2056,13 +2062,73 @@ video.tile {
   border-radius: var(--radius-sm);
   font-size: 0.9rem;
 }
-.empty-what {
-  margin: 0;
-  color: var(--fg-dim);
-}
 .empty-start {
   justify-content: center;
-  margin: 0.3rem 0;
+}
+/* The name and the room of the start screen: dashed like the code in the top bar, which is what may
+   be changed or copied here. */
+.start-who {
+  justify-content: center;
+  margin: 0.75rem 0 1rem;
+}
+/* Both fields and the first button before the name of the page. */
+@media (max-height: 420px) {
+  .empty:has(.start-who) .big {
+    display: none;
+  }
+}
+.start-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2rem;
+  padding: 0 0.6rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--pill);
+  font-size: 0.85rem;
+  color: var(--fg-mute);
+  cursor: text;
+}
+.start-field.hidden {
+  display: none;
+}
+.start-field:hover,
+.start-field:focus-within {
+  border-color: var(--fg-mute);
+}
+.start-field:focus-within {
+  border-style: solid;
+}
+.start-field > input {
+  field-sizing: content;
+  min-width: 6ch;
+  max-width: 14rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: inherit;
+}
+.start-field > input.caps:not(:placeholder-shown) {
+  text-transform: uppercase;
+}
+.start-field > button {
+  display: none;
+  margin-inline-end: -0.35rem;
+}
+.start-field.typed > button {
+  display: inline-flex;
+}
+.start-field.typed > .ico {
+  display: none;
+}
+/* iOS zooms the page into a field smaller than this and does not zoom back. */
+@supports (-webkit-touch-callout: none) {
+  .start-field > input {
+    font-size: 16px;
+  }
 }
 
 /* Shown over a remote tile whose sound the autoplay policy held back. Centred and solid,
@@ -4440,7 +4506,8 @@ a.button {
   grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
   gap: 0.3rem;
 }
-.ai-preset {
+.ai-preset,
+.choice {
   display: flex;
   align-items: flex-start;
   gap: 0.45rem;
@@ -4448,16 +4515,29 @@ a.button {
   border: 1px solid var(--border);
   cursor: pointer;
 }
-.ai-preset:has(input:checked) {
+.ai-preset:has(input:checked),
+.choice:has(input:checked) {
   border-color: var(--fg-mute);
   background: var(--surface-2);
 }
-.ai-preset .stack {
+.ai-preset .stack,
+.choice .stack {
   gap: 0.1rem;
 }
-.ai-levels {
+.ai-levels,
+.choices {
   display: grid;
   gap: 0.3rem;
+}
+/* Under the choice that opens them, in line with its text. */
+.mic-custom {
+  padding: 0.2rem 0 0.2rem 1.9rem;
+}
+.mic-volume {
+  width: 10rem;
+}
+.mic-trouble {
+  margin: 0;
 }
 .ai-preset-detail p {
   margin: 0;

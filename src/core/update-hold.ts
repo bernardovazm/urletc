@@ -17,15 +17,20 @@ export function liveMedia(): boolean {
   )
 }
 
+/** Nothing was done in the page yet, and it was opened moments ago. */
+const OPENING_MS = 30_000
+const justOpened = (): boolean => performance.now() < OPENING_MS && navigator.userActivation?.hasBeenActive === false
+
 /**
  * Whether a reload now would lose nothing. Read off the DOM, since the state lives inside the
  * console: live media, an armed close guard, or (in a visible tab) a peer that messages reach
  * holds it, as does any probe registered here. A hidden tab reloads even with peers, since
- * they rejoin on their own.
+ * they rejoin on their own, and so does one just opened: whoever opens an old build in a room with
+ * people in it would stay on it until everybody left.
  */
 export function idleForReload(): boolean {
   if (updateHeld() || liveMedia() || document.documentElement.dataset.closeGuard === 'on') return false
-  return document.visibilityState === 'hidden' || !document.querySelector('.peer .dot.ok')
+  return document.visibilityState === 'hidden' || justOpened() || !document.querySelector('.peer .dot.ok')
 }
 
 export function updateHeld(): boolean {

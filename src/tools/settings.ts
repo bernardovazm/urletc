@@ -5,6 +5,7 @@ import { disablePassphrase, enablePassphrase, getItem, getStoreMode, lockAll, re
 import { relayOnlyAtLoad } from '../p2p/policy'
 import { checkRelay, deploymentRelay, describeRelay, parseIceServers, validateIceServers, type RelayCheck } from '../p2p/turn'
 import { coffeeLink } from '../shell/coffee'
+import { micSettings } from '../shell/mic-settings'
 import type { ToolModule } from '../shell/registry'
 import { currentTheme, toggleTheme } from '../shell/theme'
 import { button, el, toast } from '../shell/ui'
@@ -316,6 +317,8 @@ const tool: ToolModule = {
             text: t('Online list. See everyone else using the app right now, and let them see you. Presence only: no messages, files or media travel over it.'),
           }),
         ]),
+        el('div', { class: 'group-label', text: t('Microphone') }),
+        micSettings(),
         el('div', { class: 'group-label', text: t('Screen sharing') }),
         el('label', { class: 'row small' }, [
           cvChk,

@@ -1,7 +1,7 @@
 // How loud your own microphone is, drawn in its button: the head of the icon fills as you speak.
 // Green alone says the track runs, not that anything is being picked up.
 //
-// Measured here from the tracks being sent, after the browser's own noise suppression, so a
+// Measured here from the tracks being sent, after whatever takes the noise out (mic.ts), so a
 // quiet room stays empty. The context is open only while a track is on, since an open one keeps
 // the audio device awake, and drawing stops by itself in a hidden tab.
 

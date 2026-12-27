@@ -15,3 +15,10 @@ declare module 'virtual:term-agent' {
   /** The commit it was built from, or '' when the build had none. */
   export const commit: string
 }
+
+/** RNNoise's WebAssembly, for the microphone's voice isolation (scripts/voice-model.mjs). */
+declare module 'virtual:voice-model' {
+  export const url: string
+  /** What the binary calls each function voice-core.ts uses. */
+  export const calls: Record<string, string>
+}

@@ -102,6 +102,14 @@ export const isSound = (track: MediaStreamTrack | null | undefined): boolean => 
 /** Bits for the sound of a share, stereo. `link` is what the connection is thought to carry, 0 when
  *  unknown: on a poor one the picture needs them more. */
 export const soundBits = (mode: ShareMode, relayed: boolean, link: number): number => (link > 0 && link < 800_000 ? 64_000 : relayed ? 96_000 : mode === 'max' ? 256_000 : 160_000)
+const raw = new WeakSet<MediaStreamTrack>()
+/** Marks a microphone that goes out as it was picked up. */
+export const markRaw = (track: MediaStreamTrack, on: boolean): void => void (on ? raw.add(track) : raw.delete(track))
+export const isRaw = (track: MediaStreamTrack): boolean => raw.has(track)
+/** Bits for a microphone, in mono. Chromium's own 32 kbit/s is heard as a phone call beside what
+ *  other voice programs send. `asPicked`: with nothing taken out there is more in it. `link` is 0 for a
+ *  call without a picture, whose estimate stays where it starts whatever the connection carries. */
+export const voiceBits = (asPicked: boolean, link: number): number => (link > 0 && link < 800_000 ? 32_000 : asPicked ? 128_000 : 64_000)
 
 /** A description with the Opus parameters of each audio section passed through `edit`, which gets the
  *  section's mid. They say what the side that made the description wants to receive. */

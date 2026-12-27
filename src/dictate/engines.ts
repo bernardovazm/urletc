@@ -9,6 +9,7 @@
 //   by an energy gate, and each phrase is transcribed in order, none dropped.
 
 import { t } from '../core/i18n'
+import { micDevice } from '../shell/mic'
 
 export interface DictateError {
   code: string
@@ -306,7 +307,7 @@ export function whisperEngine(o: { language: string }, ev: EngineEvents, status:
           return ev.onError({ code: 'declined', message: t('Whisper needs its model downloaded once to dictate on this device.'), fixes: ['retry'] })
         }
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } })
+          stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(await micDevice()), echoCancellation: true, noiseSuppression: true, channelCount: 1 } })
         } catch (e) {
           want = false
           const blocked = (e as DOMException).name === 'NotAllowedError'

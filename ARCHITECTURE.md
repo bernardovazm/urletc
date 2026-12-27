@@ -120,6 +120,13 @@ page loaded before the worker existed, so a tool opens offline without having be
 before. Browsers that ask to save data skip that step. Larger chunks, the workers and the OCR
 core are cached on first use.
 
+The page itself comes from the network first. A browser that brings back the tabs of its last
+session, and Back, ask for a page as it was stored, however old, so those are checked with the
+server (`cache: 'no-cache'` in `src/sw.ts`): a tab kept across restarts went on opening the build of
+the day it was first opened. An old build that does start gives way to the new one as soon as
+nothing would be lost, and in its first 30 s, with nothing pressed yet, even with people in the room
+(`src/core/update-hold.ts`).
+
 Two network facts shape everything above.
 
 1. **CSP `connect-src` does not govern WebRTC.** ICE, STUN, TURN, DTLS and SRTP traffic is
@@ -1907,8 +1914,44 @@ the shell room derivation, the password key, the handshake transcripts and the f
   exe, `scripts/e2e-win-control.mjs`, which drives a form there through the control helper, and
   `scripts/e2e-win-sound.mjs`, which leaves programs that play a tone out of the captured sound.
 
+### 5.9 The microphone
 
+`src/shell/mic.ts` opens every microphone the page sends or records: the message box, Studio, the
+device check. A profile says what is done to it, as in other voice programs, and changing it is
+heard at once on the stream that is out, with nothing published again.
 
+| Profile | Noise | Echo cancellation, automatic gain |
+| --- | --- | --- |
+| Voice isolation (computers start here) | RNNoise, on this device | the browser's |
+| Standard (phones start here) | the browser's own | the browser's |
+| Studio | none | off |
+| Custom | any of the three | each on or off, with a volume |
+
+- **Why a model.** Chromium's noise suppression takes out what is steady, a fan, and leaves what is
+  not, a keyboard. Measured on one computer over speech in noise, 2026-12-27, what was left of the
+  noise in the pauses: typing 32 dB lower, traffic 33, a vacuum cleaner 21, mouse clicks 12. A dog
+  stays, and so does a person talking near the microphone: RNNoise tells voice from noise, not one
+  voice from another. The `voiceIsolation` constraint would, where the system has it; Chromium
+  passes it to the system on ChromeOS alone.
+- **Which model.** RNNoise 0.2 in the build of `@jitsi/rnnoise-wasm`. The largest RNNoise took out
+  more and took a voice without anything above 8 kHz for noise, up to 43 dB lower: that is what a
+  Bluetooth headset sends. GTCRN works at 16 kHz, which takes the top off every voice.
+- **How it runs.** `scripts/voice-model.mjs` cuts the WebAssembly out of the package's script at
+  build time and `vite.config.ts` serves it as `assets/rnnoise-<hash>.wasm`, 1.4 MB, fetched when
+  the pointer reaches the microphone's button or it is pressed. An `AudioContext` at 48 kHz, the
+  only rate the model hears, runs it in a worklet (`src/workers/voice.worklet.ts`), 480 samples at a
+  time, 20 ms behind. The browser's own reduction is off ahead of it, since a voice that went
+  through one is damaged to the other; its echo cancellation is not, since it needs what the
+  speakers play. 7.7% of one core on the computer above.
+- **When it cannot.** With no model within 4 s, no worklet, or frames that take over half of the
+  time they last, the browser's own reduction takes over on the same stream and the settings say why.
+- **Phones** start with the browser's track as it is: their makers tune the system's processing to
+  their microphones, and a page's sound engine is suspended by a call or a locked screen.
+- **What is sent.** Opus in mono at 64 kbit/s, 128 for Studio, and 32 beside a picture on a link
+  under 800 kbit/s (`voiceBits` in `src/p2p/uplink.ts`); Chromium's own choice is 32.
+- **No push to talk.** A page sees keys only while it is in front, which is not where a game is.
+- `scripts/e2e-mic.py` plays speech over a fan and a keyboard into Chromium's fake microphone and
+  measures what the other side plays.
 
 ---
 
@@ -1962,7 +2005,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   message is one.
 - **Finding things:** an empty feed offers Share my screen, Join with a code and See the tools;
   on a phone (`pointer: coarse`) joining comes first and sharing is left to the message box's
-  button. Status lines nobody asked for (a device coming or going) do not scroll it away.
+  button. Above them stand this device's name and the room's code, changed by typing over them;
+  Join with a code empties the second one to be typed in. Status lines nobody asked for (a device coming or going) do not scroll it away.
   The message box names who receives what is typed. "/" opens the tools list as it is typed and
   narrows with each letter, by name first and by what a tool is for (`keywords` in its manifest)
   when no name matches. Files are picked or dropped several at a time, and Send with an empty box

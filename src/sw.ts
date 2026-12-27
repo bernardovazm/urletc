@@ -141,7 +141,9 @@ self.addEventListener('fetch', (event) => {
   const req = event.request
 
   // Navigations are network-first, so they get the real Vercel headers, falling back
-  // offline to the cached shell with COOP/COEP re-injected.
+  // offline to the cached shell with COOP/COEP re-injected. A tab the browser brings back when it
+  // starts, and Back, ask for the page as it was stored however old it is ('force-cache'), and went
+  // on opening the build of the day the tab was first opened: those are checked with the server.
   if (req.mode === 'navigate') {
     // A factory reset deletes every cache, the shell included, and nothing else puts it
     // back before the next deploy, so offline start failed until then.
@@ -155,7 +157,7 @@ self.addEventListener('fetch', (event) => {
       })().catch(() => {}),
     )
     event.respondWith(
-      fetch(req).catch(async () => {
+      fetch(req.cache === 'force-cache' ? new Request(req, { cache: 'no-cache' }) : req).catch(async () => {
         const cached = await fromCache(INDEX_URL)
         return cached ? withIsolation(cached) : Response.error()
       }),

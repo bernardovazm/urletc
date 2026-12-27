@@ -36,6 +36,7 @@ import {
   canClimb,
   isBlocky,
   isMoving,
+  isRaw,
   isSound,
   noteRate,
   opusLines,
@@ -45,6 +46,7 @@ import {
   sentRates,
   shareMode,
   soundBits,
+  voiceBits,
   targetFor,
   wantStereo,
   watchMotion,
@@ -346,7 +348,7 @@ export function joinTermRoom(roomId: string, password: string, relayOnly: boolea
 export { clockSynced }
 let relayHealthReported = false
 
-/** Surface degraded rendezvous once, quietly. Silent while every relay is up. */
+/** Says once that no rendezvous relay answers. */
 function reportRelayHealth(ev: SessionEvents): void {
   if (relayHealthReported) return
   relayHealthReported = true
@@ -355,13 +357,9 @@ function reportRelayHealth(ev: SessionEvents): void {
     const sockets = getRelaySockets() as Record<string, WebSocket | undefined>
     const urls = Object.keys(sockets)
     if (!urls.length) return
-    const up = urls.filter((u) => sockets[u]?.readyState === WebSocket.OPEN).length
-    if (up === urls.length) return
-    ev.onSystem?.(
-      up
-        ? t('{up} of {total} servers that help devices find each other are answering. Connecting still works.', { up, total: urls.length })
-        : t('None of the servers that help devices find each other answered, so no other device can be found right now. The tools here still work.'),
-    )
+    // One is enough, so some of them missing is nothing to tell anybody.
+    if (urls.some((u) => sockets[u]?.readyState === WebSocket.OPEN)) return
+    ev.onSystem?.(t('None of the servers that help devices find each other answered, so no other device can be found right now. The tools here still work.'))
   }, RELAY_HEALTH_DELAY)
 }
 
@@ -2206,7 +2204,7 @@ export async function joinRoomSession(opts: {
     }
     const live = new Set<string>()
     const sending: Array<{ peerId: string; sender: RTCRtpSender; track: MediaStreamTrack; kind: SourceClass }> = []
-    const sounds: Array<{ peerId: string; sender: RTCRtpSender; picture: MediaStreamTrack }> = []
+    const sounds: Array<{ peerId: string; sender: RTCRtpSender; track: MediaStreamTrack; screen?: MediaStreamTrack }> = []
     const viewers = new Map<string, number>() // by track id
     for (const [peerId, pc] of Object.entries(conns)) {
       let senders: RTCRtpSender[]
@@ -2218,8 +2216,10 @@ export async function joinRoomSession(opts: {
       for (const sender of senders) {
         const track = sender.track
         if (!track || track.readyState !== 'live') continue
-        const picture = isSound(track) && [...activeStreams.keys()].find((s) => s.getTracks().includes(track))?.getVideoTracks()[0]
-        if (picture) sounds.push({ peerId, sender, picture })
+        if (track.kind === 'audio') {
+          const picture = [...activeStreams.keys()].find((s) => s.getTracks().includes(track))?.getVideoTracks()[0]
+          sounds.push({ peerId, sender, track, screen: picture && classOf(picture) === 'screen' ? picture : undefined })
+        }
         if (track.kind !== 'video') continue
         const kind = classOf(track)
         if (!kind) continue
@@ -2360,8 +2360,9 @@ export async function joinRoomSession(opts: {
       await applyTarget(sender, st, target, width, height)
     }
     for (const key of adaptState.keys()) if (!live.has(key)) adaptState.delete(key)
-    for (const { peerId, sender, picture } of sounds) {
-      const maxBitrate = soundBits(shareMode(picture), !!peers.get(peerId)?.info.relay, links.get(peerId) ?? 0)
+    for (const { peerId, sender, track, screen } of sounds) {
+      const link = links.get(peerId) ?? 0
+      const maxBitrate = screen ? soundBits(shareMode(screen), !!peers.get(peerId)?.info.relay, link) : voiceBits(isRaw(track), link)
       if (sender.getParameters().encodings?.[0]?.maxBitrate !== maxBitrate) await write(sender, (p) => p.encodings.forEach((e) => (e.maxBitrate = maxBitrate)))
     }
   }
@@ -2386,9 +2387,9 @@ export async function joinRoomSession(opts: {
     adaptState.clear()
   }
 
-  /** Run the loop only while this session publishes video. */
+  /** Run the loop only while this session publishes something. */
   function syncAdaptLoop(): void {
-    const wanted = !opts.presenceOnly && [...activeStreams.keys()].some((s) => s.getVideoTracks().length > 0)
+    const wanted = !opts.presenceOnly && activeStreams.size > 0
     if (wanted === (adaptTimer !== null)) return
     if (!wanted) return stopAdaptLoop()
     adaptTimer = setInterval(runAdaptTick, ADAPT_INTERVAL)
@@ -2574,7 +2575,7 @@ export async function joinRoomSession(opts: {
       activeStreams.delete(stream)
       screens.delete(stream)
       room.removeStream(stream)
-      syncAdaptLoop() // stops the loop when the last video stream goes, as well as on leave()
+      syncAdaptLoop() // stops the loop when the last stream goes, as well as on leave()
     },
 
     async leave() {

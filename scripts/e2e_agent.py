@@ -1,4 +1,4 @@
-"""What e2e-control.py and e2e-sound.py share: an agent on this host that takes requests as a Windows
+"""What e2e-control.py, e2e-sound.py and e2e-mic.py share: an agent on this host that takes requests as a Windows
 computer does and writes what it would do there to a file (URLETC_TERM_CONTROL_FILE), and pages of
 the build, one of which shares a stand-in for a monitor."""
 import glob

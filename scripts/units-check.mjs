@@ -2,12 +2,14 @@
 // leaves for a model, how what is on the page is kept apart from the request, how an answer
 // splits into commands and into messages, which commands ask for a second look), the QR codes,
 // the names peers choose, the addresses in a message, which hosts belong to one site, what an
-// outgoing picture is asked to be (ARCHITECTURE 6), what part of one a zoom shows, and the clock
-// between a computer's sound and the page's (ARCHITECTURE 5.8).
+// outgoing picture is asked to be (ARCHITECTURE 6), what part of one a zoom shows, the clock between
+// a computer's sound and the page's (ARCHITECTURE 5.8), and the microphone's settings and voice
+// isolation (ARCHITECTURE 5.9).
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import { rolldown } from 'rolldown'
+import { voiceModel } from './voice-model.mjs'
 
 let pass = 0
 let fail = 0
@@ -23,10 +25,13 @@ const bundle = await rolldown({
   plugins: [
     {
       name: 'entry',
-      resolveId: (id) => (id === 'entry' ? '\0entry' : null),
+      // The two addresses Vite gives the microphone, which nothing here opens.
+      resolveId: (id) => (id === 'entry' ? '\0entry' : id === 'virtual:voice-model' || id.endsWith('?worker&url') ? '\0address' : null),
       load: (id) =>
-        id === '\0entry'
-          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts']
+        id === '\0address'
+          ? "export const url = '', calls = {}; export default ''"
+          : id === '\0entry'
+          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/mic.ts', 'workers/voice-core.ts']
               .map((f) => `export * from ${JSON.stringify(new URL(`../src/${f}`, import.meta.url).pathname)}`)
               .join('\n')
           : null,
@@ -50,6 +55,10 @@ const {
   targetFor,
   bitsFor,
   soundBits,
+  voiceBits,
+  readMicPrefs,
+  micSound,
+  Denoiser,
   addresses,
   linked,
   prose,
@@ -767,6 +776,43 @@ for (const [host, site] of [
   check('sound: a description without sound stays as it is', opusLines(`v=0\r\n${video}`, wantStereo) === `v=0\r\n${video}`)
   check('sound: 160 kbit/s, 256 at the best quality', soundBits('auto', false, 0) === 160_000 && soundBits('detail', false, 5_000_000) === 160_000 && soundBits('max', false, 5_000_000) === 256_000)
   check('sound: less through a relay and on a poor link', soundBits('max', true, 2_000_000) === 96_000 && soundBits('max', false, 500_000) === 64_000)
+}
+
+// ---------- the microphone ----------
+{
+  check('mic: 64 kbit/s, 128 unprocessed, 32 on a poor link', voiceBits(false, 0) === 64_000 && voiceBits(true, 5_000_000) === 128_000 && voiceBits(true, 500_000) === 32_000)
+  const fresh = readMicPrefs(null, false)
+  check('mic: a computer starts with voice isolation and a phone with its own', fresh.profile === 'voice' && micSound(fresh).noise === 'voice' && micSound(readMicPrefs(undefined, true)).noise === 'browser')
+  const mine = { profile: 'custom', device: 'abc', custom: { noise: 'off', echo: false, gain: false, volume: 1.5 } }
+  check('mic: what was chosen comes back as it was', JSON.stringify(readMicPrefs(JSON.parse(JSON.stringify(mine)), true)) === JSON.stringify(mine) && micSound(mine) === mine.custom)
+  const bad = readMicPrefs({ profile: 'constructor', device: 7, custom: { noise: 'loud', echo: 'yes', volume: 90 } }, false)
+  check('mic: damaged settings fall to the defaults', bad.profile === 'voice' && bad.device === '' && JSON.stringify(bad.custom) === JSON.stringify({ noise: 'voice', echo: true, gain: true, volume: 1 }), JSON.stringify(bad))
+
+  const RATE = 48_000
+  const level = (x, from = 0, to = x.length) => 20 * Math.log10(Math.sqrt(x.subarray(from, to).reduce((a, v) => a + v * v, 0) / (to - from)) + 1e-9)
+  const through = (sound, quantum = 128) => {
+    const voice = new Denoiser(voiceModel())
+    const out = new Float32Array(sound.length)
+    let runs = 0
+    for (let i = 0; i + quantum <= sound.length; i += quantum) runs += voice.pass(sound.subarray(i, i + quantum), out.subarray(i, i + quantum))
+    return { out, runs }
+  }
+  let seed = 1
+  const random = () => (seed = (seed * 16_807) % 2_147_483_647) / 2_147_483_647
+  const hiss = Float32Array.from({ length: RATE * 4 }, () => (random() - 0.5) * 0.1)
+  const quiet = through(hiss)
+  check('voice: steady noise is gone after two seconds', level(quiet.out, RATE * 2) < level(hiss) - 25, `${level(hiss).toFixed(1)} to ${level(quiet.out, RATE * 2).toFixed(1)} dB`)
+  check('voice: a frame runs for every 480 samples', quiet.runs === Math.floor((Math.floor(hiss.length / 128) * 128) / 480), quiet.runs)
+  check('voice: nothing runs dry between quanta', through(hiss, 32).out.every((v, i) => v === quiet.out[i]))
+  const silent = new Denoiser(voiceModel())
+  const out = new Float32Array(128)
+  let heard = 0
+  for (let n = 0; n < 60; n++) {
+    out.fill(1)
+    silent.pass(undefined, out)
+    heard = Math.max(heard, ...out.map(Math.abs))
+  }
+  check('voice: no input is silence', heard < 1e-4, heard)
 }
 
 // ---------- what a shared picture is asked to be ----------

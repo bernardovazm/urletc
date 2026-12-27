@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { defineConfig, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { extensionZip } from './scripts/extension-zip.mjs'
 import { bundleTermAgent, TERM_AGENT } from './scripts/term-bundle.mjs'
 import { trysteroClock } from './scripts/trystero-clock.mjs'
+import { voiceModel } from './scripts/voice-model.mjs'
 
 // Cross-origin isolation: enables SharedArrayBuffer / multithread WASM fast-paths.
 // COEP=credentialless, not require-corp, so no-CORP subresources still load
@@ -159,6 +161,28 @@ const extensionFile: Plugin = {
   },
 }
 
+// RNNoise for the microphone (scripts/voice-model.mjs), as a file named after its content like
+// everything under /assets/, and `virtual:voice-model`, which says where it is and how to call it.
+const VOICE_VIRTUAL = 'virtual:voice-model'
+function voiceFile(): Plugin {
+  const { wasm, calls } = voiceModel()
+  const file = `assets/rnnoise-${createHash('sha256').update(wasm).digest('hex').slice(0, 10)}.wasm`
+  return {
+    name: 'voice-model',
+    resolveId: (id) => (id === VOICE_VIRTUAL ? `\0${VOICE_VIRTUAL}` : null),
+    load: (id) => (id === `\0${VOICE_VIRTUAL}` ? `export const url = ${JSON.stringify(`/${file}`)}\nexport const calls = ${JSON.stringify(calls)}\n` : null),
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: file, source: wasm })
+    },
+    configureServer(server) {
+      server.middlewares.use(`/${file}`, (_req, res) => {
+        res.setHeader('Content-Type', 'application/wasm')
+        res.end(wasm)
+      })
+    },
+  }
+}
+
 export default defineConfig({
   server: { headers: isolation },
   preview: { headers: { ...isolation, ...hardening } },
@@ -168,6 +192,7 @@ export default defineConfig({
     trysteroClock(),
     termAgent(),
     extensionFile,
+    voiceFile(),
     previewPathHeaders,
     VitePWA({
       strategies: 'injectManifest',

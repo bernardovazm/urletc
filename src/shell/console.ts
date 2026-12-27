@@ -45,6 +45,7 @@ import {
   MousePointerClick,
   PanelRightClose,
   Paperclip,
+  Pencil,
   PictureInPicture2,
   Pin,
   Plug,
@@ -102,7 +103,9 @@ import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
 import { trackKeyboardInset } from './kb-inset'
 import { linked } from './links'
+import { openMic, warmMic, type MicLine, type MicOptions } from './mic'
 import { micFill, micLevel } from './mic-level'
+import { micSettings } from './mic-settings'
 import { zoomable } from './zoom'
 import { icon, namedIcon, type IconNode } from './icons'
 
@@ -320,6 +323,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const peerMuted = new Set<string>()
   const pendingStreams = new Map<string, Array<[MediaStream, unknown]>>()
   const localStreams = new Map<MediaStream, StreamMeta>() // own published streams and their metadata
+  const micLines = new Map<MediaStream, MicLine>() // what is done to the microphone in them
 
   // Chromeless stage view for OBS/scenes: #/stage/<code> renders only the video stage,
   // joins just that code room, and publishes nothing (pure viewer). Detected at mount so
@@ -607,27 +611,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // the composer's button does it.
   const sharesFirst = screenCapture && !matchMedia('(pointer: coarse)').matches
   const allTools: HTMLElement = button([icon(Wrench), tr('See the tools')], () => openTools('', allTools, true), 'ghost')
+  /** The name and the room, to change where they are read. Filled in once both exist. */
+  const startWho = el('div', { class: 'row start-who' })
   const empty = el('div', { class: 'empty' }, [
     el('div', { class: 'big', text: 'urletc' }),
-    el('p', {
-      class: 'empty-what',
-      text: sharesFirst
-        ? tr('Share your screen, talk and chat with a link. No account, nothing to install.')
-        : tr('Watch a shared screen, talk and chat with a link. No account, nothing to install.'),
-    }),
     ...(p2pReady && !logView
       ? [
+          startWho,
           el('div', { class: 'row empty-start' }, [
             ...(sharesFirst ? [button([icon(ScreenShare), tr('Share my screen')], () => void startMedia('screen'), 'primary')] : []),
-            button([icon(RadioTower), tr('Join with a code')], () => void openConnect(toolsBtn), sharesFirst ? 'ghost' : 'primary'),
+            button([icon(RadioTower), tr('Join with a code')], () => askCode(), sharesFirst ? 'ghost' : 'primary'),
             allTools,
           ]),
         ]
       : []),
-    el('div', {
-      class: 'small',
-      text: p2pReady ? tr('Paste, drop or attach. Type / for tools. Nearby devices connect automatically.') : tr('Paste, drop or attach. Type / for tools.'),
-    }),
   ])
   feedInner.append(empty)
   feed.addEventListener('scroll', syncJumpLatest, { passive: true })
@@ -824,8 +821,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // 'quiet' is for lines nobody asked for, such as a device coming or going: they do not scroll
   // the start screen away, whose buttons they pushed out of a short window.
   const addCard = (node: HTMLElement, onRemove?: (closed?: boolean) => void, place: 'top' | 'bottom' | 'quiet' = 'bottom'): HTMLElement => {
-    // System lines ("Your room is open.") arrive on every load, and removing the hint for
-    // them meant nobody ever saw it.
+    // System lines arrive on every load, and removing the start screen for them meant nobody
+    // ever saw it.
     if (!node.classList.contains('sys')) empty.remove()
     const wrap = el('div', { class: 'feed-item' })
     if (onRemove) removers.set(wrap, onRemove)
@@ -3380,6 +3377,29 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     'icon',
     tr('Share your camera and microphone with your room and your paired devices, never with nearby ones'),
   )
+  micStart.addEventListener('pointerenter', () => void warmMic())
+  const micMore = button(icon(SlidersHorizontal), () => openMicSettings(), 'icon mic-more beside-stage hidden', tr('Microphone settings'))
+  const openMicSettings = () => {
+    const { box, close } = openModal(tr('Microphone settings'), { cls: 'modal stack', returnTo: micMore })
+    box.append(
+      el('div', { class: 'row modal-head' }, [el('h4', { text: tr('Microphone') }), el('span', { class: 'spacer' }), button(icon(X), close, 'icon sm', tr('Close'))]),
+      micSettings(),
+      el('div', { class: 'row' }, [testGear(close)]),
+    )
+    box.querySelector('button')?.focus()
+  }
+  /** One click into the Device Check tool. */
+  const testGear = (first: () => void) =>
+    button(
+      [icon(SlidersHorizontal), tr('Test mic & camera')],
+      () => {
+        first()
+        const man = registry.get('device-check')
+        if (man) void launchTool(man)
+      },
+      'ghost',
+      tr('Preview your camera, meter your mic and record a test clip, all on-device'),
+    )
   const stopAll = button(icon(CircleStop), stopMedia, 'icon', tr('Stop sharing cam/mic/screen'))
   /** Reflect real track state in the bar: the buttons are a view of the tracks. One live gives
    *  its start button's place to the toggle with the same icon, and stopping shows with
@@ -3391,6 +3411,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const vOn = v.some((t) => t.enabled)
     micToggle.classList.toggle('hidden', !a.length)
     camToggle.classList.toggle('hidden', !v.length)
+    micMore.classList.toggle('hidden', !a.length)
     micStart.classList.toggle('hidden', !!a.length)
     camStart.classList.toggle('hidden', !!v.length)
     stopAll.classList.toggle('hidden', !localStreams.size)
@@ -3410,9 +3431,24 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** Publish one local source (camera / screen / mic) to the trusted tiers (personal +
    *  code, NEVER nearby), tagging it with {kind,label} metadata and adding a stage tile.
    *  This is the single publish path for both the composer buttons and the Studio tool. */
-  async function publishLocal(kind: SourceKind, constraints: MediaStreamConstraints): Promise<void> {
+  async function publishLocal(kind: SourceKind, opts: LiveOptions = {}): Promise<void> {
     if (stageView) return // a chromeless stage viewer never publishes
-    const stream = kind === 'screen' ? await captureScreen() : await navigator.mediaDevices.getUserMedia(constraints)
+    const before = stops
+    let line: MicLine | null = null
+    if (kind !== 'screen') {
+      const again = () => {
+        if (!line || !localStreams.has(line.stream)) return
+        const off = line.stream.getTracks().flatMap((t) => (t.enabled ? [] : [t.kind]))
+        unpublish(line.stream)
+        void startMedia(kind === 'cam' ? 'video' : 'audio', { ...opts, off })
+      }
+      line = await openMic({ ...opts, onStale: again })
+    }
+    const stream = line?.stream ?? (await captureScreen())
+    if (stops !== before) return stream.getTracks().forEach((t) => t.stop())
+    for (const t of stream.getTracks()) if (opts.off?.includes(t.kind)) t.enabled = false
+    if (opts.off?.includes('audio')) line?.mute(true)
+    if (line) micLines.set(stream, line)
     // Receivers name a source from their own roster, in their own language. The label on the
     // wire is for a client that shows it as sent: English, naming this device in the third person.
     const meta: StreamMeta = { kind, label: `${displayName}'s ${kind === 'cam' ? 'camera' : kind}` } // i18n-ignore
@@ -3627,13 +3663,34 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return stream
   }
 
-  async function startMedia(mode: 'audio' | 'video' | 'screen') {
+  // The button pressed says so while the browser asks and the noise model loads, and a second press
+  // would send a second microphone.
+  const opening: string[] = []
+  /** Stopping counts for what is still opening too: it is closed instead of sent. */
+  let stops = 0
+  interface LiveOptions extends MicOptions {
+    /** The kinds of track that start turned off. */
+    off?: string[]
+  }
+  /** `again` opens anew what was live, as it was. */
+  async function startMedia(mode: 'audio' | 'video' | 'screen', again?: LiveOptions) {
+    const pressed = mode === 'audio' ? micStart : mode === 'video' ? camStart : null
+    if (pressed && !again && (opening.includes(mode) || (mode === 'audio' && opening.includes('video')))) return
+    opening.push(mode)
+    pressed?.setAttribute('aria-busy', 'true')
+    try {
+      await openMedia(mode, again)
+    } finally {
+      opening.splice(opening.indexOf(mode), 1)
+      if (!opening.includes(mode)) pressed?.removeAttribute('aria-busy')
+    }
+  }
+  async function openMedia(mode: 'audio' | 'video' | 'screen', again?: LiveOptions) {
     const kind: SourceKind = mode === 'screen' ? 'screen' : mode === 'video' ? 'cam' : 'mic'
-    const constraints: MediaStreamConstraints = mode === 'screen' ? {} : { audio: true, video: mode === 'video' }
     mediaNote?.remove()
     mediaNote = null
     try {
-      await publishLocal(kind, constraints)
+      await publishLocal(kind, again ?? { video: mode === 'video' })
     } catch (e) {
       const name = (e as DOMException).name
       // Closing the browser's picker is an answer, not a failure.
@@ -3794,7 +3851,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  quiet/black. Returns the new on-state. */
   function setLocalEnabled(k: 'audio' | 'video', on: boolean): void {
     for (const t of localTracksOf(k)) t.enabled = on
-    if (k === 'audio') captions?.handle.setEnabled(on)
+    if (k === 'audio') {
+      captions?.handle.setEnabled(on)
+      for (const line of micLines.values()) line.mute(!on)
+    }
     syncMediaButtons()
   }
 
@@ -3808,14 +3868,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (pcSound?.stream === stream) endPcSound(false)
     if (captions?.stream === stream) endCaptions() // its clone would keep the mic open
     localStreams.delete(stream)
+    micLines.delete(stream)
     void watchOwnScreen()
     setTransientGuard(localStreams.size > 0)
     for (const t of stageTiles.filter((t) => t.peerId === null && t.stream === stream)) removeStageTile(t)
     syncMediaButtons()
   }
-  function stopMedia() {
+  /** Stops everything, and says whether there was anything. */
+  function stopMedia(): boolean {
+    const any = localStreams.size + opening.length > 0
+    stops++
     for (const s of [...localStreams.keys()]) unpublish(s)
     endCaptions() // sharing ended, so also free the caption worker
+    return any
   }
 
   // ---------- tool launcher (anchored panel: hover to open, drag to reorder) ----------
@@ -4683,6 +4748,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       button(icon(ImageIcon), () => imgInput.click(), 'icon', tr('Attach an image')),
       micStart,
       micToggle,
+      micMore,
       camStart,
       camToggle,
       // Not where the browser cannot capture a screen (most phones), as in the top bar: the press
@@ -4820,10 +4886,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // sources stop instead of following the switch into it, as with an invite.
         const stranger = tier !== 'personal'
         const join = () => {
-          if (stranger && localStreams.size) {
-            stopMedia()
-            sys(tr('Stopped sharing before joining their room.'))
-          }
+          if (stranger && stopMedia()) sys(tr('Stopped sharing before joining their room.'))
           void setCode(c.code).then((ok) => {
             if (ok) toast(tr('Joined code {code}', { code: c.code.toUpperCase() }))
           })
@@ -5402,10 +5465,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // joinTier republishes every live source into a code room. That suits a code you
         // chose, but this room belongs to a stranger from the online list, so live sources
         // stop before the switch instead of following it.
-        if (localStreams.size) {
-          stopMedia()
-          sys(tr('Stopped sharing before joining their room.'))
-        }
+        if (stopMedia()) sys(tr('Stopped sharing before joining their room.'))
         void setCode(sig.code).then((ok) => {
           if (ok) sys(tr('Joined {code}. You and {who} can message each other now.', { code: sig.code.toUpperCase(), who }))
         })
@@ -5507,15 +5567,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     relabelTiles()
     for (const s of sessions.values()) void s.setName(v)
     for (const f of [...nameFields]) {
-      if (f.isConnected) f.value = v
+      if (f.isConnected || startWho.contains(f)) f.value = v
       else nameFields.delete(f) // the Connect modal re-renders, so its old field goes stale
     }
     toast(tr('You now appear as "{name}"', { name: v }))
   }
-  const nameField = (): HTMLInputElement => {
+  const nameField = (cls = 'full'): HTMLInputElement => {
     const f = el('input', {
       type: 'text',
-      class: 'full',
+      class: cls,
       value: displayName,
       maxlength: '32',
       placeholder: tr('Device name'),
@@ -5525,6 +5585,85 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     f.addEventListener('change', () => setDisplayName(f.value))
     nameFields.add(f)
     return f
+  }
+
+  /** The room's code, to be changed where it shows: another one typed over it becomes the room with
+   *  `use`, on Enter or a button. The change event would join half a code: it also comes when the
+   *  window is left to read the rest of it, and when the field goes off the page. */
+  const codeField = (cls: string, joined: (code: string) => void): { field: HTMLInputElement; use: () => Promise<void> } => {
+    const f = el('input', {
+      type: 'text',
+      class: cls,
+      value: codeLabel.toUpperCase(),
+      maxlength: '20',
+      spellcheck: 'false',
+      autocomplete: 'off',
+      autocapitalize: 'characters',
+      enterkeyhint: 'go',
+      'aria-label': tr('Your join code'),
+    }) as HTMLInputElement
+    const use = async () => {
+      const code = normalizeJoinCode(f.value)
+      if (f.readOnly || code === codeLabel) return
+      if (code.length < 4) {
+        toast(tr('Use at least 4 letters or digits'))
+        f.value = codeLabel.toUpperCase()
+        return
+      }
+      f.readOnly = true // the old room is left before there is a new one, and the field stays meanwhile
+      const moved = await setCode(code).finally(() => (f.readOnly = false))
+      f.value = codeLabel.toUpperCase()
+      if (moved) joined(code)
+    }
+    return { field: f, use }
+  }
+  const saidJoined = (code: string) => {
+    sys(tr('Joined room {code}. Whoever is in it shows up here in a few seconds.', { code: code.toUpperCase() }))
+    lookForOthers(code)
+  }
+  const { field: startCode, use: useStartCode } = codeField('caps', saidJoined)
+  /** Join with a code: typed where this room's own stands. */
+  const askCode = () => {
+    if (!startCode.offsetParent) return void openConnect(toolsBtn)
+    startCode.value = ''
+    startCode.placeholder = tr('Their code')
+    startCode.focus()
+  }
+  {
+    // As wide as what is in them, for the engine that cannot do it in CSS (field-sizing).
+    const fit = (f: HTMLInputElement) => (f.size = Math.max(6, f.value.length))
+    const name = nameField('')
+    const chip = (label: string, f: HTMLInputElement) => {
+      fit(f)
+      f.addEventListener('input', () => fit(f))
+      return el('label', { class: 'start-field', title: tr('Type over it to change it') }, [el('span', { text: label }), f, icon(Pencil, 'xs')])
+    }
+    const room = chip(tr('room'), startCode)
+    // Something else than the room's code stands in it: it stays until it is used or taken out.
+    const typed = (on: boolean) => room.classList.toggle('typed', on)
+    const syncRoom = () => {
+      if (startCode.readOnly) return
+      const code = toolCode() // none in a persistent room, whose code is never shown
+      room.classList.toggle('hidden', !code)
+      if (!code || startCode === document.activeElement || room.classList.contains('typed')) return
+      startCode.value = code.toUpperCase()
+      fit(startCode)
+    }
+    const joinTyped = async () => {
+      const done = useStartCode()
+      typed(false)
+      await done
+      fit(startCode)
+    }
+    startCode.addEventListener('input', () => typed(!['', codeLabel].includes(normalizeJoinCode(startCode.value))))
+    startCode.addEventListener('keydown', (e) => void (e.key === 'Enter' && joinTyped()))
+    // Opened to be typed in and left as it was.
+    startCode.addEventListener('blur', () => setTimeout(syncRoom))
+    room.append(button(tr('Join'), () => void joinTyped(), 'small', tr('Join with a code')))
+    name.addEventListener('change', () => fit(name))
+    roomSubs.add(syncRoom)
+    syncRoom()
+    startWho.append(chip(tr('name'), name), room)
   }
 
   /** The online list switch for Connect, beside the other ways to reach people. Connect
@@ -5671,8 +5810,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         }
         if (!(await setCode(code))) return void render()
         close()
-        sys(tr('Joined room {code}. Whoever is in it shows up here in a few seconds.', { code: code.toUpperCase() }))
-        lookForOthers(code)
+        saidJoined(code)
       }
       codeInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') void use()
@@ -5702,32 +5840,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // already joined to this room (#/join/<code>, see the router).
         const invite = inviteLink(codeLabel)
         const inviteQr = el('div', { class: 'qr-box' })
-        // The code is editable where it shows: another one typed over it becomes the room, as
-        // joining it above would, on Enter or on leaving the field (the change event).
-        const mine = el('input', {
-          type: 'text',
-          class: 'code-big',
-          value: codeLabel,
-          maxlength: '20',
-          spellcheck: 'false',
-          autocomplete: 'off',
-          autocapitalize: 'characters',
-          'aria-label': tr('Your join code'),
-          'aria-describedby': 'code-edit-hint',
-        }) as HTMLInputElement
-        let moved = codeLabel
-        mine.addEventListener('change', async () => {
-          const code = normalizeJoinCode(mine.value)
-          if (code === moved) return
-          if (code.length < 4) {
-            toast(tr('Use at least 4 letters or digits'))
-            mine.value = moved
-            return
-          }
-          moved = code
-          if (await setCode(code)) sys(tr('Your join code is now {code}.', { code: code.toUpperCase() }))
+        const { field: mine, use: useMine } = codeField('code-big', (code) => {
+          sys(tr('Your join code is now {code}.', { code: code.toUpperCase() }))
           void render()
         })
+        mine.addEventListener('keydown', (e) => void (e.key === 'Enter' && useMine()))
+        mine.setAttribute('aria-describedby', 'code-edit-hint')
         content.append(
           mine,
           el('div', { class: 'muted small', id: 'code-edit-hint', text: tr('Type your own code over it and press Enter.') }),
@@ -6028,21 +6146,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       )
 
       // Pre-call gear check: one click into the Device Check tool.
-      content.append(
-        el('div', { class: 'group-label', text: tr('Before a call') }),
-        el('div', { class: 'row' }, [
-          button(
-            [icon(SlidersHorizontal), tr('Test mic & camera')],
-            () => {
-              close()
-              const man = registry.get('device-check')
-              if (man) void launchTool(man)
-            },
-            'ghost',
-            tr('Preview your camera, meter your mic and record a test clip, all on-device'),
-          ),
-        ]),
-      )
+      content.append(el('div', { class: 'group-label', text: tr('Before a call') }), el('div', { class: 'row' }, [testGear(close)]))
 
       if (p2pReady) content.append(el('div', { class: 'group-label', text: tr('Go offline') }), offSwitch())
 
@@ -6472,14 +6576,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return { cameras, mics }
     },
     async publish(opts) {
-      if (opts.kind === 'screen') return publishLocal('screen', {})
-      if (opts.kind === 'mic') return publishLocal('mic', { audio: opts.micId ? { deviceId: { exact: opts.micId } } : true, video: false })
+      if (opts.kind === 'screen') return publishLocal('screen')
+      if (opts.kind === 'mic') return publishLocal('mic', { device: opts.micId })
       const video: MediaTrackConstraints = {}
       if (opts.cameraId) video.deviceId = { exact: opts.cameraId }
       if (opts.width) video.width = { ideal: opts.width }
-      return publishLocal('cam', { audio: opts.micId ? { deviceId: { exact: opts.micId } } : true, video })
+      return publishLocal('cam', { device: opts.micId, video })
     },
-    unpublishAll: () => stopMedia(),
+    unpublishAll: () => void stopMedia(),
     sources() {
       const effSpot = effectiveSpot()
       return stageTiles.map((t): StudioSource => ({
@@ -6801,7 +6905,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   void (async () => {
     try {
       const room = await personalRoom(await ensurePersonalSecret())
-      if (await joinTier('personal', room)) sys(tr('Your room is open.'), undefined, 'quiet')
+      await joinTier('personal', room)
     } catch (e) {
       sys(
         e instanceof CryptoUnsupportedError

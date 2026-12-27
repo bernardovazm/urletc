@@ -4,6 +4,7 @@ import { getItem, setItem } from '../../core/store'
 import { holdUpdateWhile } from '../../core/update-hold'
 import { workerError } from '../../core/worker-error'
 import { icon } from '../../shell/icons'
+import { micDevice } from '../../shell/mic'
 import type { ToolContext, ToolModule } from '../../shell/registry'
 import { button, consent, el, setLabel, toast } from '../../shell/ui'
 
@@ -317,7 +318,7 @@ const tool: ToolModule = {
       if (arming) return
       arming = true
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: await micDevice() })
         if (torn) {
           stream.getTracks().forEach((t) => t.stop())
           return

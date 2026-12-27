@@ -128,3 +128,7 @@ validation, the relay check and the `relay` roster badge.
 Third-party code is vendored under `public/tesseract/` so the OCR worker and its WASM core
 load from this origin rather than a CDN. Both are Apache-2.0 and ship with their license
 text; see [`public/tesseract/README.md`](./public/tesseract/README.md) for versions.
+
+The microphone's voice isolation is [RNNoise](https://github.com/xiph/rnnoise) (BSD-3-Clause,
+[`public/licenses/rnnoise.txt`](./public/licenses/rnnoise.txt)) in the build of
+[`@jitsi/rnnoise-wasm`](https://github.com/jitsi/rnnoise-wasm) (Apache-2.0).

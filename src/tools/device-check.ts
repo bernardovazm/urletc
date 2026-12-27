@@ -2,6 +2,8 @@ import { Camera, Circle, CircleStop, Download, Mic, RefreshCw, Volume2 } from 'l
 import { t } from '../core/i18n'
 import { icon } from '../shell/icons'
 import type { ToolModule } from '../shell/registry'
+import { openMic, type MicLine } from '../shell/mic'
+import { micSettings } from '../shell/mic-settings'
 import { button, el, setLabel, toast } from '../shell/ui'
 
 // Pre-meeting gear check, in-app: see yourself, watch the mic level, hear yourself through
@@ -15,6 +17,7 @@ const cleanups = new WeakMap<HTMLElement, () => void>()
 const tool: ToolModule = {
   activate(container: HTMLElement) {
     let stream: MediaStream | null = null
+    let mic = '' // the microphone's name
     let ac: AudioContext | null = null
     let raf = 0
     let loop: { src: MediaStreamAudioSourceNode; delay: DelayNode } | null = null
@@ -39,13 +42,15 @@ const tool: ToolModule = {
     const fillDevices = async () => {
       try {
         const devs = await navigator.mediaDevices.enumerateDevices()
-        const fill = (kind: MediaDeviceKind, sel: HTMLSelectElement, label: (n: number) => string) => {
+        const fill = (kind: MediaDeviceKind, sel: HTMLSelectElement, label: (n: number) => string, first: HTMLElement[] = []) => {
           const cur = sel.value
-          sel.replaceChildren(...devs.filter((d) => d.kind === kind).map((d, i) => el('option', { value: d.deviceId, text: d.label || label(i + 1) })))
+          const found = devs.filter((d) => d.kind === kind && (!first.length || (d.deviceId && d.deviceId !== 'default')))
+          sel.replaceChildren(...first, ...found.map((d, i) => el('option', { value: d.deviceId, text: d.label || label(i + 1) })))
           if (cur) sel.value = cur
         }
         fill('videoinput', camSel, (n) => t('Camera {n}', { n }))
-        fill('audioinput', micSel, (n) => t('Microphone {n}', { n }))
+        // The one a room gets, unless another is picked here.
+        fill('audioinput', micSel, (n) => t('Microphone {n}', { n }), [el('option', { value: '', text: t('Default microphone') })])
       } catch {
         /* enumeration blocked until permission is granted */
       }
@@ -84,15 +89,17 @@ const tool: ToolModule = {
       stopAll()
       const my = gen
       status.textContent = t('Requesting camera and microphone...')
-      const audio: MediaStreamConstraints['audio'] = micSel.value ? { deviceId: { exact: micSel.value } } : true
+      // Opened as a room gets it, so what is heard here is what the others hear.
+      const device = micSel.value || undefined
+      const onStale = () => void (stream && start())
       const videoC: MediaStreamConstraints['video'] = camSel.value ? { deviceId: { exact: camSel.value } } : true
-      let got: MediaStream
+      let got: MicLine
       let micOnly = false
       try {
-        got = await navigator.mediaDevices.getUserMedia({ audio, video: videoC })
+        got = await openMic({ device, video: videoC, onStale })
       } catch {
         try {
-          got = await navigator.mediaDevices.getUserMedia({ audio })
+          got = await openMic({ device, onStale })
           micOnly = true
         } catch {
           if (my === gen) status.textContent = t('Microphone/camera denied or unavailable. Check the browser permission prompt.')
@@ -100,10 +107,11 @@ const tool: ToolModule = {
         }
       }
       if (my !== gen) {
-        got.getTracks().forEach((tr) => tr.stop())
+        got.stream.getTracks().forEach((tr) => tr.stop())
         return
       }
-      stream = got
+      stream = got.stream
+      mic = got.label
       if (micOnly) toast(t('Camera unavailable. Testing the mic only'))
       await fillDevices() // device labels only appear after permission
       if (my !== gen) return // stopAll ran meanwhile and already stopped this stream
@@ -123,7 +131,7 @@ const tool: ToolModule = {
               : t('{label} ({width}x{height})', { label: vt.label || t('camera'), width: vs?.width ?? '?', height: vs?.height ?? '?' })
             : t('no camera'),
         ]),
-        el('span', { class: 'with-icon' }, [icon(Mic), at ? at.label || t('microphone') : t('no microphone')]),
+        el('span', { class: 'with-icon' }, [icon(Mic), at ? mic || t('microphone') : t('no microphone')]),
       )
       if (at) {
         ac = new AudioContext()
@@ -254,6 +262,7 @@ const tool: ToolModule = {
         el('label', { class: 'row small' }, [el('span', { text: t('Camera') }), camSel]),
         el('label', { class: 'row small' }, [el('span', { text: t('Mic') }), micSel]),
       ]),
+      el('details', { class: 'small' }, [el('summary', { text: t('Microphone settings') }), micSettings({ device: false })]),
       status,
       video,
       meter,

@@ -935,6 +935,14 @@ details.card > .card-body {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.bubble > a {
+  text-underline-offset: 0.15em;
+}
+/* The ring is the colour these bubbles are filled with. */
+.msg.me .bubble > a:focus-visible,
+.ai-user .bubble > a:focus-visible {
+  box-shadow: 0 0 0 2px currentColor;
+}
 .msg.me .bubble {
   background: var(--primary);
   color: var(--primary-fg);

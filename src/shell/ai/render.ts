@@ -6,6 +6,7 @@
 import { Copy } from 'lucide'
 import { t } from '../../core/i18n'
 import { icon } from '../icons'
+import { before, follow, newTab } from '../links'
 import { button, copyText, el } from '../ui'
 
 export type Part = { kind: 'text'; text: string } | { kind: 'code'; lang: string; code: string; closed: boolean }
@@ -48,17 +49,26 @@ const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*|__[^_\n]+__)|\[([^\]\n]+)\]\((https
 
 function inline(text: string): (Node | string)[] {
   const out: (Node | string)[] = []
+  const shown = before()
+  const plain = (s: string) => {
+    out.push(s)
+    shown.add(s)
+  }
   let last = 0
   for (const m of text.matchAll(INLINE)) {
-    if (m.index > last) out.push(text.slice(last, m.index))
-    if (m[1]) out.push(el('code', { text: m[1].slice(1, -1) }))
-    else if (m[2]) out.push(el('strong', { text: m[2].slice(2, -2) }))
-    else {
+    if (m.index > last) plain(text.slice(last, m.index))
+    const marked = m[1]?.slice(1, -1) ?? m[2]?.slice(2, -2)
+    if (marked) {
+      out.push(el(m[1] ? 'code' : 'strong', { text: marked }))
+      shown.add(marked, true)
+    } else {
       // The address is what shows, so a link's text cannot pass for somewhere else.
       const href = m[4] ?? m[5]
-      if (m[3]) out.push(`${m[3]} (`)
-      out.push(el('a', { href, target: '_blank', rel: 'noopener noreferrer', dir: 'ltr', text: href }))
-      if (m[3]) out.push(')')
+      if (m[3]) plain(`${m[3]} (`)
+      const to = shown.shut ? null : follow(href)
+      out.push(to ? newTab(to, href) : href)
+      shown.add(href, !to)
+      if (m[3]) plain(')')
     }
     last = m.index + m[0].length
   }

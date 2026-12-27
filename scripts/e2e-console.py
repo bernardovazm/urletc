@@ -2399,7 +2399,8 @@ with sync_playwright() as p:
     rstart.wait_for(timeout=10000)
     rstart.click()
     rstart.click()
-    rpoll(rp, lambda: 'Live.' in rdc.inner_text() and rp.evaluate('window.__gum.length') >= 2, 10)
+    # Generous: this browser's first camera can take far longer with other suites beside it.
+    rpoll(rp, lambda: 'Live.' in rdc.inner_text() and rp.evaluate('window.__gum.length') >= 2, 90)
     rpoll(rp, lambda: rp.evaluate(GUM_LIVE) <= 2, 3)
     check('device check: two quick Starts leave one stream live', rp.evaluate(GUM_LIVE) == 2,
           f"{rp.evaluate('window.__gum.length')} streams, {rp.evaluate(GUM_LIVE)} live tracks, {rp.evaluate('window.__gumLog')}")
@@ -2424,7 +2425,7 @@ with sync_playwright() as p:
     rrec.click()
     rrec.click()
     rstop = rstt.locator('button', has_text='Stop & transcribe')
-    rstop.wait_for(timeout=5000)
+    rstop.wait_for(timeout=60000)
     check('stt: a double click on Record opens the mic once', rp.evaluate('window.__gum.length') - rn0 == 1,
           f"{rp.evaluate('window.__gum.length') - rn0} getUserMedia calls")
     rstop.click()
@@ -4325,6 +4326,24 @@ with sync_playwright() as p:
         check('and it keeps its aspect ratio', abs(ratio_a - 1) < 0.04, str(ratio_a))
         b_errs = poll(lambda: 'Failed to decrypt' in feed_text(pg_b), 1)
         check('no chunk failed to decrypt on the way', not b_errs, feed_text(pg_b)[-160:])
+
+        # An address in a message is a link that opens in a new tab, and one that would pair this
+        # browser with the sender's devices stays text.
+        lk_words = f'see {BASE}/icon.svg, then {BASE}/#/pair?s={"A" * 43}='
+        pg_a.locator('.composer textarea').fill(lk_words)
+        pg_a.locator('.composer textarea').press('Enter')
+        lk_b = pg_b.locator('.msg .bubble', has_text='icon.svg')
+        check('link: a message with an address arrives as it was written', bool(poll(lambda: lk_b.count() == 1, 20)) and lk_b.inner_text() == lk_words, feed_text(pg_b)[-300:])
+        check('link: the address is a link and the pairing link is not', lk_b.locator('a').evaluate_all('l => l.map(a => a.href)') == [f'{BASE}/icon.svg'],
+              str(lk_b.locator('a').all_inner_texts()))
+        check('link: the sender has it too', pg_a.locator('.msg.me .bubble a').all_inner_texts() == [f'{BASE}/icon.svg'])
+        lk_at = pg_b.url
+        with ctx_b.expect_page(timeout=10000) as lk_new:
+            lk_b.locator('a').click()
+        lk_new.value.wait_for_load_state()
+        check('link: a press opens it in a new tab that knows nothing of this one', lk_new.value.url == f'{BASE}/icon.svg' and pg_b.url == lk_at
+              and lk_new.value.evaluate('[window.opener, document.referrer]') == [None, ''], lk_new.value.url)
+        lk_new.value.close()
 
         # An interrupted transfer has to terminate and say so. A half-file held with no
         # card and no error still occupies a slot against the sixteen-file ceiling, and

@@ -101,6 +101,7 @@ import { holdReports, noteConn, noteUse } from '../core/report'
 import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
 import { trackKeyboardInset } from './kb-inset'
+import { linked } from './links'
 import { micFill, micLevel } from './mic-level'
 import { zoomable } from './zoom'
 import { icon, namedIcon, type IconNode } from './icons'
@@ -1713,7 +1714,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** What message `node` says under `who`. An AI's answer keeps its lists and code, and folds. */
   const sayingOf = (node: HTMLElement, m: Pick<ChatMessage, 'text' | 'by'>, who: string, when?: Node): HTMLElement[] => {
     const head = [el('span', { class: 'said-by', text: who }), ...(when ? [when] : [])]
-    const bubble = el('div', { class: 'bubble', text: m.text })
+    const bubble = el('div', { class: 'bubble' }, linked(m.text))
     if (!m.by) return [el('div', { class: 'who' }, head), bubble]
     cardTexts.set(node, () => m.text)
     const first = el('span', { class: 'ai-first' })

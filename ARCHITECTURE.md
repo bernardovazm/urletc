@@ -1950,6 +1950,16 @@ the shell room derivation, the password key, the handshake transcripts and the f
   with their names on hover. Removing a device from the roster takes two presses within 3 s; the
   refresh button at the top of the people panel forgets removals, leaves every room, reconnects
   the rendezvous sockets and joins again.
+- **Links:** an address in a message opens in a new tab (`src/shell/links.ts`), also one typed
+  without `https://` where its ending makes it plain (`globo.com`, `www.usp.br`, `wa.me/...`). The
+  address itself is what shows, so it has to lead where it reads. One stays text when it has a user
+  name in it, or a host with anything but digits, dots, hyphens and the letters of western European
+  languages, since signs that pass for a slash and look-alike letters are how one site reads as
+  another (a browser copies a host in another alphabet as `xn--...`, which is a link); and nothing
+  after a character that does not show becomes a link of its own. An urletc link that pairs devices
+  or opens a persistent room or a terminal stays text too, or a stranger's message would do it at
+  one press. What an AI answered follows the same rules, since a sender says by itself that a
+  message is one.
 - **Finding things:** an empty feed offers Share my screen, Join with a code and See the tools;
   on a phone (`pointer: coarse`) joining comes first and sharing is left to the message box's
   button. Status lines nobody asked for (a device coming or going) do not scroll it away.

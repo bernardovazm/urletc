@@ -21,6 +21,7 @@ import { openScreens, screenOf } from '../../term/screens'
 import { watchShells, type ShellAgent } from '../../term/shells'
 import { worked } from '../coffee'
 import { icon } from '../icons'
+import { linked } from '../links'
 import { button, copyText, el, openModal, setLabel, toast, waitingText } from '../ui'
 import { AT_SITE, askSite, findExtension, findWays, onExtension, showSite, SiteError, siteErrorText } from './bridge'
 import { answerLink, type AnswerLink } from './computer'
@@ -893,7 +894,8 @@ export function mountAiChat(host: AiHost): AiChat {
   const throughText = (x: Turn) => (x.through ? t('{site} through {name}', { site: x.via ?? '', name: x.through }) : x.via || t('AI'))
   const pictureNode = (f: Sent): HTMLElement => (f.picture ? el('img', { class: 'preview', alt: f.name, src: f.picture }) : el('span', { class: 'ai-file small', text: f.name }))
   const renderTurn = (x: Turn): HTMLElement => {
-    if (x.role === 'user') return el('div', { class: 'ai-turn ai-user' }, [...(x.files ?? []).map(pictureNode), ...(x.text ? [el('div', { class: 'bubble', text: x.text })] : [])])
+    if (x.role === 'user')
+      return el('div', { class: 'ai-turn ai-user' }, [...(x.files ?? []).map(pictureNode), ...(x.text ? [el('div', { class: 'bubble' }, linked(x.text))] : [])])
     if (x.role === 'result') return resultNode(x)
     const node = answerNode(x)
     fillAnswer(node, x, false)

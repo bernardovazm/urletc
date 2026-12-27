@@ -1,9 +1,9 @@
 // Rules that need no browser: the AI chat's text (ARCHITECTURE 4.6: what is taken out before it
 // leaves for a model, how what is on the page is kept apart from the request, how an answer
 // splits into commands and into messages, which commands ask for a second look), the QR codes,
-// the names peers choose, which hosts belong to one site, what an outgoing picture is asked to be
-// (ARCHITECTURE 6), what part of one a zoom shows, and the clock between a computer's sound and the
-// page's (ARCHITECTURE 5.8).
+// the names peers choose, the addresses in a message, which hosts belong to one site, what an
+// outgoing picture is asked to be (ARCHITECTURE 6), what part of one a zoom shows, and the clock
+// between a computer's sound and the page's (ARCHITECTURE 5.8).
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
@@ -26,7 +26,7 @@ const bundle = await rolldown({
       resolveId: (id) => (id === 'entry' ? '\0entry' : null),
       load: (id) =>
         id === '\0entry'
-          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts']
+          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts']
               .map((f) => `export * from ${JSON.stringify(new URL(`../src/${f}`, import.meta.url).pathname)}`)
               .join('\n')
           : null,
@@ -50,6 +50,9 @@ const {
   targetFor,
   bitsFor,
   soundBits,
+  addresses,
+  linked,
+  prose,
   opusLines,
   wantStereo,
   sendAs,
@@ -658,6 +661,95 @@ for (const [host, site] of [
   ['com.pt', 'com.pt'],
 ])
   check(`${host} belongs to ${site}`, registrableDomain(host) === site, registrableDomain(host))
+
+// ---------- addresses in a message ----------
+{
+  const found = (text) => addresses(text).map((a) => a.shown).join(' | ')
+  const name = (text) => JSON.stringify(text.slice(0, 80)).replace(/[^ -~\u00a1-\u017f‘’“”•👍😂]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`)
+  const reads = (text, as = '') => check(`link: ${name(text)} has ${as || 'none'}`, found(text) === as, found(text))
+  // The sentence around it.
+  reads('look: https://example.com/a?b=1#c.', 'https://example.com/a?b=1#c')
+  reads('(see https://en.wikipedia.org/wiki/Go_(game)), then "http://example.org/x"!', 'https://en.wikipedia.org/wiki/Go_(game) | http://example.org/x')
+  reads('https://youtu.be/dQw4w9WgXc_\nhttps://example.com/fim…', 'https://youtu.be/dQw4w9WgXc_ | https://example.com/fim')
+  reads('*https://example.com* [example.net] ‘https://example.com/x’ `example.org`', 'https://example.com | example.net | https://example.com/x | example.org')
+  reads('https://example.com/a😂 👉globo.com olha👉www.gov.br', 'https://example.com/a | globo.com | www.gov.br')
+  reads('[https://example.com/a](https://example.com/a) https://example.com/?a[]=1', 'https://example.com/a | https://example.com/a | https://example.com/?a[]=1')
+  reads('https://example.com,https://example.org https://globo.com,depois me liga', 'https://example.com | https://example.org | https://globo.com')
+  reads('globo.com,uol.com.br https://example.com/x,https://example.org/y https://example.com/@-23.5,-46.6,17z', 'globo.com | uol.com.br | https://example.com/x | https://example.org/y | https://example.com/@-23.5,-46.6,17z')
+  // Typed by hand.
+  reads('abre o globo.com, www.gov.br/pt-br e wa.me/5511', 'globo.com | www.gov.br/pt-br | wa.me/5511')
+  reads('Mercadolivre.com.br? localhost:80 example.com:8080/x', 'Mercadolivre.com.br | example.com:8080/x')
+  reads('Www.usp.br WWW.CORREIOS.COM.BR ITAU.COM.BR/PIX gov.br tse.jus.br bbc.co.uk pão.com.br', 'Www.usp.br | WWW.CORREIOS.COM.BR | ITAU.COM.BR/PIX | gov.br | tse.jus.br | bbc.co.uk | pão.com.br')
+  reads('Site:www.example.com.br 1)globo.com •globo.com -globo.com 10.example.com', 'www.example.com.br | globo.com | globo.com | globo.com | 10.example.com')
+  reads('web.archive.org/web/2020/https://globo.com/', 'web.archive.org/web/2020/https://globo.com/')
+  reads(`joao${'@'}gmail.com globo.com,joao${'@'}gmail.com`, 'globo.com')
+  reads('src/main.ts ASP.NET System.IO asp.NET example.com.xyzzy works.me 1.5/2.0 /etc/example.com e.g. a.b.c node.js/x relatorio.pdf')
+  // Never one that reads as another site.
+  reads('javascript:alert(1) data:text/html,x file:///etc/passwd ftp://example.com')
+  reads(`https://bank.example${'@'}example.com/ https://bank.example${'@'}\u200bexample.com/login https://`)
+  reads('https://bank.example/\u200bexample.com/login https://example.com/\u202Egpj.exe', 'https://bank.example/ | https://example.com/')
+  for (const slash of ['\u2044', '\u2215', '\u2571', '\u29f8', '\u30ce', '\u3164', '\u2800', '%2e', '\uff0f']) reads(`https://bank.example${slash}login.example.com/x`, slash === '\u3164' ? 'https://bank.example' : '')
+  reads('www.\u0430\u0440\u0440\u04cf\u0435.com https://b\u0430nk.com https://\u017facebook.com https://0x7f.1/ https://\uff22ank.com')
+  // A Cyrillic name with a .com in mathematical letters, a katakana that passes for a slash, and letters close to Latin ones.
+  reads('https://\u0430\u0440\u0440\u04cf\u0435.\u{1d5bc}\u{1d5c8}\u{1d5c6}/ https://\u0441\u0431.\u0440\u0444\u30ce\u0432\u0445\u043e\u0434.\u0440\u0444/ https://bankofamer\u0131ca.com/ https://\u00fc.\u017facebook.com/')
+  reads('https://www.paypaI.com/signin https://https://globo.com https://xn--e1afmkfd.xn--p1ai/x OpenAI.com Itau.com.br', 'https://xn--e1afmkfd.xn--p1ai/x | OpenAI.com | Itau.com.br')
+  for (const gap of ['\ufeff', '\u000b', '\u2028', '\u200a', '\u00ad', '\u{e0020}', '\r']) reads(`https://bank.example/a${gap}example.com/login`, 'https://bank.example/a')
+  reads('https://example.com/a\r\nhttps://example.org/b\r\n', 'https://example.com/a | https://example.org/b')
+  reads('https://bank.example\u2044acesso,example.com/login https://bank.example\u2044acesso,https://example.com/login')
+  reads('https://www.lTAU.com.br/x https://www.Iinkedin.com/in/x https://example.com/copa\u{1f1e7}\u{1f1f7} globo.com\u{1f1e7}\u{1f1f7}', 'https://example.com/copa | globo.com')
+  reads('\u200ehttps://example.com/x \u2764\ufe0fglobo.com', 'https://example.com/x | globo.com')
+  // Nor a link to this app that opens more than a page.
+  for (const to of [`pair?s=${'A'.repeat(44)}`, `r/${'A'.repeat(22)}`, `v/${'A'.repeat(64)}`, 'shell/abcdefgh23', 'shell/sala1/pc', 'shell//shell/abcdefgh23/pc', 'shell/?#shell/abcdefgh23', 'join/a-bcdefgh23abcdefgh23abcdefgh'])
+    reads(`https://urletc.vercel.app/#/${to} urletc.vercel.app/#/${to}`)
+  reads('https://urletc.vercel.app/#/join/abcd2345', 'https://urletc.vercel.app/#/join/abcd2345')
+  // The answer of an AI, or what a sender says is one, is built by a renderer of its own.
+  class Stub {
+    children = []
+    tagName = ''
+    append(...c) {
+      this.children.push(...c)
+    }
+    setAttribute(k, v) {
+      this[k] = v
+    }
+  }
+  globalThis.document = { createElement: (tag) => Object.assign(new Stub(), { tagName: tag.toUpperCase() }) }
+  const links = (x) => (x.tagName === 'A' ? [x.href] : (x.children ?? []).flatMap(links))
+  const said = (text) => links(prose(text)).join(' ')
+  check('link: an answer of an AI has links', said('See [this](https://example.com/x), or https://example.org/y.') === 'https://example.com/x https://example.org/y', said('See [this](https://example.com/x), or https://example.org/y.'))
+  for (const bad of [`https://bank.example${'@'}example.com/x`, 'https://urletc.vercel.app/#/shell/abcdefgh23', 'https://bank.example\u2044login.example.com/x'])
+    check(`link: nor in one ${name(bad)}`, said(`${bad} and [this](${bad})`) === '', said(`${bad} and [this](${bad})`))
+  check('link: nor two that read as one', said('https://bank.example/\u200bhttps://example.com/login') === 'https://bank.example/' && said('\u200ehttps://example.com/x \u200ehttps://example.org/y 😂https://example.net/z').split(' ').length === 3)
+  const bank = 'https://bank.example/a'
+  const evil = 'https://example.com/login'
+  for (const run of [`${bank}\u200b?to=${evil}`, `${bank}${'\u200b'.repeat(64)}${evil}`, `${bank}\r${evil}`, `${bank}\u200bx,${evil}`]) check(`link: nor in an answer ${name(run)}`, !said(run).includes(evil), said(run))
+  for (const mark of ['**', '__', '`']) check(`link: nor behind an address in ${mark}`, said(`${mark}${bank}?to=${mark}${evil}`) === '' && said(`${mark}bank.example.com/a?to=${mark}${evil}`) === '')
+  for (const run of [`**Site:**${evil}`, `**${bank}** ${evil}`, `\u27a1\ufe0f${evil}`, `\u27a1\ufe0f[Site](${evil})`, `${bank}\u200b [Site](${evil})`]) check(`link: an answer has one in ${name(run)}`, said(run).endsWith(evil), said(run))
+  // Whatever is written comes back letter by letter, with the addresses in order.
+  const bits = ['https://', 'a.com', 'www.', 'b.gov.br', '/', '.', ',', ';', '(', ')', '[', ']', '@', ':', '#', '?', 'x', 'I', ' ', '\n', '\u200b', '\ufeff', '😂', '’', '\u2044', '\u00e9', '-', '1)', '\ud83d', '\r', '\u{1f1e7}']
+  let at = 7
+  const roll = (n) => (at = (at * 48_271) % 2_147_483_647) % n
+  let odd = ''
+  for (let i = 0; i < 40_000 && !odd; i++) {
+    const text = Array.from({ length: 1 + roll(12) }, () => bits[roll(bits.length)]).join('')
+    let last = 0
+    for (const a of addresses(text)) {
+      if (a.at < last || !text.startsWith(a.shown, a.at) || !a.shown) odd = text
+      last = a.at + a.shown.length
+    }
+    if (linked(text).map((x) => (typeof x === 'string' ? x : x.textContent)).join('') !== text) odd = text
+  }
+  check('link: a message reads the same with its links', !odd, JSON.stringify(odd))
+  delete globalThis.document
+  check('link: an address typed without https leads there', addresses('globo.com')[0]?.href === 'https://globo.com/')
+  const [only, ...more] = addresses(' a  www.Example.com/Á,')
+  check('link: what is shown is what was written, where it was', only?.at === 4 && only.shown === 'www.Example.com/Á' && !more.length)
+  const from = performance.now()
+  for (const long of ['a', 'a.', ')', '(', '[](', 'https://', 'https://a.com,', 'a.com,', 'a-', 'www.', 'a.com)', 'a:', '\u200b', 'https://\u4e00', ',', '\u00e9https://._;', '?https://_;', ';/https://a', 'a.com/https://b.com,', 'b.com@x/,', 'x.com/#/pair/https://a.com,', 'https://a.com/x](', 'x.com/,)', 'a: '])
+    addresses(long.repeat(100_000))
+  addresses(`https://${Array.from({ length: 4000 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('')}.com`)
+  check('link: a very long message is read at once', performance.now() - from < 5000, `${Math.round(performance.now() - from)} ms`)
+}
 
 // ---------- the sound of a share ----------
 {

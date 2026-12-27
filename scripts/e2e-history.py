@@ -199,6 +199,8 @@ with sync_playwright() as p:
             # exactly once, at handshake, so without a deferred answer this switch could
             # only ever help a future joiner while the person in front of you keeps
             # seeing nothing.
+            # C may have met B alone so far: a first connection that fails is made anew after 23 s.
+            wait_for(lambda: feed(A).count('Secure channel established') >= 2, HANDSHAKE_TIMEOUT)
             p2 = wait_for(lambda: A.locator('.sys', has_text='asked for the').count() and A.locator('.sys', has_text='asked for the').first, 30)
             check('A is asked again for the new joiner', bool(p2), feed(A)[-250:])
             if p2:

@@ -10774,6 +10774,7 @@ with sync_playwright() as p:
 
     def st_open(pg):
         pg.locator('.topbar button', has_text='Tools').first.click()
+        pg.locator('.menu.tool-grid .tool-more').click()
         pg.locator(f'.menu.tool-grid button.tool-open[data-tool="{st_id}"]').click()
 
     def st_card(pg):
@@ -10861,6 +10862,7 @@ with sync_playwright() as p:
     va_pg.wait_for_selector('.composer', timeout=30000)
     poll(lambda: len(va_views) >= 1, 15)
     va_pg.locator('.topbar button', has_text='Tools').first.click()
+    va_pg.locator('.menu.tool-grid .tool-more').click()
     va_pg.locator(f'.menu.tool-grid button.tool-open[data-tool="{tool_id_for("studio")}"]').click()
     poll(lambda: len(va_views) >= 2, 15)
     va_os = [json.loads(v).get('o') for v in va_views if v.startswith('{')]

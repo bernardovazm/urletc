@@ -44,6 +44,8 @@ export interface PcSoundShare {
   found(agentId: string): void
   /** The voices this page plays started or stopped. */
   sync(): void
+  /** The program confirmed that it leaves this browser out. */
+  browserOut(): boolean
   close(): void
 }
 
@@ -238,6 +240,7 @@ export async function sharePcSound(o: PcSoundOptions): Promise<PcSoundShare> {
       voices = !voices
       line?.set(want())
     },
+    browserOut: () => voices && apps.some((a) => a.left === 'voices'),
     close() {
       closed = true
       clearTimeout(looking)

@@ -4,7 +4,7 @@
 // the names peers choose, the addresses in a message, which hosts belong to one site, what an
 // outgoing picture is asked to be (ARCHITECTURE 6), what part of one a zoom shows, the clock between
 // a computer's sound and the page's (ARCHITECTURE 5.8), and the microphone's settings and voice
-// isolation (ARCHITECTURE 5.9).
+// isolation (ARCHITECTURE 5.9), and both ends of a private call (ARCHITECTURE 5.10).
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
@@ -31,7 +31,7 @@ const bundle = await rolldown({
         id === '\0address'
           ? "export const url = '', calls = {}; export default ''"
           : id === '\0entry'
-          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/ai/memory-core.ts', 'shell/mic.ts', 'workers/voice-core.ts']
+          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/ai/memory-core.ts', 'shell/mic.ts', 'workers/voice-core.ts', 'shell/direct/call.ts']
               .map((f) => `export * from ${JSON.stringify(new URL(`../src/${f}`, import.meta.url).pathname)}`)
               .join('\n')
           : null,
@@ -59,6 +59,7 @@ const {
   readMicPrefs,
   micSound,
   Denoiser,
+  Calls,
   nextTime,
   change,
   changesOf,
@@ -848,6 +849,334 @@ for (const [host, site] of [
   check('sound: a description without sound stays as it is', opusLines(`v=0\r\n${video}`, wantStereo) === `v=0\r\n${video}`)
   check('sound: 160 kbit/s, 256 at the best quality', soundBits('auto', false, 0) === 160_000 && soundBits('detail', false, 5_000_000) === 160_000 && soundBits('max', false, 5_000_000) === 256_000)
   check('sound: less through a relay and on a poor link', soundBits('max', true, 2_000_000) === 96_000 && soundBits('max', false, 500_000) === 64_000)
+}
+
+// ---------- a private call ----------
+{
+  // People as they are to a call: one key, one or more tabs, and a wire that brings every word later.
+  const world = () => {
+    let at = 0
+    let ids = 0
+    const queue = []
+    const tabs = []
+    const after = (ms, then) => {
+      const job = { at: at + ms, then }
+      queue.push(job)
+      return () => (job.then = null)
+    }
+    const w = {
+      after,
+      async run(ms) {
+        const until = at + ms
+        for (;;) {
+          for (let i = 0; i < 20; i++) await null // what waits on a promise goes on first
+          const next = queue.filter((j) => j.at <= until).sort((a, b) => a.at - b.at)[0]
+          if (!next) break
+          queue.splice(queue.indexOf(next), 1)
+          at = next.at
+          next.then?.()
+        }
+        at = until
+      },
+      person(key, count = 1, { known = true, mic = () => true } = {}) {
+        const locked = { by: null, going: false }
+        const mine = []
+        for (let i = 0; i < count; i++) {
+          const line = { key, peerId: `${key}${i}`, via: 'code' }
+          const tab = { line, log: [], heard: [], open: 0, sent: null, late: 0 }
+          tab.calls = new Calls({
+            send: async (to, id, op) => {
+              const there = tabs.find((x) => x.line.peerId === to.peerId)
+              after(50 + tab.late, () => {
+                if (!there || there.away) return
+                there.heard.push(op)
+                there.calls.heard(line, id, op)
+              })
+              return true
+            },
+            lines: (k) => tabs.filter((x) => x.line.key === k && !x.away).map((x) => x.line),
+            known: () => known,
+            openMic: async () => {
+              if (tab.wait) await new Promise((r) => after(tab.wait, r))
+              if (!mic()) throw new Error('refused')
+              tab.open++
+              return {}
+            },
+            closeMic: () => tab.open--,
+            begin: (to) => (tab.sent = to.peerId),
+            finish: () => (tab.sent = null),
+            claim: async () => {
+              if (locked.by) return null
+              locked.by = tab
+              return () => {
+                locked.going = true
+                after(1, () => Object.assign(locked, { by: null, going: false }))
+              }
+            },
+            // As the browser has it: a lock just let go still counts, also this tab's own.
+            elsewhere: async () => {
+              if (tab.slow) await new Promise((r) => after(tab.slow, r))
+              return !!locked.by && (locked.by !== tab || locked.going)
+            },
+            hush: (c) => mine.forEach((x) => x !== tab && x.calls.calm(c)),
+            ended: (_key, _id, how, mine, secs) => tab.log.push(`${mine ? 'out' : 'in'} ${how}${how === 'talked' ? ` ${secs}` : ''}`),
+            changed: () => {},
+            now: () => at,
+            newId: () => `id${String(++ids).padStart(3, '0')}`,
+            after,
+          })
+          tabs.push(tab)
+          mine.push(tab)
+        }
+        return mine
+      },
+    }
+    return w
+  }
+  const state = (...tabs) => tabs.map((x) => `${x.calls.now?.at ?? '-'}/${x.open}/${x.sent ?? '-'}/${x.log.join(',')}`).join(' | ')
+  const call = async (name, want, play) => {
+    const w = world()
+    const got = await play(w)
+    check(`call: ${name}`, got === want, `${got} != ${want}`)
+  }
+
+  await call('answered, both sides send only then, and it ends for both', 'ringing/0/-/ calling/1/- | live/1/a0/ | live/1/b0/ | -/0/-/in talked 10 | -/0/-/out talked 10', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(200)
+    const before = `${state(b)} ${a.calls.now.at}/${a.open}/${a.sent ?? '-'}`
+    void b.calls.answer()
+    await w.run(200)
+    const during = `${state(b)} | ${state(a)}`
+    await w.run(9_800)
+    void b.calls.hangUp()
+    await w.run(200)
+    return `${before} | ${during} | ${state(b)} | ${state(a)}`
+  })
+  await call('declined, and the next ring within half a minute makes no sound', '-/0/-/out declined | -/0/-/in refused | -/0/-/out declined,out declined | -/0/-/in refused,in missed | ringing', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(200)
+    void b.calls.hangUp()
+    await w.run(200)
+    const first = state(a, b)
+    void a.calls.start('b')
+    await w.run(200)
+    const second = state(a, b)
+    await w.run(30_000)
+    void a.calls.start('b')
+    await w.run(200)
+    return `${first} | ${second} | ${b.calls.now?.at}`
+  })
+  await call('unanswered ends after 45 seconds on both sides', 'calling ringing | -/0/-/out unanswered | -/0/-/in missed', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(44_000)
+    const before = `${a.calls.now?.at} ${b.calls.now?.at}`
+    await w.run(2_000)
+    return `${before} | ${state(a, b)}`
+  })
+  await call('both press Call at once: one call comes of it', 'live/1/b0/ | live/1/a0/', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    void b.calls.start('a')
+    await w.run(500)
+    return state(a, b)
+  })
+  await call('two tabs ring, one answers, the other stops without a missed call', 'ringing ringing | live/1/b1/ | -/0/-/ | live/1/a0/', async (w) => {
+    const [a] = w.person('a')
+    const [b, c] = w.person('b', 2)
+    void a.calls.start('b')
+    await w.run(200)
+    const before = `${b.calls.now?.at} ${c.calls.now?.at}`
+    void c.calls.answer()
+    await w.run(300)
+    return `${before} | ${state(a, b, c)}`
+  })
+  await call('two tabs answer at once: one has the call, the other sends nothing', '1 1 live', async (w) => {
+    const [a] = w.person('a')
+    const [b, c] = w.person('b', 2)
+    void a.calls.start('b')
+    await w.run(200)
+    void b.calls.answer()
+    void c.calls.answer()
+    await w.run(500)
+    return `${[b, c].filter((x) => x.sent).length} ${b.open + c.open} ${a.calls.now?.at}`
+  })
+  await call('an answer to a ring just taken back opens no call', '-/0/-/out unanswered | -/0/-/in missed', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(200)
+    void a.calls.hangUp()
+    void b.calls.answer()
+    await w.run(500)
+    return state(a, b)
+  })
+  await call('a refused microphone rings nobody, and one refused on answering goes on ringing', 'mic -/0/-/ 0 | false ringing/0/-/', async (w) => {
+    const [a] = w.person('a', 1, { mic: () => false })
+    const [b] = w.person('b', 1, { mic: () => false })
+    const [c] = w.person('c')
+    const why = await a.calls.start('b')
+    await w.run(200)
+    const first = `${why} ${state(a)} ${b.heard.length}`
+    void c.calls.start('b')
+    await w.run(200)
+    const ok = await b.calls.answer()
+    return `${first} | ${ok} ${state(b)}`
+  })
+  await call('who is in a call is busy to a third, in every tab, and hears no ring', '-/0/-/out busy | live | -/0/-/in missed', async (w) => {
+    const [a] = w.person('a')
+    const [b, b2] = w.person('b', 2)
+    const [c] = w.person('c')
+    void a.calls.start('b')
+    await w.run(200)
+    void b.calls.answer()
+    await w.run(300)
+    void c.calls.start('b')
+    await w.run(300)
+    return `${state(c)} | ${b.calls.now?.at} | ${state(b2).replace('in missed,in missed', 'twice')}`
+  })
+  await call('the connection goes: over for both, with the time it had', '-/0/-/out talked 5 | -/0/-/in talked 5', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(100)
+    void b.calls.answer()
+    await w.run(5_050)
+    a.calls.gone(b.line)
+    b.calls.gone(a.line)
+    return state(a, b)
+  })
+  await call('an answer that never comes back sends nothing and gives up', 'joining/1/-/ | -/0/-/in gone', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(200)
+    a.away = true
+    void b.calls.answer()
+    await w.run(1_000)
+    const before = state(b)
+    await w.run(6_000)
+    return `${before} | ${state(b)}`
+  })
+  await call('an answer that takes too long to come back is over for both', '-/0/-/out gone | -/0/-/in gone', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(200)
+    b.late = 7_000
+    void b.calls.answer()
+    await w.run(1)
+    b.late = 0
+    await w.run(20_000)
+    return state(a, b)
+  })
+  await call('a ring taken back before this side got to it makes no sound', '-/0/-/out unanswered | -/0/-/in missed', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    b.slow = 500
+    void a.calls.start('b')
+    await w.run(100)
+    void a.calls.hangUp()
+    await w.run(2_000)
+    return state(a, b)
+  })
+  await call('both press Call and one microphone takes its time: one call comes of it', 'live/1/b0/ | live/1/a0/', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    b.wait = 1_500
+    void a.calls.start('b')
+    void b.calls.start('a')
+    await w.run(3_000)
+    return state(a, b)
+  })
+  await call('the same, with that one taken back: theirs rings after all', 'opening | ringing/0/-/', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    b.wait = 1_500
+    void a.calls.start('b')
+    void b.calls.start('a')
+    await w.run(500)
+    const before = b.calls.now?.at
+    void b.calls.hangUp()
+    await w.run(2_000)
+    return `${before} | ${state(b)}`
+  })
+  await call('who comes back from a crash and rings anew is no third caller', 'live/1/b0/ | ringing/0/-/out talked 5', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(200)
+    void b.calls.answer()
+    await w.run(5_100)
+    const before = state(a)
+    b.away = true
+    a.calls.heard({ ...b.line, peerId: 'b9' }, 'id999', 'ring')
+    await w.run(200)
+    return `${before} | ${state(a)}`
+  })
+  await call('declined in one tab, a ring that goes on to another falls silent there', '- | - 0', async (w) => {
+    const [a] = w.person('a')
+    const [b, c] = w.person('b', 2)
+    void a.calls.start('b')
+    await w.run(200)
+    a.away = true // a page that does not pass the no on
+    void b.calls.hangUp()
+    await w.run(10)
+    const at = c.calls.now?.at ?? '-'
+    c.calls.heard(a.line, 'id998', 'ring')
+    await w.run(200)
+    return `${at} | ${c.calls.now?.at ?? '-'} ${c.open}`
+  })
+  await call('the pause between strangers counts from the end of a ring', 'ringing - ringing', async (w) => {
+    const [a] = w.person('a')
+    const [c] = w.person('c')
+    const [b] = w.person('b', 1, { known: false })
+    void a.calls.start('b')
+    await w.run(200)
+    const first = b.calls.now?.at
+    await w.run(40_000)
+    void a.calls.hangUp()
+    await w.run(200)
+    void c.calls.start('b')
+    await w.run(200)
+    const second = b.calls.now?.at ?? '-'
+    await w.run(31_000)
+    void c.calls.start('b')
+    await w.run(200)
+    return `${first} ${second} ${b.calls.now?.at}`
+  })
+  await call('strangers share one pause: the second under another key makes no sound', 'ringing | in missed,in missed 0', async (w) => {
+    const [a] = w.person('a')
+    const [c] = w.person('c')
+    const [b] = w.person('b', 1, { known: false })
+    void a.calls.start('b')
+    await w.run(200)
+    const first = b.calls.now?.at
+    void a.calls.hangUp()
+    await w.run(200)
+    void c.calls.start('b')
+    await w.run(200)
+    return `${first} | ${b.log.join(',')} ${b.open}`
+  })
+  await call('leaving the room ends a call over it and says so first, and leaves one over another alone', 'live | -/0/-/out talked 2 | -/0/-/in talked 2', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(100)
+    void b.calls.answer()
+    await w.run(2_050)
+    void a.calls.leave('personal')
+    const still = a.calls.now?.at
+    void a.calls.leave('code')
+    await w.run(100)
+    return `${still} | ${state(a, b)}`
+  })
 }
 
 // ---------- the microphone ----------

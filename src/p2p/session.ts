@@ -21,6 +21,7 @@
 
 import { getRelaySockets, joinRoom, pauseRelayReconnection, resumeRelayReconnection, selfId, type Room } from 'trystero/nostr'
 import { aesKeyFromBytes, b64ToBytes, bytesToB64, deriveSharedSecret, randomBytes, safetyNumber, sha256, signEd25519, toHex, verifyEd25519 } from '../core/crypto'
+import { CALL_OPS, PRIVATE_KINDS, type CallOp, type PrivateKind } from '../core/call-ops'
 import { loadOrCreateIdentity } from '../core/identity'
 import { t } from '../core/i18n'
 import { noteSent } from '../core/report'
@@ -508,7 +509,21 @@ export interface RosterPeer {
   /** The selected candidate pair runs through a TURN relay, ours or the peer's. Read from
    *  getStats on connected peers of content-carrying sessions; never set on presence. */
   relay?: boolean
+  /** Its page takes private messages and calls, which one from before them would take for the room's. */
+  direct?: boolean
 }
+
+/** One connection and the identity key it has to belong to: a peer id is the peer's own word, and can
+ *  pass to somebody else while something for the one before waits. */
+export interface One {
+  peerId: string
+  key: string
+}
+
+/** What one device says to one other alone (ARCHITECTURE 5.10): a message, that it arrived, and the
+ *  steps of a call. A stream of a call is named here before it goes out, by the id both ends know it
+ *  by, since the label that travels with it is paired with it only by the order of arrival. */
+export type DirectSignal = { t: 'dm'; id: string; ts: number; text: string } | { t: 'dok'; id: string } | { t: 'call'; id: string; op: CallOp; stream?: string; kind?: PrivateKind }
 
 /** What a shared screen shows, for the viewers who would control it. */
 export interface SharedScreen {
@@ -547,6 +562,8 @@ export interface ReceivedFile {
   /** deviceId of the sender. Attributed here because a file arriving with no author is
    *  a file the app cannot filter, e.g. when the user has dropped that peer. */
   from: string
+  /** The sender's identity key when the file came in private, and is not the room's to see. */
+  direct?: string
 }
 
 /** A file a peer wants to send where files wait for a yes (askFiles). Nothing of it has been
@@ -559,6 +576,8 @@ export interface FileOffer {
   pubKeyHex: string
   name: string
   size: number
+  /** Sent in private. */
+  direct?: boolean
   /** False when too much is arriving already; the offer then stays. Throws once the sender is gone. */
   accept(): Promise<boolean>
   decline(): void
@@ -623,6 +642,8 @@ export interface SystemAbout {
   /** The identity key of a peer that left, so the line can replace that peer's last one. */
   leftWith?: string
   warn?: boolean
+  /** The identity key of the one person a line about a private file is with. */
+  direct?: string
 }
 const WARN: SystemAbout = { warn: true }
 
@@ -637,10 +658,13 @@ export interface SessionEvents {
   onFileReceived?: (f: ReceivedFile) => void
   onFileOffer?: (o: FileOffer) => void
   onFileOfferEnd?: (peerId: string, id: string) => void
+  /** A private file, sent or on its way here, that will not get there: `refused` by them, or cut off. */
+  onFileOver?: (id: string, refused: boolean) => void
   onPeerStream?: (peerId: string, stream: MediaStream, meta?: unknown) => void
   /** What the stream `id` of that peer shows; it can come before the stream, and again. */
   onScreen?: (peerId: string, id: string, screen: SharedScreen) => void
   onPeerLeave?: (peerId: string) => void
+  onDirect?: (peerId: string, pubKeyHex: string, m: DirectSignal) => void
   /**
    * A peer on the presence tier signalled on the invite channel. An `offer` is a request,
    * never an instruction, so the handler must present it and wait for a click. Auto-joining
@@ -681,14 +705,18 @@ export interface RoomSession {
    * receives each message exactly once. No local echo; the caller renders its own.
    */
   sendChat(text: string, skipKeys?: ReadonlySet<string>, id?: string, ai?: Pick<ChatMessage, 'by' | 'to'>): Promise<string[]>
-  sendFile(file: File, skipKeys?: ReadonlySet<string>): Promise<string[]>
+  /** With `only`, to that one peer, in private, under the id given. */
+  sendFile(file: File, skipKeys?: ReadonlySet<string>, only?: One & { id: string }): Promise<string[]>
+  /** To one peer alone. False when it cannot take it. */
+  sendDirect(to: One, m: DirectSignal): Promise<boolean>
   /** Rename this device live. Connected peers get a ratcheted announce and future
    *  handshakes carry the new name. Names travel only in the handshake otherwise, so
    *  without this a rename stayed invisible until reconnect. */
   setName(name: string): Promise<void>
   /** Publish a stream to the room. `meta` (e.g. {kind,label}) rides Trystero's per-stream
-   *  metadata so recipients can label the source (webcam vs screen vs mic). */
-  addMedia(stream: MediaStream, meta?: unknown): Promise<void>
+   *  metadata so recipients can label the source (webcam vs screen vs mic). With `only`, that one
+   *  peer gets it and nobody else, whoever joins later included. */
+  addMedia(stream: MediaStream, meta?: unknown, only?: One): Promise<void>
   /** Sends `track` in the place of `old`, once the caller put it there in a published stream; with
    *  no `old`, beside what the stream has. */
   swapSound(stream: MediaStream, old: MediaStreamTrack | undefined, track: MediaStreamTrack): void
@@ -780,12 +808,14 @@ type Envelope =
   | { t: 'chat'; id: string; text: string; by?: string; to?: string }
   | { t: 'name'; name: string }
   // `ask`: the sender waits for 'fgo'. Without it the chunks are already on their way.
-  | { t: 'file'; fileId: string; name: string; ftype: string; size: number; total: number; key: string; ask?: true }
+  | { t: 'file'; fileId: string; name: string; ftype: string; size: number; total: number; key: string; ask?: true; direct?: true }
   | { t: 'fgo'; fileId: string }
   | { t: 'fno'; fileId: string }
   | { t: 'fend'; fileId: string }
   | { t: 'fneed'; fileId: string; missing: number[] }
   | ({ t: 'screen'; id: string } & SharedScreen)
+  | { t: 'can'; direct: 1 }
+  | DirectSignal
 type FileEnvelope = Extract<Envelope, { t: 'file' }>
 type InviteEnvelope = { t: 'offer'; code: string } | { t: 'withdraw' } | { t: 'decline' }
 type HistEnvelope = { t: 'hreq' } | { t: 'hres'; items: HistoryRecord[] }
@@ -822,6 +852,7 @@ interface Incoming {
   timer: ReturnType<typeof setTimeout> | null
   repairs: number
   failed?: boolean // a chunk did not decrypt; said once per file
+  direct?: string // the sender's identity key, for a private one
 }
 /** Chunks that arrived before their offer opened, held until it does or FILE_STALL_MS passes. */
 interface PendingFile {
@@ -845,6 +876,7 @@ interface Outgoing {
   // this device re-read, re-encrypt and upload up to MAX_REPAIR_CHUNKS chunks again.
   recipients: Set<string>
   repairs: Map<string, number>
+  direct?: string // the identity key of the one it is for
 }
 
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -901,6 +933,9 @@ export async function joinRoomSession(opts: {
   askFiles?: boolean
   /** The room of this person's own paired devices, so an arrival is said as one of them. */
   ownDevices?: boolean
+  /** Private messages and calls pass here (ARCHITECTURE 5.10). Off unless asked for, as with
+   *  allowHistory; presenceOnly wins over it. */
+  allowDirect?: boolean
   /** Read right before the room is joined; false aborts with JoinCancelled. */
   stillWanted?: () => boolean
   events: SessionEvents
@@ -980,6 +1015,26 @@ export async function joinRoomSession(opts: {
     if (closedFiles.size > MAX_CLOSED_FILES) closedFiles.delete(closedFiles.values().next().value as string)
   }
   const activeStreams = new Map<MediaStream, unknown>() // stream to its metadata, kept for re-send on handshake
+  // The one peer a private stream is for. sendStream and sendSound, the only two that hand a track to
+  // a connection, ask here, so nothing that offers "every stream" can offer one of these.
+  // A peer names itself, so it is the identity key that counts.
+  const onlyFor = new Map<MediaStream, One>()
+  const directOk = !!opts.allowDirect && !opts.presenceOnly
+  const isOne = (to: One) => directOk && peers.get(to.peerId)?.info.pubKeyHex === to.key
+  const mayGet = (peerId: string, stream: MediaStream) => {
+    const one = onlyFor.get(stream)
+    return !one || (one.peerId === peerId && isOne(one))
+  }
+  async function sendTo(peerId: string, env: Envelope): Promise<boolean> {
+    const st = peers.get(peerId)
+    if (!st?.channel) return false
+    try {
+      await msg.send(await st.channel.seal(enc.encode(JSON.stringify(env))), { target: peerId })
+      return true
+    } catch {
+      return false // gone meanwhile
+    }
+  }
 
   const hs = room.makeAction<HsPayload>('hs')
   const msg = room.makeAction<SealedMessage>('msg')
@@ -1110,6 +1165,9 @@ export async function joinRoomSession(opts: {
       if (!st) continue // a connection this session does not track is not ours to report
       if (!transportWatched.has(pc)) {
         transportWatched.add(pc)
+        // Trystero takes a stream that goes for one that comes, and gives it the label of the next one
+        // on its way, which then never shows. It has no other use for this.
+        ;(pc as { onremovestream?: unknown }).onremovestream = null
         // addEventListener, never pc.onconnectionstatechange: that property is Trystero's
         // and overwriting it would take its peer-leave detection with it.
         pc.addEventListener('connectionstatechange', () => {
@@ -1260,7 +1318,10 @@ export async function joinRoomSession(opts: {
     // free the slot rather than holding it against MAX_INCOMING_FILES for the page's life.
     for (const [fileId, inc] of [...incoming]) if (inc.peerId === peerId) abandonIncoming(fileId)
     for (const id of [...(offered.get(peerId)?.keys() ?? [])]) endOffer(peerId, id)
-    for (const out of outgoing.values()) out.waiting.delete(peerId)
+    for (const [id, out] of outgoing) {
+      out.waiting.delete(peerId)
+      if (out.direct && out.recipients.has(peerId)) ev.onFileOver?.(id, false)
+    }
     historyServed.delete(peerId)
     historyPending.delete(peerId)
     historyAsked.delete(peerId)
@@ -1322,23 +1383,26 @@ export async function joinRoomSession(opts: {
     const shared = await deriveSharedSecret(st.eph.privateKey, theirEph)
     const initiator = st.ephPubB64 < data.eph
     const channel = await SecureChannel.create(shared, roomSalt, initiator)
+    const theirPubHex = toHex(theirIdPub)
+    const [deviceId, safety] = [toHex(await sha256(theirIdPub)), await safetyNumber(id.publicKeyHex, theirPubHex)]
     // A peer that left, or was replaced, during the awaits above must not leave a ghost
     // channel and a doubled post-handshake run behind it.
     if (peers.get(peerId) !== st) return
+    // Who it is and the channel in one step: a frame that waited for the channel is opened at once,
+    // and has to find the sender's key there.
     st.channel = channel
-    st.markReady()
-    const theirPubHex = toHex(theirIdPub)
     st.info = {
       peerId,
-      deviceId: toHex(await sha256(theirIdPub)),
+      deviceId,
       // The handshake is the primary inbound name path and the {t:'name'} rename envelope
       // below is the secondary one. Both are capped, because an uncapped one lets a peer
       // seat an unbounded string in the roster, every chat author line and the feed.
       name: cleanName(data.name ?? '', MAX_NAME_CHARS) || 'anon',
       pubKeyHex: theirPubHex,
       ready: true,
-      safety: await safetyNumber(id.publicKeyHex, theirPubHex),
+      safety,
     }
+    st.markReady()
     emitRoster()
     ev.onSystem?.(
       opts.ownDevices ? t('Connected to {name}, one of your paired devices.', { name: st.info.name }) : t('Secure channel established with {name}.', { name: st.info.name }),
@@ -1350,6 +1414,7 @@ export async function joinRoomSession(opts: {
     // the join-time race where a stream lands before the handshake completes).
     for (const [stream, meta] of activeStreams) void offerMedia(peerId, stream, meta)
     for (const [stream, screen] of screens) void tellScreen(peerId, stream, screen)
+    if (directOk) void sendTo(peerId, { t: 'can', direct: 1 })
     // Backfill is requested here, after the peer's signature verified and its ratchet
     // exists, so the ask is authenticated and sealed like everything else.
     void askHistory(peerId, st)
@@ -1378,7 +1443,11 @@ export async function joinRoomSession(opts: {
     if (inc.timer) clearTimeout(inc.timer)
     incoming.delete(fileId)
     closeFile(pendKey(inc.peerId, fileId))
-    ev.onSystem?.(t('"{name}" did not finish ({received} of {total} pieces). Ask for it again.', { name: inc.name, received: inc.received, total: inc.total }), WARN)
+    ev.onSystem?.(t('"{name}" did not finish ({received} of {total} pieces). Ask for it again.', { name: inc.name, received: inc.received, total: inc.total }), {
+      ...WARN,
+      direct: inc.direct,
+    })
+    if (inc.direct) ev.onFileOver?.(fileId, false)
   }
 
   /** (Re)arm the silence watchdog for one incoming file. */
@@ -1449,7 +1518,7 @@ export async function joinRoomSession(opts: {
     const out = outgoing.get(fileId)
     if (!out?.waiting.has(peerId) || (!out.sending && out.expires < Date.now())) return false
     out.waiting.delete(peerId)
-    ev.onSystem?.(t('{name} accepted "{file}". Sending it.', { name, file: cleanFileName(out.file.name) }))
+    if (!out.direct) ev.onSystem?.(t('{name} accepted "{file}". Sending it.', { name, file: cleanFileName(out.file.name) }))
     void pushFile(fileId, out, [peerId]).catch(() => {})
     return true
   }
@@ -1485,10 +1554,10 @@ export async function joinRoomSession(opts: {
         incoming.delete(fileId)
         closeFile(pendKey(inc.peerId, fileId))
         const url = URL.createObjectURL(blob)
-        ev.onFileReceived?.({ id: inc.id, name: inc.name, ftype: inc.ftype, url, size: inc.size, from: inc.from })
+        ev.onFileReceived?.({ id: inc.id, name: inc.name, ftype: inc.ftype, url, size: inc.size, from: inc.from, direct: inc.direct })
       }
     } catch {
-      if (!inc.failed) ev.onSystem?.(t('Failed to decrypt a file chunk.'), WARN)
+      if (!inc.failed) ev.onSystem?.(t('Failed to decrypt a file chunk.'), { ...WARN, direct: inc.direct })
       inc.failed = true
     }
   }
@@ -1557,8 +1626,9 @@ export async function joinRoomSession(opts: {
       received: 0,
       timer: null,
       repairs: 0,
+      direct: env.direct ? st.info.pubKeyHex : undefined,
     })
-    ev.onSystem?.(t('Incoming file "{name}" ({kb} KB)...', { name: fname, kb: Math.round(env.size / 1024) }))
+    if (!env.direct) ev.onSystem?.(t('Incoming file "{name}" ({kb} KB)...', { name: fname, kb: Math.round(env.size / 1024) }))
     watchIncoming(env.fileId)
     const pend = pendingChunks.get(pendKey(peerId, env.fileId))
     if (pend) {
@@ -1603,6 +1673,7 @@ export async function joinRoomSession(opts: {
       size: raw.size,
       total: raw.total,
       key: String(raw.key ?? '').slice(0, 64),
+      direct: raw.direct,
     }
     const asks = raw.ask === true
     const answer = async (a: 'fgo' | 'fno') => {
@@ -1616,6 +1687,7 @@ export async function joinRoomSession(opts: {
       pubKeyHex: st.info.pubKeyHex,
       name: env.name,
       size: env.size,
+      direct: env.direct,
       decline: () => {
         if (endOffer(peerId, id)) void answer('fno').catch(() => {})
       },
@@ -1688,17 +1760,44 @@ export async function joinRoomSession(opts: {
       // fileId keys two maps and now also identifies a stored history record, so it is
       // bounded here rather than trusted. Ours are UUIDs, which pass.
       if (!HISTORY_ID_RE.test(String(env.fileId ?? ''))) return
-      if (opts.askFiles) return offerFile(ctx.peerId, st, env)
+      env.direct = env.direct === true || undefined
+      if (env.direct && !directOk) return closeFile(pendKey(ctx.peerId, env.fileId))
+      if (opts.askFiles || env.direct) return offerFile(ctx.peerId, st, env)
       if (!saneOffer(ctx.peerId, env)) return
       const why = await takeFile(ctx.peerId, st, env)
       if (why) closeFile(pendKey(ctx.peerId, env.fileId))
       if (why === 'files') ev.onSystem?.(t('Too many files in flight from peers. Rejected one.'), WARN)
       if (why === 'bytes') ev.onSystem?.(t('Too much file data in flight from peers. Rejected one; it can be sent again once the others finish.'), WARN)
+    } else if (env.t === 'can') {
+      if (!directOk || st.info.direct || env.direct !== 1) return
+      st.info = { ...st.info, direct: true }
+      emitRoster()
+    } else if (env.t === 'dm' || env.t === 'dok' || env.t === 'call') {
+      if (!directOk) return
+      const id = String(env.id ?? '')
+      if (!HISTORY_ID_RE.test(id)) return
+      let m: DirectSignal
+      if (env.t === 'dm') {
+        const text = String(env.text ?? '').slice(0, MAX_CHAT_CHARS)
+        const ts = Number(env.ts)
+        if (!text) return
+        // When it was written, which can be days before it goes; a clock ahead of this one is now.
+        m = { t: 'dm', id, text, ts: ts >= MIN_HISTORY_TS && ts <= Date.now() ? Math.floor(ts) : Date.now() }
+      } else if (env.t === 'dok') m = { t: 'dok', id }
+      else if (env.op === 'with') {
+        const stream = String(env.stream ?? '')
+        if (!stream || stream.length > 100 || !PRIVATE_KINDS.includes(env.kind!)) return
+        m = { t: 'call', id, op: 'with', stream, kind: env.kind }
+      } else if (CALL_OPS.includes(env.op)) m = { t: 'call', id, op: env.op }
+      else return
+      ev.onDirect?.(ctx.peerId, st.info.pubKeyHex, m)
     } else if (env.t === 'fgo') {
       startAccepted(String(env.fileId ?? ''), ctx.peerId, st.info.name)
     } else if (env.t === 'fno') {
       const out = outgoing.get(String(env.fileId ?? ''))
-      if (out?.waiting.delete(ctx.peerId)) ev.onSystem?.(t('{name} declined "{file}".', { name: st.info.name, file: cleanFileName(out.file.name) }))
+      if (!out?.waiting.delete(ctx.peerId)) return
+      if (out.direct) ev.onFileOver?.(String(env.fileId), true)
+      else ev.onSystem?.(t('{name} declined "{file}".', { name: st.info.name, file: cleanFileName(out.file.name) }))
     } else if (env.t === 'fend') {
       // The sender has run out of chunks to push. Anything still missing is missing for
       // good unless it is asked for, so this is where a truncated transfer is caught
@@ -1977,6 +2076,7 @@ export async function joinRoomSession(opts: {
     if (!pc) return
     const senders = pc.getSenders()
     const sender = old && senders.find((s) => s.track === old)
+    if (!mayGet(peerId, stream)) return
     // Unpublished while this waited, when its tracks were looked up without the old one.
     if (!activeStreams.has(stream)) return sender && pc.removeTrack(sender)
     if (sender) return sender.replaceTrack(track)
@@ -1991,6 +2091,7 @@ export async function joinRoomSession(opts: {
 
   async function sendStream(peerId: string, stream: MediaStream, meta: unknown): Promise<void> {
     if (!activeStreams.has(stream) || !peers.get(peerId)?.channel) return // unpublished or gone while queued
+    if (!mayGet(peerId, stream)) return
     const pc = room.getPeers()[peerId]
     if (!pc) return
     // A second addTrack of a carried track throws, after Trystero has already sent the
@@ -2033,13 +2134,7 @@ export async function joinRoomSession(opts: {
 
   const screens = new Map<MediaStream, SharedScreen>()
   async function tellScreen(peerId: string, stream: MediaStream, screen: SharedScreen): Promise<void> {
-    const st = peers.get(peerId)
-    if (!st?.channel) return
-    try {
-      await msg.send(await st.channel.seal(enc.encode(JSON.stringify({ t: 'screen', id: stream.id, ...screen } satisfies Envelope))), { target: peerId })
-    } catch {
-      // gone meanwhile
-    }
+    if (mayGet(peerId, stream)) await sendTo(peerId, { t: 'screen', id: stream.id, ...screen })
   }
 
   // A device in two of the rooms has one id in both and a connection for each.
@@ -2490,11 +2585,16 @@ export async function joinRoomSession(opts: {
       )
     },
 
-    async sendFile(file: File, skipKeys?: ReadonlySet<string>) {
-      if (opts.presenceOnly) return []
-      const ready = [...peers.entries()].filter(([, st]) => st.channel && !skipKeys?.has(st.info.pubKeyHex))
+    sendDirect(to, m) {
+      return isOne(to) && peers.get(to.peerId)?.info.direct ? sendTo(to.peerId, m) : Promise.resolve(false)
+    },
+
+    async sendFile(file: File, skipKeys?: ReadonlySet<string>, only?: One & { id: string }) {
+      if (opts.presenceOnly || (only && !isOne(only))) return []
+      const ready = [...peers.entries()].filter(([peerId, st]) => st.channel && !skipKeys?.has(st.info.pubKeyHex) && (!only || (peerId === only.peerId && st.info.direct)))
       if (!ready.length) return []
-      const fileId = crypto.randomUUID()
+      const fileId = only?.id ?? crypto.randomUUID()
+      const waits = opts.askFiles || !!only
       const total = Math.max(1, Math.ceil(file.size / CHUNK))
       const keyBytes = randomBytes(32)
       const aesKey = await aesKeyFromBytes(keyBytes)
@@ -2512,7 +2612,8 @@ export async function joinRoomSession(opts: {
           size: file.size,
           total,
           key: bytesToB64(keyBytes),
-          ...(opts.askFiles ? { ask: true as const } : {}),
+          ...(waits ? { ask: true as const } : {}),
+          ...(only ? { direct: true as const } : {}),
         }
         try {
           await msg.send(await st.channel!.seal(enc.encode(JSON.stringify(env))), { target: peerId })
@@ -2539,18 +2640,24 @@ export async function joinRoomSession(opts: {
         key: aesKey,
         total,
         sending: 0,
-        expires: opts.askFiles ? Date.now() + ACCEPT_TTL_MS : 0,
-        waiting: new Set(opts.askFiles ? ids : []),
+        expires: waits ? Date.now() + ACCEPT_TTL_MS : 0,
+        waiting: new Set(waits ? ids : []),
         recipients: new Set(ids),
         repairs: new Map(),
+        direct: only?.key,
       }
       outgoing.set(fileId, out)
-      const live = opts.askFiles ? ids : await pushFile(fileId, out, ids)
+      if (only) setTimeout(() => out.waiting.delete(only.peerId) && ev.onFileOver?.(fileId, false), ACCEPT_TTL_MS)
+      const live = waits ? ids : await pushFile(fileId, out, ids)
       return recipients.filter(([peerId]) => live.includes(peerId)).map(([, st]) => st.info.pubKeyHex)
     },
 
-    async addMedia(stream: MediaStream, meta?: unknown) {
+    async addMedia(stream: MediaStream, meta?: unknown, only?: One) {
       if (opts.presenceOnly) return
+      if (only) {
+        if (!isOne(only)) return
+        onlyFor.set(stream, { peerId: only.peerId, key: only.key })
+      }
       activeStreams.set(stream, meta)
       // Authenticated peers only. room.addStream() without a target reaches every peer
       // Trystero has connected, including one still inside the handshake, and that peer
@@ -2575,6 +2682,7 @@ export async function joinRoomSession(opts: {
       activeStreams.delete(stream)
       screens.delete(stream)
       room.removeStream(stream)
+      onlyFor.delete(stream)
       syncAdaptLoop() // stops the loop when the last stream goes, as well as on leave()
     },
 
@@ -2587,6 +2695,7 @@ export async function joinRoomSession(opts: {
       stopTransportWatch()
       for (const s of activeStreams.keys()) room.removeStream(s)
       activeStreams.clear()
+      onlyFor.clear()
       screens.clear()
       mediaChain.clear()
       // A URL passed to onFileReceived belongs to the receiver, whose file card outlives
@@ -2606,6 +2715,7 @@ export async function joinRoomSession(opts: {
       peers.clear()
       for (const inc of incoming.values()) if (inc.timer) clearTimeout(inc.timer)
       incoming.clear()
+      for (const [id, out] of outgoing) if (out.direct) ev.onFileOver?.(id, false)
       outgoing.clear()
       for (const [peerId, open] of [...offered]) for (const id of [...open.keys()]) endOffer(peerId, id)
       for (const pend of pendingChunks.values()) if (pend.timer) clearTimeout(pend.timer)

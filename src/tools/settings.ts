@@ -8,6 +8,7 @@ import { checkRelay, deploymentRelay, describeRelay, parseIceServers, validateIc
 import { coffeeLink } from '../shell/coffee'
 import { icon } from '../shell/icons'
 import { micSettings } from '../shell/mic-settings'
+import { block, blockedPeople, type Blocked } from '../shell/direct/threads'
 import { letThrough, readSites } from '../shell/open-link'
 import type { ToolModule } from '../shell/registry'
 import { currentTheme, toggleTheme } from '../shell/theme'
@@ -301,6 +302,20 @@ const tool: ToolModule = {
           ),
         )
       listSites(await readSites())
+      const blBox = el('div', { class: 'stack' })
+      const listBlocked = (people: Blocked[]) =>
+        blBox.replaceChildren(
+          ...(people.length
+            ? [el('div', { class: 'group-label', text: t('Blocked people') }), el('div', { class: 'muted small', text: t('No private message or call of theirs gets here.') })]
+            : []),
+          ...people.map((who) =>
+            el('div', { class: 'row small link-let' }, [
+              el('span', { text: `${who.name} (${who.key.slice(0, 6)})` }),
+              button(t('Unblock'), () => void block(who, false).then(blockedPeople).then(listBlocked), 'ghost small'),
+            ]),
+          ),
+        )
+      listBlocked(await blockedPeople())
 
       const rpNote = el('p', { class: 'muted small', text: t('Off, because this browser asks sites not to track.') })
       const rpJson = el('pre', { class: 'small report-json' })
@@ -348,6 +363,7 @@ const tool: ToolModule = {
           }),
         ]),
         lkBox,
+        blBox,
         el('div', { class: 'group-label', text: t('Relay server (TURN)') }),
         turnStatus,
         turnIn,

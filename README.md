@@ -36,6 +36,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   own devices; the online presence list is opt-in.
 - End-to-end encryption: text and files use a per-session ratchet (forward secrecy);
   audio, video and screen use the browser's DTLS-SRTP.
+- Private: from a person's row, messages, files and calls between the two of you; the rest of the
+  room gets nothing of them.
 - Persistent rooms: chat saved encrypted on public Nostr relays; member link (`#/r/…`)
   reads and posts, read link (`#/v/…`) only reads; either reads all history: treat
   them like passwords. History expires after 90 days; a code room (`#/join/…`) saves

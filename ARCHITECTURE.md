@@ -1991,6 +1991,64 @@ heard at once on the stream that is out, with nothing published again.
 - `scripts/e2e-mic.py` plays speech over a fan and a keyboard into Chromium's fake microphone and
   measures what the other side plays.
 
+### 5.10 Private messages and calls
+
+Two people of a room can write to, send files to and call each other without the others getting or
+learning any of it. It opens from a person's row in the people panel, in a window of its own
+(`src/shell/direct/`) that shares no state with the room's message box: no switch of view can send
+to the wrong place. While it is open the room's box reads "To the whole room", also with one person
+there.
+
+- **Who.** A conversation belongs to an identity key, never to a name; another key under a name
+  already here says so in the window and on the card of a call. Only over a code room or paired
+  devices, never nearby or the online list. A stage view takes none: what rings there rings on
+  somebody's broadcast.
+- **Wire.** Everything goes inside the sealed channel of that pair (5.3): `dm` and its receipt
+  `dok`, `call` with one of the words in `src/core/call-ops.ts`, and `file` with `direct`. A page
+  announces that it has them with `can` after the handshake; to one that does not, the window says
+  that it has to be reloaded, since a page from before would show a private file to its room.
+- **Media.** `addMedia(stream, meta, only)` ties a stream to one peer and its identity key, and
+  `mayGet` in `src/p2p/session.ts` is asked by every function that hands a stream or a sound to a
+  connection, also for whoever joins later. A peer id is the peer's own word, so messages and files
+  ask for the key too. The name of a stream (`with`) goes ahead of it over the sealed channel,
+  because the label Trystero sends beside one is paired with it only by the order of arrival. A
+  stream that names no live call is never played, and none of a call reaches the stage, the studio,
+  the captions, a recording or the AI chat.
+- **The course of a call** (`call.ts`, with no page in it, both ends in `scripts/units-check.mjs`).
+  The microphone opens before the ring, so a refused one rings nobody, and nothing is sent until the
+  answer (`pick`) was confirmed (`on`): an answer that crosses a ring being taken back opens no
+  call. Every tab of the person rings and one gets it. Both pressing Call at once makes one call,
+  the lower id. No answer ends it after 45 s. Leaving the room or closing the page ends it for both.
+  Another microphone goes into the stream that is out, so nothing is negotiated. One that was
+  unplugged shows as off, and the next one opens only at the button: it may hear more of the place.
+- **Against a slip.** Calling takes two presses, the window and Call. The card of a call takes no
+  focus, Answer is off for its first 0.7 s, and it opens the microphone alone: the camera and the
+  screen are only ever started by their own buttons, and a camera is covered at the other side as on
+  the stage (6). Blocking and deleting take a second press. A message written to somebody who is
+  away waits, with a button to take it back.
+- **Against a nuisance.** After a decline, or more than 4 rings in a minute, the next 30 s of rings
+  are declined without a sound and kept as missed, in every tab. Strangers share one such pause,
+  from the end of the last ring of one of them, since an identity key costs nothing. A private file
+  always waits for a yes unless this device wrote to that person, verified them or is paired with
+  them. Blocked people get no answer of any kind, not even a no, and are listed in Settings.
+- **The room during a call.** Its microphone goes silent and stays so afterwards until its owner
+  turns it on, and the message box's microphone button is the call's. The sound of this computer in
+  a shared screen has the other person in it, so it goes silent too, whatever is pressed, unless the
+  Windows program confirmed that it leaves the browser out (5.8) or the browser that it leaves this
+  page out (`restrictOwnAudio`). A call in another tab of the browser does the same, over a Web Lock
+  (`lock.ts`), which falls with its tab.
+- **Who watches this screen.** An arrival says only from whom, and while this screen is shared not
+  that either; the card of a call shows the name at a press, a call that is on names nobody, the
+  list of conversations is closed and the window says that the room may see it. So it is in every
+  tab of the browser, over a Web Lock, since a shared monitor shows them all.
+- **Storage.** The last 500 messages and names of files for each of 50 people, and of 20 strangers,
+  who push out each other and nobody known, in the encrypted store (`threads.ts`), apart from the
+  room history: nothing that replays, saves, copies or links a room reads them. What is copied in
+  the window makes no clipboard card in the room's feed. Deleting is local and says that the other
+  keeps theirs.
+- **Not there yet.** The two have to be in a room at the same time for anything to arrive.
+- `scripts/e2e-direct.py` runs three people and a later joiner and measures who hears what.
+
 ---
 
 ## 6. Messenger: Chat, File, VoIP, Screen-share

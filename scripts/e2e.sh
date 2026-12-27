@@ -129,6 +129,9 @@ run_suite "$PY" scripts/e2e-reports.py
 # 6c. The microphone: what the other side hears under each profile, over the real relays.
 run_suite "$PY" scripts/e2e-mic.py
 
+# 6d. Private messages and calls: what one person gets and the rest of the room does not.
+run_suite "$PY" scripts/e2e-direct.py
+
 # 7. Terminal access: the agent, browser contexts and command-line clients meeting it over
 #    the real relays, under the build's namespace.
 if [ "${E2E_NO_TERM:-0}" != "1" ]; then

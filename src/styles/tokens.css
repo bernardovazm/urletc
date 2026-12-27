@@ -414,6 +414,248 @@ label.row > span {
   padding-inline: 0;
   padding-top: 0.75rem;
 }
+/* Private messages and calls: a window of its own over the page's corner, with a stronger edge than a
+   card, so it is not taken for a part of the room. */
+.direct {
+  position: fixed;
+  inset: auto 1rem calc(1rem + var(--kb-inset, 0px)) auto;
+  z-index: calc(var(--z-modal) - 1);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: min(23rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 5rem);
+}
+.direct .hidden {
+  display: none;
+}
+.direct > div,
+.direct > section {
+  padding: 0.7rem;
+  background: var(--surface);
+  border: 1px solid var(--field-border);
+}
+.direct-ring {
+  position: fixed;
+  inset: 4rem 1rem auto auto;
+  z-index: var(--z-toast);
+  display: none;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: min(20rem, calc(100vw - 2rem));
+  margin: 0;
+  padding: 0.8rem;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--fg);
+}
+.direct-ring.on {
+  display: flex;
+}
+.direct-call {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.direct-ring .who,
+.direct .who {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.direct-ring .who > :first-child,
+.direct .who > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.direct-call .row {
+  flex-wrap: nowrap;
+}
+.direct-call input[type='range'] {
+  flex: 1;
+  min-width: 3rem;
+}
+.direct-media {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.direct-media:empty,
+.direct-media:not(:has(video, button)) {
+  display: none;
+}
+.direct-media video {
+  width: 100%;
+  max-height: 40dvh;
+  background: #000;
+  cursor: zoom-in;
+}
+.direct-own {
+  width: 6rem;
+}
+.direct-talk {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  height: 30rem;
+  min-height: 0;
+}
+.direct-head,
+.direct-box {
+  flex-wrap: nowrap;
+}
+.direct-box textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 8rem;
+  resize: none;
+}
+.direct-feed {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-height: 4rem;
+  overflow: auto;
+}
+.direct-note {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  align-items: flex-start;
+  max-width: 90%;
+}
+.direct-note.me {
+  align-items: flex-end;
+  align-self: flex-end;
+}
+.direct-note .bubble {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.direct-note img.preview {
+  max-width: 100%;
+  max-height: 14rem;
+}
+.direct-file {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.direct-at {
+  gap: 0.35rem;
+}
+.direct-note.me .direct-at {
+  flex-direction: row-reverse;
+}
+/* Seen when the message is pointed at or reached by keyboard; always there on a phone. */
+@media (hover: hover) {
+  .direct-copy {
+    opacity: 0;
+  }
+  .direct-note:hover .direct-copy,
+  .direct-copy:focus-visible {
+    opacity: 1;
+  }
+}
+.direct-event {
+  align-self: center;
+  text-align: center;
+}
+.direct-twin,
+.direct-event.missed {
+  color: var(--warn);
+}
+.direct-menu .armed {
+  color: var(--bg);
+  background: var(--danger);
+}
+.direct-held {
+  gap: 0.25rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.direct-toast {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+}
+.roster-toggle.news {
+  position: relative;
+}
+.roster-toggle.news::before {
+  content: '';
+  position: absolute;
+  bottom: 3px;
+  left: 3px;
+  width: 0.5rem;
+  height: 0.5rem;
+  background: var(--fg);
+  border-radius: 50%;
+}
+.peer .unread,
+.pgroup .unread {
+  min-width: 1.2em;
+  padding: 0 0.3em;
+  font-size: 0.72rem;
+  color: var(--bg);
+  text-align: center;
+  background: var(--fg);
+  border-radius: 1em;
+}
+.direct-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  width: 100%;
+  text-align: start;
+  border-color: transparent;
+}
+.direct-row .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* On a wide page it stands beside the people and the room and covers neither. */
+@media (min-width: 1200px) {
+  body:has(.direct > :not(.hidden)) {
+    --direct-w: 24.5rem;
+  }
+  body:has(.sidebar.open) .direct {
+    right: calc(var(--sidebar-w) + 1rem);
+  }
+  .body > .center {
+    padding-right: var(--direct-w, 0);
+  }
+  body:has(.direct > :not(.hidden)) #toasts {
+    right: calc(var(--direct-w) + 1rem);
+  }
+  body:has(.sidebar.open):has(.direct > :not(.hidden)) #toasts {
+    right: calc(var(--direct-w) + var(--sidebar-w) + 1rem);
+  }
+}
+@media (max-width: 1199px) {
+  body:has(.direct-talk:not(.hidden)) #toasts {
+    top: 4rem;
+    bottom: auto;
+  }
+}
+@media (max-width: 640px) {
+  .direct {
+    inset: auto 0 var(--kb-inset, 0px) 0;
+    width: 100%;
+    max-height: calc(100dvh - 3rem);
+  }
+  .direct-talk {
+    height: min(34rem, 75dvh);
+  }
+}
 /* The question before a link opens: the site in plain sight, the whole address under it. */
 .modal.link-ask {
   max-width: 30rem;

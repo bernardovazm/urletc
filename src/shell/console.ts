@@ -44,6 +44,7 @@ import {
   MonitorUp,
   MousePointerClick,
   PanelRightClose,
+  MessageSquareLock,
   Paperclip,
   Pencil,
   PictureInPicture2,
@@ -105,6 +106,8 @@ import { button, copyText, el, openModal, setLabel, toast, waitingText, type Lab
 import { trackKeyboardInset } from './kb-inset'
 import { linked } from './links'
 import { readSites } from './open-link'
+import type { Direct, DirectHost, Person } from './direct/window'
+import { holdScreen, onCallElsewhere, onScreenElsewhere } from './direct/lock'
 import { openMic, warmMic, type MicLine, type MicOptions } from './mic'
 import { micFill, micLevel } from './mic-level'
 import { micSettings } from './mic-settings'
@@ -1433,6 +1436,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // Set once the message box and the people button exist.
   let onStatus: (connected: number) => void = () => {}
   let peopleBtn: HTMLElement | null = null
+  let direct: Direct | null = null // private messages and calls, once there was one
+  let callElsewhere = false // another tab of this browser is in a private call
+  let screenElsewhere = false // another tab of it shares a screen
   const updateStatus = () => {
     // Say something only when there is something to say. Searching/idle states
     // ("looking for devices...") add noise without information, so the chip hides.
@@ -1598,6 +1604,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           : button(icon(LinkIcon), () => void invitePeer(p), 'icon sm', tr('Connect to {who}: send them your room code so you can message', { who })),
       )
     }
+    if (p.ready && MEDIA_TIERS.includes(tier) && p.pubKeyHex !== ownKeyHex && !stageView)
+      ctl.append(privateButton(p.pubKeyHex, tr('Write to {who} or call them in private', { who })))
     if (p.ready && p.pubKeyHex && !isVerified) ctl.append(button(icon(ShieldCheck), () => verifyPeer(p), 'icon sm', tr('Verify {who} by comparing safety numbers', { who })))
     if (p.deviceId) ctl.append(dropButton(p, tier, who))
     const [word, cls] = peerState(p, tier, pending)
@@ -1625,6 +1633,37 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       ctl,
       ...sounds,
     ])
+  }
+
+  const unreadMark = (n: number): HTMLElement[] => (n ? [el('span', { class: 'unread', text: n > 9 ? '9+' : String(n), title: trp(n, '{n} new', '{n} new') })] : [])
+  const privateButton = (key: string, title: string) =>
+    button([icon(MessageSquareLock), ...unreadMark(watched() ? 0 : (direct?.unread(key) ?? 0))], () => withDirect((d) => d.open(key)), 'icon sm private', title)
+  let privateOpen = true
+  /** The conversations there are, also with people who are in no room now. */
+  const privateRows = (): HTMLElement[] => {
+    const heads = (direct?.heads() ?? []).slice(0, 12)
+    if (!heads.length) return []
+    // Whoever watches this screen would read who talks to whom.
+    const hide = watched()
+    const group = el('details', { class: 'pgroup' }) as HTMLDetailsElement
+    group.open = privateOpen && !hide
+    group.addEventListener('toggle', () => void (hide || (privateOpen = group.open)))
+    group.append(
+      el('summary', { class: 'group-label' }, [icon(ChevronRight, 'xs'), tr('Private messages'), ...unreadMark(heads.reduce((n, h) => n + h.unread, 0))]),
+      ...heads.map((h) => {
+        const here = privatePeople().some((p) => p.key === h.key)
+        return button(
+          [
+            el('span', { class: `dot${here ? ' ok' : ''}`, title: here ? tr('connected') : tr('In no room with you now') }),
+            el('span', { class: 'name', text: h.name }),
+            ...unreadMark(h.unread),
+          ],
+          () => withDirect((d) => d.open(h.key)),
+          'ghost small direct-row',
+        )
+      }),
+    )
+    return [group]
   }
 
   // presence starts open: the group exists to report who is online
@@ -1656,6 +1695,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return
     }
     const merged = mergedPeers()
+    peersBox.append(...privateRows())
     for (const tier of TIER_ORDER) {
       if (!sessions.has(tier)) continue
       const rows = merged.filter((x) => x.tier === tier)
@@ -2944,6 +2984,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           : off
             ? tr('Send the sound of {label} again', { label: tile.label })
             : tr('Mute the sound of {label} for everyone watching', { label: tile.label })
+      if (!off && silentForCall(stream)) {
+        mute.textContent = tr('Silent during your private call')
+        mute.title = tr('Viewers would hear the other person through the sound of this computer. It comes back when the call ends.')
+      }
       mute.classList.toggle('off', off)
       const offered = !mine && !loading && surfaceOf(stream) === 'monitor' && (controlled.sound ? !pcSound?.share?.on() : !!audio && onWindows)
       program.textContent = audio ? tr('Leave programs out') : tr("Share this computer's sound")
@@ -3295,6 +3339,103 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     arr.push([stream, meta])
     pendingStreams.set(peerId, arr)
   }
+  // ---------- private messages and calls (ARCHITECTURE 5.10) ----------
+  const privatePeople = (): Person[] => {
+    const seen = new Set<string>()
+    const out: Person[] = []
+    for (const tier of MEDIA_TIERS)
+      for (const p of rosters.get(tier) ?? []) {
+        if (!p.ready || seen.has(p.peerId) || dropped.has(p.deviceId) || p.pubKeyHex === ownKeyHex) continue
+        seen.add(p.peerId)
+        out.push({
+          key: p.pubKeyHex,
+          peerId: p.peerId,
+          via: tier,
+          name: p.name,
+          deviceId: p.deviceId,
+          verified: verified.has(p.pubKeyHex),
+          own: (rosters.get('personal') ?? []).some((x) => x.pubKeyHex === p.pubKeyHex),
+          can: !!p.direct,
+        })
+      }
+    return out
+  }
+  const directHost: DirectHost = {
+    people: privatePeople,
+    send: (to, m) => sessions.get(to.via as Tier)?.sendDirect(to, m) ?? Promise.resolve(false),
+    sendFile: async (to, file, id) => !!(await sessions.get(to.via as Tier)?.sendFile(file, undefined, { ...to, id }))?.length,
+    publish: (to, stream, meta) => void sessions.get(to.via as Tier)?.addMedia(stream, meta, to),
+    swap: (to, stream, old, track) => sessions.get(to.via as Tier)?.swapSound(stream, old, track),
+    unpublish: (to, stream) => sessions.get(to.via as Tier)?.removeMedia(stream),
+    callChanged: () => syncPrivate(),
+    covered: (from) => !!needsCover(from.peerId),
+    uncover: (from) => void shownFrom.add(needsCover(from.peerId) ?? from.key),
+    screenShared: () => watched(),
+    captureScreen: screenCapture ? captureScreen : null,
+    changed: () => {
+      renderRoster()
+      updateStatus()
+      const n = (direct?.heads() ?? []).reduce((sum, h) => sum + h.unread, 0)
+      peopleBtn?.classList.toggle('news', n > 0)
+    },
+    attention: markActivity,
+    async copy(text) {
+      await navigator.clipboard.writeText(text)
+      lastClipboardSig = clipboardSignature(await readClipboardIfGranted())
+    },
+  }
+  let directRun: Promise<Direct> | null = null
+  /** In the order they came, also while the window is still loading. */
+  const withDirect = (then: (d: Direct) => void): void => {
+    if (direct) return then(direct)
+    directRun ??= import('./direct/window').then((m) => m.mountDirect(directHost)).then((d) => (direct = d))
+    void directRun.then(then, () => {
+      directRun = null
+      toast(tr('Private messages could not be loaded. Reload the page and try again.'))
+    })
+  }
+  const inPrivate = () => callElsewhere || !!direct?.inCall()
+  const guardTab = () => setTransientGuard(localStreams.size > 0 || !!direct?.inCall())
+  /** What is private says less while others watch this screen, which shows every tab. */
+  const watched = () => screenElsewhere || localScreens().length > 0
+  const screenSeen = () => {
+    holdScreen(localScreens().length > 0)
+    if (!direct) return
+    direct.peopleChanged()
+    renderRoster()
+  }
+  const ROOM_MIC_OFF = () => tr('The microphone of the room stays off while you are in a private call.')
+  let wasInPrivate = false
+  let mutedForCall = false
+  /** The room hears neither side of a private call. The microphone does not come back by itself when
+   *  it ends: what is said in the first moments after it is not meant for the room either. */
+  function syncPrivate(): void {
+    const on = inPrivate()
+    if (on !== wasInPrivate) {
+      wasInPrivate = on
+      if (on && localTracksOf('audio').some((t) => t.enabled)) {
+        mutedForCall = true
+        setLocalEnabled('audio', false)
+      } else if (!on && mutedForCall) {
+        mutedForCall = false
+        if (localTracksOf('audio').length) toast(tr('The call is over. Your microphone in the room is still off.'), 6000)
+      }
+      for (const s of localScreens()) applySound(s)
+      syncVoices()
+      syncControls()
+      guardTab()
+    }
+    syncMediaButtons()
+  }
+  onScreenElsewhere((on) => {
+    screenElsewhere = on
+    screenSeen()
+  })
+  onCallElsewhere((on) => {
+    callElsewhere = on
+    syncPrivate()
+  })
+
   function flushPendingStreams() {
     for (const [peerId, streams] of pendingStreams) {
       if (!mergedPeers().some((x) => x.peer.peerId === peerId && x.peer.ready)) continue
@@ -3408,7 +3549,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // `live-toggle` keeps these two on screen when an expanded stage hides the rest of the
   // composer (tokens.css): a running mic has to stay mutable during a share. Stopping is
   // left to the topbar's screen button and each of your own tiles' stop control.
-  const micToggle = button(icon(Mic), () => setLocalEnabled('audio', !localTracksOf('audio').some((t) => t.enabled)), 'icon live-toggle', tr('Mute your microphone'))
+  const micToggle = button(
+    icon(Mic),
+    () => {
+      // In a private call this is that call's microphone: whoever reaches for it wants not to be heard.
+      const off = direct?.muted() ?? null
+      if (off !== null) direct!.mute(!off)
+      else setLocalEnabled('audio', !localTracksOf('audio').some((t) => t.enabled))
+    },
+    'icon live-toggle',
+    tr('Mute your microphone'),
+  )
   const showMicLevel = micLevel(micToggle)
   const camToggle = button(icon(Video), () => setLocalEnabled('video', !localTracksOf('video').some((t) => t.enabled)), 'icon live-toggle', tr('Turn your camera off'))
   const micStart = button(
@@ -3453,18 +3604,26 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   function syncMediaButtons(): void {
     const a = localTracksOf('audio')
     const v = localTracksOf('video')
-    const aOn = a.some((t) => t.enabled)
+    const calling = direct?.muted() ?? null
+    const aOn = calling === null ? a.some((t) => t.enabled) : !calling
     const vOn = v.some((t) => t.enabled)
-    micToggle.classList.toggle('hidden', !a.length)
+    micToggle.classList.toggle('hidden', !a.length && calling === null)
     camToggle.classList.toggle('hidden', !v.length)
-    micMore.classList.toggle('hidden', !a.length)
-    micStart.classList.toggle('hidden', !!a.length)
+    micMore.classList.toggle('hidden', !a.length && calling === null)
+    micStart.classList.toggle('hidden', !!a.length || calling !== null)
     camStart.classList.toggle('hidden', !!v.length)
     stopAll.classList.toggle('hidden', !localStreams.size)
     setLabel(micToggle, aOn ? [icon(Mic), micFill()] : icon(MicOff))
     showMicLevel(a)
     setLabel(camToggle, icon(vOn ? Video : VideoOff))
-    micToggle.title = aOn ? tr('Mute your microphone') : tr('Unmute your microphone')
+    micToggle.title =
+      calling !== null
+        ? aOn
+          ? tr('Mute your microphone in the private call')
+          : tr('Unmute your microphone in the private call')
+        : aOn
+          ? tr('Mute your microphone')
+          : tr('Unmute your microphone')
     camToggle.title = vOn ? tr('Turn your camera off') : tr('Turn your camera on')
     micToggle.setAttribute('aria-label', micToggle.title)
     camToggle.setAttribute('aria-label', camToggle.title)
@@ -3479,6 +3638,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  This is the single publish path for both the composer buttons and the Studio tool. */
   async function publishLocal(kind: SourceKind, opts: LiveOptions = {}): Promise<void> {
     if (stageView) return // a chromeless stage viewer never publishes
+    if (kind !== 'screen' && inPrivate() && !opts.off?.includes('audio')) return toast(ROOM_MIC_OFF(), 5000)
     const before = stops
     let line: MicLine | null = null
     if (kind !== 'screen') {
@@ -3494,6 +3654,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (stops !== before) return stream.getTracks().forEach((t) => t.stop())
     for (const t of stream.getTracks()) if (opts.off?.includes(t.kind)) t.enabled = false
     if (opts.off?.includes('audio')) line?.mute(true)
+    // A private call can have begun while the browser asked.
+    if (line && inPrivate()) {
+      for (const t of stream.getAudioTracks()) t.enabled = false
+      line.mute(true)
+    }
     if (line) micLines.set(stream, line)
     // Receivers name a source from their own roster, in their own language. The label on the
     // wire is for a client that shows it as sent: English, naming this device in the third person.
@@ -3510,7 +3675,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       applySound(stream)
       if (!pcSound && toolCode() && (await getItem('pc-sound'))) await startPcSound(stream)
     }
-    setTransientGuard(true) // a live source dies with the tab, so closing it asks first
+    guardTab() // a live source dies with the tab, so closing it asks first
+    if (kind === 'screen') screenSeen()
     const targets = mediaTiers()
     for (const s of targets) await s.addMedia(stream, meta)
     const tile = addStageTile({ peerId: null, kind, label: sourceLabel(null, kind), stream, localMuted: true })
@@ -3615,10 +3781,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const liveSound = (stream: MediaStream) => stream.getAudioTracks().find((t) => t.readyState === 'live')
   function applySound(stream: MediaStream): void {
     const { by, muted } = soundOf(stream)
-    const heard = !muted && (by === 'browser' || (pcSound?.stream === stream && !!pcSound.share?.on()))
+    const heard = !muted && !silentForCall(stream) && (by === 'browser' || (pcSound?.stream === stream && !!pcSound.share?.on()))
     for (const t of stream.getAudioTracks()) t.enabled = heard
   }
-  const playsVoices = () => stageTiles.some((t) => t.peerId !== null && !t.media.muted && t.stream.getAudioTracks().length > 0)
+  /** In a private call the sound of this computer has the other person in it, unless what captures it
+   *  is known to leave that out. No button and no new share lifts this. */
+  const silentForCall = (stream: MediaStream): boolean => {
+    if (!inPrivate()) return false
+    if (soundOf(stream).by === 'program') return !pcSound?.share?.browserOut()
+    const settings = liveSound(stream)?.getSettings() as { restrictOwnAudio?: boolean } | undefined
+    return callElsewhere || (surfaceOf(stream) !== 'browser' && settings?.restrictOwnAudio !== true)
+  }
+  const playsVoices = () => inPrivate() || stageTiles.some((t) => t.peerId !== null && !t.media.muted && t.stream.getAudioTracks().length > 0)
   function syncVoices(): void {
     pcSound?.share?.sync()
   }
@@ -3896,6 +4070,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  disappear and come back. Flipping `enabled` keeps the transport and the id; you go
    *  quiet/black. Returns the new on-state. */
   function setLocalEnabled(k: 'audio' | 'video', on: boolean): void {
+    if (k === 'audio' && on && inPrivate()) return toast(ROOM_MIC_OFF(), 5000)
     for (const t of localTracksOf(k)) t.enabled = on
     if (k === 'audio') {
       captions?.handle.setEnabled(on)
@@ -3916,7 +4091,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     localStreams.delete(stream)
     micLines.delete(stream)
     void watchOwnScreen()
-    setTransientGuard(localStreams.size > 0)
+    guardTab()
+    screenSeen()
     for (const t of stageTiles.filter((t) => t.peerId === null && t.stream === stream)) removeStageTile(t)
     syncMediaButtons()
   }
@@ -4489,6 +4665,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     else if (ai.length && (!to.length || !aiChat?.shares())) ta.placeholder = tr('Ask {name} about this page, or anything', { name: ai[0] })
     else if (!p2pReady) ta.placeholder = tr('Type, or / for tools')
     else if (!to.length) ta.placeholder = tr('Message your devices, or type / for tools')
+    // Beside a private window this box must not read like that one, also with one person in the room.
+    else if (direct?.showing()) ta.placeholder = tr('To the whole room: {names}', { names: names(to, ai) })
     else if (near.length && (rest.length || ai.length)) ta.placeholder = tr('Message {names} and, nearby, {others}', { names: names(rest, ai), others: names(near) })
     else if (near.length) ta.placeholder = tr('Message {names} (nearby), or type / for tools', { names: names(near) })
     else if (ai.length) ta.placeholder = tr('Message {names}', { names: names(to, ai) })
@@ -4914,6 +5092,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       noteArrivals()
       flushPendingStreams()
       settleInvites()
+      direct?.peopleChanged()
       renderRoster()
       relabelTiles()
       syncAudience()
@@ -4970,6 +5149,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // identity key is already connected on another tier; a new channel on this tier, or
     // another key under the same name, still prints.
     onSystem: (t, about) => {
+      // Private: its line belongs in that conversation, if it is open.
+      if (about?.direct) return direct?.said(about.direct, t)
       const key = about?.secureWith
       const elsewhere = (other: Tier, list: RosterPeer[]) => other !== tier && BROADCAST_TIERS.includes(other) && list.some((p) => p.ready && p.pubKeyHex === key)
       if (key && [...rosters].some(([other, list]) => elsewhere(other, list))) {
@@ -4982,8 +5163,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       else if (about?.warn) sys(t, TriangleExclamationPoint)
       else sys(t, undefined, 'quiet')
     },
+    onDirect: (peerId, key, m) => {
+      if (droppedKeys().has(key) || key === ownKeyHex) return
+      withDirect((d) => d.signal({ key, peerId, via: tier }, m))
+    },
+    onFileProgress: (id, _name, done, total) => direct?.fileMoved(id, done, total),
     onFileOffer: (o) => {
       if (dropped.has(o.from)) return
+      if (o.direct) return withDirect((d) => d.offer(o.pubKeyHex, o))
       const accept = () =>
         o.accept().catch(() => {
           toast(tr('{who} left before the file could be sent.', { who: senderLabel(o.from) }))
@@ -5005,13 +5192,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (verified.has(o.pubKeyHex)) void accept().then((ok) => ok || ask())
       else ask()
     },
+    onFileOver: (id, refused) => direct?.fileOver(id, refused),
     onFileOfferEnd: (peerId, id) => {
+      direct?.offerEnd(id)
       const key = `${peerId}:${id}`
       offerCards.get(key)?.closest('.feed-item')?.remove()
       offerCards.delete(key)
     },
     onFileReceived: (f) => {
       if (dropped.has(f.from)) return
+      if (f.direct) return withDirect((d) => d.file(f.direct!, f))
       remember({ id: f.id, deviceId: f.from, name: senderLabel(f.from), text: f.name, ts: Date.now(), kind: 'file', size: f.size, tier, room: histRoom })
       // The card owns the blob URL: the session hands it over and never revokes it, so a
       // Download link keeps working after the room that delivered the file is left.
@@ -5028,6 +5218,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // same public IP, and a 'screen' one would take over the stage.
     onPeerStream: (peerId, stream, meta) => {
       if (!MEDIA_TIERS.includes(tier)) return
+      // A call's stream never reaches the stage, where the studio, the captions and a recording are.
+      const labelled = typeof (meta as { call?: unknown } | null | undefined)?.call === 'string'
+      const from = { key: rosters.get(tier)?.find((p) => p.peerId === peerId)?.pubKeyHex ?? '', peerId, via: tier }
+      if (direct?.stream(from, stream, labelled) || labelled) return
       streamTier.set(stream, tier)
       maybeAttachStream(peerId, stream, meta)
     },
@@ -5056,6 +5250,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     onPeerLeave: (peerId) => {
       transports.delete(transportKey(tier, peerId)) // the session reports a broken transport ahead of this
       dropHistoryPrompt(peerId)
+      direct?.gone({ peerId, via: tier })
       if (!isPresent(peerId)) dropPeerMedia(peerId)
       renderRoster()
       updateStatus()
@@ -5139,6 +5334,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         primary: tier === 'personal',
         presenceOnly: tier === 'presence',
         allowHistory: HISTORY_TIERS.includes(tier),
+        // Not in a stage view: what rings there rings on somebody's broadcast.
+        allowDirect: MEDIA_TIERS.includes(tier) && !stageView && !logView,
         askFiles: tier === 'nearby',
         ownDevices: tier === 'personal',
         stillWanted: () => !offline,
@@ -5183,6 +5380,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const s = sessions.get(tier)
     if (!s) return
     const held = (rosters.get(tier) ?? []).map((p) => p.peerId)
+    const told = direct?.leaving(tier)
     sessions.delete(tier)
     rosters.delete(tier)
     // A tier that was left has no connections to be in trouble, and a code room is usually
@@ -5196,8 +5394,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // reaches would stay on the stage on its last frame.
     for (const id of held) if (!onMediaTier(id)) dropPeerMedia(id)
     if (MEDIA_TIERS.includes(tier)) dropTierMedia(tier)
+    direct?.peopleChanged()
     renderRoster()
     updateStatus()
+    await told
     await s.leave()
   }
 
@@ -5566,7 +5766,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   function dropPeer(p: RosterPeer, tier: Tier): void {
+    direct?.hangUp(p.pubKeyHex)
     if (p.deviceId) dropped.add(p.deviceId)
+    direct?.peopleChanged()
     void withdrawInvites((pend) => pend.peerId === p.peerId)
     dismissInvite(p.peerId)
     dropPeerMedia(p.peerId)
@@ -6568,6 +6770,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // roster plus the two controls above it, collapsed by default everywhere (the people
   // button opens it).
   void readSites()
+  // The conversations of before show in the people panel, and what waits in them goes.
+  if (!stageView && !logView) void getItem<unknown[]>('direct').then((had) => had?.length && withDirect(() => renderRoster()))
   let sidebarOpen = (await getItem<boolean>('sidebar-open')) ?? false
   const setSidebarOpen = (v: boolean) => {
     sidebarOpen = v

@@ -6705,8 +6705,11 @@ with sync_playwright() as p:
     pin_toggle('Share screen').click()
     pp.wait_for_timeout(400)
     check('pin: Share screen comes off the bar when unpinned', pin_ids() == [], str(pin_ids()))
+    check('pin: Studio waits behind Show more tools', pin_toggle('Studio').count() == 0)
+    pp.locator('.menu.tool-grid .tool-more').click()
     pin_toggle('Studio').click()
     pp.wait_for_timeout(500)
+    pp.locator('.menu.tool-grid .tool-more').click()
     pp.keyboard.press('Escape')
     pp.wait_for_timeout(300)
     check('pin: pinning Studio from the launcher puts it on the bar', pin_ids() == [av_id], str(pin_ids()))
@@ -10117,12 +10120,14 @@ with sync_playwright() as p:
     # Newest first: the boot text is the oldest read.
     check('clipboard history: the text and the image it read are both kept, the boot text last',
           bool(poll_page(gpg, lambda: _hentries.count() >= 2 and _htext.count() == 1, 10))
-          and _hist.locator('img.clip-thumb').count() == 1 and CLIP_TEXT in _hentries.last.inner_text(),
-          _hist.inner_text()[:200] if _hist.count() else 'no history list')
+          and _hist.locator('img.clip-thumb').count() == 1 and CLIP_TEXT in _hentries.last.text_content(),
+          _hist.text_content()[:200] if _hist.count() else 'no history list')
     _hn = _hentries.count()
-    check('clipboard history: the count says how many are saved',
-          gpg.locator(CLIP_TOOL + ' .clip-history-head').inner_text().find(f'{_hn} saved on this device') >= 0,
-          gpg.locator(CLIP_TOOL + ' .clip-history-head').inner_text()[:120])
+    _hfold = gpg.locator(CLIP_TOOL + ' .clip-fold > summary')
+    check('clipboard history: folded, it says how many are saved',
+          not _hist.is_visible() and f'{_hn} saved on this device' in _hfold.inner_text(), _hfold.inner_text()[:120])
+    _hfold.click()
+    check('clipboard history: a press opens it', bool(poll_page(gpg, _hist.is_visible, 5)))
     if _htext.count() == 1:
         _htext.locator('button[title="Copy this again"]').click()
         check('clipboard history: Copy again puts the old text back on the clipboard',
@@ -10149,8 +10154,9 @@ with sync_playwright() as p:
           _off_text in feed_text(gpg) and _hentries.count() == 0 and 'History is off.' in _hist.inner_text(),
           f'{_hentries.count()} entries; {_hist.inner_text()[:80]!r}')
     gpg.reload()
-    gpg.wait_for_selector(CLIP_TOOL + ' .clip-history', timeout=30000)
+    gpg.wait_for_selector(CLIP_TOOL + ' .clip-fold', timeout=30000)
     gpg.wait_for_timeout(1500)
+    check('clipboard history: left open, it is open after a reload', _hist.is_visible())
     _keep = gpg.locator(CLIP_TOOL + ' label', has_text='Keep a history').locator('input[type=checkbox]')
     check('clipboard history: off stays off across a reload, with nothing recorded',
           not _keep.is_checked() and _hentries.count() == 0, f'checked={_keep.is_checked()} entries={_hentries.count()}')

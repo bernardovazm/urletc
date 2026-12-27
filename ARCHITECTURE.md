@@ -328,8 +328,10 @@ therefore progressive enhancement rather than one-tap-only:
   4 MiB each. A repeat moves to the top instead of adding a line; images are told apart by the
   SHA-256 of their bytes. It is on by default and switched off on the card itself, which also
   deletes one entry or, with two presses, all of them: whatever was copied is kept, passwords
-  included. The card also carries the auto-OCR choice Settings holds: read (the default), read
-  and copy, which puts the text over the picture on the clipboard, or off with a Run OCR button.
+  included. The entries are under a line with their count that starts folded and stays as it was
+  left (`history-open`). The card also carries the auto-OCR choice Settings holds: read (the
+  default), read and copy, which puts the text over the picture on the clipboard, or off with a
+  Run OCR button.
 - One Clipboard card shows everything: the console hands it what is pasted (`handPasted`, the
   `wt:pasted` event), into the message box included, so a paste adds nothing else to the feed. A
   room's code or urletc's own link pasted into the box opens nothing. Closed with its delete

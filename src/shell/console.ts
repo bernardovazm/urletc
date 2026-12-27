@@ -4532,7 +4532,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const more = button(
         [
           el('span', { text: moreTools ? tr('Show fewer tools') : tr('Show more tools') }),
-          ...(moreTools ? [] : [el('span', { class: 'muted small', text: tr('For working with text, code, links and files') })]),
+          ...(moreTools ? [] : [el('span', { class: 'muted small', text: tr('For text, code, links, files and live video') })]),
         ],
         () => {
           moreTools = !moreTools

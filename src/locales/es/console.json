@@ -624,7 +624,6 @@
   "See the tools": "Ver las herramientas",
   "Show more tools": "Mostrar más herramientas",
   "Show fewer tools": "Mostrar menos herramientas",
-  "For working with text, code, links and files": "Para trabajar con texto, código, enlaces y archivos",
   "Control": "Controlar",
   "Use the mouse and keyboard of the computer in {label}": "Usar el ratón y el teclado del equipo en {label}",
   "Stop control": "Terminar control",
@@ -706,5 +705,6 @@
   "To: {who}. Choose who gets it": "Para: {who}. Elegir quién lo recibe",
   "Write only to {who}, or call them": "Escribir solo a {who}, o llamar",
   "Write to everyone again": "Volver a escribir a todos",
-  "{name} speaks only to others now.": "{name} ahora habla solo a otras personas."
+  "{name} speaks only to others now.": "{name} ahora habla solo a otras personas.",
+  "For text, code, links, files and live video": "Para texto, código, enlaces, archivos y video en vivo"
 }

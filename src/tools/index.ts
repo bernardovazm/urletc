@@ -391,6 +391,7 @@ export function registerBuiltins(): void {
       return t('camera microphone screen share record obs')
     },
     category: 'p2p',
+    more: true,
     version: '0.1.0',
     icon: Clapperboard,
     source: 'builtin',

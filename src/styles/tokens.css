@@ -1294,6 +1294,25 @@ details.card > .card-body {
   margin-top: 0.25rem;
 } /* inline affordances under a bubble (e.g. Join code) */
 /* The Clipboard tool's history: when, what, copy again, delete. */
+.clip-fold {
+  margin-top: 0.75rem;
+}
+.clip-fold > summary {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  list-style: none;
+  cursor: pointer;
+}
+.clip-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.clip-fold > summary > .ico {
+  transition: transform 0.12s;
+}
+.clip-fold[open] > summary > .ico {
+  transform: rotate(90deg);
+}
 .clip-history-head {
   align-items: center;
   margin-top: 0.75rem;

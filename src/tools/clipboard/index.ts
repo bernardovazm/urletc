@@ -1,4 +1,4 @@
-import { Copy, Trash } from 'lucide'
+import { ChevronRight, Copy, Trash } from 'lucide'
 import { detectItems, kindIcon, kindLabel, PASTED_EVENT, takePasted, type Detected } from '../../core/clipboard'
 import { toHex } from '../../core/crypto'
 import { locale, t, tp } from '../../core/i18n'
@@ -32,6 +32,7 @@ import {
 const cleanups = new WeakMap<HTMLElement, Array<() => void>>()
 
 const WATCH_KEY = 'watch-on-focus'
+const HISTORY_OPEN_KEY = 'history-open'
 
 /**
  * Detected clipboard content, only where clipboard-read is already granted.
@@ -124,6 +125,10 @@ const tool: ToolModule = {
     })
     let entries = await loadHistory().catch(() => [] as HistoryEntry[])
     const histList = el('div', { class: 'stack clip-history' })
+    // Folded until somebody looks for something in it, and then as it was left.
+    const hist = el('details', { class: 'clip-fold' }) as HTMLDetailsElement
+    hist.open = (await ctx.storage.get<boolean>(HISTORY_OPEN_KEY).catch(() => false)) === true
+    hist.addEventListener('toggle', () => void ctx.storage.set(HISTORY_OPEN_KEY, hist.open).catch(() => {}))
     const histCount = el('span', { class: 'muted small' })
     // Two presses, as a feed card's delete: one stray click would take the whole list.
     let clearArmed = false
@@ -270,11 +275,13 @@ const tool: ToolModule = {
       el('p', { class: 'muted', text: t('Auto-reads on supported browsers once permission is granted; otherwise paste or scan.') }),
       status,
       results,
+      hist,
+    )
+    hist.append(
+      el('summary', {}, [icon(ChevronRight, 'xs'), el('strong', { text: t('History') }), histCount]),
       el('div', { class: 'row clip-history-head' }, [
-        el('strong', { text: t('History') }),
-        histCount,
-        el('span', { class: 'spacer' }),
         el('label', { class: 'row small' }, [keep, el('span', { text: t('Keep a history') })]),
+        el('span', { class: 'spacer' }),
         clearBtn,
       ]),
       histList,

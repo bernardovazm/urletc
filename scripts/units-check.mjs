@@ -31,7 +31,7 @@ const bundle = await rolldown({
         id === '\0address'
           ? "export const url = '', calls = {}; export default ''"
           : id === '\0entry'
-          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/mic.ts', 'workers/voice-core.ts']
+          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/ai/memory-core.ts', 'shell/mic.ts', 'workers/voice-core.ts']
               .map((f) => `export * from ${JSON.stringify(new URL(`../src/${f}`, import.meta.url).pathname)}`)
               .join('\n')
           : null,
@@ -60,6 +60,10 @@ const {
   micSound,
   Denoiser,
   nextTime,
+  change,
+  changesOf,
+  takeNotes,
+  holdsSecret,
   addresses,
   linked,
   prose,
@@ -105,6 +109,7 @@ for (const [name, [before, secret, after]] of Object.entries(secrets)) {
 }
 check('redact: the room code in any case, as a word', redact('Code AB12CD34, not xab12cd34x', ['ab12cd34']).text === 'Code [room code hidden], not xab12cd34x')
 const plain = 'It used 4096 tokens: 3 passes. See https://example.com:8080/a@b and the password manager.'
+check('redact: a stored key that is not in it counts as nothing left out', redact(plain, [], ['stored-key-0123']).hidden === 0)
 check('redact: ordinary text stays', redact(plain, []).text === plain, redact(plain, []).text)
 const body = `${'x'.repeat(2390)} DB_PASSWORD=${long} ${'y'.repeat(9000)}`
 check('redact: before a cut, a secret at the cut is gone whole', !clip(redact(body, []).text, 4000).includes(long.slice(0, 8)))
@@ -787,6 +792,44 @@ for (const [host, site] of [
     check('routine: every hour, also in the one that comes twice', t === Date.UTC(2026, 10, 1, 7), new Date(t).toISOString())
   }
   is('only when Run is pressed', next(at(2027, 0, 5, 8, 0), { every: 'press' }), 'never')
+}
+
+// ---------- what the AI chat keeps of a room ----------
+{
+  const block = (...lines) => ['```memory', 'room memory', ...lines, '```'].join('\n')
+  const now = 1_800_000_000_000
+  const keep = (notes, lines, seen = '') => {
+    const m = { ts: 0, next: notes.length + 1, notes: notes.map((text, i) => ({ n: i + 1, text, ts: now - 1000 + i })) }
+    const [part] = parts(block(...lines))
+    const out = change(m, changesOf(part.code), seen, now)
+    return `${m.notes.map((x) => `${x.n} ${x.text}`).join(' | ')} / ${out.kept.length} ${out.gone}`
+  }
+  const is = (what, got, want) => check(`memory: ${what}`, got === want, got)
+  is('a line is a note, with its bullet or without', keep([], ['- One thing', 'Another thing']), '1 One thing | 2 Another thing / 2 0')
+  is('#n takes the place of a note, its date left out', keep(['Port 80', 'Two'], ['#1 (2026-12-27) Port 81']), '1 Port 81 | 2 Two / 1 0')
+  is('#n alone removes one, and so does saying so', keep(['One', 'Two', 'Three'], ['#1', '#3 (removed)', '#9']), '2 Two / 0 2')
+  is('a number that no note ever had is part of what is said', keep(['One'], ['#482 is the pull request for the login']), '1 One | 2 #482 is the pull request for the login / 1 0')
+  is('the same again is not kept', keep(['The door is blue.'], ['the door is  blue', '- The door is blue']), '1 The door is blue. / 0 0')
+  is('one that says more takes the place of the shorter', keep(['The door is blue'], ['The door is blue and locked']), '2 The door is blue and locked / 1 0')
+  is('one that differs in a word stays beside it', keep(['Port 80 is for the desk'], ['Port 80 is for the lab']), '1 Port 80 is for the desk | 2 Port 80 is for the lab / 1 0')
+  is('what the page says anyway is not kept', keep([], ['Ana: hello there', 'Something else'], '<message from="Ana">Hello, there</message>\nAna hello there'), '1 Something else / 1 0')
+  is('but a note that is put right stays, whatever the page says', keep(['Port 80'], ['#1 Port 81'], 'Port 81'), '1 Port 81 / 1 0')
+  is('the oldest go past 40', keep(Array.from({ length: 40 }, (_, i) => `Note number ${i}x`), ['A new one']).split(' | ').at(0), '2 Note number 1x')
+  is('a line that begins with # and no number is a note', keep([], ['#general is the channel', '#1st floor']), '1 #general is the channel | 2 #1st floor / 2 0')
+  const answer = `Done.\n\n\`\`\`sh\nls\n\`\`\`\n${block('One')}`
+  const spoken = (text) => takeNotes(text).words
+  is('an answer is shown and sent without the block', spoken(answer), 'Done.\n\n```sh\nls\n```')
+  is('and without one that lost its name', spoken('Yes.\n~~~text\nRoom memory\nOne\n~~~\nBye'), 'Yes.\nBye')
+  is('a file about memory is no note', spoken('```\nmemory: 8 GB\n```'), '```\nmemory: 8 GB\n```')
+  const file = '```text\nRoom memory\nkeep\n```\nand\n'
+  is('nor is a file that begins with the title, ahead of the block', spoken(file + block('One')), file.trim())
+  is('while it comes, no beginning of it shows', ['`', '`', '`', '', '\n', 'r', 'oom mem', 'ory', '\nOne'].map((_, i, all) => spoken(`Yes.\n${all.slice(0, i + 1).join('')}`).replace(/\n`{1,2}$/, '')).join('|'), Array(9).fill('Yes.').join('|'))
+  is('and other code shows as it comes', spoken('Yes.\n```\nrm'), 'Yes.\n```\nrm')
+  const secret = (s) => (holdsSecret(s, ['abc123']) ? 'secret' : 'fine')
+  for (const s of ['A senha do wifi: hunter2hunter2', 'La contraseña del router es R0uter!', 'The wifi password is sunflower', 'O PIN é 4821', 'chave da API = 9f8e7d', 'The room is ABC123', 'password=abcd'])
+    is(`never kept: ${s}`, secret(s), 'secret')
+  for (const s of ['The passwords are in KeePass', 'The password is kept in KeePass on the desk', 'La clave es usar WSL', 'A palavra-chave: urgente', 'Pinned to version 4', 'The token bucket holds ten'])
+    is(`kept: ${s}`, secret(s), 'fine')
 }
 
 // ---------- the sound of a share ----------

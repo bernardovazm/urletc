@@ -53,9 +53,13 @@ export interface SettingsHost {
   pickSite(name: string): Promise<void>
   setShare(on: boolean): void
   setPlain(on: boolean): void
+  /** Whether it reads one of the sources. */
+  setOn(id: SourceId, on: boolean): void
   /** Something changed that the bar or a command's buttons show. */
   changed(): void
   peek(): void
+  /** Opens the room's memory; `closed` when that closes. */
+  memory(closed: () => void): void
 }
 
 /** Where a question goes, in one sentence. */
@@ -363,8 +367,7 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
         const b = button(
           [SOURCE_LABEL[id](), ...(n[id] !== undefined ? [el('span', { class: 'ai-count', text: String(n[id]) })] : [])],
           () => {
-            state.on[id] = !state.on[id]
-            void setItem('ai-sources', state.on)
+            h.setOn(id, !state.on[id])
             renderSources()
           },
           `ai-chip${state.on[id] ? ' on' : ''}`,
@@ -437,7 +440,10 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
       'ai-text-only',
     ),
     el('p', { class: 'muted small', text: t('Room codes, links that carry a key, passwords and keys are left out.') }),
-    el('div', { class: 'row tight' }, [button(t('See what is sent'), h.peek, 'ghost small ai-peek-open')]),
+    el('div', { class: 'row tight' }, [
+      button(t('See what is sent'), h.peek, 'ghost small ai-peek-open'),
+      button(t('Memory of this room'), () => h.memory(renderSources), 'ghost small ai-memory-open'),
+    ]),
   )
   ;(m.box.querySelector<HTMLElement>(at) ?? m.box).focus()
 }

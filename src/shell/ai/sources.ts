@@ -8,16 +8,26 @@ import { clip, readCard, redact, stripAnsi, wrap, type Section } from './context
 import { plainPart } from './plain'
 import type { AiHost } from './types'
 
-export type SourceId = 'cards' | 'people' | 'computers' | 'nearby' | 'clipboard' | 'history' | 'terminals'
+export type SourceId = 'cards' | 'people' | 'computers' | 'memory' | 'nearby' | 'clipboard' | 'history' | 'terminals'
 // Other people's nearby messages, the clipboard and its history, and what terminals show can
 // hold anything, passwords included: each is sent only once switched on.
-export const SOURCE_DEFAULTS: Record<SourceId, boolean> = { cards: true, people: true, computers: true, nearby: false, clipboard: false, history: false, terminals: false }
+export const SOURCE_DEFAULTS: Record<SourceId, boolean> = {
+  cards: true,
+  people: true,
+  computers: true,
+  memory: true,
+  nearby: false,
+  clipboard: false,
+  history: false,
+  terminals: false,
+}
 export const SOURCE_IDS = Object.keys(SOURCE_DEFAULTS) as SourceId[]
 
 export const SOURCE_LABEL: Record<SourceId, () => string> = {
   cards: () => t('Cards'),
   people: () => t('Room'),
   computers: () => t('Computers'),
+  memory: () => t('Memory'),
   nearby: () => t('Nearby messages'),
   clipboard: () => t('Clipboard'),
   history: () => t('Clipboard history'),
@@ -27,6 +37,7 @@ export const SOURCE_TITLE: Record<SourceId, () => string> = {
   cards: () => t('The tool cards, files and messages in the feed'),
   people: () => t('The kind of room and the names in it, never its code'),
   computers: () => t("The computers in the room's Shells, by name and system"),
+  memory: () => t('What earlier chats in this room kept for the next ones. Off, nothing is added either.'),
   nearby: () => t('Messages from people nearby or online, who are not in your room'),
   clipboard: () => t('What is on the clipboard when you send'),
   history: () => t("The Clipboard tool's history on this device"),
@@ -47,8 +58,8 @@ function pageLine(): string {
 }
 
 /** The page as tagged blocks, or in plain words with `plain`, newest cards first within `budget`
- *  characters, and how many secrets were left out. `clipboard` was read inside the click that
- *  sent, where every browser allows it. */
+ *  characters, and how many secrets were left out. `lasting` is what of it a later chat reads too.
+ *  `clipboard` was read inside the click that sent, where every browser allows it. */
 export async function gather(o: {
   host: AiHost
   on: Record<SourceId, boolean>
@@ -60,7 +71,7 @@ export async function gather(o: {
   budget: number
   clipboard: Promise<string | null> | null
   plain: boolean
-}): Promise<{ parts: string[]; hidden: number }> {
+}): Promise<{ parts: string[]; lasting: string; hidden: number }> {
   const { host, on, computers, runners, plain } = o
   const say = plain ? plainPart : wrap
   const codes = host.codes()
@@ -127,5 +138,7 @@ export async function gather(o: {
   const out = fixed.map(say)
   if (left) out.push(plain ? t('Older things on my page are left out, for length.') : `<note>${left} older feed items were left out for length.</note>`)
   out.push(...feed)
-  return { parts: out.filter(Boolean), hidden }
+  const passing = ['clipboard', 'clipboard_history', 'terminal']
+  const lasting = [...fixed.filter((s) => !passing.includes(s.tag)).map((s) => s.body), ...feed].join('\n\n')
+  return { parts: out.filter(Boolean), lasting, hidden }
 }

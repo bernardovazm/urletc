@@ -14,6 +14,7 @@ const fence = (text: string): string => {
 const LEAD: Record<string, (a: Record<string, string>) => string> = {
   room: () => t('In the room with me:'),
   computers: () => t('Computers in the room:'),
+  memory: () => t('To keep in mind, from earlier chats:'),
   clipboard: () => t('On my clipboard:'),
   clipboard_history: () => t('What I copied lately:'),
   terminal: (a) => t('On the terminal of {name}:', { name: a.computer }),

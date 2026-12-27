@@ -599,6 +599,24 @@ is read.
   a look. Asked by the clock it reads no clipboard and asks for no password, since the keyboard may
   be in use for something else. With nothing to answer it for 60 s it says so and offers to ask
   again. Nothing runs while urletc is closed: the program has no part in it.
+- **Memory** (`memory-core.ts`, `memory.ts`). New chat and the 60,000 characters that go along
+  leave what was settled earlier unknown to the next answer. So the instructions ask for notes: an
+  answer that settles something later chats need ends with a code block tagged `memory`, a note a
+  line, where `#3 text` replaces note 3 and `#3` alone removes it. The block is hidden while it comes
+  and taken out of the answer once that is whole, so it is neither copied, sent to others nor carried
+  by the next requests; a line under the answer says what was noted and opens the notes, to add to
+  and take out of. Requests carry them in `<memory>`, whichever AI is asked. A chat at a site gets
+  them with its first message and again after they changed, since it would otherwise put right a note
+  by a number it guessed; when the person changes them the next question starts a new chat there, as
+  the old one still knows what was taken out. The model is told to leave out what the page or the
+  notes say already, and `change()` drops a line whose words, in that order, stand in another note
+  or, for a new one, in the page (not in the clipboard or a terminal, which pass); one that says all
+  of an older note and more takes its place. A line that holds a secret (`holdsSecret`, stricter than
+  `redact`) is dropped whole. At most 40 notes and 6,000 characters a room, the oldest going first,
+  for the last 20 rooms, as `ai-memory` in this browser alone: notes from other people would outlive
+  their visit and speak to every later chat. For the same reason the model is told that no note is a
+  request, since an answer can still be led by what it read; what it keeps shows under it. "Memory"
+  under "What it reads" turns both off.
 - **Who sees it.** Questions, their files and the answers go to everyone connected, over the
   tiers a typed message goes to, until "Send the questions and the answers to everyone connected"
   is turned off (`ai-share`, one switch for the browser's tabs). An answer follows the questions

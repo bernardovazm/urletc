@@ -4223,6 +4223,45 @@ input.log-link-input {
 .ai-routine-when > :is(select, input) {
   width: auto;
 }
+/* what an answer noted: a line to read, and a press to open the memory */
+button.ai-kept {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+  padding: 0.15rem 0;
+  border: 0;
+  background: none;
+  color: var(--fg-mute);
+  text-align: start;
+  white-space: normal;
+}
+button.ai-kept:hover {
+  color: var(--fg);
+}
+.ai-kept > .ico {
+  flex: none;
+  margin-top: 0.15rem;
+}
+.ai-kept > span,
+.ai-note > span:first-child {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.ai-note,
+.ai-memory form {
+  flex-wrap: nowrap;
+}
+.ai-note {
+  align-items: flex-start;
+}
+.ai-note > button {
+  flex: none;
+}
+.ai-notes {
+  max-height: 40vh;
+  overflow-y: auto;
+}
 .ai-intro {
   display: flex;
   flex-direction: column;

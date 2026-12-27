@@ -151,7 +151,9 @@ function serve(ui) {
           const block = reply.querySelector('code')
           reply.querySelector('[data-n]').textContent = 'Answer ' + n + '.'
           if (cmd) block.textContent = cmd
-          if (cmd.includes('->')) block.dataset.codeLanguage = block.closest('div').querySelector(':scope > div').textContent = ''
+          // What it notes for later chats, in a block that lost its name too.
+          if (line(q).includes('note-it')) block.textContent = 'room memory\\nThe door is blue'
+          if (cmd.includes('->') || line(q).includes('note-it')) block.dataset.codeLanguage = block.closest('div').querySelector(':scope > div').textContent = ''
           box.append(reply)
         }
       }
@@ -526,6 +528,18 @@ with sync_playwright() as p:
           len(sites('gemini.google.com')) == 1 and chat[0].evaluate('location.pathname') == '/app/0123456789abcdef' and chat[0].evaluate('asked.length') == 1,
           str((chat[0].url, chat[0].evaluate('asked.length'))))
     check("the person's own Gemini tab was never touched", own.evaluate("asked.length === 0 && !sessionStorage['urletc-tab'] && document.querySelector('.ql-editor').innerText.trim() === ''"))
+
+    # What an answer noted is told to the chat it came from too, by its number, and once.
+    ask('Please note-it', before + 4)
+    noted = page.locator('.ai-assistant').nth(page.locator('.ai-assistant').count() - 1)
+    poll(lambda: noted.locator('.ai-kept').count() == 1, 5, page)
+    ask('What else?', before + 5)
+    ask('And then?', before + 6)
+    asked = chat[0].evaluate('asked')
+    check('gemini: what an answer notes is kept, and not shown as code', noted.locator('.ai-kept').count() == 1 and 'The door is blue' in noted.locator('.ai-kept').inner_text()
+          and 'room memory' not in noted.inner_text() and noted.locator('.ai-cmd, .ai-code').count() == 0, noted.inner_text())
+    check('gemini: that chat is told its number with the next question, and not again',
+          len(asked) == 4 and '#1 (' in asked[2] and 'The door is blue' in asked[2] and 'The page changed' not in asked[2] and said(asked[2]).endswith('What else?') and '<memory>' not in asked[3], str([a[:300] for a in asked[2:]]))
 
     # New chat at the site's start page: only the address's fragment changes.
     chat[0].evaluate("history.pushState({}, '', '/app')")

@@ -14,32 +14,45 @@ export type Part = { kind: 'text'; text: string } | { kind: 'code'; lang: string
 /** `text` split at its fenced code blocks, those indented under a list item included, whose
  *  lines lose that indent. Characters that turn text around go too: code has to read as what it
  *  does. A block still streaming is not `closed`. */
-export function parts(text: string): Part[] {
-  const out: Part[] = []
+export const parts = (text: string): Part[] => ranges(text).map(({ part }) => part)
+
+/** `text` without the lines of the code blocks that `are`, asked from the first to the `last`. */
+export function without(text: string, are: (p: Part & { kind: 'code' }, last: boolean) => boolean): string {
+  const lines = text.split('\n')
+  const all = ranges(text)
+  const last = all.map(({ part }) => part.kind).lastIndexOf('code')
+  const out = all.filter(({ part }, i) => part.kind === 'code' && are(part, i === last))
+  for (const { from, to } of out.reverse()) lines.splice(from, to - from)
+  return lines.join('\n')
+}
+
+/** The parts, each with the first of its lines and the one after its last. */
+function ranges(text: string): Array<{ part: Part; from: number; to: number }> {
+  const out: Array<{ part: Part; from: number; to: number }> = []
   const lines = text.split('\n')
   let buf: string[] = []
-  let fence: { mark: string; lang: string; body: string[]; indent: RegExp } | null = null
-  const flushText = () => {
-    if (buf.join('').trim()) out.push({ kind: 'text', text: buf.join('\n') })
+  let fence: { mark: string; lang: string; body: string[]; indent: RegExp; from: number } | null = null
+  const flushText = (to: number) => {
+    if (buf.join('').trim()) out.push({ part: { kind: 'text', text: buf.join('\n') }, from: to - buf.length, to })
     buf = []
   }
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     if (fence) {
       const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line)
       if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length) {
-        out.push({ kind: 'code', lang: fence.lang, code: fence.body.join('\n'), closed: true })
+        out.push({ part: { kind: 'code', lang: fence.lang, code: fence.body.join('\n'), closed: true }, from: fence.from, to: i + 1 })
         fence = null
       } else fence.body.push(line.replace(fence.indent, '').replace(/\p{Bidi_Control}/gu, ''))
       continue
     }
     const open = /^([ \t]*)(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/.exec(line)
     if (open) {
-      flushText()
-      fence = { mark: open[2], lang: open[3].toLowerCase(), body: [], indent: new RegExp(`^[ \\t]{0,${open[1].length}}`) }
+      flushText(i)
+      fence = { mark: open[2], lang: open[3].toLowerCase(), body: [], indent: new RegExp(`^[ \\t]{0,${open[1].length}}`), from: i }
     } else buf.push(line)
   }
-  if (fence) out.push({ kind: 'code', lang: fence.lang, code: fence.body.join('\n'), closed: false })
-  else flushText()
+  if (fence) out.push({ part: { kind: 'code', lang: fence.lang, code: fence.body.join('\n'), closed: false }, from: fence.from, to: lines.length })
+  else flushText(lines.length)
   return out
 }
 

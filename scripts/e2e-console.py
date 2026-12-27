@@ -1560,6 +1560,94 @@ with sync_playwright() as p:
     check('launcher: the AI chat and Shells join the first tools once a computer with urletc was met', not rt_few and rt_listed() == {'ask-ai', 'shells'}, str((rt_few, rt_listed())))
     rt_ctx.close()
 
+    # Memory: what an answer notes for later chats in the room, whichever AI gives it.
+    mm_ctx = browser.new_context()
+    mm_code, mm_reqs, mm_errs = f'mm{os.urandom(3).hex()}', [], []
+    MM_SAYS = {
+        'one': '\n'.join(['Noted.', '', '```memory', 'room memory', 'The backups go to drive D', f'The room is {mm_code}', 'The password: hunter2hunter2', '- Ana prefers short answers', '```']),
+        'two': 'To drive D.\n\n```memory\nroom memory\nthe backups go to drive D.\n```',
+        'three': 'It is drive E now.\n\n```\nroom memory\n#1 (2026-12-27) The backups go to drive E\n#2\n```',
+        'five': '```memory\nroom memory\nThe key hangs by the door\n```',
+        'four': 'Fine.\n\n```memory\nroom memory\nThe printer is broken\n```',
+    }
+
+    def mm_model(route):
+        if route.request.method == 'POST':
+            mm_reqs.append(json.loads(route.request.post_data)['messages'])
+            route.fulfill(status=200, headers={'content-type': 'text/event-stream', 'access-control-allow-origin': '*'}, body=_ai_sse(MM_SAYS[mm_reqs[-1][-1]['content'].split()[-1]]))
+        else:
+            route.fulfill(status=204, headers={'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, GET'})
+    mm_ctx.route('https://generativelanguage.googleapis.com/**', mm_model)
+    mm = mm_ctx.new_page()
+    mm.on('pageerror', lambda e: mm_errs.append(str(e)))
+    mm.on('dialog', lambda d: d.accept())
+    mm.goto(f'{BASE}/#/join/{mm_code}')
+    mm.wait_for_selector('.composer', timeout=30000)
+    mm.evaluate("location.hash = '#/t/ask-ai'")
+    mm.locator('.ai-provider').click()
+    mm.locator('.ai-keys > summary').click()
+    mm.locator('.ai-settings input[name=ai-provider][value=gemini]').check()
+    mm.fill('.ai-settings input[type=password]', 'AIzaSyE2EKEY-0123456789abcdefghijklmn')
+    mm.locator('.ai-settings button.primary', has_text='Use it').click()
+
+    def mm_ask(text):
+        n = mm.locator('.ai-assistant').count()
+        mm.fill('.composer textarea', text)
+        mm.locator('.composer textarea').press('Enter')
+        poll_page(mm, lambda: mm.locator('.ai-assistant[aria-busy=false]').count() == n + 1, 20)
+        mm.wait_for_timeout(400)
+        return mm.locator('.ai-assistant').last
+    # The part of the last request that is the memory, '' for none.
+    mm_told = lambda: (lambda s: s[s.index('<memory>'):s.index('</memory>')] if '</memory>' in s else '')(mm_reqs[-1][0]['content'])
+    mm_kept = lambda: poll_page(mm, lambda: mm.locator('.ai-kept').last.inner_text(), 5) or ''
+    mm_one = mm_ask('Question one')
+    check('memory: the first chat in a room is told there is none', '(none yet)' in mm_told(), mm_told())
+    check('memory: an answer says what it noted, without its block, a room code or a password',
+          'The backups go to drive D · Ana prefers short answers' in mm_kept() and mm_one.locator('.ai-body').inner_text().strip() == 'Noted.', str((mm_kept(), mm_one.inner_text())))
+    mm.locator('.ai-new').click()
+    mm_two = mm_ask('Question two')
+    check('memory: a new chat starts with it and with nothing else of the one before',
+          'The backups go to drive D' in mm_told() and '#2' in mm_told() and [m['role'] for m in mm_reqs[-1]] == ['system', 'user'] and 'hunter2' not in str(mm_reqs[-1]), str(mm_reqs[-1])[-600:])
+    check('memory: what it holds already is not noted again', mm_two.locator('.ai-kept').count() == 0 and mm_two.locator('.ai-body').inner_text().strip() == 'To drive D.', mm_two.inner_text())
+    mm_ask('Question three')
+    mm.locator('.ai-kept').last.click()
+    mm_notes = lambda: mm.locator('.ai-note > span:first-child').all_inner_texts()
+    check('memory: an answer corrects a note and removes another, also in a block that lost its name', bool(poll_page(mm, lambda: mm_notes() == ['The backups go to drive E'], 5)), str(mm_notes()))
+    mm.fill('.ai-memory input.full', 'The lab is upstairs')
+    mm.locator('.ai-memory button.primary').click()
+    check('memory: a note can be added by hand', bool(poll_page(mm, lambda: mm_notes() == ['The backups go to drive E', 'The lab is upstairs'], 5)), str(mm_notes()))
+    mm.locator('.ai-note button').first.click()
+    check('memory: and taken out', bool(poll_page(mm, lambda: mm_notes() == ['The lab is upstairs'], 5)), str(mm_notes()))
+    mm.fill('.ai-memory input.full', 'A senha do wifi: hunter2hunter2')
+    mm.locator('.ai-memory button.primary').click()
+    check('memory: a password is refused, in other languages too', mm.locator('.toast', has_text='passwords and codes are not kept').count() == 1 and mm_notes() == ['The lab is upstairs'], str(mm_notes()))
+    mm.keyboard.press('Escape')
+    mm_five = mm_ask('Question five')
+    check('memory: the same chat no longer carries what was taken out', len(mm_reqs[-1]) > 4 and 'The backups go to drive E' not in str(mm_reqs[-1]) and 'room memory' not in str(mm_reqs[-1][1:]), str(mm_reqs[-1])[-900:])
+    check('memory: an answer that only notes something says so', mm_five.locator('.ai-body').inner_text().strip() == 'Noted.' and 'The key hangs by the door' in mm_kept(), mm_five.inner_text())
+    mm_tab = mm_ctx.new_page()
+    mm_tab.goto(f'{BASE}/#/join/{mm_code}')
+    mm_tab.wait_for_selector('.ai-new:enabled', timeout=30000)
+    mm.locator('.ai-kept').last.click()
+    mm.locator('.ai-memory-on').uncheck()
+    mm.keyboard.press('Escape')
+    mm_tab.locator('.ai-provider').click()
+    check('memory: turned off in one tab, it is off in the others', mm_tab.locator('.ai-settings [data-source=memory]').get_attribute('aria-pressed') == 'false')
+    mm_tab.close()
+    mm_four = mm_ask('Question four')
+    check('memory: off, it is neither sent nor added to', not mm_told() and 'room memory' not in mm_reqs[-1][0]['content'] and mm_four.locator('.ai-kept').count() == 0, str((mm_told(), mm_four.inner_text())))
+    mm.locator('.ai-provider').click()
+    mm.locator('.ai-settings [data-source=memory]').click()
+    check('memory: the settings turn it on again, and say how many notes there are', mm.locator('.ai-settings [data-source=memory]').inner_text().split() == ['Memory', '2'], mm.locator('.ai-settings [data-source=memory]').inner_text())
+    mm.keyboard.press('Escape')
+    mm.goto(f'{BASE}/#/join/mm{os.urandom(3).hex()}')
+    mm.reload()
+    mm.wait_for_selector('.ai-new:enabled', timeout=30000)
+    mm_ask('Question four')
+    check('memory: another room has its own', '(none yet)' in mm_told() and 'lab' not in mm_told() and 'The printer is broken' in mm_kept(), mm_told())
+    check('memory: no page error', not mm_errs, str(mm_errs[:2]))
+    mm_ctx.close()
+
     # Notices: beside the message box where there is room for them, above it where there is not.
     _toast_at = {}
     for _w in (1600, 1280, 390):

@@ -47,7 +47,8 @@ Security is cross-cutting: native WebCrypto only, strict CSP plus Trusted Types,
 encrypted-at-rest IndexedDB. There is no backend you operate in the core product. Three
 external dependencies are flagged instead of hidden (Nostr relays, Google and Cloudflare
 STUN, and a TURN relay when one is configured), along with one optional Vercel Edge Function
-(section 10) and the stateless page link function (section 5.7). The target deployment is a
+(section 10) and two stateless functions, for page links (section 5.7) and usage reports (section
+10). The target deployment is a
 small team, a handful of peers, which is what makes best-effort free infrastructure an
 acceptable trade.
 
@@ -2536,8 +2537,9 @@ than through Vercel.
   live in the fragment. The script and its endpoints are under `/_vercel/insights/`,
   same-origin, so `script-src` and `connect-src` need no new origin and the Trusted Types
   policy accepts the script URL. Vercel tells visitors apart by a hash of the request that it
-  drops after 24 hours; there is no cookie. Global Privacy Control and Do Not Track turn
-  counting off. The script itself sends nothing from an automated browser
+  drops after 24 hours; there is no cookie. A tab looked at again after 30 minutes hidden is
+  counted once more, since one left open for days has a single load. The switch for the reports
+  below governs page views too. The script itself sends nothing from an automated browser
   (`navigator.webdriver` or a headless user agent), so test runs are not counted; checked
   against Vercel's production script served locally, it posted only
   `{"o":"https://urletc.vercel.app/room"}` and `{"o":"https://urletc.vercel.app/t/markets"}`
@@ -2547,6 +2549,48 @@ than through Vercel.
   (totals, then pages, days, referrers, countries and devices) with an access token from
   `VERCEL_TOKEN`, which goes only in the `Authorization` header to `api.vercel.com`.
   `scripts/metrics-check.mjs` runs in `e2e.sh`.
+
+- **Usage and quality reports.** What page views cannot say: why a shared picture was poor, which
+  errors people meet, whether connections come up. The production site's pages send one a minute
+  into a picture sent or watched, every 5 minutes of it and at its end, every 15 minutes of other
+  use, and 10 s after a new kind of error (`src/core/report.ts`), at most 20 an hour for a tab and
+  100 a day for a browser. An automated browser sends none.
+  - *What one may hold* is the list in `clean` (`src/core/report-core.mjs`), which builds a report
+    anew from known fields before it is sealed and again after it is opened: version, browser, system,
+    language, number of processors, installed or in a tab, counts of tools and features by fixed
+    names, connections made and lost by kind of room, and for each picture its size at the source (a
+    monitor's resolution, for a whole screen) and as sent, whether it is a screen, a window or a tab,
+    the mode chosen for it, rate, codec, encoder, what limited it, loss, freezes and the wait and gaps
+    of its sound. An error is its class, one of a few known kinds and the line
+    and column in this build's files; its message is never read into a report, since a parser's
+    quotes what it parsed. Messages, names, files, links, room codes and addresses have no field.
+  - *Two ids.* A browser has a random one for each UTC day, so people can be counted and no
+    number goes on from one day to the next. A shared stream is named by 8 digits of a hash of its
+    random id and the date, the same at both ends, so what was sent and what was seen can be put side
+    by side, and a share that runs past midnight does not join two days.
+  - *The way.* A report is sealed in the page to an X25519 key (HKDF, AES-256-GCM, padded to 256
+    bytes) whose private half is on no server, and posted to `api/report.mjs` on the same origin.
+    That signs it with a key made for it alone and passes it to three of the room log's relays,
+    chosen because they honour an expiry (30 days) and take events from new keys. The relays see its
+    size and time and the function's address; Vercel sees the sender's address, as with every page,
+    and a sealed text. The function logs its outcome and nothing else, refuses other sites' pages
+    and what has not the length and letters of a sealed report, and takes 30 a minute from one
+    address. It cannot tell what is in one, and anybody can send an invented one, so they are read as
+    hints.
+  - *The switch* is in Settings, with the last report as it was before sealing. Unset it is on, or off
+    where the browser sends Global Privacy Control or Do Not Track. Turning it off deletes what was
+    waiting. With rooms off reports wait, in every tab, and page views after the load are not counted.
+    Deleting everything on the device takes what was waiting along and keeps an off, since unset
+    would mean on.
+  - *What a page had not sent when it went* is in `localStorage`, and the next page sends it, as
+    `left` when the page said goodbye and `died` when it did not. Each tab holds a Web Lock named
+    after its entry, so one that is still open is left alone.
+  - *Reading.* `node scripts/reports.mjs` opens them with the key in `~/.config/urletc/reports.key`,
+    puts both ends of each share together and names for each viewer what held it back: the sharer's
+    processor, the connection, or the viewer's side. Browsers count a freeze wherever frames come
+    further apart than before, which a page that stops scrolling does too, so one is held against the
+    viewer's side only while the sharer's lowest rate stayed at 10 frames a second. `--live` has the last 20 minutes. `scripts/reports-check.mjs` and `e2e-reports.py` run in
+    `e2e.sh`.
 
 Response headers and the SPA rewrite live in `vercel.json` at the repo root: COOP
 `same-origin`, COEP `credentialless`, `X-Content-Type-Options`, `X-Frame-Options`,
@@ -2601,8 +2645,9 @@ device or the deployment configures one (per 5.2); without one the symmetric-NAT
 fails rather than falling back. Self-hosted coturn on Oracle Always Free would be a server
 you operate, one box, if relay reliability matters later. None of these is your application
 backend, but each dents a naive "fully serverless, depends on nothing" reading, so they are
-named here. The one function that ships, `api/page.mjs` (5.7), holds no state and no secret:
-it renders a page from the relays with the key in the link.
+named here. The two functions that ship hold no state and no secret: `api/page.mjs` (5.7) renders
+a page from the relays with the key in the link, and `api/report.mjs` (above) passes a sealed usage
+report to the relays.
 
 One optional Vercel concession: a stateless TURN-credential vending Edge Function holding a
 free-tier Metered or Cloudflare API key server-side and returning short-lived rotating TURN

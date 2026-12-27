@@ -7,6 +7,7 @@
 // most CACHE_S, which bounds how long a stopped page stays readable.
 
 import { createHash } from 'node:crypto'
+import { addressOf, makeLimiter } from '../src/p2p/limit-core.mjs'
 import { CACHE_S, authorLine, openPage, utcMinute } from '../src/p2p/page-core.mjs'
 
 const STYLE = `:root{color-scheme:light dark;--fg:#1a1a1a;--mute:#5c5c5c;--line:#d4d4d4;--bg:#fff}
@@ -86,25 +87,9 @@ ${items}
   )
 }
 
-// Per-instance limits on relay lookups, which are the costly part (five TLS sockets each).
-// Fluid compute reuses an instance across requests, so a flood from one address is cut here;
-// cached pages are served by the CDN and never reach this.
-const WINDOW_MS = 60_000
-const PER_ADDRESS = 30
-const PER_INSTANCE = 600
-const seen = new Map()
-let windowStart = 0
-let instanceCount = 0
-export function allow(address, now = Date.now()) {
-  if (now - windowStart >= WINDOW_MS) {
-    windowStart = now
-    instanceCount = 0
-    seen.clear()
-  }
-  const n = (seen.get(address) ?? 0) + 1
-  if (seen.size < 10_000 || seen.has(address)) seen.set(address, n)
-  return n <= PER_ADDRESS && ++instanceCount <= PER_INSTANCE
-}
+// Lookups are the costly part (five TLS sockets each); cached pages are served by the CDN and never
+// reach this.
+export const allow = makeLimiter(30, 600)
 
 /** The handler, with the relay socket and clock injectable for the checks. */
 export function makeHandler(io = {}) {
@@ -113,7 +98,7 @@ export function makeHandler(io = {}) {
     const head = request.method === 'HEAD'
     const url = new URL(request.url)
     const token = url.searchParams.get('t') ?? /^\/s\/([^/]*)$/.exec(url.pathname)?.[1] ?? ''
-    const address = request.headers.get('x-real-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? ''
+    const address = addressOf(request)
     const WebSocket = io.WebSocket ?? globalThis.WebSocket
     let r
     if (!/^[A-Za-z0-9_-]{64}$/.test(token)) r = { status: 404, why: 'malformed', eose: 0 }

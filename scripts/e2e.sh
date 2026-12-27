@@ -95,6 +95,9 @@ run_suite node scripts/page-check.mjs
 # 4c. Page view counting: the counted path never carries a fragment or token.
 run_suite node scripts/metrics-check.mjs
 
+# 4c2. Usage reports: what one may hold, its sealing, the function that passes it on, the reader.
+run_suite node scripts/reports-check.mjs
+
 # 4d. Terminal core and agent rules: values, links, rooms, the sealed channel, no network.
 run_suite node scripts/term-check.mjs
 
@@ -119,6 +122,9 @@ run_suite "$PY" scripts/e2e-ai-site.py
 if [ "${E2E_NO_HISTORY:-0}" != "1" ]; then
   run_suite "$PY" scripts/e2e-history.py
 fi
+
+# 6b. Usage and quality reports: what the production site's pages send, and the switch.
+run_suite "$PY" scripts/e2e-reports.py
 
 # 7. Terminal access: the agent, browser contexts and command-line clients meeting it over
 #    the real relays, under the build's namespace.

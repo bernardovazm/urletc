@@ -4,6 +4,7 @@
 
 import { Volume2 } from 'lucide'
 import { t } from '../core/i18n'
+import { noteUse } from '../core/report'
 import { getItem, setItem } from '../core/store'
 import { normPassword } from '../p2p/term-core.mjs'
 import { startPcSound, type PcSound, type SoundApp } from '../term/sound'
@@ -96,7 +97,10 @@ export async function sharePcSound(o: PcSoundOptions): Promise<PcSoundShare> {
     })
 
   // The program answers the room within seconds; one that is not running never does.
-  const missing = () => say(t('No urletc that sends the sound was found on this computer, so viewers hear nothing. It takes the newest version.'))
+  const missing = () => {
+    noteUse('pc-sound/missing')
+    say(t('No urletc that sends the sound was found on this computer, so viewers hear nothing. It takes the newest version.'))
+  }
   let looking = window.setTimeout(missing, FIND_MS)
   const begin = () => {
     clearTimeout(looking)
@@ -118,6 +122,7 @@ export async function sharePcSound(o: PcSoundOptions): Promise<PcSoundShare> {
       onWait: (what) => say(what),
       onTrack(track) {
         on = true
+        noteUse('pc-sound/on')
         o.swap(track)
         say('')
         void getItem(PC_SOUND).then((known) => {
@@ -137,6 +142,7 @@ export async function sharePcSound(o: PcSoundOptions): Promise<PcSoundShare> {
         on = false
         shutMenu()
         if (was && dropped && tries++ < TRIES) return begin()
+        noteUse('pc-sound/failed')
         say(reason, true)
       },
       onYield: () => {

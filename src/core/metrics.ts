@@ -7,12 +7,16 @@
 // query or token can reach it. The script and its endpoints are same-origin
 // (/_vercel/insights/), so the CSP and the Trusted Types policy stay as they are. Vercel
 // tells visitors apart by a hash of the request that it drops after 24 hours; no cookie or
-// storage is used. A browser sending Global Privacy Control or Do Not Track is not counted.
+// storage is used. The switch for the reports (report.ts) governs these too, and a browser sending
+// Global Privacy Control or Do Not Track is not counted unless somebody turned it on there. After
+// the load, nothing is counted while rooms are off.
 
 import { countedPath } from './metrics-core.mjs'
+import { noteUse, reportsHeld, reportsWanted } from './report'
 
 /** Only the production site counts: previews, forks and local builds never load the script. */
 const HOST = 'urletc.vercel.app'
+const AWAY_MS = 30 * 60_000 // hidden this long, a tab looked at again is a visit of its own
 
 type Va = (command: string, arg?: unknown) => void
 const w = window as unknown as { va?: Va; vaq?: unknown[][] }
@@ -20,11 +24,10 @@ let on = false
 
 export function startMetrics(): void {
   if (!import.meta.env.PROD || location.hostname !== HOST) return
-  const nav = navigator as Navigator & { globalPrivacyControl?: boolean }
-  if (nav.globalPrivacyControl || nav.doNotTrack === '1') return
+  if (!reportsWanted()) return
   // The queue the script drains on load, as in Vercel's plain HTML snippet.
   w.va = w.va ?? ((...args: unknown[]) => void (w.vaq = w.vaq ?? []).push(args))
-  w.va('beforeSend', (event: { url: string }) => ({ ...event, url: location.origin + countedPath(event.url) }))
+  w.va('beforeSend', (event: { url: string }) => (reportsWanted() ? { ...event, url: location.origin + countedPath(event.url) } : null))
   w.va('pageview', { path: '/' })
   const s = document.createElement('script')
   s.defer = true
@@ -32,9 +35,17 @@ export function startMetrics(): void {
   s.src = '/_vercel/insights/script.js'
   document.head.append(s)
   on = true
+  // A tab stays open for days, and its one view with the day it was loaded.
+  let seen = Date.now()
+  document.addEventListener('visibilitychange', () => {
+    const away = Date.now() - seen
+    seen = Date.now()
+    if (document.visibilityState === 'visible' && away >= AWAY_MS && !reportsHeld()) w.va?.('pageview', { path: '/' })
+  })
 }
 
-/** One view of a built-in tool, counted as `/t/<id>`. */
+/** One view of a built-in tool, counted as `/t/<id>`, here and in the reports. */
 export function countView(toolId: string): void {
-  if (on) w.va?.('pageview', { path: `/t/${toolId}` })
+  noteUse(toolId)
+  if (on && !reportsHeld()) w.va?.('pageview', { path: `/t/${toolId}` })
 }

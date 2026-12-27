@@ -1,7 +1,10 @@
 # Security Policy
 
-urletc is client-only: all data stays in the browser, crypto is native WebCrypto,
-untrusted tools run in a null-origin sandbox, and P2P traffic is end-to-end encrypted.
+urletc is client-only: what you type, open and share stays in the browser and with the devices
+you connect to, crypto is native WebCrypto, untrusted tools run in a null-origin sandbox, and P2P
+traffic is end-to-end encrypted. The production site sends usage and quality reports, sealed to
+the maintainers' key, until that is turned off in Settings; `ARCHITECTURE.md` section 10 lists what
+they may hold.
 
 ## Reporting a vulnerability
 

@@ -23,12 +23,14 @@ import { getRelaySockets, joinRoom, pauseRelayReconnection, resumeRelayReconnect
 import { aesKeyFromBytes, b64ToBytes, bytesToB64, deriveSharedSecret, randomBytes, safetyNumber, sha256, signEd25519, toHex, verifyEd25519 } from '../core/crypto'
 import { loadOrCreateIdentity } from '../core/identity'
 import { t } from '../core/i18n'
+import { noteSent } from '../core/report'
 import { holdUpdateWhile } from '../core/update-hold'
 import { clockSynced } from './clock'
 import { cleanFileName, cleanName } from './name-core.mjs'
 import { ManifestSchema, verifyManifest, type Manifest } from '../workshop/manifest'
 import { normalizeJoinCode } from './discovery'
 import { SecureChannel, type SealedMessage } from './ratchet'
+import { watchReceived } from './received'
 import { deploymentRelay, validateIceServers } from './turn'
 import {
   canClimb,
@@ -492,6 +494,7 @@ interface AdaptEntry {
 }
 
 /** The one field of the opaque per-stream metadata that transport tuning needs. */
+let sessionsMade = 0
 function metaKind(meta: unknown): 'cam' | 'screen' | 'mic' | null {
   const k = (meta as { kind?: unknown } | null | undefined)?.kind
   return k === 'cam' || k === 'screen' || k === 'mic' ? k : null
@@ -1157,7 +1160,7 @@ export async function joinRoomSession(opts: {
         const st = peers.get(peerId)
         if (relay === null || !st || transportTimer === null || currentPc(peerId) !== pc) return
         if (!!st.info.relay === relay) return
-        st.info.relay = relay
+        st.info = { ...st.info, relay } // a new one: the roster the app has now is told from it
         emitRoster()
       })
       .catch(() => {}) // a connection closed mid-read has nothing to report
@@ -2041,8 +2044,16 @@ export async function joinRoomSession(opts: {
     }
   }
 
+  // A device in two of the rooms has one id in both and a connection for each.
+  const place = ++sessionsMade
+  const received = watchReceived(
+    place,
+    () => room.getPeers(),
+    (peerId) => !!peers.get(peerId)?.info.relay,
+  )
   room.onPeerStream = (stream, peerId, metadata) => {
     if (opts.presenceOnly) return
+    received.add(peerId, stream, metaKind(metadata) ?? undefined)
     ev.onPeerStream?.(peerId, stream, metadata)
   }
 
@@ -2118,7 +2129,9 @@ export async function joinRoomSession(opts: {
 
   interface Outbound {
     limit: SentRate['limit']
+    reason: RTCQualityLimitationReason
     codec: string
+    encoder: string
     hardware?: boolean
     fps?: number
     sourceFps?: number
@@ -2129,6 +2142,12 @@ export async function joinRoomSession(opts: {
     qp: number
     ms: number // spent encoding
     bps?: number
+    // What the other side says of it, and how often it asked for some of it again.
+    rtt?: number
+    loss?: number
+    jitter?: number
+    nack: number
+    pli: number
   }
   /** outbound-rtp for one sender plus the active pair's estimate, reduced to plain numbers. */
   async function readOutbound(sender: RTCRtpSender): Promise<Outbound | null> {
@@ -2138,13 +2157,15 @@ export async function joinRoomSession(opts: {
     } catch {
       return null
     }
-    type Out = RTCOutboundRtpStreamStats & { powerEfficientEncoder?: boolean }
+    type Out = RTCOutboundRtpStreamStats & { powerEfficientEncoder?: boolean; encoderImplementation?: string }
     const outs: Out[] = []
     let bps: number | undefined
     let sourceFps: number | undefined
+    let far: { roundTripTime?: number; fractionLost?: number; jitter?: number } | undefined
     report.forEach((s) => {
       if (s.type === 'outbound-rtp' && s.kind === 'video') outs.push(s as Out)
       else if (s.type === 'media-source' && s.kind === 'video') sourceFps = s.framesPerSecond
+      else if (s.type === 'remote-inbound-rtp' && s.kind === 'video') far = s
       else if (s.type === 'candidate-pair' && (s.nominated || s.state === 'succeeded') && typeof s.availableOutgoingBitrate === 'number') bps = s.availableOutgoingBitrate
     })
     if (!outs.length) return null
@@ -2154,6 +2175,8 @@ export async function joinRoomSession(opts: {
     const reason = best.qualityLimitationReason
     return {
       limit: reason === 'bandwidth' || reason === 'cpu' ? reason : 'none',
+      reason: reason ?? 'none',
+      encoder: best.encoderImplementation ?? '',
       codec: String((report.get(best.codecId ?? '') as { mimeType?: string } | undefined)?.mimeType ?? '').slice(6),
       hardware: best.powerEfficientEncoder,
       fps: best.framesPerSecond,
@@ -2165,6 +2188,11 @@ export async function joinRoomSession(opts: {
       qp: best.qpSum ?? 0,
       ms: (best.totalEncodeTime ?? 0) * 1000,
       bps,
+      rtt: far?.roundTripTime === undefined ? undefined : far.roundTripTime * 1000,
+      loss: far?.fractionLost,
+      jitter: far?.jitter === undefined ? undefined : far.jitter * 1000,
+      nack: best.nackCount ?? 0,
+      pli: best.pliCount ?? 0,
     }
   }
 
@@ -2248,7 +2276,7 @@ export async function joinRoomSession(opts: {
       const mode = shareMode(track)
       const as = mode !== 'auto' ? mode : isMoving(track) ? 'motion' : 'still'
       if (kind === 'screen' && as !== st.as) Object.assign(st, { as, step: 0, bad: 0, good: 0, until: 0, upAt: 0, relapses: 0 })
-      const { width = 1280, height = 720 } = track.getSettings()
+      const { width = 1280, height = 720, displaySurface } = track.getSettings() as MediaTrackSettings & { displaySurface?: string }
       const target = targetFor({
         kind,
         mode,
@@ -2265,6 +2293,26 @@ export async function joinRoomSession(opts: {
       const settling = now - st.since < ADAPT_SETTLE
       if (settling && kind === 'screen' && (s?.bps ?? 0) < target.maxBitrate / 2) target.degradation = 'maintain-resolution'
       await applyTarget(sender, st, target, width, height)
+      if (s && !early) {
+        const { limit: _, fps: __, sourceFps, bps: carries, reason, ...counters } = s
+        const stream = [...activeStreams.keys()].find((x) => x.getTracks().includes(track))
+        if (stream)
+          noteSent(`${place}:${peerId}`, stream.id, {
+            ...counters,
+            at: now,
+            kind,
+            mode,
+            surface: displaySurface,
+            source: [width, height, Math.round(sourceFps ?? 0)],
+            limit: reason,
+            width: s.width ?? 0,
+            height: s.height ?? 0,
+            asked: target.maxBitrate,
+            carries,
+            step: st.step,
+            relay: !!peers.get(peerId)?.info.relay,
+          })
+      }
       if (!s || !before || secs <= 0) continue
       if (s.width && s.height) noteRate(track, key, { width: s.width, height: s.height, fps: Math.round(frames / secs), bps, hardware: !!s.hardware, limit: s.limit, at: now })
 
@@ -2532,6 +2580,7 @@ export async function joinRoomSession(opts: {
     async leave() {
       releaseUpdate()
       stopAdaptLoop()
+      received.stop()
       // Before room.leave() closes every connection, so a teardown we asked for is not
       // read back as a pile of failures.
       stopTransportWatch()

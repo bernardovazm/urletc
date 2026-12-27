@@ -2377,8 +2377,12 @@ with sync_playwright() as p:
       window.__gum = []
       const md = navigator.mediaDevices
       const orig = md.getUserMedia.bind(md)
+      window.__gumLog = []
       md.getUserMedia = async (c) => {
-        const s = await orig(c)
+        const from = performance.now(), note = (what) => window.__gumLog.push(`${what} after ${Math.round(performance.now() - from)} ms`)
+        window.__gumLog.push('asked')
+        const s = await orig(c).catch((e) => { note(e.name + ' ' + e.message); throw e })
+        note('given')
         window.__gum.push(s)
         await new Promise((r) => setTimeout(r, 500))
         return s
@@ -2398,7 +2402,7 @@ with sync_playwright() as p:
     rpoll(rp, lambda: 'Live.' in rdc.inner_text() and rp.evaluate('window.__gum.length') >= 2, 10)
     rpoll(rp, lambda: rp.evaluate(GUM_LIVE) <= 2, 3)
     check('device check: two quick Starts leave one stream live', rp.evaluate(GUM_LIVE) == 2,
-          f"{rp.evaluate('window.__gum.length')} streams, {rp.evaluate(GUM_LIVE)} live tracks")
+          f"{rp.evaluate('window.__gum.length')} streams, {rp.evaluate(GUM_LIVE)} live tracks, {rp.evaluate('window.__gumLog')}")
     rdc.locator('button', has_text='Stop').click()
     check('device check: Stop after two quick Starts ends every track',
           bool(rpoll(rp, lambda: rp.evaluate(GUM_LIVE) == 0, 3)), f'{rp.evaluate(GUM_LIVE)} live tracks')

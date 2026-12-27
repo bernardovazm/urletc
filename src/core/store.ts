@@ -56,7 +56,10 @@ let locked = false
 const rekeyChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('wt-store') : null
 rekeyChannel?.addEventListener('message', (e: MessageEvent) => {
   lock()
-  if (e.data === 'wiped') clearSession()
+  if (e.data === 'wiped') {
+    clearSession()
+    window.dispatchEvent(new Event('wt:wiped'))
+  }
   location.reload()
 })
 
@@ -418,12 +421,16 @@ async function wipeStore(): Promise<void> {
   locked = true
 
   try {
+    const reports = localStorage.getItem('wt-reports')
     localStorage.clear() // wt-theme, plus anything else this origin parked there
+    // Unset means on (report.ts), and nobody who turned them off asks for that here.
+    if (reports === 'off') localStorage.setItem('wt-reports', reports)
   } catch {
     // storage blocked by policy, so there is nothing of ours in it
   }
 
   clearSession()
+  window.dispatchEvent(new Event('wt:wiped')) // what report.ts would keep as the page goes
 
   // Independent of the vault and of each other, so one unavailable API does not strand the
   // rest. Every cache name is dropped, not just the current precache, since a superseded

@@ -97,6 +97,7 @@ import { marketTickers } from './ticker-markets'
 import { weatherTicker } from './ticker-weather'
 import { mountTickers } from './tickers'
 import { countView } from '../core/metrics'
+import { holdReports, noteConn, noteUse } from '../core/report'
 import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
 import { trackKeyboardInset } from './kb-inset'
@@ -410,6 +411,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (s) for (const k of await s.sendChat(text, sent, id, ai)) sent.add(k)
     }
     const reached = [...sent].filter((k) => !skipped.has(k))
+    if (reached.length) noteUse('message')
     if (reached.length) void worked()
     return reached
   }
@@ -434,6 +436,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (failed.length && sent.size === skipped.size) throw new Error(failed.join('; '))
     if (failed.length) sys(tr('Some devices did not get "{name}" ({errors}).', { name: file.name, errors: failed.join('; ') }))
     const reached = [...sent].filter((k) => !skipped.has(k))
+    if (reached.length) noteUse('file')
     if (reached.length) void worked()
     return reached
   }
@@ -3463,6 +3466,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (!mod) return toast(tr('The control could not be loaded. Reload the page and try again.'))
     const screen = sharedScreens.get(tile.id)
     if (!screen || tile.control || !stageTiles.includes(tile)) return
+    noteUse('control')
     tile.control = mod.startControl({
       wrap: tile.wrap,
       video: tile.media as HTMLVideoElement,
@@ -3555,6 +3559,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (pcSound && pcSound.stream !== stream) Object.assign(soundOf(pcSound.stream), { by: 'browser', muted: 'page' })
     endPcSound(true)
     const mine: NonNullable<typeof pcSound> = (pcSound = { stream, code, own: liveSound(stream) })
+    noteUse('pc-sound')
     applySound(stream)
     const mod = await import('./pc-sound').catch(() => null)
     const share = await mod?.sharePcSound({
@@ -4739,6 +4744,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    * Nothing else is guessed at.
    */
   const noteFailure = (tier: Tier, t: PeerTransport) => {
+    noteConn(tier, t.authed ? 'lost' : 'never')
     if (!(t.authed ? BROADCAST_TIERS : UNREACHABLE_TIERS).includes(tier)) return
     const key = t.pubKeyHex || t.peerId
     const seen = t.authed ? lost : failures
@@ -4769,6 +4775,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const makeEvents = (tier: Tier, histRoom = roomOf(tier) ?? undefined): SessionEvents => ({
     onRoster: (list) => {
       if (!sessions.has(tier)) return // late event from a session we already left
+      const known = new Map((rosters.get(tier) ?? []).map((p) => [p.peerId, p]))
+      for (const p of list) {
+        if (p.ready && !known.get(p.peerId)?.ready) noteConn(tier, 'ok')
+        if (p.relay && !known.get(p.peerId)?.relay) noteConn(tier, 'relay')
+      }
       rosters.set(tier, list)
       for (const p of list) if (p.ready) clearFailure(p.peerId, p.pubKeyHex)
       noteArrivals()
@@ -6502,6 +6513,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         return
       }
       const chunks: Blob[] = []
+      noteUse('record')
       const rec = new MediaRecorder(new MediaStream(tile.stream.getTracks())) // of its own: a track changed in it ends the recording
       tile.recorder = rec
       rec.ondataavailable = (e) => {
@@ -7008,6 +7020,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   async function switchOffline(on: boolean, fromOtherTab: boolean): Promise<void> {
     if (on === offline) return
     offline = on
+    holdReports(on)
     if (!fromOtherTab) {
       await setItem('p2p-off', on).catch(() => {})
       roomsChannel?.postMessage({ off: on })

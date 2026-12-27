@@ -4,8 +4,9 @@ import { Lock } from 'lucide'
 
 import { probeCrypto, type CryptoCaps } from './core/crypto'
 import { initI18n, t } from './core/i18n'
-import { initStore, unlock } from './core/store'
+import { getItem, initStore, unlock } from './core/store'
 import { startMetrics } from './core/metrics'
+import { holdReports, noteUse, startReports } from './core/report'
 import { idleForReload } from './core/update-hold'
 import { installTrustedTypes } from './core/trusted-types'
 import { importPersonalSecret } from './p2p/personal'
@@ -21,6 +22,7 @@ installTrustedTypes() // before anything can construct a Worker
 applyTheme() // before paint
 initAttention() // listeners for the return, before anything can mark the tab
 startMetrics() // after the Trusted Types policy, which its script URL goes through
+startReports()
 
 const SHELL_ROUTE = /^#\/shell(?:\/|$)/
 const DICTATE_ROUTE = /^#\/dictate(?:\/|$)/
@@ -43,6 +45,7 @@ window.addEventListener('hashchange', () => {
 })
 
 async function afterUnlock(app: HTMLElement, caps: CryptoCaps): Promise<void> {
+  holdReports((await getItem<boolean>('p2p-off')) ?? false)
   registerBuiltins()
   void initCloseGuard() // re-arm "Ask when closing tab" if it was left on; never blocks boot
 
@@ -70,6 +73,8 @@ async function afterUnlock(app: HTMLElement, caps: CryptoCaps): Promise<void> {
 
   // The terminal (ARCHITECTURE 5.8) opens alone: no console, no rooms of this device's own,
   // so the agent is the only peer this tab connects to.
+  if (SHELL_ROUTE.test(location.hash)) noteUse('terminal')
+  else if (dictating) noteUse('dictation')
   if (SHELL_ROUTE.test(location.hash)) await (await import('./term/view')).mountTerm(app)
   // Dictation (ARCHITECTURE 4.3) opens alone too, so a tab dictating for hours carries no feed.
   else if (dictating) await (await import('./dictate/view')).mountDictate(app)

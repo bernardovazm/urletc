@@ -2,9 +2,10 @@
 
 Client-only TypeScript SPA: more than twenty utility modules plus encrypted
 device-to-device chat, file transfer, voice, video and screen sharing over WebRTC. Vite, no
-UI framework, no backend beyond one stateless function that renders shared pages. The
-production site counts page views by link kind and tool, never the URL fragment that holds
-room keys.
+UI framework, no backend beyond two stateless functions: one renders shared pages, one passes
+usage reports on. The production site counts page views by link kind and tool, and sends reports
+on how connections and shared pictures perform, never messages, names, files, links or room keys.
+One switch in Settings turns both off.
 
 Live: [urletc.vercel.app](https://urletc.vercel.app)
 

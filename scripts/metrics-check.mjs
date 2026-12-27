@@ -41,7 +41,7 @@ const src = readFileSync(new URL('../src/core/metrics.ts', import.meta.url), 'ut
 check(
   'loader: automatic tracking off, beforeSend rebuilds every URL, same-origin script, production host only',
   src.includes("s.dataset.disableAutoTrack = '1'") &&
-    /va\('beforeSend', \(event[^)]*\) => \(\{ \.\.\.event, url: location\.origin \+ countedPath\(event\.url\) \}\)\)/.test(src) &&
+    /va\('beforeSend', \(event[^)]*\) => \(reportsWanted\(\) \? \{ \.\.\.event, url: location\.origin \+ countedPath\(event\.url\) \} : null\)\)/.test(src) &&
     src.includes("s.src = '/_vercel/insights/script.js'") &&
     src.includes("const HOST = 'urletc.vercel.app'") &&
     src.indexOf("va('beforeSend'") < src.indexOf("va('pageview'"),

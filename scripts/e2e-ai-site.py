@@ -326,7 +326,7 @@ def poll(fn, secs, page):
 
 
 BOX = '.composer textarea'
-BAR = '.feed .ai-bar'
+BAR = '.composer .ai-bar'
 
 
 def busy(pg):
@@ -1030,9 +1030,9 @@ with sync_playwright() as p:
           const run = [...document.querySelectorAll('.ai-run')].find((b) => b.innerText.includes('anyway'))
           const bar = document.querySelector('.ai-bar')
           const [button, text, top, feed] = [run, run.closest('.ai-cmd').querySelector('textarea'), bar, document.querySelector('.feed')].map((x) => x.getBoundingClientRect())
-          return { bar: getComputedStyle(bar).position, over: Math.round(text.top - top.bottom), under: Math.round(feed.bottom - button.bottom) }
+          return { over: Math.round(text.top - feed.top), under: Math.round(feed.bottom - button.bottom), bar: Math.round(top.top - feed.bottom) }
         }""")
-        check('levels: the one that waits is in view, clear of the bar, with what it waits for', seen['bar'] == 'sticky' and seen['over'] >= 0 and seen['under'] >= 0,
+        check('levels: the one that waits is in view over the bar, with what it waits for', min(seen.values()) >= 0,
               str((seen, page.locator('.ai-warn:visible').first.inner_text())))
         page.set_viewport_size({'width': 1280, 'height': 860})
         check('levels: a deletion waits, after what stands before it ran and with nothing answered yet',
@@ -1363,7 +1363,7 @@ with sync_playwright() as p:
         # asked one after the other, each once.
         def again():
             page.reload()
-            page.wait_for_selector(BAR, timeout=30000)
+            page.wait_for_selector(f'{BAR} .ai-new:enabled', timeout=30000)  # it takes questions
         page.fill(BOX, 'late-start')
         page.press(BOX, 'Enter')
         poll(lambda: page.locator('.ai-user').last.inner_text().startswith('late-start') and busy(page), 5, page)

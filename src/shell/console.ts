@@ -89,6 +89,7 @@ import type { CaptionsHandle } from './captions'
 import { streamed, worked } from './coffee'
 import { createContext } from './context'
 import { currentId, registry, type RoomCaps, type ToolManifest, type ToolModule } from './registry'
+import { dueRoutines } from './ai/routines-core'
 import type { AiChat, AiHost, FeedItem } from './ai/types'
 import { Router } from './router'
 import { setStudio, type SourceKind, type StageLayout, type StreamMeta, type StudioController, type StudioSource } from './studio'
@@ -3907,6 +3908,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   // The tools for particular work (ToolManifest.more) are left out of the list until asked for.
   let moreTools = (await getItem<boolean>('more-tools')) === true
+  /** This browser met a computer that runs urletc: in a room, or as the one that opened the page. */
+  let computerMet = (await getItem<boolean>('computer-met')) === true
+  const meetComputer = () => {
+    if (computerMet) return
+    computerMet = true
+    void setItem('computer-met', true)
+  }
   let toolsInstalled = false
   const readInstalled = async () => {
     toolsInstalled = !!(await getItem<unknown[]>('tool:workshop:installed'))?.length
@@ -4062,7 +4070,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // under the pointer. The Workshop card is the only way to the tools installed in it.
     const kept = new Set(toolPins.map((id) => (id.startsWith(GEN_PIN) ? 'generators' : id)))
     if (toolsInstalled) kept.add('workshop')
-    const listed = (m: ToolManifest) => !m.more || moreTools || !!wanted || kept.has(m.id)
+    const listed = (m: ToolManifest) => !m.more || moreTools || !!wanted || kept.has(m.id) || (m.more === 'computer' && computerMet)
     const renderItems = () => {
       menu.replaceChildren()
       if (screenCapture && hit('share screen', tr('Share screen'), tr('Stop sharing'), screenTitle())) {
@@ -4397,6 +4405,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // While the AI chat is on, what is typed goes to it too.
   let aiOpen = false
   let aiOffered = (await getItem<boolean>('ai-offered')) ?? false
+  const ROUTINE_ASKED = 'ai-routine-asked'
   let aiChat: AiChat | null = null
   let aiLoading: Promise<AiChat> | null = null
   const ta = el('textarea', {
@@ -4740,7 +4749,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const aiBtn = button(icon(BotMessageSquare), () => setAiOpen(!aiOpen), 'icon ai-toggle beside-stage hidden', tr('Ask the AI from this box'))
   aiBtn.setAttribute('aria-label', tr('AI chat'))
   aiBtn.setAttribute('aria-pressed', 'false')
+  const aiSlot = el('div', { class: 'ai-slot hidden' })
   const composer = el('div', { class: 'composer' }, [
+    aiSlot,
     tray,
     ta,
     el('div', { class: 'bar' }, [
@@ -5713,11 +5724,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   window.addEventListener('wt:computers', (e) => {
     const { code, open } = (e as CustomEvent<{ code: string; open: string[] }>).detail
     withComputer.add(code)
+    meetComputer()
     if ((openComputers.get(code) ?? []).join() === open.join()) return
     openComputers.delete(code)
     if (open.length) openComputers.set(code, open)
     void setItem(OPEN_COMPUTERS, Object.fromEntries([...openComputers].slice(-20))).catch(() => {})
   })
+  if (openComputers.size) meetComputer()
   const openHere = (code: string): string[] => {
     const names = openComputers.get(code)
     return names?.length
@@ -6328,6 +6341,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     names: () => (rosters.get('code') ?? []).filter((p) => !dropped.has(p.deviceId)).map((p) => peerLabel(p, 'code')),
     codes: () => [...new Set([codeLabel, memberRoom?.code ?? '', pendingCode, ...knownCodes])].filter(Boolean),
     room: roomCaps,
+    routineAsked: () => void (aiOpen || setItem(ROUTINE_ASKED, true)),
     place: () => (memberRoom && codeLabel === memberRoom.code ? `log:${memberRoom.tag}` : codeLabel),
     relayOnly,
     offline: () => offline,
@@ -6380,12 +6394,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       asked = null
       if (aiOpen && text !== null && ta.value.trim() === text) send()
     },
-    card: (content, { text, gone }) => {
+    card: (content, { text, gone, quiet }) => {
       const { card, body } = collapsibleCard([el('strong', { class: 'with-icon' }, [icon(BotMessageSquare), tr('AI chat')])])
       Object.assign(card.dataset, { tool: 'ask-ai', ai: 'chat' })
       body.append(content)
       cardTexts.set(card, text)
-      const item = addCard(card, gone)
+      const item = addCard(card, gone, quiet ? 'quiet' : 'bottom')
       return {
         toEnd() {
           ;(card as HTMLDetailsElement).open = true
@@ -6407,6 +6421,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         },
       }
     },
+    draft: (take) => {
+      const text = ta.value
+      if (take) {
+        ta.value = ''
+        ta.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      return text
+    },
     keepEnd: keepBottom,
     changed: () => syncAi(),
     announce,
@@ -6416,6 +6438,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     (aiLoading ??= import('./ai/chat')
       .then((m) => {
         aiChat = m.mountAiChat(aiHost)
+        aiSlot.append(aiChat.bar)
         return aiChat
       })
       .catch((e: unknown) => {
@@ -6426,6 +6449,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     aiBtn.setAttribute('aria-pressed', String(aiOpen))
     aiBtn.title = aiOpen ? tr('Turn the AI chat off') : tr('Ask the AI from this box')
     aiBtn.classList.toggle('hidden', !aiOffered)
+    aiSlot.classList.toggle('hidden', !aiOpen)
     syncSend()
     updateStatus()
   }
@@ -6448,6 +6472,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     aiOpen = v
     asked = null
     void setItem('ai-open', v)
+    void removeItem(ROUTINE_ASKED)
     syncAi()
     if (!v) aiChat?.closed()
     else
@@ -6472,6 +6497,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
   }
   if (aiOffered) syncAi()
+  // Asked while a page is open in their room, with the AI chat on or off. One asked with it off
+  // leaves its card for the pages opened after it too, until the chat is turned on or off.
+  let askingRoutines = false
+  const askRoutines = async () => {
+    if (askingRoutines) return
+    askingRoutines = true
+    try {
+      for (const r of await dueRoutines(aiHost.place())) await (await loadAi()).routine(r)
+    } finally {
+      askingRoutines = false
+    }
+  }
+  // One that fails (the page is older than the site, or offline) is due the next time too.
+  if (!stageView && !logView) window.setInterval(() => void askRoutines().catch(() => {}), 15_000)
 
   // Sidebar is collapsible (and an overlay drawer on small screens). Auto-share stays in
   // the Connect modal because it only concerns paired devices; the sidebar carries the
@@ -6662,7 +6701,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     history.replaceState(history.state, '', `${location.pathname}${location.hash}`)
     setAiOpen(true)
     void loadAi().then((p) => p.signedIn(signInCode))
-  } else if (!stageView && !logView && (await getItem<boolean>('ai-open'))) setAiOpen(true, false)
+  } else if (!stageView && !logView) {
+    if (await getItem<boolean>('ai-open')) setAiOpen(true, false)
+    // Not waited for: the card of the page's address opens next, and the prices in the bar would ask
+    // for what that card asks for.
+    else void getItem<boolean>(ROUTINE_ASKED).then((on) => on && loadAi().then((chat) => void (aiOpen || chat.show())))
+  }
   new Router((path) => {
     const m = /^\/t\/([A-Za-z0-9_-]+)$/.exec(path)
     if (m) {
@@ -6699,7 +6743,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // The urletc app opens its room with "app" (scripts/urletc.mjs, openRoom); "ai" turns
       // the AI chat on.
       const flags = joinFlags(j[2])
-      if (flags.app || flags.ai) withComputer.add(code)
+      if (flags.app || flags.ai) {
+        withComputer.add(code)
+        meetComputer()
+      }
       if (flags.ai) setAiOpen(true)
       else if (flags.app) offerAi()
       if (joinFlags(j[2]).private) privateCode = code

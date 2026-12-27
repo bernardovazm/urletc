@@ -566,11 +566,11 @@ with sync_playwright() as p:
     LISTED = "() => [...document.querySelectorAll('.menu.tool-grid .tool-open')].map((b) => b.dataset.tool)"
     short = page.evaluate(LISTED)
     check('the launcher leaves out the tools for particular work',
-          {'clipboard', 'board', 'settings'} <= set(short) and not {'base64', 'hash', 'ocr', 'generators', 'workshop'} & set(short), str(short))
+          {'clipboard', 'board', 'settings'} <= set(short) and not {'base64', 'hash', 'ocr', 'generators', 'workshop', 'ask-ai', 'shells'} & set(short), str(short))
     page.locator('.menu.tool-grid .tool-more').click()
     every = page.evaluate(LISTED)
     check('and one press lists them too, with the focus left on it',
-          {'base64', 'hash', 'ocr', 'generators', 'workshop'} <= set(every) and set(short) < set(every)
+          {'base64', 'hash', 'ocr', 'generators', 'workshop', 'ask-ai', 'shells'} <= set(every) and set(short) < set(every)
           and page.evaluate("document.activeElement.className").find('tool-more') >= 0, f'{len(short)} -> {len(every)}')
     no_scroll = page.eval_on_selector('.menu.tool-grid', 'e => e.scrollHeight <= e.clientHeight + 1')
     check('launcher not scrollable', no_scroll)
@@ -1186,7 +1186,7 @@ with sync_playwright() as p:
     _box = page.locator('.composer textarea')
     _go = page.locator('.composer .bar button.primary')
     _ait = page.locator('.composer .ai-toggle')
-    _bar = page.locator('.feed .ai-bar')
+    _bar = page.locator('.composer .ai-bar')
     _chat = page.locator('.feed details.card[data-tool="ask-ai"]')
 
     def _ask(text):
@@ -1203,7 +1203,7 @@ with sync_playwright() as p:
           page.locator('.topbar [data-tool="ask-ai"]').count() == 0 and not _ait.is_visible())
     page.evaluate("location.hash = '#/t/ask-ai'")
     _bar.wait_for(timeout=5000)
-    check('ai: turned on, it opens its card after the others, answered by ChatGPT, and asks nothing first',
+    check('ai: turned on, its bar is over the message box and its card after the others, answered by ChatGPT, and nothing is asked first',
           poll_page(page, lambda: page.locator('.ai-provider').inner_text().strip() == 'ChatGPT' and _go.inner_text().strip() == 'Send', 3)
           and _ait.get_attribute('aria-pressed') == 'true' and not page.locator('.modal').is_visible() and _chat.count() == 1
           and page.evaluate("[...document.querySelectorAll('.feed details.card')].at(-1).dataset.tool") == 'ask-ai', _bar.inner_text()[:200])
@@ -1390,6 +1390,8 @@ with sync_playwright() as p:
     check('ai: its button in the message box turns it off, and an empty card goes with it',
           poll_page(page, lambda: _chat.count() == 0, 3) and _ait.get_attribute('aria-pressed') == 'false' and 'Ask' not in (_box.get_attribute('placeholder') or ''))
     page.locator('.topbar .tools-btn').click()
+    if page.locator('.tool-more', has_text='Show more tools').count():
+        page.locator('.tool-more').click()
     page.locator('.tool-item > button.tool-open', has_text='AI chat').click()
     check('ai: the AI chat entry under Tools turns it on', poll_page(page, lambda: _bar.is_visible(), 5))
     page.locator('.topbar .tools-btn').click()
@@ -1412,6 +1414,151 @@ with sync_playwright() as p:
     poll_page(page, lambda: not _bar.is_visible() and _aipin.count() == 0, 3)
     ctx.unroute('https://generativelanguage.googleapis.com/**')
     page.locator('details.card[data-tool="json-format"] > summary').last.click()
+
+    # Routines: a question asked again by the clock, with the chat on or off. The page's clock is
+    # put ahead for the day to pass, which only what reads Date.now sees, and it looks for what is due
+    # every 1.5 s in place of 15.
+    rt_ctx = browser.new_context()
+    rt_ctx.add_init_script("{ const now = Date.now; Date.now = () => now() + Number(localStorage.getItem('e2e-ahead') ?? 0);"
+                           "  const every = window.setInterval; window.setInterval = (f, ms, ...a) => every(f, ms === 15_000 ? 1500 : ms, ...a) }")
+    rt_asked, rt_errs, rt_held = [], [], []
+
+    def rt_model(route):
+        if route.request.method == 'POST':
+            rt_all = [m['content'] for m in json.loads(route.request.post_data)['messages'] if m['role'] == 'user']
+            rt_asked.append(rt_all[-1])
+            if 'never answered' in rt_all[-1]:
+                return rt_held.append(route)
+            if 'refused' in rt_all[-1]:
+                return route.fulfill(status=400, headers={'access-control-allow-origin': '*'}, body='{}')
+            route.fulfill(status=200, headers={'content-type': 'text/event-stream', 'access-control-allow-origin': '*'}, body=_ai_sse(f'All fine {len(rt_asked)}.'))
+        else:
+            route.fulfill(status=204, headers={'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, GET'})
+    rt_ctx.route('https://generativelanguage.googleapis.com/**', rt_model)
+
+    def rt_page(code):
+        pg = rt_ctx.new_page()
+        pg.on('pageerror', lambda e: rt_errs.append(str(e)))
+        pg.on('dialog', lambda d: d.accept())
+        pg.goto(f'{BASE}/#/join/{code}')
+        pg.wait_for_selector('.composer', timeout=30000)
+        return pg
+
+    def rt_day(pg):
+        pg.evaluate("localStorage.setItem('e2e-ahead', String(Number(localStorage.getItem('e2e-ahead') ?? 0) + 86_400_000))")
+    rt_said = lambda pg: pg.locator('.ai-assistant .ai-body').all_inner_texts()
+    rt_code = f'rt{os.urandom(3).hex()}'
+    rt = rt_page(rt_code)
+    rt.evaluate("location.hash = '#/t/ask-ai'")
+    rt.locator('.ai-provider').click()
+    rt.locator('.ai-keys > summary').click()
+    rt.locator('.ai-settings input[name=ai-provider][value=gemini]').check()
+    rt.fill('.ai-settings input[type=password]', 'AIzaSyE2EKEY-0123456789abcdefghijklmn')
+    rt.locator('.ai-settings button.primary', has_text='Use it').click()
+    poll_page(rt, lambda: rt.locator('.ai-settings').count() == 0, 5)
+    rt_box, rt_row = rt.locator('.composer textarea'), rt.locator('.ai-routine')
+    rt_box.fill('Are the backups done?')
+    rt.locator('.ai-routines-open').click()
+    rt_form = rt.locator('.ai-routines')
+    check('routines: a new one starts with what is in the message box', rt_form.locator('textarea').input_value() == 'Are the backups done?' and rt_row.count() == 0)
+    rt_form.locator('input[type=time]').fill('07:30')
+    rt_form.locator('button.primary').click()
+    check('routines: it is listed with its next time, and out of the message box',
+          bool(poll_page(rt, lambda: rt_row.count() == 1, 5)) and 'Every day, next' in rt_row.inner_text() and '07:30' in rt_row.inner_text() and rt_box.input_value() == '', rt_row.all_inner_texts())
+    rt_row.locator('.ai-routine-run').click()
+    check('routines: Run asks it at once, marked as one',
+          bool(poll_page(rt, lambda: rt_said(rt) == ['All fine 1.'], 20)) and rt_asked == ['Are the backups done?'] and rt.locator('.ai-user').inner_text().split('\n')[0].strip() == 'Routine',
+          str((rt_said(rt), rt_asked, rt.locator('.ai-error').all_inner_texts())))
+    rt.wait_for_timeout(1500)
+    rt.locator('.composer .ai-toggle').click()
+    rt2 = rt_page(rt_code)
+    rt_day(rt)
+    rt_ran = poll_page(rt, lambda: len(rt_asked) == 2 and 'All fine 2.' in rt_said(rt) + rt_said(rt2), 40)
+    rt.wait_for_timeout(4000)
+    check('routines: at its time it is asked with the chat off, by one of two tabs', bool(rt_ran) and rt_asked[1:] == ['Are the backups done?'], str((rt_asked, rt_said(rt), rt_said(rt2))))
+    check('routines: the message box stays the room\'s', all(pg.locator('.composer .ai-toggle').get_attribute('aria-pressed') == 'false' and not pg.locator('.ai-bar').is_visible() for pg in (rt, rt2)))
+    rt2.close()
+    rt.reload()
+    check('routines: its answer is there on the next page too, with the chat still off',
+          bool(poll_page(rt, lambda: rt_said(rt) == ['All fine 1.', 'All fine 2.'], 20)) and rt.locator('.composer .ai-toggle').get_attribute('aria-pressed') == 'false', str(rt_said(rt)))
+    rt.close()
+    rt = rt_page(f'rt{os.urandom(3).hex()}')
+    rt_row = rt.locator('.ai-routine')
+    rt_day(rt)
+    rt_day(rt)
+    rt.wait_for_timeout(5000)
+    check('routines: it is not asked in another room', len(rt_asked) == 2, str(rt_asked))
+    # Switched off and changed from there, it stays off, in its own room.
+    rt.locator('.composer .ai-toggle').click()
+    rt.locator('.ai-routines-open').click()
+    rt_row.locator('input[type=checkbox]').uncheck()
+    check('routines: the switch keeps the focus', bool(poll_page(rt, lambda: 'Off' in rt_row.inner_text() and rt_row.locator('input').evaluate('e => e === document.activeElement'), 5)), rt_row.inner_text())
+    rt_row.locator('button[title="Change"], button[aria-label="Change"]').first.click()
+    rt.locator('.ai-routines button.primary').click()
+    rt.wait_for_timeout(500)
+    check('routines: changed from another room, it stays off and in its own', 'Off · in another room' in rt_row.inner_text(), rt_row.inner_text())
+    rt_row.locator('input[type=checkbox]').check()
+    poll_page(rt, lambda: 'next' in rt_row.inner_text(), 5)
+    rt.keyboard.press('Escape')
+    rt.locator('.composer .ai-toggle').click()
+    rt_day(rt)
+    rt.close()
+    rt = rt_page(rt_code)
+    rt_box, rt_row = rt.locator('.composer textarea'), rt.locator('.ai-routine')
+    check('routines: missed twice, it is asked once when its room is open again', bool(poll_page(rt, lambda: 'All fine 3.' in rt_said(rt), 45)), str((rt_asked, rt_said(rt))))
+    # What the person left without an answer is not asked with it, and one waits for the answer under way.
+    # (The page before was closed right after its press on the button, which may not be stored.)
+    if rt.locator('.composer .ai-toggle').get_attribute('aria-pressed') == 'false':
+        rt.locator('.composer .ai-toggle').click()
+    for words in ('Stopped, never answered', 'Held, never answered'):
+        rt_box.fill(words)
+        rt_box.press('Enter')
+        poll_page(rt, lambda: rt_asked[-1].startswith(words), 10)
+        if words.startswith('Stopped'):
+            rt.locator('.composer button.primary', has_text='Stop').click()
+            rt.wait_for_timeout(500)
+    rt_n = len(rt_asked)
+    for _ in range(3):
+        rt_day(rt)
+        rt.wait_for_timeout(2000)
+    check('routines: one waits while an answer is under way', len(rt_asked) == rt_n, str(rt_asked[rt_n:]))
+    rt.reload()
+    rt.wait_for_selector('.composer .ai-bar', timeout=30000)
+    check('routines: the page closed on it meanwhile, it is asked on the next one, once and by itself',
+          bool(poll_page(rt, lambda: len(rt_asked) > rt_n and any(x.startswith('All fine') for x in rt_said(rt)[-1:]), 45)) and rt_asked[rt_n:] == ['Are the backups done?'], str(rt_asked[rt_n:]))
+    rt.wait_for_timeout(5000)
+    check('routines: and not again for each day', len(rt_asked) == rt_n + 1, str(rt_asked[rt_n:]))
+    # One the AI refuses says so with the chat off, and Ask again needs it on.
+    rt.locator('.ai-routines-open').click()
+    rt_row.locator('button[title="Change"], button[aria-label="Change"]').first.click()
+    rt.locator('.ai-routines textarea').fill('This one is refused')
+    rt.locator('.ai-routines button.primary').click()
+    rt.wait_for_timeout(500)
+    rt.keyboard.press('Escape')
+    rt.locator('.composer .ai-toggle').click()
+    rt_day(rt)
+    rt_again = rt.locator('.ai-error button', has_text='Ask again')
+    check('routines: refused with the chat off, it says so', bool(poll_page(rt, lambda: rt_again.count() == 1, 20)))
+    rt_again.click()
+    check('routines: Ask again then needs the chat on, and stays', bool(poll_page(rt, lambda: rt.locator('.toast', has_text='Turn the AI on first').count() == 1, 5)) and rt_again.count() == 1)
+    rt.locator('.composer .ai-toggle').click()
+    rt.locator('.ai-routines-open').click()
+    rt.locator('.ai-routine button[aria-label="Remove"], .ai-routine button[title="Remove"]').first.click()
+    check('routines: removed, it is gone', bool(poll_page(rt, lambda: rt.locator('.ai-routines').count() == 1 and rt.locator('.ai-routine').count() == 0, 5)))
+    rt_n = len(rt_asked)
+    rt_day(rt)
+    rt.wait_for_timeout(4000)
+    check('routines: and nothing more is asked, with no page error', len(rt_asked) == rt_n and not rt_errs, str((rt_asked[rt_n:], rt_errs[:2])))
+    # The AI chat and Shells are for a computer with urletc: listed once this browser met one.
+    rt_listed = lambda: {'ask-ai', 'shells'} & set(rt.evaluate(LISTED))
+    rt.keyboard.press('Escape')
+    rt.locator('.topbar .tools-btn').click()
+    rt_few = rt_listed()
+    rt.keyboard.press('Escape')
+    rt.evaluate("window.dispatchEvent(new CustomEvent('wt:computers', { detail: { code: 'e2e-none', open: [] } }))")
+    rt.locator('.topbar .tools-btn').click()
+    check('launcher: the AI chat and Shells join the first tools once a computer with urletc was met', not rt_few and rt_listed() == {'ask-ai', 'shells'}, str((rt_few, rt_listed())))
+    rt_ctx.close()
 
     # Notices: beside the message box where there is room for them, above it where there is not.
     _toast_at = {}
@@ -7735,7 +7882,7 @@ with sync_playwright() as p:
     lg_plain = f'lw{os.urandom(3).hex()}'
     pw = lg_page(lgw, f'{BASE}/#/join/{lg_plain}')
     pw.evaluate("location.hash = '#/t/ask-ai'")
-    pw.wait_for_selector('.feed .ai-bar', timeout=15000)
+    pw.wait_for_selector('.composer .ai-bar', timeout=15000)
     pw.locator('.ai-provider').click()
     pw.locator('.ai-keys > summary').click()
     pw.locator('.ai-settings input[name=ai-provider][value=gemini]').check()

@@ -197,7 +197,7 @@
   "What you type below also goes to {name}, and its answers go to everyone connected. It reads the cards on this page and the names of the people and computers in the room.": "Lo que escribes abajo también va a {name}, y sus respuestas van a todos los conectados. Lee las tarjetas de esta página y los nombres de las personas y las computadoras de la sala.",
   "What you type below goes only to {name}. It reads the cards on this page and the names of the people and computers in the room.": "Lo que escribes abajo va solo a {name}. Lee las tarjetas de esta página y los nombres de las personas y las computadoras de la sala.",
   "Copy the answer": "Copiar la respuesta",
-  "Pick the computer to run it on, at the top of this chat.": "Elige la computadora en la que ejecutarlo, arriba en este chat.",
+  "Pick the computer to run it on, over the message box.": "Elige la computadora en la que ejecutarlo, encima del cuadro de mensaje.",
   "Or ask it yourself: {site} opens with your question in it. Copy its answer, then bring it here.": "O pregunta tú: {site} se abre con tu pregunta. Copia su respuesta y tráela aquí.",
   "Or ask it yourself: your question is copied, so paste it into {site}, copy its answer, then bring it here.": "O pregunta tú: tu pregunta está copiada, así que pégala en {site}, copia su respuesta y tráela aquí.",
   "Commands run by themselves. One that deletes waits for you.": "Los comandos se ejecutan sin preguntar. El que borra te espera.",

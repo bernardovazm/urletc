@@ -1,5 +1,9 @@
 # urletc
 
+**Alternativa grátis ao compartilhamento de tela do Discord:** abra
+[urletc.vercel.app](https://urletc.vercel.app) no navegador e mande o link. Sem conta e sem instalar
+nada.
+
 Client-only TypeScript SPA: more than twenty utility modules plus encrypted
 device-to-device chat, file transfer, voice, video and screen sharing over WebRTC. Vite, no
 UI framework, no backend beyond two stateless functions: one renders shared pages, one passes
@@ -24,7 +28,7 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   there, in a browser window of its own, with nothing to install in yours. Without the program you
   copy and paste. API keys (Gemini, OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek) and
   local models (Ollama, LM Studio) are in its settings. Room codes, links and keys are masked
-  first.
+  first. Routines ask something again every hour, day or week while urletc is open.
 - Dictation (`#/dictate`): a page of its own that keeps listening through pauses, takes
   spoken punctuation and autosaves notes; the browser's recognizer or Whisper on the device.
 - Discovery: same network, a join code for anyone anywhere, or permanent pairing of your

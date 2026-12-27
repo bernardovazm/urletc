@@ -31,7 +31,7 @@ const bundle = await rolldown({
         id === '\0address'
           ? "export const url = '', calls = {}; export default ''"
           : id === '\0entry'
-          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/mic.ts', 'workers/voice-core.ts']
+          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/mic.ts', 'workers/voice-core.ts']
               .map((f) => `export * from ${JSON.stringify(new URL(`../src/${f}`, import.meta.url).pathname)}`)
               .join('\n')
           : null,
@@ -59,6 +59,7 @@ const {
   readMicPrefs,
   micSound,
   Denoiser,
+  nextTime,
   addresses,
   linked,
   prose,
@@ -758,6 +759,34 @@ for (const [host, site] of [
     addresses(long.repeat(100_000))
   addresses(`https://${Array.from({ length: 4000 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('')}.com`)
   check('link: a very long message is read at once', performance.now() - from < 5000, `${Math.round(performance.now() - from)} ms`)
+}
+
+// ---------- when a routine is asked ----------
+{
+  const at = (...d) => new Date(...d).getTime()
+  const next = (since, o) => {
+    const t = nextTime({ every: 'day', at: '09:00', day: 1, since, ...o })
+    return t === null ? 'never' : new Intl.DateTimeFormat('sv', { dateStyle: 'short', timeStyle: 'medium' }).format(t)
+  }
+  const is = (what, got, want) => check(`routine: ${what}`, got === want, got)
+  is('later the same day', next(at(2027, 0, 5, 8, 59, 59)), '2027-01-05 09:00:00')
+  is('at its own time, the next day', next(at(2027, 0, 5, 9, 0)), '2027-01-06 09:00:00')
+  is('over the end of a year', next(at(2026, 11, 31, 23, 0)), '2027-01-01 09:00:00')
+  is('on Friday evening, on Monday', next(at(2027, 0, 8, 20, 0), { every: 'weekdays' }), '2027-01-11 09:00:00')
+  is('each week, on its day', next(at(2027, 0, 5, 8, 0), { every: 'week', day: 1 }), '2027-01-11 09:00:00')
+  is('each week, a week after it was asked', next(at(2027, 0, 11, 9, 0, 3), { every: 'week', day: 1 }), '2027-01-18 09:00:00')
+  is('on Sunday', next(at(2027, 0, 5, 8, 0), { every: 'week', day: 0 }), '2027-01-10 09:00:00')
+  is('every hour, on the hour', next(at(2027, 0, 5, 23, 12, 40), { every: 'hour' }), '2027-01-06 00:00:00')
+  {
+    // Asked in the hour that comes twice, where the clocks go back from 02:00 to 01:00.
+    const [zone, twice] = [process.env.TZ, Date.UTC(2026, 10, 1, 6, 0, 20)]
+    process.env.TZ = 'America/New_York'
+    const t = nextTime({ every: 'hour', at: '09:00', day: 1, since: twice })
+    if (zone === undefined) delete process.env.TZ
+    else process.env.TZ = zone
+    check('routine: every hour, also in the one that comes twice', t === Date.UTC(2026, 10, 1, 7), new Date(t).toISOString())
+  }
+  is('only when Run is pressed', next(at(2027, 0, 5, 8, 0), { every: 'press' }), 'never')
 }
 
 // ---------- the sound of a share ----------

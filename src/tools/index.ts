@@ -68,6 +68,7 @@ export function registerBuiltins(): void {
       return t('chatgpt gemini claude assistant question')
     },
     category: 'util',
+    more: 'computer',
     version: '0.1.0',
     icon: BotMessageSquare,
     source: 'builtin',
@@ -180,6 +181,7 @@ export function registerBuiltins(): void {
       return t('terminal remote command line ssh powershell computer')
     },
     category: 'p2p',
+    more: 'computer',
     version: '0.1.0',
     icon: SquareTerminal,
     source: 'builtin',

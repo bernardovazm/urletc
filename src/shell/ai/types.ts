@@ -3,6 +3,7 @@
 // Types only, so console.ts imports nothing of the chat until it is turned on.
 
 import type { RoomCaps } from '../registry'
+import type { Routine } from './routines-core'
 
 /** One item of the feed, in feed order. */
 export type FeedItem =
@@ -69,19 +70,25 @@ export interface AiHost {
   /** It takes questions from here on, first the one it refused while it was opening. */
   ready(): void
   /** Puts a card at the end of the feed. `text` is what its Copy button copies, and `gone` runs
-   *  when the person removes it. */
-  card(content: HTMLElement, o: { text: () => string; gone: () => void }): ChatCard
+   *  when the person removes it. `quiet`: whoever reads further up stays there. */
+  card(content: HTMLElement, o: { text: () => string; gone: () => void; quiet: boolean }): ChatCard
+  /** What stands in the message box, and is taken out of it with `take`. */
+  draft(take?: boolean): string
   /** Runs a change that can alter the feed's height, keeping its end in view if it was. */
   keepEnd(change: () => void): void
   /** The chat became busy or free, or answers from somewhere else. */
   changed(): void
   /** Says something to a screen reader: the feed is not read out by itself. */
   announce(text: string): void
+  /** A routine was asked. */
+  routineAsked(): void
   /** Turns the chat off. */
   close(): void
 }
 
 export interface AiChat {
+  /** Who answers, what runs commands and when, over the message box while the chat is on. */
+  bar: HTMLElement
   /** Turns it on, and settles once it takes questions. `asked` when the person did it, rather
    *  than the page as it was left. */
   open(asked: boolean): Promise<void>
@@ -89,6 +96,10 @@ export interface AiChat {
   /** Asks, after the answer being written if there is one. false when it takes nothing now: it is
    *  still opening, or wants a key first. */
   send(text: string, files: Attachment[]): boolean
+  /** Asks a routine's question, with the chat on or off. Settles once it is answered. */
+  routine(r: Routine): Promise<void>
+  /** Shows the conversation with the chat off, as a routine left it. */
+  show(): Promise<void>
   /** Something is being typed, so an answer will be wanted. */
   typing(): void
   busy(): boolean

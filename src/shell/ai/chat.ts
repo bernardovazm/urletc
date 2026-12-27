@@ -9,7 +9,7 @@
 //
 // Loaded when first turned on (console.ts), so the console's chunk carries none of it.
 
-import { ClipboardPaste, Copy, Lock, MessageSquarePlus, Play, Settings2, Square, SquareTerminal, Users } from 'lucide'
+import { CalendarClock, ClipboardPaste, Copy, Lock, MessageSquarePlus, Play, Settings2, Square, SquareTerminal, Users } from 'lucide'
 import { t, tp } from '../../core/i18n'
 import { getItem, removeItem, setItem } from '../../core/store'
 import { holdUpdateWhile } from '../../core/update-hold'
@@ -19,6 +19,7 @@ import { deviceKey } from '../../term/device'
 import { passwordKey, passwords } from '../../term/passwords'
 import { openScreens, screenOf } from '../../term/screens'
 import { watchShells, type ShellAgent } from '../../term/shells'
+import { markActivity } from '../attention'
 import { worked } from '../coffee'
 import { icon } from '../icons'
 import { linked } from '../links'
@@ -30,6 +31,8 @@ import { plainFile, plainResult } from './plain'
 import { codeBox, commandFamily, commandText, firstWords, parts, pieces, prose } from './render'
 import { listModels, openRouterKey, preset, PRESETS, ProviderError, SITES, siteTarget, stream, type Msg, type Preset, type ProviderId } from './providers'
 import { risksOf, type Asks } from './risks'
+import { openRoutines } from './routines'
+import { takeRoutine, type Routine } from './routines-core'
 import { ASKS, asksNote, asksOf, asksShort, openSettings, whereText, type AiState, type Route } from './settings'
 import { gather, OS_NAME, shownName, SOURCE_DEFAULTS, SOURCE_IDS, type SourceId } from './sources'
 import type { AiChat, AiHost, Attachment, ChatCard } from './types'
@@ -55,6 +58,8 @@ interface Turn {
   files?: Sent[]
   /** user: it went to everyone connected, so its answers do too. */
   shared?: boolean
+  /** user: a routine asked it. */
+  routine?: boolean
   /** assistant: who answered, and with its model where that was picked. */
   by?: string
   via?: string
@@ -62,7 +67,8 @@ interface Turn {
   through?: string
   /** assistant: the chat at the site that holds it (chatOf). */
   chat?: string
-  /** assistant: the computer its commands were written for, none when none was picked. */
+  /** assistant: the computer its commands were written for, none when none was picked. user: the one
+   *  the routine that asked it was made with. */
   target?: Target
   /** assistant: which of its commands waits for a look, and the ones after it for that one. */
   waits?: number
@@ -108,6 +114,10 @@ const SHELL_MS = 4_000
 const BACK_MS = 30_000
 // How long a page just opened waits for its room.
 const ROOM_MS = 3_000
+// How long a routine waits for a computer that answers, on a page or a computer that just started.
+const ROUTINE_LOOK_MS = 60_000
+// How long it waits for what the chat is in the middle of.
+const ROUTINE_WAIT_MS = 10 * 60_000
 // How long a computer whose browser did not start is passed over.
 const UNABLE_MS = 10 * 60_000
 const PICTURE_PX = 1568
@@ -134,6 +144,8 @@ const until = <T>(signal: AbortSignal, p: Promise<T>): Promise<T> =>
   })
 /** The ids of the messages a turn can take: the first has its own, the next ones a number after it. */
 const partIds = (id: string) => Array.from({ length: SHARED_PIECES }, (_, i) => (i ? `${id}-${i + 1}` : id))
+/** The place of the last one that `is`, -1 for none. */
+const lastAt = <T>(list: T[], is: (x: T) => unknown) => list.reduce((at, x, i) => (is(x) ? i : at), -1)
 /** The turn a message is a part of. */
 const whole = (id: string) => id.replace(/-\d$/, '')
 
@@ -173,10 +185,19 @@ export function mountAiChat(host: AiHost): AiChat {
   let rounds = 0
   /** Stop was pressed: what ends from it sends nothing back. */
   let halted = false
+  let stops = 0
   // Counts the conversations: an answer or a command still going when a new one starts belongs
   // to the one before, and is dropped.
   let talk = 0
   let isOpen = false
+  /** Routines being asked: until they are done the chat works as if it were on. */
+  let routines = 0
+  const awake = () => isOpen || routines > 0
+  /** One is being asked by the clock: nobody may be there to type a password, and the clipboard and the
+   *  keyboard belong to whatever the person is doing. */
+  let byClock = false
+  /** The conversation is shown with the chat off, as a routine left it. */
+  let shown = false
   let loaded: Promise<void> | null = null
   /** The room of this conversation, '' for none, and null until it was read. */
   let place: string | null = null
@@ -218,7 +239,7 @@ export function mountAiChat(host: AiHost): AiChat {
   /** The level in force: an AI told nothing does not know that what it writes would run. */
   const asks = (): Asks => (state.plain ? 'each' : state.asks)
 
-  // ---------- the bar on its card ----------
+  // ---------- the bar over the message box ----------
 
   const whoBtn = button('', () => void settings(), 'ghost small ai-provider', t('AI chat settings'))
   const pick = el('select', { class: 'ai-computer', 'aria-label': t('Computer to run commands on') }) as HTMLSelectElement
@@ -231,11 +252,24 @@ export function mountAiChat(host: AiHost): AiChat {
   const shareBtn = button('', () => setShare(!state.share), 'icon sm ai-share')
   const newBtn = button(icon(MessageSquarePlus), () => newChat(), 'icon sm ai-new', t('New chat')) as HTMLButtonElement
   newBtn.disabled = true
+  const routinesBtn = button(
+    icon(CalendarClock),
+    () =>
+      void openRoutines({
+        place: host.place,
+        computer: () => (wanted.id ? { ...wanted } : undefined),
+        draft: host.draft,
+        run: (r) => void askRoutine(r, true),
+        commands: () => `${t('Commands in the answers:')} ${asksNote(asks(), wanted.name || t('the computer you pick'))}`,
+      }),
+    'icon sm ai-routines-open',
+    t('Routines: ask something again at set times'),
+  )
   const setReady = (v: boolean) => {
     ready = v
     newBtn.disabled = !v
   }
-  const bar = el('div', { class: 'ai-bar', role: 'group', 'aria-label': t('AI chat') }, [whoBtn, runsOn, el('span', { class: 'spacer' }), shareBtn, newBtn])
+  const bar = el('div', { class: 'ai-bar', role: 'group', 'aria-label': t('AI chat') }, [whoBtn, runsOn, el('span', { class: 'spacer' }), shareBtn, routinesBtn, newBtn])
 
   const who = (): string => {
     const p = current()
@@ -431,8 +465,9 @@ export function mountAiChat(host: AiHost): AiChat {
     renderBar()
   }
   host.room.subscribe((code) => {
-    if (isOpen && place !== null) void enter()
-    else if (!isOpen) {
+    // A room that opened late has the conversation to show.
+    if (place !== null && (awake() || (shown && !place))) void enter(shown)
+    else if (!awake()) {
       if (watching && code !== watching) watchRoom(null)
       if (elsewhere()) leave()
     }
@@ -642,7 +677,7 @@ export function mountAiChat(host: AiHost): AiChat {
     // No chat at a site was told what other tabs asked.
     if (turns.some((x) => !had.has(x.id))) sessionStorage.removeItem(HELD_KEY)
     pageSent.clear()
-    if (!isOpen && !cards.length) return
+    if (!awake() && !cards.length) return
     // A command run in another tab is one to run again here.
     for (const x of turns) {
       const node = had.has(x.id) && x.role === 'assistant' ? nodes.get(x.id) : undefined
@@ -681,7 +716,7 @@ export function mountAiChat(host: AiHost): AiChat {
   }
   /** Takes up the conversation of the open room. With none the one at hand stays: nobody else is
    *  there to read it. */
-  const enter = async (): Promise<void> => {
+  const enter = async (show = false): Promise<void> => {
     const code = host.room.code()
     if (place === null || elsewhere()) {
       if (place !== null) leave()
@@ -691,18 +726,18 @@ export function mountAiChat(host: AiHost): AiChat {
       if (place !== here || talk !== mine) return
       if (there) [chatId, stored, turns] = [there.id, true, there.turns]
       setReady(true)
-      if (isOpen) {
-        draw()
+      if (awake() || show) draw()
+      if (awake()) {
         watchRoom(host.room.code())
         host.ready()
       }
-    } else if (isOpen) watchRoom(code)
+    } else if (awake()) watchRoom(code)
   }
 
   // ---------- its cards in the feed ----------
 
   /** The conversation in the feed, in order: a new card begins where someone wrote after the last
-   *  one, so the feed stays in the order things were said. The last one carries the bar. */
+   *  one, so the feed stays in the order things were said. */
   interface Part {
     card: ChatCard
     view: HTMLElement
@@ -716,19 +751,12 @@ export function mountAiChat(host: AiHost): AiChat {
   /** Someone turned the chat on or started it anew, rather than finding it as it was left: its card
    *  shows with nothing in it too. */
   let wantsCard = false
-  const newCard = (): Part => {
+  const newCard = (quiet = false): Part => {
     const thread = el('div', { class: 'ai-thread' })
     const view = el('div', { class: 'ai-chat' }, [thread])
-    const part: Part = { view, thread, card: host.card(view, { text: () => textOf(part), gone: () => dropped(part) }) }
+    const part: Part = { view, thread, card: host.card(view, { text: () => textOf(part), gone: () => dropped(part), quiet }) }
     cards.push(part)
-    host.keepEnd(placeBar)
     return part
-  }
-  /** The bar is on the last card while the chat is on. */
-  const placeBar = () => {
-    const view = isOpen ? cards.at(-1)?.view : undefined
-    if (!view) bar.remove()
-    else if (bar.parentNode !== view) view.prepend(bar)
   }
   /** What was said in a card, for its Copy button. */
   const textOf = (part: Part): string =>
@@ -736,12 +764,15 @@ export function mountAiChat(host: AiHost): AiChat {
       .filter((x) => part.thread.contains(nodes.get(x.id) ?? null))
       .map((x) => (x.role === 'result' ? `$ ${x.command ?? ''}\n${stripAnsi(x.text)}` : `${x.role === 'user' ? t('You') : throughText(x)}: ${x.text}`.trim()))
       .join('\n\n')
+  /** Whether what is asked now needs a card of its own. */
+  const cardPassed = () => {
+    const part = cards.at(-1)
+    return !part || (part.card.passed() && !!part.thread.querySelector(':scope > .ai-turn'))
+  }
   /** The end of the feed, for a question or for the chat just turned on. */
   const cardAtEnd = () => {
-    const part = cards.at(-1)
-    if (!part || (part.card.passed() && part.thread.querySelector(':scope > .ai-turn'))) return void newCard()
-    placeBar()
-    part.card.toEnd()
+    if (cardPassed()) newCard()
+    else cards.at(-1)?.card.toEnd()
   }
   /** A card was removed, with what was said in it. */
   const dropped = (part: Part) => {
@@ -794,7 +825,6 @@ export function mountAiChat(host: AiHost): AiChat {
     for (const { thread } of cards) for (const node of thread.querySelectorAll<HTMLElement>(`:scope > :is(${what})`)) take(node)
   }
   const clear = () => {
-    bar.remove()
     for (const { card, thread } of cards.splice(0)) {
       card.remove()
       for (const node of [...thread.children]) left(node as HTMLElement)
@@ -834,7 +864,6 @@ export function mountAiChat(host: AiHost): AiChat {
     if (!spare.length) return
     cards = cards.filter((p) => !spare.includes(p))
     for (const p of spare) p.card.remove()
-    placeBar()
   }
   const intro = (): HTMLElement => {
     const what = el('p')
@@ -855,12 +884,19 @@ export function mountAiChat(host: AiHost): AiChat {
     return el('div', { class: 'ai-intro' }, [what, where])
   }
   let describeIntro = () => {}
-  /** The questions asked last in `list`, which one answer is for. */
+  /** The questions asked last in `list`, which one answer is for: with what a command printed since
+   *  the answer before, also the one that command was run for. */
   const lastAsked = (list: Turn[]): Turn[] => {
     const out: Turn[] = []
+    let printed = false
     for (const x of [...list].reverse()) {
-      if (x.role === 'user') out.unshift(x)
-      else if (x.role === 'assistant' && out.length) break
+      if (x.role === 'result') printed = true
+      else if (x.role === 'assistant') {
+        if (out.length && !printed) break
+      } else {
+        out.unshift(x)
+        printed = false
+      }
     }
     return out
   }
@@ -895,7 +931,11 @@ export function mountAiChat(host: AiHost): AiChat {
   const pictureNode = (f: Sent): HTMLElement => (f.picture ? el('img', { class: 'preview', alt: f.name, src: f.picture }) : el('span', { class: 'ai-file small', text: f.name }))
   const renderTurn = (x: Turn): HTMLElement => {
     if (x.role === 'user')
-      return el('div', { class: 'ai-turn ai-user' }, [...(x.files ?? []).map(pictureNode), ...(x.text ? [el('div', { class: 'bubble' }, linked(x.text))] : [])])
+      return el('div', { class: 'ai-turn ai-user' }, [
+        ...(x.routine ? [el('span', { class: 'muted small with-icon' }, [icon(CalendarClock), t('Routine')])] : []),
+        ...(x.files ?? []).map(pictureNode),
+        ...(x.text ? [el('div', { class: 'bubble' }, linked(x.text))] : []),
+      ])
     if (x.role === 'result') return resultNode(x)
     const node = answerNode(x)
     fillAnswer(node, x, false)
@@ -1025,13 +1065,13 @@ export function mountAiChat(host: AiHost): AiChat {
       [icon(Play), t('Run')],
       async () => {
         if (reaching || (going && going === box.value.trim())) return
-        if (!selected() && !isOpen) return toast(t('Turn the AI on first, beside the message box.'))
+        if (!selected() && !isOn()) return
         const c = selected() ?? (wanted.id ? await reach(lookLeft()) : null)
         // A new chat, or another room, came meanwhile.
         if (!node.isConnected) return
         if (!c) {
           const choice = runners.length > 0 && !answerers.some((x) => x.id === wanted.id)
-          other.replaceChildren(...(choice ? [t('Pick the computer to run it on, at the top of this chat.')] : noComputer()))
+          other.replaceChildren(...(choice ? [t('Pick the computer to run it on, over the message box.')] : noComputer()))
           other.classList.remove('hidden')
           node.scrollIntoView({ block: 'nearest' })
           if (choice) pick.focus()
@@ -1128,6 +1168,11 @@ export function mountAiChat(host: AiHost): AiChat {
     return `${x.computer ?? ''}: ${x.reason || x.end || ''}`
   }
 
+  /** What is asked by a press needs the chat on: a routine leaves its errors with the chat off too. */
+  const isOn = () => {
+    if (!isOpen) toast(t('Turn the AI on first, beside the message box.'))
+    return isOpen
+  }
   type Fix = [label: string, fix: (node: HTMLElement) => void, title?: string]
   const errorNode = (message: string, ...fixes: Fix[]) => {
     const node = el('div', { class: 'ai-error', role: 'alert' }, [
@@ -1145,6 +1190,7 @@ export function mountAiChat(host: AiHost): AiChat {
 
   const askPassword = (where: HTMLElement, name: string, wrong: boolean): Promise<string | null> =>
     new Promise((resolve) => {
+      if (byClock) return resolve(null)
       const field = el('input', {
         class: 'full',
         autocomplete: 'off',
@@ -1181,7 +1227,7 @@ export function mountAiChat(host: AiHost): AiChat {
   }
   /** Sends the results back that came since the last answer, once nothing else is going. */
   const sendWaiting = () => {
-    if (isOpen && state.autoSend && !halted && !answering && !batch && !runs.size && turns[turns.length - 1]?.role === 'result') void sendBack()
+    if (awake() && state.autoSend && !halted && !answering && !batch && !runs.size && turns[turns.length - 1]?.role === 'result') void sendBack()
   }
   const run = async (c: ShellAgent, command: string, byPress: boolean, signal?: AbortSignal): Promise<Turn | null> => {
     const code = host.room.code()
@@ -1278,7 +1324,7 @@ export function mountAiChat(host: AiHost): AiChat {
         renderBar()
       }
     }
-    return asks() !== 'each' && isOpen
+    return asks() !== 'each' && awake()
   }
   /** The commands of an answer, one after another, until one fails or waits for a look: false
    *  then, and once the person stopped them or is asked whether to go on. `from` is the one that
@@ -1299,6 +1345,7 @@ export function mountAiChat(host: AiHost): AiChat {
       errorNode(t('{n} answers in a row ran commands by themselves. Go on?', { n: AUTO_ROUNDS[state.asks] }), [
         t('Go on'),
         (error) => {
+          if (!isOn()) return
           take(error)
           rounds = 0
           void after(node)
@@ -1335,12 +1382,12 @@ export function mountAiChat(host: AiHost): AiChat {
   /** The results since the last answer, back to the model, or onto the clipboard for a chat
    *  site opened by hand. */
   const sendBack = async () => {
-    if (answering || !isOpen) return
+    if (answering || !awake()) return
     if (route().by !== 'hand') return void ask()
     const said = [...turns]
     if (!unanswered(said).length) return
     const mine = talk
-    const over = () => mine !== talk || !isOpen || !!answering
+    const over = () => mine !== talk || !awake() || !!answering
     const { plain } = state
     const { prompt, target } = await sitePrompt(said, null, '', [], plain)
     if (over()) return
@@ -1441,7 +1488,14 @@ export function mountAiChat(host: AiHost): AiChat {
     while (out[0]?.role === 'assistant') out.shift()
     return out
   }
-  const unanswered = (said: Turn[]): Turn[] => said.slice(said.reduce((at, x, i) => (x.role === 'assistant' ? i + 1 : at), 0))
+  /** What a routine's question is asked with: not with what the person left unanswered before it, which
+   *  is theirs to ask again, or another tab's to answer. */
+  const ofRoutine = (said: Turn[]): Turn[] => {
+    const answered = lastAt(said, (x) => x.role === 'assistant')
+    const at = lastAt(said, (x) => x.routine)
+    return at > answered ? said.filter((_, i) => i <= answered || i >= at) : said
+  }
+  const unanswered = (said: Turn[]): Turn[] => said.slice(lastAt(said, (x) => x.role === 'assistant') + 1)
   /** Turns after the last answer, as sent to a chat site with the pictures `attached`, the
    *  person's own inside `tag`. */
   const pending = (said: Turn[], attached: string[], plain: boolean, tag = ''): string[] =>
@@ -1556,8 +1610,8 @@ export function mountAiChat(host: AiHost): AiChat {
     if (queued && !busyNow()) void ask(clipThen)
   }
   /** `over` asks in a browser started anew on the computer. */
-  const ask = async (clipboard = readClipboard(), over = false): Promise<void> => {
-    if (answering || !isOpen || !unanswered(turns).length) return
+  const ask = async (clipboard = byClock ? null : readClipboard(), over = false): Promise<void> => {
+    if (answering || !awake() || !unanswered(turns).length) return
     const ctrl = begin()
     const node = nodes.get(turns[turns.length - 1].id)
     const off = node && whenGone(node, () => ctrl.abort())
@@ -1587,7 +1641,12 @@ export function mountAiChat(host: AiHost): AiChat {
     // or it came from an earlier answer). Its result is pushed meanwhile, so the answer goes
     // in at the place it started, ahead of those results, which then count as new.
     const earlier = new Set(turns.map((x) => x.id))
-    const said = () => turns.filter((x) => earlier.has(x.id))
+    const said = () => ofRoutine(turns.filter((x) => earlier.has(x.id)))
+    const { routine, target: meant } = lastAsked(said()).at(-1) ?? {}
+    const written = (target?: Target) => {
+      if (routine && meant && target && meant.id !== target.id) x.target = meant
+      else writtenFor(x, target)
+    }
     const by = p.kind === 'paste' ? site : p.name
     const x: Turn = {
       id: crypto.randomUUID(),
@@ -1633,7 +1692,7 @@ export function mountAiChat(host: AiHost): AiChat {
         const go = async (fresh: boolean) => {
           const images = r.by === 'hand' ? [] : pictures(said(), site)
           const { prompt, page, target } = await until(ctrl.signal, sitePrompt(said(), clipboard, fresh ? '' : chat, images, plain))
-          writtenFor(x, target)
+          written(target)
           if (r.by === 'hand') {
             byHandText = prompt
             return
@@ -1686,7 +1745,7 @@ export function mountAiChat(host: AiHost): AiChat {
       }
       if (!selected()) await until(ctrl.signal, backAgain(Math.min(lookLeft(), SHELL_MS), ctrl.signal))
       const { system, page, target } = await until(ctrl.signal, buildSystem(clipboard, plain, said()))
-      writtenFor(x, target)
+      written(target)
       if (!model && p.kind !== 'chrome') {
         model = (await listModels(p, key))[0] ?? ''
         if (!model) throw new ProviderError(t('{name} lists no model. Pick one in the settings.', { name: p.name }))
@@ -1751,6 +1810,7 @@ export function mountAiChat(host: AiHost): AiChat {
     const again: Fix = [
       t('Ask again'),
       (error) => {
+        if (!isOn()) return
         take(error)
         void ask()
       },
@@ -1777,6 +1837,7 @@ export function mountAiChat(host: AiHost): AiChat {
         ...others.map(({ name: other }): Fix => [
           t('Ask {site}', { site: other }),
           (error) => {
+            if (!isOn()) return
             take(error)
             void pickSite(other).then(() => ask())
           },
@@ -1786,6 +1847,7 @@ export function mountAiChat(host: AiHost): AiChat {
               [
                 t('Clear its browser and ask again'),
                 (error) => {
+                  if (!isOn()) return
                   take(error)
                   void ask(undefined, true)
                 },
@@ -1869,9 +1931,81 @@ export function mountAiChat(host: AiHost): AiChat {
   }
   /** Asks a computer that came since what was left to the person's own hands. */
   const answerNow = () => {
-    if (!hand || hand.begun || busyNow() || route().by !== 'computer') return
+    if (!isOpen || !hand || hand.begun || busyNow() || route().by !== 'computer') return
     take(hand.node)
     void ask()
+  }
+
+  // ---------- routines ----------
+
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
+  /** Waits up to `ms` for `there`. */
+  const come = async (there: () => boolean, ms: number): Promise<boolean> => {
+    const end = Date.now() + ms
+    while (!there() && Date.now() < end) await pause(250)
+    return there()
+  }
+  const idle = () => !busyNow() && !runs.size && !queued
+  /** One after another: each is a question of its own. */
+  let lastRoutine: Promise<void> = Promise.resolve()
+  /** Asks a routine's question, with the chat on or off, and settles once all of its answer is
+   *  there. With the chat off the message box stays the room's, and the card shows what was said. One
+   *  that is due and does not get to be asked stays due. */
+  const askRoutine = (due: Routine, byPress = false): Promise<void> => {
+    routines++
+    const run = lastRoutine.then(async () => {
+      loaded ??= load()
+      await loaded
+      await roomSoon()
+      await enter()
+      const mine = stops
+      // Its room was left meanwhile, whose computers and people these are not, or Stop was pressed.
+      // One made in no room goes with the conversation at hand.
+      const over = () => mine !== stops || host.place() !== due.place || (!!due.place && place !== due.place)
+      const answers = () => route().by !== 'hand' && !(current().needsKey && !state.key)
+      await come(() => over() || (ready && idle()), ROUTINE_WAIT_MS)
+      const found = await come(() => over() || (ready && answers() && idle()), ROUTINE_LOOK_MS)
+      if (over() || (answers() && !found)) return
+      const r = byPress ? due : await takeRoutine(due)
+      if (!r) return
+      host.routineAsked()
+      if (!answers()) {
+        errorNode(t('The routine "{name}" was not asked: nothing here answers the AI chat now.', { name: firstWords(r.text) }), [
+          t('Ask again'),
+          (error) => {
+            take(error)
+            void askRoutine(r, true)
+          },
+        ])
+        return
+      }
+      const { computer } = r
+      if (computer && !keepPick && computers().some((c) => c.id === computer.id)) {
+        wanted = computer
+        picked = true
+        renderBar()
+      }
+      rounds = 0
+      byClock = !byPress
+      const x: Turn = { id: crypto.randomUUID(), role: 'user', text: r.text, ts: Date.now(), shared: r.share && state.share, routine: true, target: computer }
+      turns.push(x)
+      save()
+      if (byPress) cardAtEnd()
+      else if (cardPassed()) newCard(true)
+      const node = put(renderTurn(x), x)
+      if (x.shared) shareTurn(x, node, { to: who() })
+      await ask(null)
+      // Its commands and what follows them: nothing goes on for a moment once all of it is done.
+      for (let calm = 0; calm < 4; calm = idle() ? calm + 1 : 0) await pause(250)
+      markActivity()
+    })
+    lastRoutine = run.catch(() => {})
+    return lastRoutine.then(() => {
+      byClock = false
+      if (--routines || isOpen) return
+      watchRoom(null)
+      host.changed()
+    })
   }
 
   // ---------- turning it on and off ----------
@@ -1892,6 +2026,7 @@ export function mountAiChat(host: AiHost): AiChat {
   }
   const stop = () => {
     halted = true
+    stops++
     answering?.abort()
     batch?.abort()
     for (const r of runs) r.abort()
@@ -1901,7 +2036,6 @@ export function mountAiChat(host: AiHost): AiChat {
       ? t('Start a new chat? This conversation is deleted on this device. What was sent stays with those who got it, and in the history of a persistent room.')
       : t('Start a new chat? This conversation is deleted.')
     if (!ready || (turns.length && !confirm(says))) return
-    const pressed = document.activeElement === newBtn
     host.forget(turns.flatMap((x) => partIds(x.id)))
     const here = place
     leave()
@@ -1910,8 +2044,6 @@ export function mountAiChat(host: AiHost): AiChat {
     save(true)
     wantsCard = true
     draw()
-    // The bar left the page with the old card, and the focus with it.
-    if (pressed) newBtn.focus()
   }
 
   /** The chats here are from before they went to everyone connected, which nothing said yet. */
@@ -2003,10 +2135,12 @@ export function mountAiChat(host: AiHost): AiChat {
     makeReady()
   }
   // Between two commands of an answer nothing else would hold it.
-  holdUpdateWhile(busyNow)
+  holdUpdateWhile(() => busyNow() || routines > 0)
   return {
+    bar,
     async open(asked: boolean) {
       isOpen = true
+      shown = false
       wantsCard = asked
       renderBar()
       if (asked) cardAtEnd()
@@ -2033,14 +2167,21 @@ export function mountAiChat(host: AiHost): AiChat {
       expect()
     },
     closed() {
-      isOpen = expecting = wantsCard = queued = false
+      isOpen = expecting = wantsCard = queued = shown = false
       stop()
       sweep('.ai-intro, .ai-error')
       dropEmpty()
-      placeBar()
       watchRoom(null)
     },
     send,
+    routine: askRoutine,
+    async show() {
+      shown = true
+      loaded ??= load()
+      await loaded
+      await roomSoon()
+      await enter(true)
+    },
     typing: expect,
     busy: busyNow,
     stop,

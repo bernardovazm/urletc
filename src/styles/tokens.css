@@ -753,7 +753,7 @@ label.row > span {
    Send are still on screen while a share has the height. display:none rather than a zero
    height, so .composer-wrap's min-content floor re-measures against the bar alone and
    goes on protecting it from the feed instead of being overridden away. */
-.composer-wrap.composer-collapsed .composer textarea {
+.composer-wrap.composer-collapsed .composer :is(textarea, .ai-slot) {
   display: none;
 }
 .composer .bar {
@@ -1531,7 +1531,7 @@ button.icon.on {
 }
 @media not all and (min-width: 1000px) and (min-aspect-ratio: 5/4) {
   :root.stage-max .feed,
-  :root.stage-max .composer :is(textarea, .tray),
+  :root.stage-max .composer :is(textarea, .tray, .ai-slot),
   :root.stage-max .composer .bar > :not(.live-toggle),
   :root.stage-max .composer-wrap:not(:has(.live-toggle:not(.hidden))) {
     display: none;
@@ -1591,7 +1591,7 @@ button.icon.on {
   /* Hide chat leaves what a narrow window does: the stage, and under it the toggles of your own
      live mic or camera. */
   :root.stage-max.chat-off .feed,
-  :root.stage-max.chat-off .composer :is(textarea, .tray),
+  :root.stage-max.chat-off .composer :is(textarea, .tray, .ai-slot),
   :root.stage-max.chat-off .composer .bar > :not(.live-toggle),
   :root.stage-max.chat-off .composer-wrap:not(:has(.live-toggle:not(.hidden))) {
     display: none;
@@ -4063,9 +4063,9 @@ input.log-link-input {
   color: var(--warn);
 }
 
-/* The AI chat (src/shell/ai/chat.ts): a card in the feed with a bar at its top, and in it the
-   questions, the answers and what commands print. All of it is text in pre and p elements,
-   never parsed HTML. */
+/* The AI chat (src/shell/ai/chat.ts): a bar over the message box while it is on, and a card in the
+   feed with the questions, the answers and what commands print. All of it is text in pre and p
+   elements, never parsed HTML. */
 .ai-chat,
 .ai-thread,
 .ai-body {
@@ -4074,7 +4074,6 @@ input.log-link-input {
   min-width: 0;
 }
 .ai-chat {
-  container-type: inline-size;
   gap: 0.8rem;
 }
 .ai-thread {
@@ -4083,27 +4082,17 @@ input.log-link-input {
 .ai-body {
   gap: 0.45rem;
 }
+.ai-slot {
+  container-type: inline-size;
+}
 .ai-bar {
   display: flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.3rem 0;
+  padding-bottom: 0.35rem;
+  margin-bottom: 0.25rem;
   border-bottom: 1px solid var(--border);
-  background: var(--surface);
   color: var(--fg-dim);
-}
-/* In reach anywhere in a long conversation, where the window has the height for it: at the edge
-   of the feed, over the padding that sticky otherwise stays clear of. */
-@media (min-width: 481px) and (min-height: 600px) {
-  .ai-bar {
-    position: sticky;
-    top: calc(-1 * var(--feed-top));
-    z-index: 1;
-  }
-  /* What is scrolled into view stays clear of it, with a line of what stands above. */
-  .feed:has(.ai-bar) {
-    scroll-padding-top: 4.75rem;
-  }
 }
 .ai-provider {
   min-width: 0;
@@ -4157,10 +4146,15 @@ input.log-link-input {
 .ai-asks:has(option[value='never']:checked) {
   color: var(--warn);
 }
-/* A narrow card gives what runs commands, and when, a line of its own. */
+/* A narrow box gives what runs commands, and when, a line of its own. */
 @container (max-width: 600px) {
   .ai-bar {
     flex-wrap: wrap;
+  }
+  /* A long name gives way before the buttons take a line of their own. */
+  .ai-provider {
+    flex: 1 1 4rem;
+    max-width: max-content;
   }
   .ai-runs {
     order: 1;
@@ -4185,6 +4179,20 @@ input.log-link-input {
   .center:not(:has(.stage-tile)) .composer-wrap:not(.composer-collapsed) .composer-toggle {
     display: none;
   }
+}
+/* The routines: a row each, and the form for one. */
+.ai-routine-list {
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.ai-routine {
+  min-width: 0;
+}
+.ai-routine > .stack {
+  min-width: 0;
+}
+.ai-routine-when > :is(select, input) {
+  width: auto;
 }
 .ai-intro {
   display: flex;

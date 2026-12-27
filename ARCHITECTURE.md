@@ -288,7 +288,9 @@ export type Permission =
 - `more: true` in a manifest keeps a tool out of the Tools list until "Show more tools", the list's
   last row, is pressed (`more-tools`, per device). It marks the tools for particular work, and the
   ones whose everyday use the Clipboard card already covers. A search with "/", a link and a pin
-  find them either way, and Workshop is listed once a tool is installed in it.
+  find them either way, and Workshop is listed once a tool is installed in it. `more: 'computer'`
+  does the same for the AI chat and Shells until this browser has met a computer that runs urletc
+  (`computer-met`): without one they do little.
 
 ---
 
@@ -563,26 +565,40 @@ automatically when nothing has to be downloaded first (default), only on a click
   settings CDN.
 
 ### 4.6 AI chat
-A tool with a card in the feed, asked from the message box (`src/shell/ai/`): with AI on, what is
-sent goes to a model as well as to everyone connected, and the card holds the conversation, its
-commands and its settings. The robot button beside the box turns it on and off. It shows once
-something could answer: the AI chat tool was opened, a computer with urletc was seen in the
-room, or the page came from the app (`#/join/<code>?app`). There is one address, the room's:
-`#/t/ask-ai` turns the chat on and gives way to it. Each request carries the page as context, and
-a command the model proposes runs on a computer in the room (5.8), with the output going back to
-the model. There is no backend. ChatGPT answers, with no key and nothing to set up, by the first
-of three ways that is there: urletc on a computer in the room, the browser extension, or the
-person's own copy and paste. The name on the card's bar opens the settings: the site, "An API key
-or a model on this computer", how commands run, who sees the chat, and what is read.
+Asked from the message box, with a card in the feed (`src/shell/ai/`): with AI on, what is sent
+goes to a model as well as to everyone connected, a bar over the box says who answers and what
+runs commands, and the card holds the conversation and its commands. The robot button beside the
+box turns it on and off. It shows once something could answer: the AI chat tool was opened, a
+computer with urletc was seen in the room, or the page came from the app (`#/join/<code>?app`).
+There is one address, the room's: `#/t/ask-ai` turns the chat on and gives way to it. Each request
+carries the page as context, and a command the model proposes runs on a computer in the room
+(5.8), with the output going back to the model. There is no backend. ChatGPT answers, with no key
+and nothing to set up, by the first of three ways that is there: urletc on a computer in the room,
+the browser extension, or the person's own copy and paste. The name on the bar opens the settings:
+the site, "An API key or a model on this computer", how commands run, who sees the chat, and what
+is read.
 
 - **The card.** A question asked after someone wrote below the card begins a new one at the end,
-  so the feed stays in the order things were said. The last card carries the bar: who answers,
-  the computer, when its commands ask, who sees the chat, New chat. On a window at least 481 px
-  wide and 600 px tall the bar stays at the top of the feed while a long card is read. An answer
-  folds to its first line, which its turn remembers. A question sent while an answer is being
-  written goes once that answer and its commands have ended, with what they printed. Removing a
-  card takes what was said in it out of the conversation; removing the last one also turns the
-  chat off.
+  so the feed stays in the order things were said. The bar is over the message box, in reach
+  wherever the feed is scrolled to: who answers, the computer, when its commands ask, who sees the
+  chat, Routines, New chat. An answer folds to its first line, which its turn remembers. A
+  question sent while an answer is being written goes once that answer and its commands have
+  ended, with what they printed. Removing a card takes what was said in it out of the
+  conversation; removing the last one also turns the chat off.
+- **Routines** (`routines-core.ts`, `routines.ts`). A question kept with a time: every hour, every
+  day, Monday to Friday, every week, or only when its Run is pressed. They are in this browser's
+  storage (`ai-routines`), each belongs to the room it was made in, whose computers and people it is
+  for, and it is asked there alone, also after it was changed from another room. Every page looks for
+  one that is due every 15 s, and takes it under a Web Lock right before asking it: of several tabs
+  one asks it, and one that could not be asked, because the chat was busy or the page closed, stays
+  due. Times that passed meanwhile are made up for once. It is asked with the chat off too: the
+  message box stays the room's, and the card with the answer is also on the pages opened later, until
+  the chat is turned on or off. The question joins the room's one conversation without what the
+  person left unanswered there, goes to nobody else unless its own switch says so, and its commands
+  follow the level on the bar; on another computer than the one picked when it was made they wait for
+  a look. Asked by the clock it reads no clipboard and asks for no password, since the keyboard may
+  be in use for something else. With nothing to answer it for 60 s it says so and offers to ask
+  again. Nothing runs while urletc is closed: the program has no part in it.
 - **Who sees it.** Questions, their files and the answers go to everyone connected, over the
   tiers a typed message goes to, until "Send the questions and the answers to everyone connected"
   is turned off (`ai-share`, one switch for the browser's tabs). An answer follows the questions

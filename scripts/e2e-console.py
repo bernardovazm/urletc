@@ -6295,6 +6295,9 @@ with sync_playwright() as p:
         _pg.goto(f'{BASE}/#/join/{RM_CODE}')
         _pg.wait_for_selector('.composer', timeout=30000)
         _pg.locator('.topbar button[title*="devices & people"]').click()
+        # A name of its own: 36 of the 1024 pairs of words a device is named by are too wide for a line.
+        _pg.locator('.sidebar input[aria-label="This device name"]').fill('amber-falcon-27')
+        _pg.locator('.sidebar input[aria-label="This device name"]').press('Enter')
     # A wrap meant for the row with a volume slider once moved the buttons of every row to a
     # line of their own. Each row as [buttons beside the name, lines the name takes].
     RM_ROWS = ("() => [...document.querySelectorAll('.sidebar .peer')].filter(r => r.querySelector('.ctl button')).map(r => {"

@@ -964,6 +964,17 @@ for (const [host, site] of [
     await w.run(200)
     return `${before} | ${during} | ${state(b)} | ${state(a)}`
   })
+  await call('hung up at once by who called, it was a call all the same', '-/0/-/out talked 1 | -/0/-/in talked 1', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(200)
+    void b.calls.answer()
+    await w.run(800)
+    void a.calls.hangUp()
+    await w.run(200)
+    return state(a, b)
+  })
   await call('declined, and the next ring within half a minute makes no sound', '-/0/-/out declined | -/0/-/in refused | -/0/-/out declined,out declined | -/0/-/in refused,in missed | ringing', async (w) => {
     const [a] = w.person('a')
     const [b] = w.person('b')

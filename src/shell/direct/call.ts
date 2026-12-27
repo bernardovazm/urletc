@@ -60,8 +60,8 @@ const JOIN_MS = 6_000
 /** After a decline, or this many rings in a minute, the next ones are declined without a sound. */
 export const REST_MS = 30_000
 const RINGS = 4
-/** A call answered as the other side gave up was none. */
-const BARELY_MS = 1_500
+/** Their yes may have taken so long that they gave up: the end of it comes right behind. */
+const GAVE_UP_MS = 1_500
 
 const same = (a: Line, b: Line) => a.peerId === b.peerId && a.via === b.via
 
@@ -118,8 +118,7 @@ export class Calls<Mic> {
     this.release?.()
     this.release = null
     this.set(null)
-    const ms = c.at === 'live' ? this.io.now() - c.since : 0
-    if (how) this.io.ended(c.key, c.id, how === 'talked' && ms < BARELY_MS ? 'gone' : how, c.mine, Math.round(ms / 1000))
+    if (how) this.io.ended(c.key, c.id, how, c.mine, c.at === 'live' ? Math.round((this.io.now() - c.since) / 1000) : 0)
   }
 
   /** Rings them. Says why it does not. */
@@ -207,7 +206,7 @@ export class Calls<Mic> {
       return
     }
     if (c.at === 'live') {
-      if (op === 'end' && same(from, c.to)) this.over('talked')
+      if (op === 'end' && same(from, c.to)) this.over(c.mine && this.io.now() - c.since < GAVE_UP_MS ? 'gone' : 'talked')
       if (op === 'pick' && !same(from, c.to)) void this.tell([from], id, 'took')
       return
     }

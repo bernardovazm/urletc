@@ -5068,6 +5068,11 @@ with sync_playwright() as p:
         # Any first click gives it back, so one on the mute in the list of people, which stays open
         # from one visit to the next, must not mute it again.
         ap_b.locator('.topbar button.roster-toggle').click()
+        # The list is open the next time once that is written down, which a reload does not wait for.
+        AP_STORED = """() => new Promise((res, rej) => { const r = indexedDB.open('wt-data'); r.onerror = () => rej(r.error);
+          r.onsuccess = () => { const q = r.result.transaction('kv').objectStore('kv').getKey('sidebar-open');
+            q.onsuccess = () => { r.result.close(); res(q.result === 'sidebar-open') } } })"""
+        poll(lambda: ap_b.evaluate(AP_STORED), 30)
         ap_state.clear()
         ap_b.reload()
         ap_held = poll(lambda: ap_state.get('notice') and (ap_state.get('vid') or {}).get('muted') and not ap_state.get('active'), 150)

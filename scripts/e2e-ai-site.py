@@ -539,7 +539,9 @@ with sync_playwright() as p:
     check('gemini: what an answer notes is kept, and not shown as code', noted.locator('.ai-kept').count() == 1 and 'The door is blue' in noted.locator('.ai-kept').inner_text()
           and 'room memory' not in noted.inner_text() and noted.locator('.ai-cmd, .ai-code').count() == 0, noted.inner_text())
     check('gemini: that chat is told its number with the next question, and not again',
-          len(asked) == 4 and '#1 (' in asked[2] and 'The door is blue' in asked[2] and 'The page changed' not in asked[2] and said(asked[2]).endswith('What else?') and '<memory>' not in asked[3], str([a[:300] for a in asked[2:]]))
+          len(asked) == 4 and '#1 (' in asked[2] and 'The door is blue' in asked[2] and 'The page changed' not in asked[2] and said(asked[2]).endswith('What else?') and '#1 (' not in asked[3], str([a[:300] for a in asked[2:]]))
+    check('gemini: each question says again to note what is lasting, right before it', len(asked) == 4 and all(a.count('end with the memory block') == 1 for a in asked)
+          and asked[3].startswith('Look first') and asked[3].endswith('\n\nAnd then?'), str([a[-400:] for a in asked]))
 
     # New chat at the site's start page: only the address's fragment changes.
     chat[0].evaluate("history.pushState({}, '', '/app')")
@@ -959,7 +961,8 @@ with sync_playwright() as p:
             return [q.strip() for q in page.locator('.ai-error button').all_inner_texts()]
         ask('worn-out', n + 2)
         ways = ['Show it on desk', 'Ask again', 'Ask Gemini', 'Clear its browser and ask again']
-        check('errors: a site that wants an account comes with every way on', error() == ways, str((error(), page.locator('.ai-error').all_inner_texts())))
+        check('errors: a site that wants an account comes with every way on', error() == ways,
+              str((error(), page.locator('.ai-error').all_inner_texts(), busy(page), page.locator('.ai-assistant').count() - n, page.locator('.ai-assistant').last.inner_text()[-200:])))
         page.locator('.ai-error button', has_text='Ask Gemini').click()
         poll(lambda: page.locator('.ai-assistant').count() == n + 2 and not busy(page), 40, page)
         check('errors: Ask Gemini asks the same there, and stays with it',

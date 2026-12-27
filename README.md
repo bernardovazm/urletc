@@ -1,9 +1,5 @@
 # urletc
 
-**Alternativa grátis ao compartilhamento de tela do Discord:** abra
-[urletc.vercel.app](https://urletc.vercel.app) no navegador e mande o link. Sem conta e sem instalar
-nada.
-
 Client-only TypeScript SPA: more than twenty utility modules plus encrypted
 device-to-device chat, file transfer, voice, video and screen sharing over WebRTC. Vite, no
 UI framework, no backend beyond two stateless functions: one renders shared pages, one passes
@@ -18,8 +14,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
 - Tools: clipboard and image text, speech, text and data utilities, URL check, test data
   generators, markets and weather, disposable email and link shortener, a two-player game.
   All run on the device except disposable email, link shortener, Markets, Weather and Watch
-  together, which call outside services; model weights and blocklist feeds download from their sources and
-  never carry what you typed.
+  together, which call outside services; model weights and blocklist feeds download from their
+  sources and never carry what you typed.
 - AI chat: with the robot button beside the message box on, what you type or paste goes to ChatGPT
   as well as to everyone connected, and so does the answer, unless you keep the chat to yourself.
   It reads the open cards, the room and its computers, and the commands it proposes run on a
@@ -72,6 +68,9 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
 - Interface: English, Brazilian Portuguese and Spanish.
 
 Details, threat model and limits: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+🇧🇷 Alternativa ao compartilhamento de tela do Discord no Brasil: abra o site e mande o link, sem
+conta e sem instalar nada.
 
 ## Develop
 

@@ -10,8 +10,9 @@ out; what was captured is never heard once the program is known here; the list l
 and says why others are; voices of the room leave the browser out, until they are muted; mute, going
 back to the browser's sound and leaving programs out again; a share without sound gets it later; with
 asking on it waits for `allow`; a program that went is waited for; rooms joined anew never let what
-was captured through; a mute made by hand outlives the program's arrival; a command from the page to
-its own computer goes first, also while the sound starts; and the end of the share ends the capture.
+was captured through, and bring the share back also on a page just opened; a mute made by hand
+outlives the program's arrival; a command from the page to its own computer goes first, also while
+the sound starts; and the end of the share ends the capture.
 """
 import json
 import re
@@ -34,6 +35,12 @@ HEAR = """async (hz) => {
   src.disconnect()
   return all
 }"""
+
+# A page that makes the offers, which the lower of two ids does (Trystero draws them from Math.random as
+# it loads), and whose rooms take longer to leave one after the other (each waits 99 ms).
+LEAD_SLOW = """(() => { const r = Math.random, T = window.setTimeout; let n = 0; window.__lead = true
+  Math.random = () => (window.__lead ? 0.00001 : r())
+  window.setTimeout = (f, ms, ...a) => T(f, ms === 99 ? 99 + 200 * n++ : ms, ...a) })();"""
 
 desk = Computer()
 try:
@@ -165,6 +172,18 @@ try:
         check('taken back, the program carries the sound', poll(lambda: asked(n), CONNECT, cleo) and poll(lambda: hears(ana) == 'program', 30, ana), str(ana.levels))
         cleo.locator('.tile-bar .share-stop').click()
         poll(lambda: tile(ana).count() == 0, 15, ana)
+
+        # --- rooms joined anew within a minute of opening the page, before the computer's own is left ---
+        dana = page_of(browser, desk.code, LEAD_SLOW + MONITOR)
+        dana.evaluate("window.dispatchEvent(new CustomEvent('wt:nearby', { detail: false }))")
+        share(dana)
+        check('a page just opened shares its screen', poll(lambda: tile(ana).count() == 1, CONNECT, ana))
+        dana.wait_for_timeout(3000)
+        dana.evaluate("window.__lead = false; document.querySelector('.refresh-rooms').click()")
+        check('its rooms refreshed: the share goes', poll(lambda: tile(ana).count() == 0, 20, ana))
+        check('and is back within seconds', poll(lambda: tile(ana).count() == 1, 20, ana))
+        dana.context.close()
+        poll(lambda: tile(ana).count() == 0, 30, ana)
 
         # --- a share without sound, with asking on ---
         desk.cli('ask', 'on')

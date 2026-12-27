@@ -283,8 +283,18 @@ export function disconnectAll(): void {
   watchRelaySockets()
   pauseRelayReconnection()
   for (const socket of Object.values(getRelaySockets() as Record<string, WebSocket | undefined>)) socket?.close()
-  for (const pc of openConnections) pc.close()
+  for (const pc of openConnections) {
+    pc.close()
+    Object.defineProperty(pc, 'localDescription', { get: spent })
+  }
   openConnections.clear()
+}
+// The room of a computer in the room is left on its own, and can end after the others were joined
+// again. Trystero's pool then never ended, and for 57 s takes the offer of a closed connection for a
+// good one: whoever answers it waits for nobody, over and over. An offer that cannot be read makes
+// Trystero build another connection.
+const spent = (): never => {
+  throw new DOMException('This connection was closed with its rooms.', 'InvalidStateError')
 }
 /** Undo disconnectAll before rooms are joined again: the relay sockets reopen. */
 export function reconnect(): void {

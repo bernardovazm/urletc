@@ -851,6 +851,14 @@ time the other side led. The tracked `RTCPeerConnection` class passed as `rtcPol
 replaces the pending one in `have-local-offer` and gathers again. Trystero 0.26.0 makes the
 same change upstream (dmotz/trystero#204).
 
+The pool ends with the last room left. The refresh button leaves the rooms, closes every
+connection and joins again, while the room a computer of the room answers in
+(`src/term/shells.ts`) is left on its own and can end after that, so that the pool stayed.
+Trystero then took the offers of the closed connections for good ones until they were 57 s old: a
+page refreshed within a minute of being opened, where it led the offer, was met by nobody for up
+to a minute. `disconnectAll` makes the description of what it closes unreadable, on which Trystero
+builds another connection.
+
 The same class makes a connection's first description in one step and sets it in another.
 Trystero calls `setLocalDescription()` with none, and Chromium 159 then sometimes sets the
 offer before the connection's certificate has reached its transport ("Fingerprint provided

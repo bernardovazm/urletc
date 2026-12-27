@@ -825,6 +825,41 @@ is read.
   had it) is not sent. Only the last 60,000 characters of the conversation are sent. A
   conversation keeps 80 turns, 40,000 characters each, until New chat.
 
+### 4.7 Watch together
+
+`src/tools/watch.ts` plays a video or a live channel of YouTube, Twitch or Kick for the room, or a
+file of the device. `watch-core.ts` has the links, the messages and the offers, with no page in it.
+
+- **A site is contacted at a press, by each person for themselves.** It learns their address then.
+  The room gets a line with the name of the site and a button, and nothing of the site is loaded
+  before it: neither the frame nor a picture or a title.
+- **Messages**, over the room's `game` envelopes of the code and paired tiers: `watch` with the
+  site, the id, the place and the speed, from the page that started it, every 4 s and at each pause
+  or skip; `watch-do` from another page where all may steer, of which the last of several quick ones
+  counts; `watch-end`. Nothing heard for 15 s ends it, so a page that crashed leaves no line behind,
+  and one that comes back takes its followers along again. A page plays one video for the room at a
+  time: the others keep one offer for each page. What a peer names is a site of three and an id of
+  that site's shape, never an address: the frame's address is built here.
+- **In step.** The others follow the place last heard plus the time since. A player is told to skip
+  only when it is more than 1.5 s apart, since a skip costs a moment of nothing. Whoever may not
+  steer and pauses is left alone until a press brings them back. What a player does by itself is
+  nobody's press: its end, a pause of a phone that shows another app, a page that stood still. Where
+  the page that started it has no player to ask, as in Firefox, the place goes on by the clock.
+- **YouTube** is driven with the messages its own script sends to the frame (`listening`, then
+  `command`), so none of its script runs in the page. What changes within 2.5 s of a command is not
+  taken for a press. Twitch and Kick answer no such messages without their script, so there each
+  person presses play, and the card says so.
+- **The frames** need `credentialless` in a page isolated as this one is (10), which also gives them
+  no cookies of the site: no account, no history. Firefox has no such frames and shows a link to the
+  video in their place. `Referrer-Policy: no-referrer` holds for the page, while the frame sends
+  its origin, without which YouTube refuses to play. Measured 2026-12-27 with Chrome, from a page
+  with these headers: all three play, and YouTube takes play, pause and skip. A browser that is
+  driven by a program gets about the first minute of a video from YouTube and then waits, in any
+  page, so `scripts/e2e-watch.py` has a stand-in that speaks the same messages.
+- **A file** is played here and goes out as a shared screen with its sound, so it needs no upload
+  and no codec at the other side, and nobody can skip in it but its owner. It ends with the file and
+  goes out again when played again, to nobody it was not for the first time.
+
 ---
 
 ## 5. P2P Layer: Discovery, Signaling, NAT, Identity
@@ -2822,6 +2857,8 @@ copy in this document drifts out of date, which is what happened to the previous
   HTTP fetch: one loop per tool, only while the tab is visible and online, backing off to 15
   minutes on failure, and never mounted in stage view. e2e checks that `vite.config.ts` and
   `vercel.json` carry the same policy and that every manifest `net` origin is in it.
+- `frame-src` has the players of Watch together (4.7) and nothing else besides this origin. They run
+  in `credentialless` frames, apart from the page and from the cookies of their sites.
 - No `Permissions-Policy` header is sent, so geolocation keeps its default allowlist of
   `self`: the app may ask, and does so only from Weather's "Use my location" click, while
   the null-origin Workshop frames cannot, because a cross-origin frame needs an `allow`

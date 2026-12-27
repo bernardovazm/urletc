@@ -23,8 +23,12 @@ function fanOut<A extends unknown[]>(install: (s: RoomSession, dispatch: (...a: 
   }
 }
 
+let ignored: (peerId: string) => boolean = () => false
+/** Whom no card hears: people removed from the page. */
+export const ignoreFrom = (is: (peerId: string) => boolean): void => void (ignored = is)
+
 /** Receive game payloads from authenticated peers on `s`; returns the unsubscribe. */
-export const addGameHandler = fanOut<[payload: unknown, fromPeerId: string]>((s, d) => s.setGameHandler(d))
+export const addGameHandler = fanOut<[payload: unknown, fromPeerId: string]>((s, d) => s.setGameHandler((m, from) => ignored(from) || d(m, from)))
 
 /** Receive verified tool manifests gossiped on `s`; returns the unsubscribe. */
 export const addToolHandler = fanOut<[m: Manifest, fromName: string]>((s, d) => s.setToolHandler(d))

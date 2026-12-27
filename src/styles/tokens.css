@@ -1315,7 +1315,25 @@ details.card > .card-body {
 }
 .clip-history-head {
   align-items: center;
-  margin-top: 0.75rem;
+  margin-top: 0.5rem;
+}
+/* Watch together: the player of the video's site, or of a file. */
+.watch-stage.hidden {
+  display: none;
+}
+.watch-says:not(:empty) {
+  margin: 8px 0;
+}
+.watch-link input {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.watch-frame {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border: 0;
 }
 .clip-history-head button.armed {
   color: var(--bg);

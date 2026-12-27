@@ -31,7 +31,7 @@ const bundle = await rolldown({
         id === '\0address'
           ? "export const url = '', calls = {}; export default ''"
           : id === '\0entry'
-          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/ai/memory-core.ts', 'shell/mic.ts', 'workers/voice-core.ts', 'shell/direct/call.ts']
+          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/ai/memory-core.ts', 'shell/mic.ts', 'workers/voice-core.ts', 'shell/direct/call.ts', 'tools/watch-core.ts']
               .map((f) => `export * from ${JSON.stringify(new URL(`../src/${f}`, import.meta.url).pathname)}`)
               .join('\n')
           : null,
@@ -40,6 +40,16 @@ const bundle = await rolldown({
 })
 const { output } = await bundle.generate({ format: 'esm', codeSplitting: false })
 const {
+  videoOf,
+  frameOf,
+  saidOf,
+  hearOffer,
+  offersNow,
+  onOffer,
+  sweepOffers,
+  dropOffer,
+  placeNow,
+  SITES,
   redact,
   wrap,
   clip,
@@ -1371,6 +1381,51 @@ check(
   check('sound: silence is no lateness', s.target === 3840 && !s.run, s.target)
   for (let n = 0; n < 60; n++) s.port.onmessage({ data: new Int16Array(1920).buffer })
   check('sound: a stall is skipped, not played late', s.w - s.p <= s.target + 4800, s.w - s.p)
+}
+
+// Watch together: what a link plays, and what is taken from the room.
+{
+  const is = (link, want) => {
+    const v = videoOf(link)
+    check(`watch: ${link.slice(0, 60)}`, (v && [v.site, v.ref, v.live, v.at ?? 0].join()) === want, JSON.stringify(v))
+  }
+  is('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1&t=1m5s', 'youtube,dQw4w9WgXcQ,false,65')
+  is(' youtu.be/dQw4w9WgXcQ?t=90 ', 'youtube,dQw4w9WgXcQ,false,90')
+  is('https://m.youtube.com/shorts/dQw4w9WgXcQ', 'youtube,dQw4w9WgXcQ,false,0')
+  is('https://www.twitch.tv/Some_Channel', 'twitch,some_channel,true,0')
+  is('https://www.twitch.tv/videos/123456789?t=1h2m3s', 'twitch,123456789,false,3723')
+  is('https://kick.com/some-channel', 'kick,some-channel,true,0')
+  for (const no of ['', 'some words', 'https://www.twitch.tv/directory', 'https://youtube.com/@someone', 'https://youtube.com.example.org/watch?v=dQw4w9WgXcQ', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ%22%3E', 'javascript:alert(1)', 'https://kick.com/a/../../b?x'])
+    is(no, null)
+  const page = { origin: 'https://urletc.example', hostname: 'urletc.example' }
+  check('watch: every frame is of the player of its site', ['youtu.be/dQw4w9WgXcQ', 'twitch.tv/abc', 'twitch.tv/videos/12345', 'kick.com/abc'].every((x) => {
+    const v = videoOf(x)
+    return new URL(frameOf(v, page, 5)).origin === SITES[v.site].origin
+  }))
+  const said = { t: 'watch', id: 'aaaa-bbbb', site: 'youtube', ref: 'dQw4w9WgXcQ', live: false, all: true, on: true, pos: 10 }
+  check('watch: what a page says is taken', JSON.stringify(saidOf(said)) === JSON.stringify({ t: 'watch', id: 'aaaa-bbbb', on: true, pos: 10, rate: 1, site: 'youtube', ref: 'dQw4w9WgXcQ', live: false, all: true }), JSON.stringify(saidOf(said)))
+  check('watch: and nothing else', [null, 1, [], {}, { ...said, site: 'other' }, { ...said, site: 'constructor' }, { ...said, ref: '../x?y=1' }, { ...said, ref: 'dQw4w9WgXcQ&x' }, { ...said, pos: -1 }, { ...said, pos: NaN }, { ...said, pos: 1e10 }, { ...said, rate: 0 }, { ...said, rate: 100 }, { ...said, pos: '1' }, { ...said, on: 1 }, { ...said, id: '<b>' }, { ...said, site: 'kick', live: false }].every((x) => saidOf(x) === null))
+  const told = []
+  const off = onOffer((o, what) => told.push(`${o.from} ${what}`))
+  hearOffer(said, 'one', 1000)
+  hearOffer({ ...said, pos: 14 }, 'one', 5000)
+  hearOffer({ t: 'watch-end', id: 'cccc-dddd' }, 'one', 5000)
+  check('watch: it goes on from what was last said', placeNow(offersNow()[0], 7000) === 16 && placeNow({ ...offersNow()[0], on: false }, 7000) === 14)
+  hearOffer({ ...said, pos: 20, rate: 2 }, 'one', 5000)
+  check('watch: at its own speed', placeNow(offersNow()[0], 7000) === 24)
+  hearOffer({ ...said, id: 'eeee-ffff' }, 'one', 6000)
+  sweepOffers(20_000)
+  const still = offersNow().length
+  sweepOffers(22_000)
+  check('watch: a new one takes the place of the last, and one no longer heard of ends', told.join() === 'one new,one same,one same,one over,one new,one over' && still === 1 && !offersNow().length, told.join())
+  told.length = 0
+  hearOffer(said, 'one', 0)
+  hearOffer({ ...said, site: 'kick', ref: 'some-channel', live: true }, 'one', 1)
+  check('watch: another video under the same id is another offer', told.join() === 'one new,one over,one new', told.join())
+  dropOffer('one')
+  for (let i = 0; i < 40; i++) hearOffer({ ...said, id: `aaaa-${1000 + i}` }, `p${i}`, 0)
+  check('watch: so many at most', offersNow().length === 16, offersNow().length)
+  off()
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

@@ -17,8 +17,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
 
 - Tools: clipboard and image text, speech, text and data utilities, URL check, test data
   generators, markets and weather, disposable email and link shortener, a two-player game.
-  All run on the device except disposable email, link shortener, Markets and Weather, which
-  call outside services; model weights and blocklist feeds download from their sources and
+  All run on the device except disposable email, link shortener, Markets, Weather and Watch
+  together, which call outside services; model weights and blocklist feeds download from their sources and
   never carry what you typed.
 - AI chat: with the robot button beside the message box on, what you type or paste goes to ChatGPT
   as well as to everyone connected, and so does the answer, unless you keep the chat to yourself.
@@ -38,6 +38,9 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   audio, video and screen use the browser's DTLS-SRTP.
 - Private: choose who gets what you write, attach, say or show, one person or several; the rest of
   the room gets nothing of it. One person can be called.
+- Watch together: a YouTube video plays in step for everyone who joins in, Twitch and Kick channels
+  open for each, and a video file goes out as a shared screen. Each person loads a site by pressing
+  for it.
 - Persistent rooms: chat saved encrypted on public Nostr relays; member link (`#/r/…`)
   reads and posts, read link (`#/v/…`) only reads; either reads all history: treat
   them like passwords. History expires after 90 days; a code room (`#/join/…`) saves

@@ -27,6 +27,7 @@ import {
   Speech,
   SquareTerminal,
   TableTennis,
+  TvMinimalPlay,
   Timer,
   Toolbox,
   Type,
@@ -127,6 +128,25 @@ export function registerBuiltins(): void {
     source: 'builtin',
     permissions: [],
     load: () => import('./pong'),
+  })
+
+  registry.register({
+    id: 'watch',
+    get name() {
+      return t('Watch together')
+    },
+    get description() {
+      return t('Play a video or a live channel for the whole room, everyone in step')
+    },
+    get keywords() {
+      return t('youtube twitch kick movie video party stream file')
+    },
+    category: 'p2p',
+    version: '0.1.0',
+    icon: TvMinimalPlay,
+    source: 'builtin',
+    permissions: [],
+    load: () => import('./watch'),
   })
 
   registry.register({

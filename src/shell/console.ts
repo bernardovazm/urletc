@@ -89,6 +89,8 @@ import { markActivity } from './attention'
 import type { CaptionsHandle } from './captions'
 import { streamed, worked } from './coffee'
 import { createContext } from './context'
+import { addGameHandler, ignoreFrom } from '../tools/room-handlers'
+import { dropOffer, hearOffer, onOffer, SITES, sweepOffers, want } from '../tools/watch-core'
 import { currentId, registry, type RoomCaps, type ToolManifest, type ToolModule } from './registry'
 import { dueRoutines } from './ai/routines-core'
 import type { AiChat, AiHost, FeedItem } from './ai/types'
@@ -402,6 +404,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** True when this peerId is a device the user dropped. Reads the raw tier rosters,
    *  because mergedPeers() has already filtered dropped devices out. */
   const isDropped = (peerId: string) => [...rosters.values()].some((list) => list.some((p) => p.peerId === peerId && dropped.has(p.deviceId)))
+  ignoreFrom(isDropped)
 
   /** Send to every connected device exactly once, across all tiers. Returns count. */
   /** One id per message, minted once and reused across tiers, so a device reachable on
@@ -3763,7 +3766,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       line = await openMic({ ...opts, onStale: again })
     }
-    const stream = line?.stream ?? (await captureScreen())
+    const stream = line?.stream ?? opts.stream ?? (await captureScreen())
+    if (opts.stream) markSound(stream)
     if (stops !== before) return stream.getTracks().forEach((t) => t.stop())
     for (const t of stream.getTracks()) if (opts.off?.includes(t.kind)) t.enabled = false
     if (opts.off?.includes('audio')) line?.mute(true)
@@ -4011,6 +4015,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   interface LiveOptions extends MicOptions {
     /** The kinds of track that start turned off. */
     off?: string[]
+    /** What a tool plays, in the place of a screen the browser asks for. */
+    stream?: MediaStream
     /** Whom it went to and who heard the microphone, of one that is opened anew. */
     was?: { to: readonly Who[]; voice: readonly Who[] }
     /** Whom it was to go to, for a second try. */
@@ -5275,6 +5281,37 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
   }
 
+  // ---------- watching together (ARCHITECTURE 4.7) ----------
+  // The line of what somebody plays for the room, whose button opens the tool with it. Without a press
+  // nothing of the site is loaded.
+  const watchLines = new Map<string, HTMLElement>()
+  onOffer((o, what) => {
+    if (what === 'same') return
+    watchLines.get(o.from)?.remove()
+    watchLines.delete(o.from)
+    const man = registry.get('watch')
+    if (what === 'over' || !man) return
+    const open = () => {
+      if (!want(o)) void launchTool(man)
+    }
+    const name = mergedPeers().find((x) => x.peer.peerId === o.from)?.peer.name ?? tr('peer')
+    const said = tr('{name} is watching something on {site}', { name, site: SITES[o.site].name })
+    watchLines.set(
+      o.from,
+      addCard(
+        el('div', { class: 'sys' }, [
+          el('span', { text: `${said} ` }),
+          button(tr('Watch along'), open, 'ghost small', tr('Loads it from {site}, which sees your address as on its own site', { site: SITES[o.site].name })),
+        ]),
+        undefined,
+        'quiet',
+      ),
+    )
+    announce(said)
+    arrived()
+  })
+  if (!stageView && !logView) window.setInterval(() => sweepOffers(), 5_000)
+
   // ---------- sessions ----------
   // The history room is fixed when the session is made: an event arriving late from a code
   // room already left would otherwise be filed under the room joined after it.
@@ -5469,6 +5506,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       transports.delete(transportKey(tier, peerId)) // the session reports a broken transport ahead of this
       dropHistoryPrompt(peerId)
       direct?.gone({ peerId, via: tier })
+      if (!onMediaTier(peerId)) dropOffer(peerId)
       if (!isPresent(peerId)) dropPeerMedia(peerId)
       renderRoster()
       updateStatus()
@@ -5573,6 +5611,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       sessions.set(tier, s)
       rosters.set(tier, [])
+      if (MEDIA_TIERS.includes(tier) && !stageView && !logView) addGameHandler(s, hearOffer)
       applyHistory() // before any handshake completes, so the first peer is already governed
       if (MEDIA_TIERS.includes(tier)) {
         s.hearMe(keysOf(voiceTo))
@@ -7087,6 +7126,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // ---------- Studio controller ----------
   // Implements the seam declared in studio.ts so the Studio tool (a lazy module) can drive
   // the shared stage. All media routing stays here; the tool only asks.
+  const playedFor = new WeakMap<object, readonly Who[]>()
   const studioController: StudioController = {
     isStageView: () => stageView,
     hasLocal: () => localStreams.size > 0,
@@ -7105,7 +7145,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return { cameras, mics }
     },
     async publish(opts) {
-      if (opts.kind === 'screen') return publishLocal('screen')
+      if (opts.kind === 'screen') {
+        const to = opts.of && playedFor.get(opts.of)
+        await publishLocal('screen', { stream: opts.stream, was: to && { to, voice: voiceTo } })
+        const now = opts.stream && localTo.get(opts.stream)
+        if (opts.of && now) playedFor.set(opts.of, now)
+        return
+      }
       if (opts.kind === 'mic') return publishLocal('mic', { device: opts.micId })
       const video: MediaTrackConstraints = {}
       if (opts.cameraId) video.deviceId = { exact: opts.cameraId }
@@ -7113,6 +7159,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return publishLocal('cam', { device: opts.micId, video })
     },
     unpublishAll: () => void stopMedia(),
+    unpublish: (stream) => void (localStreams.has(stream) && unpublish(stream)),
     sources() {
       const effSpot = effectiveSpot()
       return stageTiles.map((t): StudioSource => ({

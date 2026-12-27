@@ -705,6 +705,9 @@
   "To: {who}. Choose who gets it": "Para: {who}. Escolher quem recebe",
   "Write only to {who}, or call them": "Escrever só para {who}, ou ligar",
   "Write to everyone again": "Voltar a escrever para todos",
-  "{name} speaks only to others now.": "{name} agora fala só para outras pessoas.",
-  "For text, code, links, files and live video": "Para texto, código, links, arquivos e vídeo ao vivo"
+  "{name} is watching something on {site}": "{name} está assistindo algo no {site}",
+  "Watch along": "Assistir junto",
+  "Loads it from {site}, which sees your address as on its own site": "Carrega do {site}, que vê seu endereço como no próprio site",
+  "For text, code, links, files and live video": "Para texto, código, links, arquivos e vídeo ao vivo",
+  "{name} speaks only to others now.": "{name} agora fala só para outras pessoas."
 }

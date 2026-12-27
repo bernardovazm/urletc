@@ -18,6 +18,8 @@ export interface Note {
   size?: number
   call?: Outcome
   secs?: number
+  /** When it came here. */
+  at?: number
 }
 export interface Head {
   key: string
@@ -43,6 +45,9 @@ const MAX_BYTES = 512 * 1024
 const MAX_THREADS = 50
 const MAX_STRANGERS = 20
 const MAX_BLOCKED = 200
+/** Within this time the tabs that get the same thing are one arrival. */
+const TOGETHER_MS = 10_000
+const came = new Set<string>() // what this tab was given in that time
 
 /** Every tab writes the same records, so each change reads them first, one tab at a time. */
 const alone = <T>(fn: () => Promise<T>): Promise<T> => ('locks' in navigator ? (navigator.locks.request('urletc-direct', fn) as Promise<T>) : fn())
@@ -64,11 +69,19 @@ const fits = (list: Note[]): Note[] => {
   return kept
 }
 
-/** Adds a note to the conversation with `who`, in the order of time. False when it was there already. */
+/** Adds a note to the conversation with `who`, in the order of time. False when there is nothing to
+ *  tell: it was there already. What comes to several tabs at once is new to each of them, once, since
+ *  the one that keeps it first is seldom the one being looked at. */
 export function add(who: Pick<Head, 'key' | 'name' | 'deviceId' | 'known'>, note: Note, unread: boolean): Promise<boolean> {
   return alone(async () => {
     const list = await notes(who.key)
-    if (list.some((n) => n.id === note.id && n.mine === note.mine)) return false
+    const had = list.find((n) => n.id === note.id && n.mine === note.mine)
+    const told = came.has(note.id)
+    if (!told) {
+      came.add(note.id)
+      setTimeout(() => came.delete(note.id), TOGETHER_MS)
+    }
+    if (had) return !told && had.call === note.call && Date.now() - (had.at ?? 0) < TOGETHER_MS
     const all = await heads()
     const head: Head = all.find((h) => h.key === who.key) ?? { ...who, unread: 0, last: 0, wrote: false }
     Object.assign(head, {
@@ -87,7 +100,7 @@ export function add(who: Pick<Head, 'key' | 'name' | 'deviceId' | 'known'>, note
       rest.splice(rest.indexOf(out), 1)
       await removeItem(notesKey(out.key))
     }
-    await setItem(notesKey(who.key), fits([...list, note]))
+    await setItem(notesKey(who.key), fits([...list, { ...note, at: Date.now() }]))
     await setItem(HEADS, [head, ...rest])
     tell(who.key)
     return true

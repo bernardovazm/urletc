@@ -2014,7 +2014,9 @@ there.
 - **Wire.** Everything goes inside the sealed channel of that pair (5.3): `dm` and its receipt
   `dok`, `call` with one of the words in `src/core/call-ops.ts`, and `file` with `direct`. A page
   announces that it has them with `can` after the handshake; to one that does not, the window says
-  that it has to be reloaded, since a page from before would show a private file to its room.
+  that it has to be reloaded, since a page from before would show a private file to its room. A
+  message goes to every tab of theirs, and each of them tells of it once: the tab that keeps it
+  first is seldom the one being looked at.
 - **Media.** `addMedia(stream, meta, only)` ties a stream to one peer and its identity key, and
   `mayGet` in `src/p2p/session.ts` is asked by every function that hands a stream or a sound to a
   connection, also for whoever joins later. A peer id is the peer's own word, so messages and files

@@ -7,8 +7,8 @@ file waits for a yes; what is pasted into the window stays there; a call rings, 
 heard by that one alone, with the room's microphone silent and staying so afterwards; the camera is
 covered until asked for; a screen shared with the room goes without this computer's sound during the
 call, and what is private names nobody on it; a third caller hears that the line is busy; decline, a
-ring taken back, and one answered in another tab; a blocked person gets nothing through; and what is
-written to somebody away waits and goes when they are back.
+ring taken back, and one answered in another tab; a message is told of in every tab; a blocked person
+gets nothing through; and what is written to somebody away waits and goes when they are back.
 """
 import random
 from playwright.sync_api import sync_playwright
@@ -253,7 +253,8 @@ with sync_playwright() as p:
     poll(lambda: tab.locator('.composer .bar button[title^="Stop sharing"]').first.is_visible(), 10, tab)
     talk(ana).locator('button[title="Close"]').click() if talk(ana).is_visible() else None
     write(me, 'psst again')
-    check('a screen shared in one tab hides names in the other', poll(lambda: 'Something private came' in ana.locator('#toasts').inner_text(), 20, ana) and 'moss' not in ' '.join(told.all_inner_texts()), ana.locator('#toasts').inner_text())
+    says = lambda: [pg.locator('.direct-toast').all_inner_texts() for pg in (ana, tab)]
+    check('every tab tells of a message, and a screen shared in one hides names in all', poll(lambda: all('Something private came' in ' '.join(x) for x in says()), 20, ana) and 'moss' not in str(says()), str(says()))
     tab.close()
     check('the tab closed, the call is over', poll(lambda: not live(me).is_visible(), 30, me))
 

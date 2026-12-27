@@ -4188,6 +4188,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         b.addEventListener('dragstart', () => {
           dragId = m.id
         })
+        b.addEventListener('dragend', (e) => {
+          dragId = null
+          if (!menu.contains(document.elementFromPoint(e.clientX, e.clientY))) scheduleLauncherClose()
+        })
         b.addEventListener('dragover', (e) => e.preventDefault())
         b.addEventListener('drop', (e) => {
           e.preventDefault()
@@ -4196,6 +4200,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
             .map((t) => t.id)
             .filter((id) => id !== dragId)
           order.splice(order.indexOf(m.id), 0, dragId)
+          dragId = null // its button goes with the redraw, before it could say that the drag is over
           toolOrder = order
           void setItem('tool-order', toolOrder)
           renderItems()
@@ -4231,7 +4236,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     renderItems()
     menu.addEventListener('pointerenter', (e) => e.pointerType === 'mouse' && window.clearTimeout(launcherCloseTimer))
-    menu.addEventListener('pointerleave', (e) => e.pointerType === 'mouse' && scheduleLauncherClose())
+    // The browser ends the pointer's events where a drag begins, which is no leaving.
+    menu.addEventListener('pointerleave', (e) => e.pointerType === 'mouse' && !dragId && scheduleLauncherClose())
     document.body.append(menu)
     placeMenu(menu, (beside ?? topbar).getBoundingClientRect())
     launcher = menu

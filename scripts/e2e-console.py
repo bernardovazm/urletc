@@ -594,6 +594,17 @@ with sync_playwright() as p:
     tools_btn.hover()
     page.wait_for_selector('.menu.tool-grid', timeout=3000)
     check('reorder persists on reopen', page.locator(DRAGGABLE).first.inner_text() == moved_name)
+    slow = page.locator(DRAGGABLE).nth(3).inner_text()
+    spot = lambda n: (lambda b: (b['x'] + b['width'] / 2, b['y'] + b['height'] / 2))(page.locator(DRAGGABLE).nth(n).bounding_box())
+    page.mouse.move(*spot(3))
+    page.mouse.down()
+    page.mouse.move(*spot(2), steps=4)
+    page.wait_for_timeout(900)
+    held = page.locator('.menu.tool-grid').count()
+    page.mouse.move(*spot(0), steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(400)
+    check('and a slow drag keeps the menu open until the drop', held == 1 and page.locator(DRAGGABLE).first.inner_text() == slow)
 
     # --- 6b. Generators hover preview: values flyout beside launcher, click-to-copy ---
     page.locator('.menu.tool-grid button', has_text='Generators').hover()

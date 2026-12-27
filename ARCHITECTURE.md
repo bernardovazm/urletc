@@ -2022,7 +2022,7 @@ heard at once on the stream that is out, with nothing published again.
 - **Finding things:** an empty feed offers Share my screen, Join with a code and See the tools;
   on a phone (`pointer: coarse`) joining comes first and sharing is left to the message box's
   button. Above them stand this device's name and the room's code, changed by typing over them;
-  Join with a code empties the second one to be typed in. Status lines nobody asked for (a device coming or going) do not scroll it away.
+  Join with a code empties the second one to be typed in. Status lines nobody asked for (a device coming or going) do not scroll it away, and end with the time they came.
   The message box names who receives what is typed. "/" opens the tools list as it is typed and
   narrows with each letter, by name first and by what a tool is for (`keywords` in its manifest)
   when no name matches. Files are picked or dropped several at a time, and Send with an empty box

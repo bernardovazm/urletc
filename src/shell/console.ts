@@ -934,7 +934,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     syncJumpLatest()
     return wrap
   }
-  const sys = (t: string, ico?: IconNode, place?: 'quiet') => addCard(el('div', { class: 'sys' }, ico ? [icon(ico), t] : [t]), undefined, place)
+  // A quiet line says when it came: it is mostly read later, and "left." alone does not tell
+  // whether that was just now.
+  const sys = (t: string, ico?: IconNode, place?: 'quiet') => {
+    const now = new Date()
+    const time = el('time', {
+      datetime: now.toISOString(),
+      title: now.toLocaleString(locale()),
+      text: now.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }),
+    })
+    return addCard(el('div', { class: 'sys' }, [...(ico ? [icon(ico)] : []), t, ...(place ? [' ', time] : [])]), undefined, place)
+  }
   // Join and leave lines are kept to the last two per identity key: a phone or a tab
   // rejoining a room every few minutes added two lines per visit to a tab nobody was
   // reading. Two keep "left" beside the channel that followed it.

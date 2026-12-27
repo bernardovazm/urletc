@@ -1054,6 +1054,11 @@ button.refresh-rooms.busy > .ico {
 .sys > .ico {
   margin-inline-end: 0.35rem;
 }
+.sys > time {
+  margin-inline-start: 0.25rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 /* sidebar */
 .sidebar {

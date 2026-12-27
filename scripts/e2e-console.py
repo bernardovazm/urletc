@@ -9720,6 +9720,8 @@ with sync_playwright() as p:
     gpg.goto(f"{BASE}/#/join/{hpg.locator('.start-field input').nth(1).input_value()}")
     hcame = poll_page(hpg, lambda: hpg.locator('.feed .sys', has_text='Secure channel').count() == 1, 150)
     hst = hpg.evaluate(HOME)
+    htime = hpg.locator('.feed .sys', has_text='Secure channel').locator('time')
+    check('status lines: one about a device that came says when', bool(re.fullmatch(r'\d\d:\d\d( [AP]M)?', htime.inner_text().replace('\u202f', ' '))) and 'T' in (htime.get_attribute('datetime') or ''), htime.inner_text())
     check('start screen: status lines leave it in view in a short window', bool(hcame) and hst['top'] == 0 and hst['first'] and hst['below'] > 0, str(hst))
     gctx.close()
     hpg.evaluate("() => { const d = document.createElement('div'); d.id = 'filler'; d.style.height = '600px'; document.querySelector('.feed-inner').append(d) }")

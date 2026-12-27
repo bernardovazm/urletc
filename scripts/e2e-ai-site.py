@@ -192,7 +192,17 @@ serve({
   answer: () => add('message-content', add('model-response')),
   busy: (b) => icon.setAttribute('fonticon', b ? 'stop' : 'arrow_upward'),
   later: (_, fn) => requestAnimationFrame(fn),
-  dialog: () => { const d = add('div', document.body); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.textContent = 'Sign in to keep chatting' },
+  dialog: () => { const d = add('div', document.body); d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.innerHTML = 'Sign in to keep chatting <button onclick="window.agreed = 1">I agree</button><div style="width:300px">Learn from my chats <button role="switch" style="width:32px;height:18px" onclick="window.agreed = 1"></button></div>' },
+  // Over the whole page, with an X that only its place and its sign tell.
+  sheet: () => {
+    sheets++
+    const d = add('div', document.body)
+    d.setAttribute('role', 'dialog')
+    d.setAttribute('aria-modal', 'true')
+    d.style.cssText = 'position:fixed;inset:0;background:#0008'
+    d.innerHTML = '<div style="position:absolute;inset:80px 200px;background:#fff"><h2>Entrar para continuar</h2><p>Crie uma conta para mais respostas.</p><button onclick="window.agreed = 1">Aceitar e entrar</button><button style="position:absolute;top:8px;right:8px;width:40px;height:40px"><mat-icon>close</mat-icon></button></div>'
+    d.querySelector('mat-icon').parentElement.addEventListener('click', () => d.remove())
+  },
 })
 </script>""" % SITE_JS
 
@@ -513,9 +523,15 @@ with sync_playwright() as p:
           streamed and poll(lambda: not busy(page), 5, page) and '(stopped)' in page.locator('.ai-assistant').last.inner_text()
           and poll(lambda: chat[0].evaluate("document.querySelector('mat-icon').getAttribute('fonticon')") == 'arrow_upward', 5, page))
 
-    ask('needs-sign-in please', 9)
-    check('gemini: a box asking to sign in is reported, with a way to that tab',
-          page.locator('.ai-error', has_text='signing in').count() == 1 and page.locator('.ai-error button', has_text='Show Gemini').count() == 1,
+    ask('box-after', 9)
+    covered = chat[0].evaluate("!!document.querySelector('[role=dialog]')")
+    ask('And after it?', 11)
+    check('gemini: a box over the page is closed by its X, found by its place and sign, and the same chat goes on',
+          covered and chat[0].evaluate("!document.querySelector('[role=dialog]') && sheets === 1 && !window.agreed") and len(sites('gemini.google.com')) == 1
+          and not page.locator('.ai-error').count(), str((covered, chat[0].evaluate('sheets'), page.locator('.ai-error').all_inner_texts())))
+    ask('needs-sign-in please', 13)
+    check('gemini: a box with no X is reported, with a way to that tab, and nothing in it pressed',
+          page.locator('.ai-error', has_text='signing in').count() == 1 and not chat[0].evaluate('window.agreed') and page.locator('.ai-error button', has_text='Show Gemini').count() == 1,
           str(page.locator('.ai-error').all_inner_texts()))
     page.locator('.ai-error button', has_text='Show Gemini').click()
     check('gemini: Show Gemini brings that tab forward and leaves Ask again in place',

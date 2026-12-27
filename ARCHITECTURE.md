@@ -706,34 +706,36 @@ is read.
   closed on is not asked again by itself: the card offers it.
 - **Files.** A picture goes as itself where the site takes one, with the text read from it (OCR)
   for up to 15 s; elsewhere the question waits for the text. Stop ends that wait.
-- **Extension** (`extension/`, MV3; `storage`, `scripting` and access to urletc's own address).
-  Asks Gemini and ChatGPT in a tab it opened itself and returns the reply as Markdown. By
-  default the person's account is not used (`wayOf`): a minimized private window of the
-  extension's own, once the browser's Allow in Incognito switch, which only a person can turn
-  on, is on; otherwise a tab beside urletc, where someone signed in to ChatGPT is moved to a
-  temporary chat before anything is typed. Gemini has no address for such a chat, so there the
-  account is used and the settings say so. ChatGPT's temporary chat sends a visitor to sign in,
-  so its home page is opened first and the box it shows tells the two apart. "Use my account
-  there" (`ai-own`) turns this off. A private chat closes with the urletc tab it answered.
-  `page.js` runs in urletc's page and talks to `bridge.ts` over `window.postMessage`, own window
-  and origin only. The chat opens without the extension when no answer came in 400 ms, and takes
-  one that comes later: a busy Celeron N4120 needs longer. `background.js` pairs each urletc tab
-  with one chat tab per site; `site.js` fills the site's box, presses send and reads the reply.
-  It connects only to a tab the extension opened, matched by a mark that tab's address carried,
-  so chats the person has open are neither read nor typed into. A chat tab since moved to
-  another conversation answers `lost`, and a new chat starts with the conversation so far.
-  Selectors read structure, never labels, so they hold in every interface language. A site that
-  shows a dialog or no box (sign-in, terms, a check) is reported with a button to that tab, and
-  nothing in it is pressed for the person but the X of the box in which ChatGPT asks a visitor to
-  sign in, which the chat goes on behind: at most twice for a question in one chat, and one that
-  comes back after that is reported too. A hidden tab gets no animation frames or resize
-  notices and one timer run a second, and both sites wait on those to draw: `awake.js` runs all
-  three on the worker's ticks, in that tab only. Measured 2026-12-22 in Chromium 159, signed
-  out, with the chat tab hidden: a first question of 24,000 characters is answered in 12 to 18 s
-  on either site, later ones in about 4 s on Gemini and 3 to 15 s on ChatGPT, which takes as
-  long for those with its tab shown. `scripts/e2e-ai-site.py` runs it, and the answering computer,
-  in full Chromium against stand-ins for both sites; on Windows `scripts/e2e-windows.py` puts a
-  question for a site the extension does not know through the exe, in Chrome and in Edge.
+- **Extension** (`extension/`, MV3; `storage`, `scripting` and access to urletc's own address). Asks
+  Gemini and ChatGPT in a tab it opened itself and returns the reply as Markdown. By default the
+  person's account is not used (`wayOf`): a minimized private window of the extension's own, once
+  the browser's Allow in Incognito switch, which only a person can turn on, is on; otherwise a tab
+  beside urletc, where someone signed in to ChatGPT is moved to a temporary chat before anything is
+  typed. Gemini has no address for such a chat, so there the account is used and the settings say
+  so. ChatGPT's temporary chat sends a visitor to sign in, so its home page is opened first and the
+  box it shows tells the two apart. "Use my account there" (`ai-own`) turns this off. A private chat
+  closes with the urletc tab it answered. `page.js` runs in urletc's page and talks to `bridge.ts`
+  over `window.postMessage`, own window and origin only. The chat opens without the extension when
+  no answer came in 400 ms, and takes one that comes later: a busy Celeron N4120 needs longer.
+  `background.js` pairs each urletc tab with one chat tab per site; `site.js` fills the site's box,
+  presses send and reads the reply. It connects only to a tab the extension opened, matched by a
+  mark that tab's address carried, so chats the person has open are neither read nor typed into. A
+  chat tab since moved to another conversation answers `lost`, and a new chat starts with the
+  conversation so far. Selectors read structure, never labels, so they hold in every interface
+  language. A site that shows a dialog or no box (sign-in, terms, a check) is reported with a button
+  to that tab, and nothing in it is pressed for the person but an X: the sites ask a visitor to sign
+  in with a box over a chat that goes on behind it. The X is a small button in a top corner of the
+  box with no words, only the sign for it; a button with words may agree to something, a switch or a
+  checkbox changes a setting, and where two could be the X the page has to mark one as closing
+  (`xOf` in `site.js`). At most twice for a question in one chat: one that comes back after that is
+  reported too. A hidden tab gets no animation frames or resize notices and one timer run a second,
+  and both sites wait on those to draw: `awake.js` runs all three on the worker's ticks, in that tab
+  only. Measured 2026-12-22 in Chromium 159, signed out, with the chat tab hidden: a first question
+  of 24,000 characters is answered in 12 to 18 s on either site, later ones in about 4 s on Gemini
+  and 3 to 15 s on ChatGPT, which takes as long for those with its tab shown.
+  `scripts/e2e-ai-site.py` runs it, and the answering computer, in full Chromium against stand-ins
+  for both sites; on Windows `scripts/e2e-windows.py` puts a question for a site the extension does
+  not know through the exe, in Chrome and in Edge.
 - **Adding the extension.** The build serves it at `/urletc-extension.zip`
   (`scripts/extension-zip.mjs`), and the settings give the steps: open `chrome://extensions`, turn
   on Developer mode, drop the zip there. Chrome 157 on Linux and 158 on Windows install a dropped

@@ -44,10 +44,34 @@ const DIALOG = '[role="dialog"][aria-modal="true"], mat-dialog-container, dialog
 
 const site = DRIVERS[location.hostname]
 const one = (sel) => document.querySelector(sel)
-const asking = () => [...document.querySelectorAll(DIALOG)].some((d) => d.checkVisibility())
+const boxes = () => [...document.querySelectorAll(DIALOG)].filter((d) => d.checkVisibility())
+const asking = () => boxes().length > 0
 const asked = () => document.querySelectorAll(site.asked).length
 const answers = () => document.querySelectorAll(site.answers)
 const squash = (s) => s.replace(/\s+/g, '')
+
+const CORNER = 64 // px
+const NO_X = '[role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [aria-checked], [aria-pressed], [aria-expanded], [aria-haspopup], [type="submit"]'
+/** The X of a box over the page: a small button with no words in a top corner of it. One with words may
+ *  agree to something, and is never taken, nor is one that switches or sends something; where two could
+ *  be the X, neither is, unless the page itself marks one as closing the box. */
+function xOf(box) {
+  const xs = [...box.querySelectorAll('button, [role="button"]')].filter((b) => {
+    const r = b.getBoundingClientRect()
+    if (b.disabled || b.matches(NO_X) || !b.checkVisibility() || !r.width || r.width > CORNER || r.height > CORNER) return false
+    // "close" is how an icon font spells the sign.
+    const says = squash(b.textContent)
+    if (!/^(?:[x×✕✖⨯]|close)?$/i.test(says)) return false
+    let part = b.parentElement
+    while (part !== box && squash(part.textContent).length < says.length + 10) part = part.parentElement
+    const p = part.getBoundingClientRect()
+    const [x, y] = [r.x + r.width / 2, r.y + r.height / 2]
+    return Math.abs(y - p.top) <= CORNER && Math.min(Math.abs(x - p.left), Math.abs(p.right - x)) <= CORNER
+  })
+  const marked = xs.filter((b) => b.getAttributeNames().some((n) => /close|dismiss/i.test(n) || (n === 'data-testid' && /close|dismiss/i.test(b.getAttribute(n)))))
+  return xs.length === 1 ? xs[0] : marked.length === 1 ? marked[0] : null
+}
+
 // The last answer given to urletc: while it is still on the page, so is its conversation.
 let lastNode = null
 // How many answers the page had when a question was stopped before its own began. The site may
@@ -107,7 +131,7 @@ chrome.runtime.onConnect.addListener((port) => {
     /** Presses the X the site itself gives its box, and says whether the box is on its way out. */
     const closing = () => {
       if (Date.now() - closedAt < CLOSING_MS) return true
-      const x = site.close && one(site.close)
+      const x = (site.close && one(site.close)) ?? boxes().map(xOf).find(Boolean)
       if (!x || closings >= CLOSINGS) return false
       closings++
       closedAt = Date.now()
@@ -119,7 +143,7 @@ chrome.runtime.onConnect.addListener((port) => {
       // A conversation already begun, whose messages are not on the page yet or not any more:
       // the person may have opened another of theirs in this tab, which is not typed into.
       const missing = m.path && !lastNode?.isConnected && (location.pathname !== m.path || !answers().length)
-      // ChatGPT asks a visitor to sign in after a few answers, in a box over a chat that takes
+      // The sites ask a visitor to sign in after a few answers, in a box over a chat that takes
       // nothing more until it is closed.
       if (editor && asking() && closing()) return
       // Pictures a stopped question left in the box would go with this one.

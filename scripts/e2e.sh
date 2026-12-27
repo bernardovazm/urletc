@@ -125,5 +125,6 @@ fi
 if [ "${E2E_NO_TERM:-0}" != "1" ]; then
   run_suite node scripts/linux-check.mjs
   run_suite "$PY" scripts/e2e-term.py
+  run_suite "$PY" scripts/e2e-control.py
 fi
 exit "$failed"

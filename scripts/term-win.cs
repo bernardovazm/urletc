@@ -27,9 +27,9 @@ using Microsoft.Win32.SafeHandles;
 public static class UrletcHelper
 {
     // host -> helper
-    const byte START = 1, IN = 2, RESIZE = 3, QUIT = 4;
+    const byte START = 1, IN = 2, RESIZE = 3, QUIT = 4, INPUTS = 5, SCREEN = 6, RELEASE = 7;
     // helper -> host; OUT is the pseudo console's output or the command's standard output
-    const byte READY = 0x10, OUT = 0x11, EXIT = 0x12, STDERR = 0x13, ERROR = 0x14;
+    const byte READY = 0x10, OUT = 0x11, EXIT = 0x12, STDERR = 0x13, ERROR = 0x14, STATUS = 0x15, SCREENS = 0x16;
 
     static Stream stdout;
     static readonly object outLock = new object();
@@ -105,12 +105,24 @@ public static class UrletcHelper
                 if (t == START && child == null)
                 {
                     List<string> s = Strings(b, 5);
-                    List<string> env = s.GetRange(2, s.Count - 2);
-                    if (b[0] == 1) child = new Pty(s[0], s[1], env, (short)U16(b, 1), (short)U16(b, 3));
-                    else child = new Pipe(s[0], s[1], env);
+                    if (b[0] == 3) child = new Control(s);
+                    else
+                    {
+                        List<string> env = s.GetRange(2, s.Count - 2);
+                        if (b[0] == 1) child = new Pty(s[0], s[1], env, (short)U16(b, 1), (short)U16(b, 3));
+                        else child = new Pipe(s[0], s[1], env);
+                    }
                 }
                 else if (t == IN && child != null) child.Write(b);
                 else if (t == RESIZE && child != null) child.Resize((short)U16(b, 0), (short)U16(b, 2));
+                else if (t == INPUTS && child != null) child.Input(b);
+                else if (t == SCREEN && child != null) child.Screen(I32(b, 0));
+                else if (t == RELEASE && child is Control)
+                {
+                    child.Kill();
+                    child = null;
+                    Send(EXIT, new byte[4], 0, 4);
+                }
             }
         }
         catch (Exception e)
@@ -309,8 +321,10 @@ public static class UrletcHelper
 
         public virtual void Write(byte[] b) { }
         public virtual void Resize(short cols, short rows) { }
+        public virtual void Input(byte[] b) { }
+        public virtual void Screen(int index) { }
 
-        public void Kill()
+        public virtual void Kill()
         {
             if (Interlocked.Exchange(ref killed, 1) == 1) return;
             if (job != IntPtr.Zero) TerminateJobObject(job, 1);
@@ -426,6 +440,352 @@ public static class UrletcHelper
                 errPump.Join(2000);
                 SendExit(code);
             });
+        }
+    }
+
+    // ---------------- control ----------------
+    //
+    // Mode 3: mouse and keyboard input on the person's desktop, for a device that controls a
+    // shared screen. Positions come as 1/65536 of the shared monitor. The person's own mouse goes
+    // first: once it moved, input waits until it has been still for PersonMs. What is held is let
+    // go when no frame came for SilentMs, and when this process is told to quit or loses its agent.
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct POINT { public int X; public int Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Explicit)]
+    struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct INPUT { public uint type; public INPUTUNION u; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public uint StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public ushort dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX, dmPositionY;
+        public uint dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+        public uint dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
+
+    [DllImport("user32.dll")]
+    static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+    [DllImport("user32.dll")]
+    static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")]
+    static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern uint SendInput(uint n, INPUT[] inputs, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplayDevicesW(string device, uint index, ref DISPLAY_DEVICE dd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplaySettingsExW(string device, int mode, ref DEVMODE dm, uint flags);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")]
+    static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")]
+    static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool GetUserObjectInformationW(IntPtr obj, int index, StringBuilder info, int bytes, out int needed);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("advapi32.dll")]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll")]
+    static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int size, out int needed);
+    [DllImport("advapi32.dll")]
+    static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+    [DllImport("advapi32.dll")]
+    static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+
+    class Control : Child
+    {
+        const int SilentMs = 1500, PersonMs = 1000, TickMs = 100, Near = 8;
+
+        struct Monitor { public int Index, X, Y, W, H; public bool Main; }
+
+        readonly object gate = new object();
+        readonly List<uint> own = new List<uint>();
+        readonly List<int> keys = new List<int>();
+        readonly POINT[] puts = new POINT[4]; // where the pointer was last put; the cursor can lag behind the newest
+        List<Monitor> monitors = new List<Monitor>();
+        string monitorText = "", said = "";
+        int putCount, buttons, on = -1, lastFrame, personAt, ownAt;
+        bool person, ownHit, ended;
+        POINT seen;
+        uint levelPid;
+        int levelOf, myLevel;
+
+        /// <param name="pids">the processes whose windows take no press or key from here</param>
+        public Control(List<string> pids)
+        {
+            foreach (string p in pids) { uint id; if (uint.TryParse(p, out id)) own.Add(id); }
+            // The pointer keeps up while a browser codes the screen on every core.
+            try { System.Diagnostics.Process.GetCurrentProcess().PriorityClass = System.Diagnostics.ProcessPriorityClass.AboveNormal; } catch (System.ComponentModel.Win32Exception) { }
+            Physical();
+            myLevel = Level((uint)System.Diagnostics.Process.GetCurrentProcess().Id);
+            GetCursorPos(out seen);
+            Displays();
+            SendText(READY, monitorText);
+            Background(delegate ()
+            {
+                Physical();
+                for (int n = 0; ; n++)
+                {
+                    lock (gate)
+                    {
+                        if (ended) return;
+                        int t = Environment.TickCount;
+                        if ((keys.Count > 0 || buttons != 0) && t - lastFrame > SilentMs) Release();
+                        Look(t);
+                        if (n % 20 == 0 && Displays()) SendText(SCREENS, monitorText);
+                        string now = Blocked(t);
+                        if (now != said) { said = now; SendText(STATUS, now); }
+                    }
+                    Thread.Sleep(TickMs);
+                }
+            });
+        }
+
+        // Per monitor aware (V2), for the calling thread: every position is in physical pixels.
+        static void Physical() { try { SetThreadDpiAwarenessContext((IntPtr)(-4)); } catch (EntryPointNotFoundException) { } }
+
+        // The numbers browsers give a shared screen (track label screen:<n>:0) are
+        // EnumDisplayDevices indexes. EnumDisplaySettings gives physical pixels to any caller.
+        bool Displays()
+        {
+            List<Monitor> list = new List<Monitor>();
+            for (uint i = 0; i < 64; i++)
+            {
+                DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (!EnumDisplayDevicesW(null, i, ref dd, 0)) break;
+                if ((dd.StateFlags & 1) == 0) continue; // DISPLAY_DEVICE_ACTIVE
+                DEVMODE dm = new DEVMODE();
+                dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (!EnumDisplaySettingsExW(dd.DeviceName, -1, ref dm, 0)) continue;
+                Monitor m = new Monitor();
+                m.Index = (int)i; m.X = dm.dmPositionX; m.Y = dm.dmPositionY; m.W = (int)dm.dmPelsWidth; m.H = (int)dm.dmPelsHeight;
+                m.Main = (dd.StateFlags & 4) != 0;
+                list.Add(m);
+            }
+            StringBuilder s = new StringBuilder("[");
+            foreach (Monitor m in list)
+            {
+                if (s.Length > 1) s.Append(',');
+                s.Append("{\"i\":" + m.Index + ",\"x\":" + m.X + ",\"y\":" + m.Y + ",\"w\":" + m.W + ",\"h\":" + m.H + ",\"main\":" + (m.Main ? "true" : "false") + "}");
+            }
+            string text = s.Append(']').ToString();
+            if (text == monitorText) return false;
+            monitors = list;
+            monitorText = text;
+            return true;
+        }
+
+        public override void Screen(int index)
+        {
+            lock (gate) { Release(); on = index; }
+        }
+
+        // Records of 6 bytes, numbers big-endian (encodeInput in src/p2p/term-core.mjs):
+        //   1 pointer  buttons u8 (MouseEvent.buttons), x u16, y u16
+        //   2 wheel    0, dx i16, dy i16 in 1/120 of a notch, positive right and down
+        //   3 key      down u8, set-1 scan code u16 with 0xE000 for the E0 prefix, 0 u16
+        //   4 text     0, UTF-16 unit u16, 0 u16
+        public override void Input(byte[] b)
+        {
+            lock (gate)
+            {
+                int t = Environment.TickCount;
+                lastFrame = t;
+                Look(t);
+                if (person && t - personAt < PersonMs) return;
+                person = false;
+                for (int o = 0; o + 6 <= b.Length; o += 6)
+                {
+                    int x = b[o + 2] << 8 | b[o + 3], y = b[o + 4] << 8 | b[o + 5];
+                    if (b[o] == 1) Pointer(b[o + 1], x, y, t);
+                    else if (b[o] == 2) Wheel((short)x, (short)y, t);
+                    else if (b[o] == 3) Key(x, b[o + 1] == 1, t);
+                    else if (b[o] == 4 && !OwnWindow(GetForegroundWindow(), t)) { Keyboard((ushort)x, 4); Keyboard((ushort)x, 4 | 2); }
+                }
+            }
+        }
+
+        // Notices that the cursor is somewhere this process did not put it.
+        void Look(int t)
+        {
+            POINT p;
+            if (!GetCursorPos(out p) || (p.X == seen.X && p.Y == seen.Y)) return;
+            seen = p;
+            for (int i = 0; i < puts.Length && i < putCount; i++)
+                if (Math.Abs(p.X - puts[i].X) <= Near && Math.Abs(p.Y - puts[i].Y) <= Near) return;
+            person = true;
+            personAt = t;
+            putCount = 0;
+            Release();
+        }
+
+        void Pointer(int mask, int fx, int fy, int t)
+        {
+            int at = monitors.FindIndex(delegate (Monitor c) { return c.Index == on; });
+            if (at < 0) return;
+            Monitor m = monitors[at];
+            POINT p = new POINT();
+            p.X = m.X + (int)((long)fx * m.W >> 16);
+            p.Y = m.Y + (int)((long)fy * m.H >> 16);
+            mask &= 31;
+            int down = mask & ~buttons, up = buttons & ~mask;
+            if (down != 0 && OwnWindow(WindowFromPoint(p), t)) { mask &= ~down; down = 0; }
+            // One array: Windows puts no other input between a move and its press.
+            List<INPUT> list = new List<INPUT>();
+            int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
+            // MOVE | ABSOLUTE | VIRTUALDESK, at the middle of the pixel.
+            list.Add(Mouse(0x1 | 0x8000 | 0x4000, (int)(((p.X - vx) * 65536L + 32768) / vw), (int)(((p.Y - vy) * 65536L + 32768) / vh), 0));
+            Press(list, up, false);
+            Press(list, down, true);
+            buttons = mask;
+            puts[putCount % puts.Length] = p;
+            putCount++;
+            SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        // Main, secondary, middle, back, forward: the bits of MouseEvent.buttons.
+        static void Press(List<INPUT> list, int mask, bool down)
+        {
+            uint[] flags = { 0x2, 0x8, 0x20, 0x80, 0x80 };
+            for (int i = 0; i < 5; i++)
+                if ((mask & (1 << i)) != 0) list.Add(Mouse(down ? flags[i] : flags[i] << 1, 0, 0, i == 3 ? 1 : i == 4 ? 2 : 0));
+        }
+
+        static INPUT Mouse(uint flags, int dx, int dy, int data)
+        {
+            INPUT i = new INPUT();
+            i.u.mi.dwFlags = flags; i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.mouseData = unchecked((uint)data);
+            return i;
+        }
+
+        void Wheel(int dx, int dy, int t)
+        {
+            POINT p;
+            if (!GetCursorPos(out p) || OwnWindow(WindowFromPoint(p), t)) return;
+            List<INPUT> list = new List<INPUT>();
+            if (dy != 0) list.Add(Mouse(0x800, 0, 0, -dy)); // WHEEL: positive is away from the person
+            if (dx != 0) list.Add(Mouse(0x1000, 0, 0, dx));
+            if (list.Count > 0) SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        void Key(int scan, bool down, int t)
+        {
+            bool held = keys.Contains(scan);
+            if (down && OwnWindow(GetForegroundWindow(), t)) return;
+            if (!down && !held) return;
+            if (down && !held) keys.Add(scan);
+            if (!down) keys.Remove(scan);
+            Keyboard((ushort)(scan & 0xFF), 8u | ((scan & 0xFF00) == 0xE000 ? 1u : 0u) | (down ? 0u : 2u));
+        }
+
+        static void Keyboard(ushort scan, uint flags)
+        {
+            INPUT i = new INPUT();
+            i.type = 1;
+            i.u.ki.wScan = scan; i.u.ki.dwFlags = flags;
+            SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        void Release()
+        {
+            foreach (int scan in keys) Keyboard((ushort)(scan & 0xFF), 8u | 2u | ((scan & 0xFF00) == 0xE000 ? 1u : 0u));
+            keys.Clear();
+            List<INPUT> list = new List<INPUT>();
+            Press(list, buttons, false);
+            buttons = 0;
+            if (list.Count > 0) SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        bool OwnWindow(IntPtr hwnd, int t)
+        {
+            uint pid;
+            if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out pid) == 0 || !own.Contains(pid)) return false;
+            ownHit = true;
+            ownAt = t;
+            return true;
+        }
+
+        // Why input does nothing now: locked (the lock screen or a UAC prompt has the input
+        // desktop), admin (the window in front or under the pointer runs at a higher integrity
+        // level, and UIPI drops input for it without an error), own, person, or nothing.
+        string Blocked(int t)
+        {
+            IntPtr d = OpenInputDesktop(0, false, 1);
+            if (d == IntPtr.Zero) return "locked";
+            StringBuilder name = new StringBuilder(64);
+            int needed;
+            bool named = GetUserObjectInformationW(d, 2, name, 128, out needed);
+            CloseDesktop(d);
+            if (named && name.ToString() != "Default") return "locked";
+            if (Above(GetForegroundWindow()) || Above(WindowFromPoint(seen))) return "admin";
+            if (ownHit && t - ownAt < 2000) return "own";
+            ownHit = false;
+            return person && t - personAt < PersonMs ? "person" : "";
+        }
+
+        bool Above(IntPtr hwnd)
+        {
+            uint pid;
+            if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out pid) == 0) return false;
+            if (pid != levelPid) { levelOf = Level(pid); levelPid = pid; }
+            return levelOf > myLevel;
+        }
+
+        // A process whose token this one may not read runs above it.
+        static int Level(uint pid)
+        {
+            IntPtr process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+            if (process == IntPtr.Zero) return int.MaxValue;
+            IntPtr token, info = Marshal.AllocHGlobal(256);
+            try
+            {
+                if (!OpenProcessToken(process, 8, out token)) return int.MaxValue; // TOKEN_QUERY
+                int needed;
+                bool ok = GetTokenInformation(token, 25, info, 256, out needed); // TokenIntegrityLevel
+                CloseHandle(token);
+                if (!ok) return int.MaxValue;
+                IntPtr sid = Marshal.ReadIntPtr(info);
+                return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)Marshal.ReadByte(GetSidSubAuthorityCount(sid)) - 1));
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(info);
+                CloseHandle(process);
+            }
+        }
+
+        public override void Kill()
+        {
+            lock (gate) { ended = true; Release(); }
         }
     }
 }

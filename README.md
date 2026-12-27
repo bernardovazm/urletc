@@ -41,6 +41,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   idle turn-off; codes under 8 characters ask unless a password is set or asking is turned off
   for that room; it asks before starting on an administrator/root-equivalent account. See
   ARCHITECTURE 5.8.
+- Screen control: Control on a shared screen takes the mouse and keyboard of that computer, if it
+  runs urletc on Windows, under the same rules as its terminal; its own mouse goes first.
 - Stage: video from outside your devices arrives covered until you press Show;
   `#/join/<code>?private` opens the room uncovered; the stage link is an OBS browser
   source.

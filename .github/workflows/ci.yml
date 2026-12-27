@@ -178,6 +178,10 @@ jobs:
           E2E_EXE: dist-exe/urletc.exe
         run: python scripts/e2e-windows.py
 
+      - name: Mouse and keyboard on Windows
+        if: ${{ !cancelled() }}
+        run: node scripts/e2e-win-control.mjs
+
   # urletc.exe on a Windows from before 11 24H2 (Server 2022 is build 20348), which does not
   # know the manifest's console policy: the exe still starts and speaks on a console's streams.
   windows-2022:

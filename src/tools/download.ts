@@ -64,7 +64,10 @@ const small = (text: string): HTMLElement => el('span', { class: 'muted small', 
 const heading = (text: string): HTMLElement => el('p', { class: 'term-for', text })
 
 const OPTIONS: Record<'icon' | 'commands', () => string> = {
-  icon: () => t("Anyone in this room can use its terminal. Its icon's menu can make it ask you before each device connects, require a password or turn itself off when unused."),
+  icon: () =>
+    t(
+      "Anyone in this room can use its terminal, mouse and keyboard. Its icon's menu can make it ask you before each device connects, require a password or turn itself off when unused.",
+    ),
   commands: () =>
     t(
       "Anyone in this room can use its terminal. Its icon's menu, or the commands under More options, can make it ask you before each device connects, require a password or turn itself off when unused.",
@@ -244,8 +247,8 @@ function render(container: HTMLElement, ctx: ToolContext, code: string | null): 
     el('p', {
       class: 'term-warn small',
       text: code
-        ? t("While terminal access is on, anyone in this room can use that computer's terminal.")
-        : t("While terminal access is on, anyone in its room can use that computer's terminal."),
+        ? t("While terminal access is on, anyone in this room can use that computer's terminal, and on Windows its mouse and keyboard.")
+        : t("While terminal access is on, anyone in its room can use that computer's terminal, and on Windows its mouse and keyboard."),
     }),
   )
 }

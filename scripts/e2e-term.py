@@ -654,7 +654,7 @@ try:
         check('card: on Linux it says the program joins this room and where it is then', 'Run it. It joins this room, shows an icon in the panel and adds itself to the applications menu.' in text, text[:400])
         check(
             "card: the warning line says what terminal access gives the room",
-            "While terminal access is on, anyone in this room can use that computer's terminal." in text,
+            "While terminal access is on, anyone in this room can use that computer's terminal, and on Windows its mouse and keyboard." in text,
             text[-300:],
         )
         check(
@@ -725,7 +725,7 @@ try:
         check('card: and it names the SmartScreen prompt and the buttons that get past it', all(w in win['text'] for w in ('Windows protected your PC', 'More info', 'Run anyway')), win['text'][:300])
         check(
             "card: and that anyone in the room can use it, and its icon's menu turns on asking, a password or turning off",
-            "Anyone in this room can use its terminal. Its icon's menu can make it ask you before each device connects, require a password or turn itself off when unused." in win['text'],
+            "Anyone in this room can use its terminal, mouse and keyboard. Its icon's menu can make it ask you before each device connects, require a password or turn itself off when unused." in win['text'],
             win['text'][:600],
         )
         check(

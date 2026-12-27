@@ -631,5 +631,10 @@
   "See the tools": "Ver las herramientas",
   "Show more tools": "Mostrar más herramientas",
   "Show fewer tools": "Mostrar menos herramientas",
-  "For working with text, code, links and files": "Para trabajar con texto, código, enlaces y archivos"
+  "For working with text, code, links and files": "Para trabajar con texto, código, enlaces y archivos",
+  "Control": "Controlar",
+  "Use the mouse and keyboard of the computer in {label}": "Usar el ratón y el teclado del equipo en {label}",
+  "Stop control": "Terminar control",
+  "{name} has your mouse and keyboard": "{name} tiene tu ratón y teclado",
+  "The control could not be loaded. Reload the page and try again.": "No se pudo cargar el control. Recarga la página e inténtalo de nuevo."
 }

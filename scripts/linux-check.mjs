@@ -475,9 +475,9 @@ try {
   await me.press(it, 'Allow CC11DD22 to ask the AI chat')
   check('ask: and its answer carries what was asked', (await said('allow CC11DD22 1 ai')) === true, answers())
 
-  tray.send(['notify', 'changed', 'ab12cd34', ['~/.bashrc', OWN_RUN_LABEL].join('\u001f')])
+  tray.send(['notify', 'changed', 'ab12cd34', ['~/.bashrc', OWN_RUN_LABEL, 'crontab\u001e'].join('\u001f')])
   await until(() => service.shown.at(-1).body.startsWith('Changed'))
-  check('notices: what changed is named, with & and < safe for a service that reads markup', service.shown.at(-1).body === 'Changed while AB12CD34 was connected: ~/.bashrc, Start with the computer', service.shown.at(-1).body)
+  check('notices: what changed is named, with & and < safe for a service that reads markup', service.shown.at(-1).body === 'Changed while AB12CD34 was connected: ~/.bashrc, Start with the computer, crontab (could not be read)', service.shown.at(-1).body)
   tray.send(['notify', 'error', 'access', 'a <b> & c'])
   await until(() => service.shown.at(-1).body.includes('failed'))
   check('notices: a failure says what and why', service.shown.at(-1).body === 'Terminal access failed: a &lt;b&gt; &amp; c', service.shown.at(-1).body)

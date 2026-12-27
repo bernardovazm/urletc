@@ -31,7 +31,7 @@ export const traySource = () => (typeof __URLETC_WIN_TRAY__ === 'string' ? __URL
 export const sys32 = (exe) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', exe)
 const powershell = () => sys32('WindowsPowerShell\\v1.0\\powershell.exe')
 
-const T = { START: 1, IN: 2, RESIZE: 3, QUIT: 4, READY: 0x10, OUT: 0x11, EXIT: 0x12, STDERR: 0x13, ERROR: 0x14 }
+const T = { START: 1, IN: 2, RESIZE: 3, QUIT: 4, INPUTS: 5, SCREEN: 6, RELEASE: 7, READY: 0x10, OUT: 0x11, EXIT: 0x12, STDERR: 0x13, ERROR: 0x14, STATUS: 0x15, SCREENS: 0x16 }
 const MAGIC = Buffer.from('URLETC1\n')
 const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
 const RUN_VALUE = 'urletc'
@@ -235,10 +235,39 @@ export function tell(text) {
  *  character would digest the same. */
 const toolOutput = (exe, args, timeout) =>
   new Promise((resolve) =>
-    execFile(sys32(exe), args, { encoding: 'latin1', windowsHide: true, timeout, maxBuffer: 64 << 20 }, (e, stdout) =>
-      resolve(e && typeof e.code !== 'number' ? null : String(stdout)),
+    ahead(
+      execFile(sys32(exe), args, { encoding: 'latin1', windowsHide: true, timeout, maxBuffer: 64 << 20 }, (e, stdout) =>
+        resolve(e && typeof e.code !== 'number' ? null : String(stdout)),
+      ).pid,
     ),
   )
+
+/** Puts process `pid` (0: this one) ahead of what keeps the processor full, a browser coding a
+ *  shared screen above all: beside one at the same priority the agent stood still for up to 14 s
+ *  at a time on a Celeron N4120, and connections to it dropped. What the process itself starts
+ *  runs at the normal priority. */
+export function ahead(pid) {
+  try {
+    if (pid !== undefined) os.setPriority(pid, os.constants.priority.PRIORITY_ABOVE_NORMAL)
+  } catch {
+    /* it ended already, or stays as it was */
+  }
+}
+
+// Every task's path through the Task Scheduler's COM interface, then `end`: 4 to 11 s beside a
+// browser coding the screen on that Celeron, where schtasks, which also works out each task's next
+// run, took 13 to 20 s. It is the fallback, for a policy that keeps PowerShell from the interface.
+const TASKS =
+  "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); $q=New-Object Collections.Queue; $q.Enqueue($s.GetFolder('\\'));" +
+  " while($q.Count){ $f=$q.Dequeue(); foreach($t in $f.GetTasks(1)){ $t.Path }; foreach($g in $f.GetFolders(0)){ $q.Enqueue($g) } }; 'end'"
+async function scheduledTasks() {
+  const out = await toolOutput('WindowsPowerShell\\v1.0\\powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', TASKS], 60_000)
+  if (out && /(^|\n)end\s*$/.test(out)) return taskPaths(out)
+  const csv = await toolOutput('schtasks.exe', ['/query', '/fo', 'csv', '/nh'], 60_000)
+  return csv === null ? null : taskPaths(csv)
+}
+/** The task paths of either listing, each once and in one order, so the two give one digest. */
+export const taskPaths = (text) => [...new Set(text.split(/\r?\n/).map((l) => l.split('","')[0].replace(/^"/, '').trimEnd()))].filter((l) => l.startsWith('\\')).sort()
 
 // reg.exe prints a value as "    <name>    <type>    <data>", a REG_MULTI_SZ on one line with
 // \0 between its strings, and with /s each subkey under a header line of its own.
@@ -306,24 +335,15 @@ export async function windowsPersistence(snap, file, sha) {
   file(path.join(home, '.ssh', 'config'), '~/.ssh/config')
   const keys = [RUN_KEY, 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce', 'HKCU\\Software\\Microsoft\\Command Processor', 'HKCU\\Environment']
   const [values, tasks] = await Promise.all([
-    Promise.all(keys.map((key) => toolOutput('reg.exe', ['query', key, '/s'], 5000))),
-    toolOutput('schtasks.exe', ['/query', '/fo', 'csv', '/nh'], 15000),
+    Promise.all(keys.map((key) => toolOutput('reg.exe', ['query', key, '/s'], 20_000))),
+    scheduledTasks(),
   ])
   keys.forEach((key, i) => {
     if (key !== RUN_KEY) return snap.set(key, values[i] === null ? 'unavailable' : sha(values[i]))
     const [rest, own] = runEntries(values[i], sha)
     snap.set(key, rest).set(OWN_RUN_LABEL, own)
   })
-  const names = [
-    ...new Set(
-      String(tasks ?? '')
-        .split(/\r?\n/)
-        .map((l) => l.split('","')[0]),
-    ),
-  ]
-    .sort()
-    .join('\n')
-  snap.set('scheduled tasks', tasks === null ? 'unavailable' : sha(names))
+  snap.set('scheduled tasks', tasks === null ? 'unavailable' : sha(tasks.join('\n')))
 }
 
 /** This computer's MachineGuid, or null when it cannot be read. */
@@ -533,8 +553,11 @@ let rewarm = null
 
 /** Starts a spare helper unless one is up or starting; one that is up waits SPARE_MS more. */
 export function warmHelper(dir) {
-  if (spare) return void spare.timer.refresh()
-  const s = { ready: startHelper(dir), timer: setTimeout(coolHelper, SPARE_MS) }
+  if (spare) spare.timer.refresh()
+  else keepSpare(startHelper(dir))
+}
+function keepSpare(ready) {
+  const s = { ready, timer: setTimeout(coolHelper, SPARE_MS) }
   s.timer.unref()
   spare = s
   const forget = () => {
@@ -560,13 +583,15 @@ export function coolHelper() {
 }
 
 /** The spare helper if one is up or starting, else a new one; either way the next spare
- *  follows REWARM_MS later, since a request came. */
-async function takeHelper(dir) {
+ *  follows REWARM_MS later, since a request came, unless this one comes back (`returns`). */
+async function takeHelper(dir, returns = false) {
   const s = spare
   spare = null
   clearTimeout(rewarm)
-  rewarm = setTimeout(() => warmHelper(dir), REWARM_MS)
-  rewarm.unref()
+  if (!returns) {
+    rewarm = setTimeout(() => warmHelper(dir), REWARM_MS)
+    rewarm.unref()
+  }
   if (s) {
     clearTimeout(s.timer)
     const h = await s.ready.catch(() => null)
@@ -596,12 +621,17 @@ async function begin(h, mode, cols, rows, commandLine, cwd, env) {
   const block = Object.entries(env)
     .sort(([x], [y]) => (x.toUpperCase() < y.toUpperCase() ? -1 : x.toUpperCase() > y.toUpperCase() ? 1 : 0))
     .map(([k, v]) => `${k}=${v}`)
+  return JSON.parse(await started(h, Buffer.concat([head, strings(commandLine, cwd, ...block)]))).pid
+}
+
+/** Sends START with `payload` and resolves to what READY says, or rejects with the helper's error. */
+async function started(h, payload) {
   const ready = h.next(T.READY)
-  h.send(T.START, Buffer.concat([head, strings(commandLine, cwd, ...block)]))
+  h.send(T.START, payload)
   const failed = h.next(T.ERROR).then((p) => Promise.reject(new Error(p.toString('utf8'))))
   const gone = h.exited.then(() => Promise.reject(new Error(`The Windows helper stopped: ${h.error().slice(-300) || 'no output'}`)))
   try {
-    return JSON.parse((await Promise.race([ready, failed, gone])).toString('utf8')).pid
+    return (await Promise.race([ready, failed, gone])).toString('utf8')
   } catch (e) {
     h.quit()
     throw e
@@ -780,6 +810,7 @@ export async function startTray({ dir, icon, onLine }) {
     void exited.then(() => ready || reject(compileFailure('The notification area icon', before + partial)))
   })
   return {
+    pid: child.pid,
     send(fields) {
       if (child.stdin.writable) child.stdin.write(`${fields.map((f) => String(f).replace(/[\t\r\n]/g, '')).join('\t')}\n`)
     },
@@ -789,4 +820,35 @@ export async function startTray({ dir, icon, onLine }) {
       setTimeout(() => child.kill(), 3000).unref()
     },
   }
+}
+
+/**
+ * Mouse and keyboard input on this session's desktop. `pids` are the processes whose windows take
+ * no press or key from it. `screens` is [{i, x, y, w, h, main}], the monitors in physical pixels
+ * under the numbers browsers give them; `input` takes INPUT payloads of term-core as they came.
+ */
+export async function winControl({ dir, pids }) {
+  const h = await takeHelper(dir, true)
+  const c = { screens: [], status: '', onStatus: () => {}, onScreens: () => {} }
+  h.on(T.STATUS, (b) => c.onStatus((c.status = b.toString('utf8'))))
+  h.on(T.SCREENS, (b) => c.onScreens((c.screens = JSON.parse(b.toString('utf8')))))
+  c.screens = JSON.parse(await started(h, Buffer.concat([Buffer.from([3, 0, 0, 0, 0]), strings(...pids.map(String))])))
+  return Object.assign(c, {
+    input: (b) => h.send(T.INPUTS, Buffer.from(b)),
+    screen(i) {
+      const b = Buffer.alloc(4)
+      b.writeInt32LE(i)
+      h.send(T.SCREEN, b)
+    },
+    exited: h.exited,
+    /** Resolves once what was held is let go. The helper waits for the next request: it started
+     *  nothing, and a new one takes 20 s to compile beside a browser coding the screen. */
+    async kill() {
+      const free = h.next(T.EXIT).then(() => true)
+      h.send(T.RELEASE)
+      const released = await Promise.race([free, h.exited.then(() => false), new Promise((r) => setTimeout(r, 4000, false))])
+      if (released && h.alive() && !spare) keepSpare(Promise.resolve(h))
+      else await stop(h)
+    },
+  })
 }

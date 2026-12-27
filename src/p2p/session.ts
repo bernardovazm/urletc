@@ -509,6 +509,16 @@ export interface RosterPeer {
   relay?: boolean
 }
 
+/** What a shared screen shows, for the viewers who would control it. */
+export interface SharedScreen {
+  /** 'monitor', 'window' or 'browser' (a tab), as the browser reports it; '' when it does not. */
+  surface: string
+  /** The monitor's number in that browser, or -1. */
+  mon: number
+  /** The agent id of the urletc that runs on that computer and takes control requests, or ''. */
+  pc: string
+}
+
 export interface ChatMessage {
   /** Minted by the sender and carried on the wire, so a message replayed later by two
    *  different peers is recognisably one message. This is the history dedupe key. */
@@ -627,6 +637,8 @@ export interface SessionEvents {
   onFileOffer?: (o: FileOffer) => void
   onFileOfferEnd?: (peerId: string, id: string) => void
   onPeerStream?: (peerId: string, stream: MediaStream, meta?: unknown) => void
+  /** What the stream `id` of that peer shows; it can come before the stream, and again. */
+  onScreen?: (peerId: string, id: string, screen: SharedScreen) => void
   onPeerLeave?: (peerId: string) => void
   /**
    * A peer on the presence tier signalled on the invite channel. An `offer` is a request,
@@ -677,6 +689,8 @@ export interface RoomSession {
    *  metadata so recipients can label the source (webcam vs screen vs mic). */
   addMedia(stream: MediaStream, meta?: unknown): Promise<void>
   removeMedia(stream: MediaStream): void
+  /** Tells every peer, and those still to come, what a published screen shows. */
+  describeScreen(stream: MediaStream, screen: SharedScreen): void
   /** Gossip a signed tool manifest to room peers (Workshop, ARCHITECTURE section 7). */
   publishTool(m: Manifest): Promise<void>
   /** Register (or clear) the handler for tools received from peers. */
@@ -767,6 +781,7 @@ type Envelope =
   | { t: 'fno'; fileId: string }
   | { t: 'fend'; fileId: string }
   | { t: 'fneed'; fileId: string; missing: number[] }
+  | ({ t: 'screen'; id: string } & SharedScreen)
 type FileEnvelope = Extract<Envelope, { t: 'file' }>
 type InviteEnvelope = { t: 'offer'; code: string } | { t: 'withdraw' } | { t: 'decline' }
 type HistEnvelope = { t: 'hreq' } | { t: 'hres'; items: HistoryRecord[] }
@@ -1330,6 +1345,7 @@ export async function joinRoomSession(opts: {
     // Offer active local media only now that the peer is authenticated (also avoids
     // the join-time race where a stream lands before the handshake completes).
     for (const [stream, meta] of activeStreams) void offerMedia(peerId, stream, meta)
+    for (const [stream, screen] of screens) void tellScreen(peerId, stream, screen)
     // Backfill is requested here, after the peer's signature verified and its ratchet
     // exists, so the ask is authenticated and sealed like everything else.
     void askHistory(peerId, st)
@@ -1656,6 +1672,14 @@ export async function joinRoomSession(opts: {
         st.info = { ...st.info, name }
         emitRoster()
       }
+    } else if (env.t === 'screen') {
+      const [id, surface, mon, pc] = [String(env.id ?? ''), String(env.surface ?? ''), Number(env.mon), String(env.pc ?? '')]
+      if (!id || id.length > 100) return
+      ev.onScreen?.(ctx.peerId, id, {
+        surface: ['monitor', 'window', 'browser'].includes(surface) ? surface : '',
+        mon: Number.isInteger(mon) && mon >= 0 && mon < 64 ? mon : -1,
+        pc: /^[0-9a-f]{16}$/.test(pc) ? pc : '',
+      })
     } else if (env.t === 'file') {
       // fileId keys two maps and now also identifies a stored history record, so it is
       // bounded here rather than trusted. Ours are UUIDs, which pass.
@@ -1981,6 +2005,17 @@ export async function joinRoomSession(opts: {
       }
       tick()
     })
+  }
+
+  const screens = new Map<MediaStream, SharedScreen>()
+  async function tellScreen(peerId: string, stream: MediaStream, screen: SharedScreen): Promise<void> {
+    const st = peers.get(peerId)
+    if (!st?.channel) return
+    try {
+      await msg.send(await st.channel.seal(enc.encode(JSON.stringify({ t: 'screen', id: stream.id, ...screen } satisfies Envelope))), { target: peerId })
+    } catch {
+      // gone meanwhile
+    }
   }
 
   room.onPeerStream = (stream, peerId, metadata) => {
@@ -2453,8 +2488,15 @@ export async function joinRoomSession(opts: {
       syncAdaptLoop()
     },
 
+    describeScreen(stream, screen) {
+      if (!activeStreams.has(stream)) return
+      screens.set(stream, screen)
+      for (const peerId of peers.keys()) void tellScreen(peerId, stream, screen)
+    },
+
     removeMedia(stream: MediaStream) {
       activeStreams.delete(stream)
+      screens.delete(stream)
       room.removeStream(stream)
       syncAdaptLoop() // stops the loop when the last video stream goes, as well as on leave()
     },
@@ -2467,6 +2509,7 @@ export async function joinRoomSession(opts: {
       stopTransportWatch()
       for (const s of activeStreams.keys()) room.removeStream(s)
       activeStreams.clear()
+      screens.clear()
       mediaChain.clear()
       // A URL passed to onFileReceived belongs to the receiver, whose file card outlives
       // the room and revokes it when the card is removed.

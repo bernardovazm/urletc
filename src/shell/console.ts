@@ -42,6 +42,7 @@ import {
   Minimize,
   Monitor,
   MonitorUp,
+  MousePointerClick,
   PanelRightClose,
   Paperclip,
   PictureInPicture2,
@@ -78,8 +79,9 @@ import { noteRelayOnlyAtLoad } from '../p2p/policy'
 import { ensurePersonalSecret, onSecretReplaced, pairLink, personalRoom, resetPersonalSecret } from '../p2p/personal'
 import type { Link, LogRecord, PageMessage, RoomLog } from '../p2p/log'
 import { cleanFileName } from '../p2p/name-core.mjs'
-import type { ChatMessage, HistoryRecord, InviteSignal, PeerTransport, ReceivedFile, RoomSession, RosterPeer, SessionEvents, TransportState } from '../p2p/session'
+import type { ChatMessage, HistoryRecord, InviteSignal, PeerTransport, ReceivedFile, RoomSession, RosterPeer, SessionEvents, SharedScreen, TransportState } from '../p2p/session'
 import { markSound, sentRates, setShareMode, shareMode, type ShareMode } from '../p2p/uplink'
+import type { Control } from '../term/control'
 import { setTransientGuard } from '../tools/close-guard'
 import { markActivity } from './attention'
 import type { CaptionsHandle } from './captions'
@@ -2266,11 +2268,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     wrap: HTMLElement // the .stage-tile (video) or the bare <audio> (audio-only, in sink)
     recorder: MediaRecorder | null
     relabel: () => void // redraws the nameplate and control names from `label`
+    control?: Control // this device has the mouse and keyboard of what is shown, or asks for them
   }
   const stageTiles: StageTile[] = []
   let stageLayout: StageLayout = 'grid'
   let spotId: string | null = null
   const stageSubs = new Set<() => void>()
+  // What each remote screen shows, by tile id, as the page that shares it says (session.ts), which
+  // can be before the stream itself is here.
+  const sharedScreens = new Map<string, SharedScreen>()
+  const controlSubs = new Set<() => void>()
+  const syncControls = () => {
+    for (const f of [...controlSubs]) f()
+  }
   const notifyStage = () => {
     renderStage()
     updateStageHead()
@@ -2448,6 +2458,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   function removeStageTile(tile: StageTile) {
+    tile.control?.close()
     // Stop an in-progress recording first. Splicing the tile out otherwise orphans the
     // MediaRecorder (its onstop still fires and revokes/creates URLs against a dead tile).
     if (tile.recorder && tile.recorder.state !== 'inactive') {
@@ -2638,6 +2649,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         'small tile-zoom hidden',
         tr('Show the whole picture (scroll over it to zoom, drag to move)'),
       )
+      // Another computer's whole screen, which its page says is one: the urletc there takes the mouse
+      // and keyboard from here, by the rules of its terminal (term/control.ts).
+      if (opts.peerId !== null && opts.kind === 'screen') {
+        const take = named(
+          button([icon(MousePointerClick), tr('Control')], () => void takeControl(tile, toggleFs), 'small tile-control hidden'),
+          () => tr('Use the mouse and keyboard of the computer in {label}', { label: tile.label }),
+        )
+        let built = false
+        const sync = () => {
+          if (built && !take.isConnected) return void controlSubs.delete(sync) // the tile is gone
+          built = true
+          take.classList.toggle('hidden', sharedScreens.get(tile.id)?.surface !== 'monitor' || !toolCode())
+        }
+        controlSubs.add(sync)
+        sync()
+        ctl.append(take)
+      }
       ctl.append(
         zoomBtn, // before the others, which stay where they are when it goes
         leave,
@@ -2850,8 +2878,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // What viewers get now, for whoever wonders why a game looks bad over there.
     const rate = el('span', { class: 'muted small share-rate' })
     const LIMITS = { cpu: tr('This computer is the limit now.'), bandwidth: tr('The connection is the limit now.'), none: '' }
+    let surface = surfaceOf(stream)
     const rateTimer = window.setInterval(() => {
       if (!stageTiles.includes(tile)) return window.clearInterval(rateTimer)
+      // Something else picked in the browser's own bar.
+      if (surface !== surfaceOf(stream)) {
+        surface = surfaceOf(stream)
+        describeScreens()
+        void watchOwnScreen()
+      }
       const least = video && sentRates(video).sort((a, b) => a.width * a.fps - b.width * b.fps)[0]
       rate.textContent = least ? tr('{height}p · {fps} fps · {mbps} Mb/s', { height: least.height, fps: least.fps, mbps: (least.bps / 1e6).toFixed(1) }) : ''
       rate.title = least
@@ -2886,8 +2921,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       stop.title = tr('Stop sharing {label}', { label: tile.label })
       stop.setAttribute('aria-label', stop.title)
     })
+    // Who has the mouse and keyboard here, with the way to take them back.
+    const hands = el('span', { class: 'share-hands small', role: 'status' })
+    const takeBack = button(tr('Stop control'), () => ownScreen?.watch?.stopControl(), 'small share-takeback hidden')
+    let built = false
+    const syncHands = () => {
+      if (built && !hands.isConnected) return void controlSubs.delete(syncHands)
+      built = true
+      const on = !!controlled.by && surfaceOf(stream) === 'monitor'
+      hands.textContent = !on ? '' : tr('{name} has your mouse and keyboard', { name: controlled.name ? `${controlled.name} (${controlled.by})` : controlled.by })
+      takeBack.classList.toggle('hidden', !on)
+    }
+    controlSubs.add(syncHands)
+    syncHands()
     return el('div', { class: 'tile-bar', role: 'group', 'aria-label': tr('Screen share controls') }, [
       name,
+      hands,
+      takeBack,
       sound,
       el('label', { class: 'share-mode-label small muted' }, [el('span', { text: tr('Optimize for') }), mode]),
       rate,
@@ -3158,6 +3208,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
   }
   function dropPeerMedia(peerId: string) {
+    for (const id of [...sharedScreens.keys()]) if (id.startsWith(`${peerId}:`)) sharedScreens.delete(id)
     for (const id of [...spareStreams.keys()]) if (id.startsWith(`${peerId}:`)) spareStreams.delete(id)
     for (const t of stageTiles.filter((t) => t.peerId === peerId)) removeStageTile(t)
     peerMedia.delete(peerId)
@@ -3324,6 +3375,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     for (const s of targets) await s.addMedia(stream, meta)
     const tile = addStageTile({ peerId: null, kind, label: sourceLabel(null, kind), stream, localMuted: true })
     if (kind === 'screen') {
+      describeScreens()
+      void watchOwnScreen()
       screenTookStage(tile)
       countView(SCREEN_ENTRY)
     }
@@ -3344,6 +3397,64 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     else if (sessions.has('nearby')) sys(tr('Only your devices and this room get it, not people nearby.'))
     if (kind !== 'screen' && stream.getAudioTracks().length) void maybeOfferCaptions(stream)
   }
+
+  // ---------- mouse and keyboard of a shared screen (ARCHITECTURE 5.8) ----------
+  /** Asks the computer in a remote tile for its mouse and keyboard. */
+  async function takeControl(tile: StageTile, fullScreen: () => void): Promise<void> {
+    const code = toolCode()
+    if (!code || tile.control) return
+    const mod = await import('../term/control').catch(() => null)
+    if (!mod) return toast(tr('The control could not be loaded. Reload the page and try again.'))
+    const screen = sharedScreens.get(tile.id)
+    if (!screen || tile.control || !stageTiles.includes(tile)) return
+    tile.control = mod.startControl({
+      wrap: tile.wrap,
+      video: tile.media as HTMLVideoElement,
+      code,
+      relayOnly,
+      screen,
+      who: mergedPeers().find((x) => x.peer.peerId === tile.peerId)?.peer.name ?? '',
+      as: displayName,
+      fullScreen,
+      onClose: () => (tile.control = undefined),
+    })
+  }
+
+  const surfaceOf = (stream: MediaStream) => (stream.getVideoTracks()[0]?.getSettings() as { displaySurface?: string } | undefined)?.displaySurface ?? ''
+  // The urletc on this computer, while a page here shares a whole screen: which of the room's
+  // computers it is, for the viewers, and who has its mouse and keyboard.
+  let ownScreen: { code: string; watch?: { stopControl(): void; close(): void } } | null = null
+  let controlled = { pc: '', by: '', name: '' }
+  /** Tells the viewers what each screen shared from here shows. */
+  function describeScreens(): void {
+    for (const stream of localScreens()) {
+      const surface = surfaceOf(stream)
+      // Chromium numbers the monitors as Windows does.
+      const mon = Number(/^screen:(\d+):/.exec(stream.getVideoTracks()[0]?.label ?? '')?.[1] ?? -1)
+      for (const s of mediaTiers()) s.describeScreen(stream, { surface, mon, pc: surface === 'monitor' ? controlled.pc : '' })
+    }
+  }
+  async function watchOwnScreen(): Promise<void> {
+    const code = localScreens().some((s) => surfaceOf(s) === 'monitor') ? toolCode() : null
+    if (code === (ownScreen?.code ?? null)) return
+    ownScreen?.watch?.close()
+    const mine = (ownScreen = code ? { code } : null) as typeof ownScreen
+    const set = (now: typeof controlled) => {
+      if (ownScreen !== mine) return
+      const elsewhere = now.pc !== controlled.pc
+      controlled = now
+      if (elsewhere) describeScreens()
+      syncControls()
+    }
+    set({ pc: '', by: '', name: '' })
+    if (!mine) return
+    const mod = await import('../term/controlled').catch(() => null)
+    if (mod && ownScreen === mine) mine.watch = mod.watchControlled(mine.code, relayOnly, set)
+  }
+  roomSubs.add(() => {
+    void watchOwnScreen()
+    syncControls()
+  })
 
   /** Picking a tab normally switches the browser to it. Sharing a second tab (music beside
    *  a game table) then left the app, and with it the controls for the share just made, so
@@ -3541,6 +3652,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     stream.getTracks().forEach((t) => t.stop())
     if (captions?.stream === stream) endCaptions() // its clone would keep the mic open
     localStreams.delete(stream)
+    void watchOwnScreen()
     setTransientGuard(localStreams.size > 0)
     for (const t of stageTiles.filter((t) => t.peerId === null && t.stream === stream)) removeStageTile(t)
     syncMediaButtons()
@@ -4632,6 +4744,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       streamTier.set(stream, tier)
       maybeAttachStream(peerId, stream, meta)
     },
+    onScreen: (peerId, stream, screen) => {
+      if (!MEDIA_TIERS.includes(tier) || isDropped(peerId)) return
+      const id = `${peerId}:${stream}`
+      const theirs = [...sharedScreens.keys()].filter((k) => k.startsWith(`${peerId}:`))
+      if (!sharedScreens.has(id) && theirs.length >= MAX_PENDING_STREAMS) sharedScreens.delete(theirs[0])
+      sharedScreens.set(id, screen)
+      stageTiles.find((x) => x.id === id)?.control?.update(screen)
+      syncControls()
+    },
     onPeerTransport: (t) => {
       if (!sessions.has(tier)) return
       const key = transportKey(tier, t.peerId)
@@ -4752,6 +4873,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       rosters.set(tier, [])
       applyHistory() // before any handshake completes, so the first peer is already governed
       if (MEDIA_TIERS.includes(tier)) for (const [ls, meta] of localStreams) await s.addMedia(ls, meta)
+      describeScreens()
       renderRoster()
       updateStatus()
       return s

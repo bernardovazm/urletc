@@ -1208,7 +1208,8 @@ plain Node 22+ on Linux and Windows, and on Windows also `urletc.exe`, the same 
 which needs nothing installed. On either desktop it has an icon with a menu. While its agent runs
 with terminal access on, it sits in the shell room derived from one app room's join code and
 shows under that room's Tools > Shells. Any device holding the code can list the room's computers
-and ask to use one's terminal as the account running urletc. Approving each device key once per
+and ask to use one's terminal as the account running urletc, or, on Windows, its mouse and keyboard
+while its screen is shared. Approving each device key once per
 agent run, a generated password and an idle switch are options, all off by default; the access
 switch cuts everyone off. The other end is the app at `#/shell` (`src/term/view.ts` with xterm 6)
 or the same program's `connect` and `run`. The agent joins a Trystero room on the app's
@@ -1509,7 +1510,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   carry a 64-bit counter and must arrive in order; a gap, repeat, reflected frame or failed tag
   closes the channel. Plaintext is padded to 64, 1,024 or 16,384 bytes, so frame size shows a
   size class and not a keystroke count or a password's length (timing still shows). Frame types:
-  OUT 1, IN 2, RESIZE 3, STATE 4, BYE 5, EXEC 6, ERR 7, EXIT 8, WAIT 9. STATE is `{name, device,
+  OUT 1, IN 2, RESIZE 3, STATE 4, BYE 5, EXEC 6, ERR 7, EXIT 8, WAIT 9, ASK 10 (the answers room,
+  4.6), CONTROL 11, INPUT 12. STATE is `{name, device,
   os, agent}`, BYE `{reason}` ("busy", or a sentence shown as it is), EXEC `{cmd, again}`, EXIT
   `{code}`, WAIT `{}`. The browser's device key is a non-extractable Ed25519 key in IndexedDB
   under an id that tab's sessionStorage holds and that the page claims with a Web Lock for its
@@ -1518,7 +1520,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   hourly; one older than 24 h is deleted when another terminal page opens, unless a page still
   holds its lock. `connect` and `run` make one per process.
 - **Shells.** Nothing is spawned on join: the device's first frame after STATE decides, RESIZE
-  starting or reattaching its shell and EXEC running one command; with ask on that frame is held
+  starting or reattaching its shell, EXEC running one command and CONTROL taking the mouse and
+  keyboard; with ask on that frame is held
   until someone allows the key and WAIT tells the device. Anything else, or nothing within 15 s,
   drops the connection. A shell is one per device key, on a pseudo-terminal of its own (Linux:
   util-linux `script(1)` running `$SHELL -l` in a session of its own; Windows: `powershell.exe` on
@@ -1546,6 +1549,52 @@ the shell room derivation, the password key, the handshake transcripts and the f
   shell's: PowerShell writes about 1 KB at a time, and on Windows a frame can wait 15 ms for the
   channel, which held a command to 70 KB/s over Wi-Fi where gathered frames reach 250 KB/s. A
   command never waits for its device, and holds a slot while it runs.
+- **Control of a shared screen.** Control on the tile of a screen shared in the room takes the mouse
+  and keyboard of that computer, when it runs urletc on Windows in the same room with terminal
+  access on. It is a third kind of request beside a shell and a command, CONTROL instead of RESIZE
+  or EXEC, so the password, asking, the short-code rule and the idle clock hold as they are, one yes
+  covers all three, and access off ends it. It adds no reach: a shell of the same account can send
+  the same input. `src/term/control.ts` is the viewer's side, over `dial` (`src/term/dial.ts`),
+  which a command from the page uses too.
+  - *Which computer.* The page that shares finds the program on its own computer: the agent compares
+    the address ICE settled on for each connection with its own interfaces and says `here: 1` in its
+    hello, beside `ctl: 1`, whether it takes control requests. Both are the program's own word: a
+    modified one in the same room can say it is on the sharer's computer when the sharer runs none,
+    and then gets the viewer's input; with two that say so neither is taken, and the bar names the
+    computer that answers. That page tells every peer, over the sealed app channel,
+    `{t: 'screen', id, surface, mon, pc}`: the stream, `displaySurface`, the monitor's number from
+    Chromium's track label (`screen:<n>:0`, an EnumDisplayDevices index) and the agent id. Only a
+    share with surface `monitor` has the button, and one that becomes a window or a tab ends the
+    control. With no agent found there, the viewer picks the computer from the room's list. A
+    browser that gives no monitor number leaves it to the picture's shape, and then to the viewer.
+  - *What is sent.* INPUT carries records of 6 bytes, at most 40 a frame: the pointer in 1/65536 of
+    the monitor with the held buttons as a mask, the wheel in 1/120 of a notch, a key as its set 1
+    scan code, so the layout of that computer decides what it types, and text for touch keyboards.
+    Moves are merged to one per 16 ms, and further while 4 frames are on the way. An empty frame
+    every 500 ms says the device is still there while something is held.
+  - *There.* The helper (mode 3, `Control` in `scripts/term-win.cs`) calls SendInput in physical
+    pixels. The person's own mouse goes first: a cursor that is not where the helper put it holds
+    input back until it has been still for 1 s. After 1.5 s without a frame, at quit and when its
+    agent dies it lets go of every key and button. Windows of urletc's own icon take no press or key
+    from it, so a device cannot answer its own question. Windows gives no process input to the lock
+    screen, a UAC question or a window of a higher integrity level; the viewer reads which.
+  - *One at a time.* A second device gets BYE. A balloon, a line in the icon's menu, `status` and a
+    bar on the sharing page name the device that has it, and both the menu and the page end it, the
+    page with `{t: 'stop-control'}` outside the sealed channel, which the agent hears from this
+    computer alone. That device is then refused for 60 s. The sharing page sends `{t: 'watch'}` to
+    every agent, so none compiles a helper for a page that only watches; the others wait 1.5 s for
+    it. The agent on its own computer takes the persistence baseline then, which control waits for
+    as a shell does, keeps it while that page shares, and compiles the helper. The helper of an
+    ended control serves the next one, since it started nothing.
+  - *A full processor.* A browser coding a 1080p screen in software keeps every core of a Celeron
+    N4120 busy. Beside it an agent at the same priority stood still for up to 14 s at a time:
+    connections dropped, and control started after 19 to 60 s or not at all. The agent, its
+    control helper and the persistence snapshot run above the normal priority (`ahead` in
+    `term-win.mjs`), and what a device starts at the normal one. Control then started 13 s after
+    the press for the first device, 3 s into the share, and after 2 to 3 s for the next ones.
+  - *Not covered.* Wayland and X11 have no portable equivalent without a prompt per session or a
+    package, so a Linux agent refuses the request; `URLETC_TERM_CONTROL_FILE` makes one take it and
+    write to a file, for `scripts/e2e-control.py`.
 - **Ending.** Ending a shell or command sends HUP, CONT and then KILL to every process in its
   session or carrying its environment marker, which covers setsid and nohup jobs and a command's
   background jobs; on Windows it ends the job object. `stop`, SIGTERM, SIGINT, SIGHUP and Quit in
@@ -1564,7 +1613,7 @@ the shell room derivation, the password key, the handshake transcripts and the f
   What changed goes to the audit log, agent.log and a tray notification naming the device codes
   present in that interval.
 - **Audit.** `audit.jsonl` (0600), and journald when present, records start, connect, leave, end,
-  evict, busy, run, exit, changed, access-on, access-off, room, ask-on, ask-off, password-on,
+  evict, busy, run, exit, control, control-end, changed, access-on, access-off, room, ask-on, ask-off, password-on,
   password-off, password-new, idle, name, allow, deny, wrong-password, rejoin and stop, with device
   codes; never input, a command, the code, the password or a link. A connection's failed handshake
   or request, or a frame that is not bytes, ends that connection, and agent.log gets the error's
@@ -1699,9 +1748,14 @@ the shell room derivation, the password key, the handshake transcripts and the f
   command, is reported. reg.exe and schtasks output is read as latin1, one character per byte,
   since they write a legacy code page and UTF-8 would merge every non-ASCII byte into U+FFFD; a
   character outside that code page prints as `?`, so a change between two such characters is
-  not seen. On that Celeron the snapshot takes about 10 s, 7 of them `schtasks /query`, so the
+  not seen. The task names come from the Task Scheduler's COM interface through Windows
+  PowerShell: the same 287 as from `schtasks /query`, in 4 to 11 s against 13 to 20 s on that
+  Celeron with its processor full; schtasks is the fallback where a policy refuses it. What could be
+  read before a session and not after it is reported as that, since a device can bring it about. The
+  snapshot takes about 6 s there, so the
   agent on Windows takes one as a device connects and keeps the one that closes a report, and a
-  shell or command starting within 60 s of either uses it as its baseline. The request still waits
+  shell or command starting within 60 s of either uses it as its baseline. One that starts while
+  the closing snapshot is read joins the session before it, with one report for both. The request still waits
   for the baseline to be complete before anything starts, so a baseline taken earlier can only add
   a change made in between to the report. Measured there, `run -- hostname` from Linux went from
   16 to 17 s per run to 4.6 s with both ready and 8 to 9 s for runs 3 s apart, and a terminal
@@ -1801,16 +1855,18 @@ the shell room derivation, the password key, the handshake transcripts and the f
   a different agent under it; the link with the id still works and does not re-pin. A watcher
   list holds at most 32 peers. Devices in one room reach each other through Trystero's mesh and
   see each other's addresses while both are in it. A device whose process or network died holds
-  its slot until ICE consent fails, 10 to 35 s. It is a terminal only, with no screen. macOS is
+  its slot until ICE consent fails, 10 to 35 s. The program shows no screen of its own: control
+  goes with a screen a browser shares. macOS is
   not supported: it needs BSD `script` without `/proc`.
 - **Measured.** `run -- hostname` against an agent on the same Linux host over the real relays
   took 3.1 to 3.7 s from starting the client to its exit (Node 24; Node start-up, PBKDF2,
   rendezvous, WebRTC and the persistence baseline included); PBKDF2 alone is about 0.1 s. A device
-  that died was noticed after about 11 s. `scripts/term-check.mjs` (138 checks, no network),
+  that died was noticed after about 11 s. `scripts/term-check.mjs` (172 checks, no network),
   `scripts/linux-check.mjs` (102 checks: the program on a session bus of its own, with stand-ins
-  for the panel, the notices and the windows) and `scripts/e2e-term.py` run in `e2e.sh`; the CI's
+  for the panel, the notices and the windows), `scripts/e2e-term.py` and
+  `scripts/e2e-control.py` run in `e2e.sh`; the CI's
   windows job runs `scripts/e2e-windows.py` on windows-latest against the served file and the
-  exe.
+  exe, and `scripts/e2e-win-control.mjs`, which drives a form there through the control helper.
 
 
 

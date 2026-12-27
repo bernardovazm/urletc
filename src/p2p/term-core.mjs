@@ -20,10 +20,10 @@ export const ANSWERS_KIND = 'answers'
 export const TERM_RELAYS = ['wss://relay.snort.social', 'wss://bucket.coracle.social', 'wss://purplerelay.com']
 export const STUN_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }]
 
-/** Frame types. OUT, ERR, STATE and EXIT come from the agent; IN, RESIZE and EXEC from the
- *  device; BYE from either. ASK, from either, is the answers room's only one between STATE and
- *  BYE. */
-export const F = { OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9, ASK: 10 }
+/** Frame types. OUT, ERR, STATE and EXIT come from the agent; IN, RESIZE, EXEC and INPUT from the
+ *  device; BYE and CONTROL from either. ASK, from either, is the answers room's only one between
+ *  STATE and BYE. */
+export const F = { OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9, ASK: 10, CONTROL: 11, INPUT: 12 }
 export const MAX_IN = 4096 // bytes of keyboard input per frame
 // Plaintext is padded to one of these sizes, so frame length shows a size class and never a
 // keystroke count or a password's length.
@@ -416,4 +416,48 @@ export function decodeSize(b) {
   const v = new DataView(b.buffer, b.byteOffset, 4)
   const clamp = (n) => Math.min(500, Math.max(1, n))
   return { cols: clamp(v.getUint16(0)), rows: clamp(v.getUint16(2)) }
+}
+
+// ---------- control of a shared screen ----------
+//
+// CONTROL carries JSON. From the device: {op: 'start', name, screen, w, h} is its request, with the
+// monitor it watches (the number its browser gave it, -1 when unknown) and the size of the picture;
+// {op: 'screen', i} takes another monitor; {op: 'stop'} ends it. From the agent: {on, screens,
+// screen} once it takes input, {screens, screen} when the monitors changed, and {status}, why input
+// does nothing now ('' when it does; Blocked in scripts/term-win.cs has the others).
+//
+// INPUT carries records of 6 bytes, which scripts/term-win.cs reads as they are: a kind, a byte and
+// two 16-bit numbers, big-endian. An empty one says the device is still there while something is
+// held down.
+
+/** Kinds of input: POINTER (MouseEvent.buttons; x, y in 1/65536 of the monitor), WHEEL (0; right,
+ *  down in 1/120 of a notch), KEY (1 down, 0 up; set 1 scan code with 0xE000 for the E0 prefix, 0)
+ *  and TEXT (0; one UTF-16 unit, 0). */
+export const INPUT = { POINTER: 1, WHEEL: 2, KEY: 3, TEXT: 4 }
+const INPUT_BYTES = 6
+export const MAX_INPUTS = 40 // records in one frame
+
+/** @param {Array<[kind: number, byte: number, a: number, b: number]>} records */
+export function encodeInput(records) {
+  const b = new Uint8Array(records.length * INPUT_BYTES)
+  const v = new DataView(b.buffer)
+  records.forEach(([kind, byte, x, y], i) => {
+    b.set([kind, byte], i * INPUT_BYTES)
+    v.setUint16(i * INPUT_BYTES + 2, x & 0xffff)
+    v.setUint16(i * INPUT_BYTES + 4, y & 0xffff)
+  })
+  return b
+}
+export function validInput(b) {
+  if (b.length % INPUT_BYTES || b.length > MAX_INPUTS * INPUT_BYTES) return false
+  for (let i = 0; i < b.length; i += INPUT_BYTES) if (b[i] < INPUT.POINTER || b[i] > INPUT.TEXT) return false
+  return true
+}
+
+/** Which of `screens` ({i, w, h}) a shared picture of w by h shows: the one its browser numbered
+ *  `index`, else the only one, else the only one of that shape. -1 leaves it to the person. */
+export function pickScreen(screens, index, w, h) {
+  if (screens.some((s) => s.i === index)) return index
+  const alike = screens.length === 1 ? screens : screens.filter((s) => w > 0 && h > 0 && Math.abs((s.w * h) / (s.h * w) - 1) < 0.01)
+  return alike.length === 1 ? alike[0].i : -1
 }

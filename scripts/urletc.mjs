@@ -79,6 +79,7 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { syncClock } from '../src/p2p/clock-core.mjs'
+import { cleanName } from '../src/p2p/name-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
 import { appExtension, browserName, chatBrowser, findBrowser } from './term-ai.mjs'
 import { answersRoom } from './term-answers.mjs'
@@ -155,6 +156,10 @@ const MAX_INBOUND_RATE = 1024 * 1024 // bytes per second per connection, counted
 const HANDSHAKE_MS = 15_000
 const LINGER_MS = 2 * 60_000
 const MAX_SHELLS = 3
+const HANDS_OFF_MS = 60_000 // a device whose control somebody here stopped stays out this long
+// The helper is compiled once a peer stayed this long without saying it only watches: a page that
+// shares its screen does, and the computers of its room may be running a game.
+const WARM_MS = 1500
 // Peers that got a hello and never joined: a Tools > Shells list watching the room stays
 // connected for as long as it is open, so these are capped rather than timed out.
 const MAX_WATCHERS = 32
@@ -171,6 +176,9 @@ export const IDLE_DEFAULT = 0
 export const IDLE_MAX = 7 * 24 * 60
 // Tests only: an idle minute lasts this many seconds.
 const IDLE_UNIT_MS = Number(process.env.URLETC_TERM_IDLE_SECONDS) > 0 ? Number(process.env.URLETC_TERM_IDLE_SECONDS) * 1000 : 60_000
+// Tests only: a computer that is not Windows takes control requests too, with one made-up monitor,
+// and writes what it would do to this file.
+const CONTROL_FILE = process.env.URLETC_TERM_CONTROL_FILE || ''
 // Wrong passwords: this many joins that never opened a frame in PW_WINDOW_MS refuse every join
 // for PW_LOCK_MS.
 const PW_TRIES = 5
@@ -185,6 +193,8 @@ export const BYE = {
   moved: 'That computer moved to another room.',
   password: "That computer's password changed.",
   locked: 'Too many wrong passwords. Try again in a minute.',
+  controlled: 'Another device controls that computer.',
+  controlStopped: 'Someone at that computer stopped the control. It can be asked for again in a minute.',
   stopped: 'urletc stopped on that computer.',
 }
 const CHECK_MS = 30_000
@@ -209,7 +219,8 @@ const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--no-lan] 
 start keeps this computer's terminal reachable in the background, in the room whose code or
 link --room gives, under this computer's name, with an icon in the ${WIN ? 'notification area' : "desktop's panel"}. While
 terminal access is on, devices in that room find it under Tools > Shells and can run commands
-here as this account; access off cuts everyone off, and room moves it to another room. Options
+here as this account${WIN ? ', or use its mouse and keyboard from the picture of a screen shared there' : ''};
+access off cuts everyone off, and room moves it to another room. Options
 given to start are saved; agent's apply to that run only. --hidden starts it without a word, as
 ${WIN ? 'Windows does at sign-in' : 'the desktop does at login once its menu says so'}.${
   WIN
@@ -903,17 +914,26 @@ async function persistenceSnapshot() {
 /** persistenceSnapshot from a child process, or null when it failed. */
 function snapshot() {
   return new Promise((resolve) => {
-    execFile(process.execPath, [...SELF_ARGV, SNAPSHOT], { encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, out) => {
+    const child = execFile(process.execPath, [...SELF_ARGV, SNAPSHOT], { encoding: 'utf8', timeout: 180_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (err, out) => {
       try {
         resolve(err ? null : new Map(Object.entries(JSON.parse(out))))
       } catch {
         resolve(null)
       }
     })
+    if (WIN) win.ahead(child.pid)
   })
 }
 
-const persistenceDiff = (before, after) => [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k))
+/** What differs between two snapshots: `changed`, `lost`, which only the first could read, and
+ *  `late`, which only the second could. A device can bring about a lost one, with a key too long to
+ *  read in time, so it is told like a change; a late one says nothing either way. */
+export const persistenceDiff = (before, after) => {
+  const d = { changed: [], lost: [], late: [] }
+  for (const k of new Set([...before.keys(), ...after.keys()]))
+    if (before.get(k) !== after.get(k)) (after.get(k) === 'unavailable' ? d.lost : before.get(k) === 'unavailable' ? d.late : d.changed).push(k)
+  return d
+}
 
 // ---------- WebRTC ----------
 
@@ -1071,6 +1091,20 @@ function joinShellRoom(joinRoom, PC, d) {
     d.roomId,
   )
   return { room, roomId: d.roomId, psk: d.psk, th: room.makeAction('th'), tf: room.makeAction('tf') }
+}
+
+/** Whether the other end of a connection is on this computer: ICE settled on an address of its own.
+ *  A page gives its local addresses as .local names, and what it sends still comes from one. */
+async function onThisComputer(pc) {
+  try {
+    const stats = [...(await pc.getStats()).values()]
+    const by = (id) => stats.find((s) => s.id === id)
+    const remote = by(by(stats.find((s) => s.type === 'transport')?.selectedCandidatePairId)?.remoteCandidateId)
+    const address = remote?.address ?? remote?.ip
+    return !!address && Object.values(os.networkInterfaces()).some((list) => list?.some((a) => a.address === address))
+  } catch {
+    return false
+  }
 }
 
 // ---------- control channel ----------
@@ -1292,6 +1326,7 @@ async function rootGate(o, allowRoot, saveYes) {
 async function agent(o) {
   const problem = platformProblem()
   if (problem) return fail(problem, 1)
+  if (WIN) win.ahead(0)
   let saved = await loadConfig()
   const cfg = { ...saved, code: o.room || saved.code, name: o.name || saved.name, lan: o.lan ?? saved.lan, allowRoot: o.allowRoot || saved.allowRoot }
   const useTray = o.tray && (WIN || linux.desktop())
@@ -1330,6 +1365,9 @@ async function agent(o) {
   const shells = new Map()
   /** @type {Set<any>} commands running */
   const runs = new Set()
+  /** The device that has this computer's mouse and keyboard: {p, by, screen, ...}, or null. */
+  let hands = null
+  const handsOff = new Map() // device keys somebody here stopped, and until when they stay out
   const work = new Set() // kills and persistence reports in flight
   let current = null // the joined room
   let roomQ = Promise.resolve()
@@ -1406,6 +1444,7 @@ async function agent(o) {
       askForced() ? '1' : '0',
       browser ? (cfg.ai ? '1' : '0') : '',
       roomLink(cfg.code),
+      hands ? hands.p.code.toUpperCase() : '',
     ])
   // The tray's Details window: what the state line lacks, and what the agent can tell about
   // being reached. `open` shows the window; otherwise it refreshes one already open.
@@ -1447,33 +1486,37 @@ async function agent(o) {
   }
   // One balloon per device in NOTIFY_MS, so a reloading tab does not repeat it.
   const notified = new Map()
-  const notifyOpened = (code) => {
+  const notifyOpened = (code, what = 'opened') => {
     if (!tray) return
     const now = Date.now()
-    if (now - (notified.get(code) ?? -Infinity) < NOTIFY_MS) return
-    notified.set(code, now)
-    for (const [c, t] of notified) if (now - t >= NOTIFY_MS) notified.delete(c)
-    tray.send(['notify', 'opened', code.toUpperCase()])
+    const key = `${what} ${code}`
+    if (now - (notified.get(key) ?? -Infinity) < NOTIFY_MS) return
+    notified.set(key, now)
+    for (const [k, t] of notified) if (now - t >= NOTIFY_MS) notified.delete(k)
+    tray.send(['notify', what, code.toUpperCase()])
   }
 
   // ----- persistence: one baseline from the first shell or command until the last one ends -----
   let watch = null
-  // On Windows the snapshot takes seconds (schtasks alone 7 s on a Celeron N4120), which the
+  // On Windows the snapshot takes seconds (6 s on a Celeron N4120, 11 s with it full), which the
   // first shell or command would wait for, so one is taken as a device connects, and the last
   // session's closing one is kept, to serve a request that comes within EARLY_BASE_MS. A
   // request still waits for its baseline to be complete before anything runs, and one taken
-  // earlier can add a change made in between to the report, never leave one out.
+  // earlier can add a change made in between to the report, never leave one out. While a page on
+  // this computer shares its screen, whose control can be asked for at any time, it stays good.
   const EARLY_BASE_MS = 60_000
   let early = null
+  const watched = () => [...peers.values()].some((p) => p.here && p.watches)
+  const hasBase = () => early && (Date.now() - early.at < EARLY_BASE_MS || watched())
   function prepareBase() {
-    if (watch || (early && Date.now() - early.at < EARLY_BASE_MS)) return
+    if (watch || hasBase()) return
     early = { at: Date.now(), base: snapshot() }
   }
   function watchStart(code) {
     if (!watch) {
-      const base = early && Date.now() - early.at < EARLY_BASE_MS ? early.base : snapshot()
+      const base = hasBase() ? early.base : snapshot()
       early = null
-      watch = { n: 0, devices: new Set(), base }
+      watch = { n: 0, ends: 0, devices: new Set(), base, closing: false }
     }
     watch.n++
     watch.devices.add(code)
@@ -1481,35 +1524,47 @@ async function agent(o) {
   }
   function watchEnd(w) {
     if (--w.n > 0) return
-    if (watch === w) watch = null
-    track(report(w))
+    w.ends++
+    if (!w.closing) track(report(w))
   }
+  /** Reports what changed while anything of `w` was open. A session that starts while the closing
+   *  snapshot is read joins `w`, whose baseline it can use at once, and the report then waits for
+   *  its end: commands run one after another make one report, that names all their devices, and one
+   *  snapshot at a time. */
   async function report(w) {
+    w.closing = true
     const before = await w.base
-    // Taken once the last session ended, it is also the next one's baseline, if one comes soon:
-    // a client running commands one after another waits for no snapshot of its own.
-    const next = snapshot()
-    if (WIN && !watch && !early) early = { at: Date.now(), base: next }
-    const after = await next
+    let after, ends
+    do {
+      ends = w.ends
+      after = await snapshot()
+    } while (!w.n && w.ends !== ends)
+    w.closing = false
+    if (w.n) return
+    watch = null
+    // Taken once the last session ended, it is also the next one's baseline, if one comes soon.
+    if (WIN && after) early = { at: Date.now(), base: Promise.resolve(after) }
     if (!before || !after) return audit('changed', { error: 'the persistence points could not be read' })
     // This program's own entry is left out only when the tray changed it in this interval and it
     // still holds what that change left; a device that writes it, even with the agent's own
     // command, is reported.
     const own = after.get(host.OWN_RUN_LABEL)
-    const items = persistenceDiff(before, after).filter((k) => !(k === host.OWN_RUN_LABEL && w.ownEntry !== undefined && own === w.ownEntry))
+    const { changed, lost } = persistenceDiff(before, after)
+    const items = changed.filter((k) => !(k === host.OWN_RUN_LABEL && w.ownEntry !== undefined && own === w.ownEntry))
     if (tray && own && own !== 'unavailable') {
       autostart = own !== 'absent'
       showState()
     }
-    if (!items.length) return
+    if (!items.length && !lost.length) return
     const codes = [...w.devices]
-    audit('changed', { items, devices: codes })
-    process.stdout.write(`Changed while ${codes.join(', ')} ${codes.length > 1 ? 'were' : 'was'} connected: ${items.join(', ')}\n`)
-    tray?.send(['notify', 'changed', codes.join(', '), items.join('\u001f')])
+    audit('changed', { items, ...(lost.length ? { unread: lost } : {}), devices: codes })
+    const said = [...items, ...lost.map((k) => `${k} (could not be read)`)]
+    process.stdout.write(`Changed while ${codes.join(', ')} ${codes.length > 1 ? 'were' : 'was'} connected: ${said.join(', ')}\n`)
+    tray?.send(['notify', 'changed', codes.join(', '), [...items, ...lost.map((k) => `${k}\u001e`)].join('\u001f')])
   }
 
   // ----- idle: access turns off after cfg.idle minutes with no shell, command or question -----
-  const busy = () => shells.size + runs.size + door.open().length > 0
+  const busy = () => shells.size + runs.size + door.open().length > 0 || !!hands
   /** Restarts the idle clock; called when access turns on and when the last session or question
    *  ends. A clock that runs out while something is busy does nothing: the end restarts it. */
   function armIdle() {
@@ -1572,6 +1627,7 @@ async function agent(o) {
     if (bye) send(p, core.F.BYE, core.encodeJson({ reason: bye }), true)
     p.gone = true
     clearTimeout(p.timer)
+    clearTimeout(p.warm)
     if (peers.get(p.peerId) === p) peers.delete(p.peerId)
     const pc = p.room.room.getPeers()[p.peerId]
     // What is queued for the device leaves first.
@@ -1590,6 +1646,7 @@ async function agent(o) {
       }
     }
     if (p.run) endRun(p.run, why)
+    if (p.hands) endHands(p.hands, why)
     showState()
   }
 
@@ -1880,9 +1937,105 @@ async function agent(o) {
     return run.killed
   }
 
-  /** A request let through: the shell (with the input that came while it waited) or the
-   *  command. */
+  // ----- mouse and keyboard: one device at a time, for the screen it watches -----
+  /** The monitors, and where the device's input goes: win.winControl's, or the tests' file. */
+  const openHands = () =>
+    WIN
+      ? win.winControl({ dir: stateDir(), pids: tray?.pid ? [tray.pid] : [] })
+      : {
+          screens: [{ i: 0, x: 0, y: 0, w: 1920, h: 1080, main: true }],
+          input: (b) => appendFileSync(CONTROL_FILE, `${Buffer.from(b).toString('hex')}\n`),
+          screen: (i) => appendFileSync(CONTROL_FILE, `screen ${i}\n`),
+          exited: new Promise(() => {}),
+          kill: () => appendFileSync(CONTROL_FILE, 'end\n'),
+        }
+
+  async function startHands(p, req) {
+    p.mode = 'control'
+    p.since = Date.now()
+    if ((handsOff.get(p.dev) ?? 0) > Date.now()) return drop(p, 'stopped here', BYE.controlStopped)
+    if (hands && hands.p.dev !== p.dev) {
+      audit('busy', { device: p.code })
+      return drop(p, 'busy', BYE.controlled)
+    }
+    const before = hands
+    const h = { p, by: req.name, screen: -1, done: false, input: null, starting: null, watch: watchStart(p.code) }
+    p.hands = hands = h
+    // The same device again, whose last connection is not known to be gone yet.
+    if (before) drop(before.p, 'replaced')
+    audit('control', { device: p.code })
+    notifyOpened(p.code, 'control')
+    showState()
+    tellHands()
+    h.starting = Promise.all([h.watch.base, before?.killed]).then(() => (h.done ? null : openHands()))
+    const input = await h.starting.catch((e) => {
+      process.stderr.write(`control: ${e?.message ?? e}\n`)
+      drop(p, 'could not start', 'The control could not start on that computer.')
+    })
+    if (!input || h.done) return
+    h.input = input
+    h.screen = core.pickScreen(input.screens, req.screen, req.w, req.h)
+    input.screen(h.screen)
+    const say = (what) => send(p, core.F.CONTROL, core.encodeJson(what))
+    input.onStatus = (status) => say({ status })
+    input.onScreens = (screens) => {
+      if (!screens.some((s) => s.i === h.screen)) input.screen((h.screen = core.pickScreen(screens, -1, req.w, req.h)))
+      say({ screens, screen: h.screen })
+    }
+    void input.exited.then(() => h.done || drop(p, 'helper ended', 'The control stopped working on that computer.'))
+    say({ on: 1, screens: input.screens, screen: h.screen })
+    if (input.status) say({ status: input.status })
+  }
+
+  function handsFrame(h, f) {
+    if (h.done) return
+    if (f.type === core.F.INPUT) {
+      if (!core.validInput(f.payload)) return drop(h.p, 'bad frame')
+      return h.input?.input(f.payload)
+    }
+    if (f.type !== core.F.CONTROL) return
+    const m = core.decodeJson(f.payload)
+    if (m?.op === 'stop') {
+      endHands(h, 'left')
+      // The page may stay in the room, and ask for this or a terminal again.
+      return void h.p.q.then(() => restart(h.p))
+    }
+    if (m?.op === 'screen' && h.input?.screens.some((s) => s.i === m.i)) h.input.screen((h.screen = m.i))
+  }
+
+  /** Takes the mouse and keyboard back; resolves once what was held down is let go. */
+  function endHands(h, why) {
+    if (h.done) return h.killed
+    h.done = true
+    if (hands === h) hands = null
+    audit('control-end', { device: h.p.code, why })
+    tellHands()
+    showState()
+    h.killed = track(
+      Promise.resolve(h.starting)
+        .catch(() => null)
+        .then((input) => input?.kill())
+        .finally(() => watchEnd(h.watch)),
+    )
+    idleCheckpoint()
+    return h.killed
+  }
+  /** Somebody at this computer ended it, in the tray or on the page that shares the screen. */
+  function stopHands() {
+    if (!hands) return
+    handsOff.set(hands.p.dev, Date.now() + HANDS_OFF_MS)
+    drop(hands.p, 'stopped here', BYE.controlStopped)
+  }
+  /** Who has the mouse and keyboard, for the pages open on this computer that asked. */
+  function tellHands(to = [...peers.values()].filter((p) => p.watches && p.here)) {
+    const what = { t: 'control', by: hands ? hands.p.code.toUpperCase() : '', name: hands?.by ?? '' }
+    for (const p of to) void p.room.th.send(what, { target: p.peerId }).catch(() => {})
+  }
+
+  /** A request let through: the shell (with the input that came while it waited), the mouse and
+   *  keyboard, or the command. */
   function begin(p, req) {
+    if (req.type === core.F.CONTROL) return startHands(p, req)
     if (req.type !== core.F.RESIZE) return startRun(p, req.command, req.again)
     const started = openShell(p, req.size)
     if (p.shell) for (const b of req.input) shellInput(p.shell, b)
@@ -1896,6 +2049,11 @@ async function agent(o) {
     for (const run of [...runs]) {
       drop(run.p, 'ended', bye)
       killed.push(endRun(run, 'ended'))
+    }
+    if (hands) {
+      const h = hands
+      drop(h.p, 'ended', bye)
+      killed.push(h.killed)
     }
     for (const p of [...peers.values()]) if (p.channel || p.joinTaken) drop(p, 'ended', bye)
     return Promise.all(killed)
@@ -1939,13 +2097,17 @@ async function agent(o) {
     const fps = core.dtlsFingerprints(r.room.getPeers()[peerId])
     if (!fps) return drop(p, 'no certificates')
     p.fps = fps
+    p.here = await onThisComputer(r.room.getPeers()[peerId])
     // Someone in the room may open a shell or run a command: a helper waits compiled for it,
     // and a persistence baseline is taken.
-    if (WIN) {
-      win.warmHelper(stateDir())
-      prepareBase()
-    }
+    if (WIN) p.warm = setTimeout(() => warm(p), WARM_MS)
     await sendHello(p)
+  }
+  function warm(p, joins = false) {
+    clearTimeout(p.warm)
+    if (!WIN || p.gone || (p.watches && !joins)) return
+    win.warmHelper(stateDir())
+    prepareBase()
   }
 
   /** Starts a connection over once its command ended, with a fresh hello: the device's next join
@@ -1962,8 +2124,9 @@ async function agent(o) {
    * Signs and sends a hello with the name, OS, password flag and ask flag as they are now, with
    * a fresh ephemeral key. Each call supersedes the ones before on that connection (gen): only
    * the latest is answered, so a join made against a hello sent before a password change never
-   * gets a channel under the key it named. `ai` is outside the signature and only words why no
-   * answer comes from here: 1 answers the AI chat, 0 does not, 2 has no browser to ask in.
+   * gets a channel under the key it named. Outside the signature: `ai`, which only words why no
+   * answer comes from here (1 answers the AI chat, 0 does not, 2 has no browser to ask in), `ctl`,
+   * whether it takes control requests, and `here`, whether that page is on this computer.
    */
   async function sendHello(p) {
     const gen = ++p.gen
@@ -1975,7 +2138,7 @@ async function agent(o) {
     if (p.gone || p.gen !== gen) return
     Object.assign(p, { made, psk, pw: !!password })
     const ai = browser ? Number(cfg.ai) : 2
-    await r.th.send({ ...made.message, ai }, { target: p.peerId }).catch(() => drop(p, 'send failed'))
+    await r.th.send({ ...made.message, ai, ctl: WIN || CONTROL_FILE ? 1 : 0, here: Number(p.here) }, { target: p.peerId }).catch(() => drop(p, 'send failed'))
   }
   /** A fresh hello on every connection still before its join, so lists watching the room show
    *  a new name, password flag or ask flag by agent id. Connections with a channel keep theirs.
@@ -1998,17 +2161,33 @@ async function agent(o) {
 
   async function onJoin(r, data, peerId) {
     const p = peers.get(peerId)
-    if (!p || p.room !== r || p.agent || p.joinTaken || p.gone) return
+    if (!p || p.room !== r || p.agent || p.gone) return
+    // From a page that shares its screen: it opens nothing here, and on this computer it is told who
+    // has the mouse and keyboard, and can take them back.
+    if (data?.t === 'watch') {
+      p.watches = true
+      if (!p.here) return
+      if (WIN) {
+        win.warmHelper(stateDir())
+        prepareBase()
+      }
+      return tellHands([p])
+    }
+    if (data?.t === 'stop-control') return p.here ? stopHands() : undefined
+    if (p.joinTaken) return
     // Another computer's agent in the same room says hello as this one does. It is no device:
     // nothing it sends is answered, and it is not dropped, which would only make Trystero
     // connect the two again.
     if (data?.t === 'hello') {
       p.agent = true
+      clearTimeout(p.warm)
       return
     }
     // A join to a hello a newer one replaced: the device reconnects and gets the new one.
     if (!p.made) return drop(p, 'stale handshake')
     p.joinTaken = true
+    // Also from a page that shares its screen, which goes on hearing who controls it.
+    warm(p, true)
     const { gen, made, psk, pw } = p
     const { channel, dev, code, error } = await core.acceptJoin({ kind: core.TERM_KIND, roomId: r.roomId, fps: p.fps, psk, made, data })
     if (error) return drop(p, error)
@@ -2036,21 +2215,24 @@ async function agent(o) {
       const size = core.decodeSize(f.payload)
       return size && { type: core.F.RESIZE, size, input: [] }
     }
-    if (f.type !== core.F.EXEC) return null
+    if (f.type !== core.F.EXEC && f.type !== core.F.CONTROL) return null
     let r = null
     try {
       r = core.decodeJson(f.payload)
     } catch {
       /* no request */
     }
+    if (f.type === core.F.CONTROL)
+      return (WIN || CONTROL_FILE) && r?.op === 'start' ? { type: f.type, name: cleanName(r.name ?? '', 32), screen: Number(r.screen), w: Number(r.w), h: Number(r.h) } : null
     return typeof r?.cmd === 'string' && r.cmd.trim() ? { type: core.F.EXEC, command: r.cmd, again: r.again === 1 } : null
   }
 
   async function onFrame(r, data, peerId) {
     const p = peers.get(peerId)
     if (!p?.channel || p.gone || p.room !== r) return
-    // Before decrypting: only a shell's device has more to send than its request and a goodbye,
-    // and a shell's is capped well above typing speed. A shell waiting for its question holds
+    // Before decrypting: only a device with a shell, or with the mouse and keyboard, has more to send
+    // than its request and a goodbye, and what it sends is capped well above what a person makes. A
+    // shell waiting for its question holds
     // what is typed meanwhile, up to EARLY_INPUT.
     p.frames++
     const now = Date.now()
@@ -2058,7 +2240,7 @@ async function agent(o) {
       p.rateStart = now
       p.rateFrames = 0
     }
-    if ((p.mode !== 'shell' && p.held?.type !== core.F.RESIZE && p.frames > 8) || ++p.rateFrames > 400) return drop(p, 'flooding')
+    if ((p.mode !== 'shell' && p.mode !== 'control' && p.held?.type !== core.F.RESIZE && p.frames > 8) || ++p.rateFrames > 400) return drop(p, 'flooding')
     // Only bytes: new Uint8Array() of an array-like object walks it element by element.
     if (!(data instanceof Uint8Array || data instanceof ArrayBuffer)) return drop(p, 'bad frame')
     let f
@@ -2070,7 +2252,7 @@ async function agent(o) {
     if (p.gone) return
     p.opened = true
     if (f.type === core.F.BYE) {
-      const s = shells.get(p.dev)
+      const s = p.mode !== 'control' && shells.get(p.dev)
       if (s) endShell(s, 'left')
       return drop(p, 'left')
     }
@@ -2091,6 +2273,7 @@ async function agent(o) {
       if (asking() && !door.allows(p.dev)) return askFor(p, req)
       return begin(p, req)
     }
+    if (p.hands) return handsFrame(p.hands, f)
     const s = p.mode === 'shell' && p.shell
     if (!s) return
     if (f.type === core.F.IN) shellInput(s, f.payload)
@@ -2181,6 +2364,7 @@ async function agent(o) {
   /** Forgets who was allowed and who guessed wrong: what they were allowed into is gone. */
   const forgetDevices = (ai = true) => {
     door.forget(ai)
+    handsOff.clear()
     pwFails = []
     lockUntil = 0
   }
@@ -2456,6 +2640,7 @@ async function agent(o) {
   const onTray = (f) => {
     if (f[0] === 'quit') void shutdown('quit from the tray')
     else if (f[0] === 'details') sendDetails(f[1] === '1')
+    else if (f[0] === 'stop-control') stopHands()
     else if (f[0] === 'access') fromTray('access', setAccess(f[1] === '1'))
     else if (f[0] === 'ask') fromTray('setting', setAsk(f[1] === '1'))
     else if (f[0] === 'password') fromTray('setting', setPassword(f[1]))
@@ -2491,6 +2676,9 @@ async function agent(o) {
       // What this change left there, so the persistence report can tell it from a device's write.
       const w = watch
       if (w) void host.ownRunEntry(sha).then((e) => (w.ownEntry = e))
+      // A baseline taken before it, for a session yet to come, would have it as that session's.
+      else early = null
+      if (WIN && watched()) prepareBase()
       showState()
     }
   }
@@ -2622,12 +2810,13 @@ function printInfo(i, extra = []) {
   const list = (connected) =>
     i.devices
       .filter((d) => d.connected === connected)
-      .map((d) => `${d.code} (${d.kind === 'run' ? 'a command' : 'a shell'} since ${hhmm(d.since)})`)
+      .map((d) => `${d.code} (${{ run: 'a command', control: 'the mouse and keyboard' }[d.kind] ?? 'a shell'} since ${hhmm(d.since)})`)
       .join(', ')
   const now = list(true)
   const waiting = list(false)
   const asking = i.waiting ?? []
   const user = os.userInfo().username
+  const what = WIN ? 'terminal, mouse and keyboard' : 'terminal'
   process.stdout.write(
     [
       `Room             ${i.code ? roomLabel(i.code) : `none (\`${RUN} room <code>\` sets one)`}`,
@@ -2652,8 +2841,8 @@ function printInfo(i, extra = []) {
       ...(i.access
         ? [
             i.ask
-              ? `While terminal access is on, anyone in this room can ask to use this computer's terminal as ${user}. \`${RUN} access off\` cuts everyone off.`
-              : `While terminal access is on, anyone in this room can use this computer's terminal as ${user}. \`${RUN} access off\` cuts everyone off.`,
+              ? `While terminal access is on, anyone in this room can ask to use this computer's ${what} as ${user}. \`${RUN} access off\` cuts everyone off.`
+              : `While terminal access is on, anyone in this room can use this computer's ${what} as ${user}. \`${RUN} access off\` cuts everyone off.`,
           ]
         : []),
       ...extra,

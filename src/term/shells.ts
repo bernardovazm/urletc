@@ -31,6 +31,11 @@ export interface ShellAgent {
   /** Whether it answers the AI chat, as it says itself: 'no-browser' when it has none to ask in,
    *  absent from a version that does not say. */
   answers?: 'on' | 'off' | 'no-browser'
+  /** Whether it takes control of its mouse and keyboard, as it says itself; absent from a version
+   *  that does not say, which closes a connection that sends it anything but a join. */
+  control?: boolean
+  /** Whether it says this page is open on that same computer. */
+  here: boolean
   peerId: string
 }
 
@@ -145,6 +150,8 @@ export interface ShellRoomUse {
   sendTh(data: Th, target: string): Promise<unknown>
   sendTf(data: Uint8Array<ArrayBuffer>, target: string): Promise<unknown>
   onHello: ((data: unknown, peerId: string) => void) | null
+  /** What a computer says that is no hello: who has its mouse and keyboard (controlled.ts). */
+  onNote: ((data: unknown, peerId: string) => void) | null
   onFrame: ((data: unknown, peerId: string) => void) | null
   onLeave: ((peerId: string) => void) | null
   /** Takes connection `peerId` for a join of this user's. The agent takes one join per hello,
@@ -207,6 +214,10 @@ function openHub(code: string, relayOnly: boolean, kind: Kind): Hub {
     const th = room.makeAction<Th>('th')
     const tf = room.makeAction<Uint8Array<ArrayBuffer>>('tf')
     th.onMessage = (data, ctx) => {
+      if ((data as Partial<Th> | null)?.t !== 'hello') {
+        for (const u of [...hub.users]) u.onNote?.(data, ctx.peerId)
+        return
+      }
       hub.hellos.set(ctx.peerId, data)
       hub.spent.delete(ctx.peerId)
       for (const u of [...hub.users]) u.onHello?.(data, ctx.peerId)
@@ -256,6 +267,7 @@ export function useShellRoom(code: string, relayOnly: boolean, kind: Kind = core
         () => {},
       )
     },
+    onNote: null,
     onFrame: null,
     onLeave: null,
     claim(peerId) {
@@ -279,6 +291,7 @@ export function useShellRoom(code: string, relayOnly: boolean, kind: Kind = core
       released = true
       for (const peerId of [...h.claims.keys()]) use.unclaim(peerId)
       onHello = null
+      use.onNote = null
       use.onFrame = null
       use.onLeave = null
       if (!h.users.delete(use) || h.users.size) return
@@ -354,10 +367,10 @@ function openWatch(code: string, relayOnly: boolean, kind: Kind): Watch {
         box.has = false
         const h = await readHello(d, use.peers()[peerId], roomId, kind)
         if (!h || closed || inbox.get(peerId) !== box) continue
-        // Unsigned: it words why no answer comes, and nothing else goes by it.
-        const { ai } = d as { ai?: unknown }
+        // Unsigned: what a computer says of itself, and which page is on it.
+        const { ai, ctl, here } = d as { ai?: unknown; ctl?: unknown; here?: unknown }
         const answers = ai === 1 ? 'on' : ai === 0 ? 'off' : ai === 2 ? 'no-browser' : undefined
-        byPeer.set(peerId, { id: h.id, name: h.name, os: h.os, pw: h.pw, ask: h.ask, answers, peerId })
+        byPeer.set(peerId, { id: h.id, name: h.name, os: h.os, pw: h.pw, ask: h.ask, answers, control: ctl === 1 ? true : ctl === 0 ? false : undefined, here: here === 1, peerId })
         update()
       }
     } finally {

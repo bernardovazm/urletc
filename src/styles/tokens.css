@@ -1906,6 +1906,7 @@ video.tile {
   background: #000;
 }
 .stage-tile.covered .tile-pip,
+.stage-tile.covered .tile-control,
 .stage-tile.covered .tile-mute,
 .stage-tile.covered .tile-sound,
 .stage-tile.covered .tile-name {
@@ -2091,6 +2092,73 @@ video.tile {
   padding: 0 0.45rem;
   font-size: 0.72rem;
   font-variant-numeric: tabular-nums;
+}
+/* The mouse and keyboard of the computer in the picture (term/control.ts). The whole picture shows,
+   without the tile's own bar, which would lie over the taskbar there. */
+.tile-ctl .tile-control {
+  min-height: 28px;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+}
+.stage-tile.controlling {
+  touch-action: none;
+  cursor: default;
+  overflow: hidden;
+}
+.stage-tile.controlling video.tile {
+  object-fit: contain;
+}
+.stage-tile.controlling .tile-foot {
+  display: none;
+}
+.control-bar {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  inset-inline: 0;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100% - 1rem);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.4rem 0.3rem 0.7rem;
+  background: var(--elev);
+  border: 1px solid var(--border-strong);
+  border-top: 0;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  font-size: 0.8rem;
+  touch-action: auto;
+  transition: transform 0.15s;
+}
+/* A strip of it stays, to point at. */
+.control-bar.folded:not(:hover, :focus-within) {
+  transform: translateY(calc(-100% + 8px));
+}
+.control-extra {
+  display: contents;
+}
+.control-extra form {
+  display: flex;
+  gap: 0.35rem;
+}
+.control-password {
+  width: 10rem;
+}
+.control-typed {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .control-bar {
+    transition: none;
+  }
 }
 /* Over video, an overlay button needs its own ground or the icon sits on moving pixels.
    `button.icon.on` (0,2,1) still outranks this (0,1,1), so a pressed control (windowed

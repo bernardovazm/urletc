@@ -7,7 +7,7 @@ export const ANSWERS_KIND: 'answers'
 export type RoomKind = typeof TERM_KIND | typeof ANSWERS_KIND
 export const TERM_RELAYS: string[]
 export const STUN_SERVERS: RTCIceServer[]
-export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; EXEC: number; ERR: number; EXIT: number; WAIT: number; ASK: number }
+export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; EXEC: number; ERR: number; EXIT: number; WAIT: number; ASK: number; CONTROL: number; INPUT: number }
 export const MAX_IN: number
 export const MAX_PAYLOAD: number
 
@@ -88,3 +88,19 @@ export function askParts(text: string): Generator<string>
 export function decodeJson(b: Uint8Array): unknown
 export function encodeSize(cols: number, rows: number): Uint8Array<ArrayBuffer>
 export function decodeSize(b: Uint8Array): { cols: number; rows: number } | null
+
+export const INPUT: { POINTER: 1; WHEEL: 2; KEY: 3; TEXT: 4 }
+export const MAX_INPUTS: number
+export type InputRecord = [kind: number, byte: number, a: number, b: number]
+export function encodeInput(records: InputRecord[]): Uint8Array<ArrayBuffer>
+export function validInput(b: Uint8Array): boolean
+/** A monitor of a controlled computer, in its own pixels; `i` is the number browsers give it. */
+export interface Monitor {
+  i: number
+  x: number
+  y: number
+  w: number
+  h: number
+  main: boolean
+}
+export function pickScreen(screens: Array<Pick<Monitor, 'i' | 'w' | 'h'>>, index: number, w: number, h: number): number

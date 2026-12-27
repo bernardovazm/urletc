@@ -9,16 +9,17 @@
 // The agent sends message keys and values; this tray words them in the display language:
 //   state <code> <name> <access 0|1> <link> <autostart 0|1> <devices>
 //         <ask 0|1> <password as shown, or empty> <idle minutes, 0 for never>
-//         <ask forced by a short room code 0|1>
+//         <ask forced by a short room code 0|1> <answers the AI chat 0|1, or empty> <room link>
+//         <the device with the mouse and keyboard, or empty>
 //   details <open 0|1> <agent id> <relays open> <relays> <local IPv4> <public address seen 0|1>
 //           <local addresses shared 0|1> <connections tried> <connected> <failed>
 //           <last failure HH:MM, or empty> <devices waiting for an answer> <version>
-//   notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw | refused
+//   notify opened <DEVICE> | control <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw | refused
 //          | error <access|setting|autostart|room> <detail>
 //   ask <DEVICE> <account> [ai: the AI chat, not the terminal] | unask <DEVICE> | join [bad | failed <detail>]
 //   rename [bad] | show
 // The tray answers ready, access, ask, password, idle, name, room, allow, autostart, details
-// (asking for one, 1 to open the window) and quit. The state is in the menu, the tooltip, the
+// (asking for one, 1 to open the window), stop-control and quit. The state is in the menu, the tooltip, the
 // icon's badge and balloons; the Details, Join, Rename and Show password windows and the approval dialogs only
 // appear on request. Its process takes an AppUserModelID of its own, so the taskbar shows these
 // windows with the urletc icon rather than as Windows PowerShell.
@@ -59,7 +60,7 @@ public static class UrletcTray
     static System.Windows.Forms.Timer detailsTimer;
     static TextBox passwordBox;
     static Label passwordHeading;
-    static ToolStripMenuItem header, openRoom, answerAi, accessItem, askItem, requirePassword, showPassword, newPassword;
+    static ToolStripMenuItem header, stopControl, openRoom, answerAi, accessItem, askItem, requirePassword, showPassword, newPassword;
     static ToolStripMenuItem idle15, idle60, idle240, idleNever, copyItem, autostart;
     static IconWindow iconWindow;
     static MethodInfo showMenu;
@@ -240,7 +241,7 @@ public static class UrletcTray
 
             int em = Font.Height;
             TableLayoutPanel grid = NewGrid();
-            grid.Controls.Add(Line(string.Format(ai ? L.AskAiPrompt : L.AskPrompt, code, account), em));
+            grid.Controls.Add(Line(string.Format(ai ? L.AskAiPrompt : L.AskControlPrompt, code, account), em));
             FlowLayoutPanel buttons = NewButtons();
             deny = AddButton(buttons, L.Deny, em, AnswerNo);
             Button allow = AddButton(buttons, L.Allow, em, AnswerYes);
@@ -340,6 +341,9 @@ public static class UrletcTray
         answerAi.Checked = answers == "1";
         roomLink = f.Length >= 13 ? f[12] : "";
         openRoom.Enabled = roomLink.Length > 0;
+        string controller = f.Length >= 14 ? f[13] : "";
+        stopControl.Visible = controller.Length > 0;
+        stopControl.Text = string.Format(L.StopControl, controller);
         password = f[8];
         int minutes;
         idle = int.TryParse(f[9], NumberStyles.Integer, CultureInfo.InvariantCulture, out minutes) && minutes >= 0 ? minutes : 0;
@@ -381,6 +385,7 @@ public static class UrletcTray
     {
         string text;
         if (f[1] == "opened" && f.Length >= 3) text = string.Format(L.NotifyOpened, f[2]);
+        else if (f[1] == "control" && f.Length >= 3) text = string.Format(L.NotifyControl, f[2]);
         else if (f[1] == "changed" && f.Length >= 4) text = string.Format(L.NotifyChanged, f[2], Points(f[3]));
         else if (f[1] == "idle" && f.Length >= 3)
         {
@@ -397,19 +402,21 @@ public static class UrletcTray
     }
 
     // The persistence points that changed, separated by U+001F, worded in the tray's language:
-    // the agent's labels are English, apart from registry paths and file names.
+    // the agent's labels are English, apart from registry paths and file names. One that ends in
+    // U+001E could be read before and no longer.
     static string Points(string items)
     {
         string[] parts = items.Split('\u001f');
         for (int i = 0; i < parts.Length; i++)
         {
-            string p = parts[i];
+            string p = parts[i].TrimEnd('\u001e');
+            bool lost = p.Length < parts[i].Length;
             if (p.EndsWith(" (Start with Windows)", StringComparison.Ordinal)) p = L.StartWithWindows;
             else if (p == "scheduled tasks") p = L.PointTasks;
             else if (p == "this program") p = L.PointProgram;
             else if (p.StartsWith("Startup folder", StringComparison.Ordinal)) p = L.PointStartup + p.Substring("Startup folder".Length);
             else if (p.StartsWith("PowerShell profiles", StringComparison.Ordinal)) p = L.PointProfiles + p.Substring("PowerShell profiles".Length);
-            parts[i] = p;
+            parts[i] = lost ? string.Format(L.PointLost, p) : p;
         }
         return string.Join(", ", parts);
     }
@@ -585,6 +592,8 @@ public static class UrletcTray
         ContextMenuStrip menu = new ContextMenuStrip();
         header = new ToolStripMenuItem(L.NoRoom);
         header.Enabled = false;
+        stopControl = new ToolStripMenuItem("", null, delegate { Say("stop-control"); });
+        stopControl.Visible = false;
         ToolStripMenuItem details = new ToolStripMenuItem(L.Details, null, delegate { OpenDetails(); });
         // Checked follows the agent's state lines only: turning access or the password on can end
         // in the administrator question or a refusal, and a No leaves the setting unchanged.
@@ -630,7 +639,7 @@ public static class UrletcTray
         answerAi = new ToolStripMenuItem(L.AnswerAi, null, delegate { Say("ai\t" + (answerAi.Checked ? "0" : "1")); });
         ToolStripMenuItem quit = new ToolStripMenuItem(L.Quit, null, delegate { Say("quit"); ExitTray(); });
         menu.Items.AddRange(new ToolStripItem[] {
-            header, openRoom, details, new ToolStripSeparator(), accessItem, askItem, passwords, idleMenu, answerAi,
+            header, stopControl, openRoom, details, new ToolStripSeparator(), accessItem, askItem, passwords, idleMenu, answerAi,
             rename, copyItem, changeRoom, autostart, new ToolStripSeparator(), quit,
         });
         return menu;

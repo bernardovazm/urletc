@@ -750,6 +750,8 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
   }
 
   // ----- what the agent says -----
+  // One that ends in U+001E could be read before and no longer.
+  const point = (x) => (x.endsWith('\u001e') ? fill(t.PointLost, point(x.slice(0, -1))) : (POINTS[x] ?? x))
   const POINTS = { crontab: 'crontab', 'this program': t.PointProgram, [OWN_RUN_LABEL]: t.StartWithComputer }
   const reason = (text) => (t.StaysOff && text.startsWith('Terminal access stays off') ? t.StaysOff : t.OffNotSaved && text.startsWith('Terminal access is off, but') ? t.OffNotSaved : text)
   const lines = {
@@ -767,7 +769,7 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
     },
     notify([what, a, b]) {
       if (what === 'opened') return notice(fill(t.NotifyOpened, a))
-      if (what === 'changed') return notice(fill(t.NotifyChanged, a.toUpperCase(), b.split('\u001f').map((x) => POINTS[x] ?? x).join(', ')))
+      if (what === 'changed') return notice(fill(t.NotifyChanged, a.toUpperCase(), b.split('\u001f').map(point).join(', ')))
       if (what === 'idle') return notice(fill(t.NotifyIdle, idlePhrase(Number(a))))
       if (what === 'wrongpw') return notice(t.NotifyWrongPw)
       if (what === 'refused') return notice(t.NotifyRefused)

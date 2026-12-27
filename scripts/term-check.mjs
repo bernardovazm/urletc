@@ -15,7 +15,7 @@ import * as core from '../src/p2p/term-core.mjs'
 import { ASK_MS, doorkeeper, MAX_QUESTIONS, REFUSED_MS } from './term-asks.mjs'
 import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
 import { questionTexts as linuxQuestion } from './term-linux.mjs'
-import { cleanWinEnv, execScript, OWN_RUN_LABEL, questionAnswer, questionArgs, questionTexts, splitOwnRun, traySource, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
+import { cleanWinEnv, execScript, OWN_RUN_LABEL, questionAnswer, questionArgs, questionTexts, splitOwnRun, taskPaths, traySource, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
 import { detachedManifest, FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
 import {
   ACCESS_DEFAULT,
@@ -28,6 +28,7 @@ import {
   isYes,
   oscFilter,
   parseArgs,
+  persistenceDiff,
   rootAction,
   askPatch,
   asksFirst,
@@ -59,9 +60,28 @@ const json = (v) => JSON.stringify(v)
 check('protocol: version 3, kind shell', core.TERM_VERSION === 3 && core.TERM_KIND === 'shell')
 check(
   'protocol: frame types as agent and devices number them',
-  JSON.stringify(core.F) === JSON.stringify({ OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9, ASK: 10 }),
+  JSON.stringify(core.F) === JSON.stringify({ OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9, ASK: 10, CONTROL: 11, INPUT: 12 }),
   JSON.stringify(core.F),
 )
+{
+  const { INPUT, MAX_INPUTS, encodeInput, pickScreen, validInput } = core
+  check(
+    'control: a record is a kind, a byte and two 16-bit numbers, big-endian',
+    Buffer.from(encodeInput([[INPUT.POINTER, 1, 32768, 65535], [INPUT.WHEEL, 0, 0, -120], [INPUT.KEY, 1, 0xe05b, 0], [INPUT.TEXT, 0, 0xe7, 0]])).toString('hex') ===
+      '01018000ffff' + '02000000ff88' + '0301e05b0000' + '040000e70000',
+  )
+  const many = (n) => encodeInput(Array.from({ length: n }, () => [INPUT.POINTER, 0, 1, 1]))
+  check('control: whole records of a known kind, at most 40, and none at all', validInput(new Uint8Array(0)) && validInput(many(MAX_INPUTS)))
+  check(
+    'control: a cut record, an unknown kind and one record too many are refused',
+    !validInput(many(1).slice(0, 5)) && !validInput(encodeInput([[0, 0, 0, 0]])) && !validInput(encodeInput([[INPUT.KEY, 1, 30, 0], [5, 0, 0, 0]])) && !validInput(many(MAX_INPUTS + 1)),
+  )
+  const [wide, tall, other] = [{ i: 0, w: 1920, h: 1080 }, { i: 1, w: 1080, h: 1920 }, { i: 2, w: 2560, h: 1440 }]
+  check('control: the monitor is the one the browser numbered', pickScreen([wide, tall, other], 2, 1280, 720) === 2)
+  check('control: else the only one', pickScreen([wide], -1, 0, 0) === 0 && pickScreen([wide], 7, 300, 900) === 0)
+  check('control: else the only one of that shape', pickScreen([wide, tall], -1, 720, 1280) === 1 && pickScreen([wide, tall], 5, 1280, 720) === 0)
+  check('control: else the person is asked', pickScreen([wide, tall, other], -1, 1280, 720) === -1 && pickScreen([wide, tall], -1, 0, 0) === -1 && pickScreen([wide, tall], -1, 800, 800) === -1)
+}
 check('protocol: the two systems an agent says it runs on', json(core.OSES) === json(['linux', 'windows']))
 check('protocol: terminal access is on unless agent.json says otherwise', ACCESS_DEFAULT === true)
 const discovery = readFileSync(new URL('../src/p2p/discovery.ts', import.meta.url), 'utf8')
@@ -864,6 +884,18 @@ check(
     ['/more', '.html', '_v2', '%2Fmore'].every((tail) => !carriesTermLink(`https://example.com/shell/team-room/ana-pc/${P}${tail}`)) &&
     !carriesTermLink(`https://example.com/shell/team-room/ana-pc/${P.slice(0, 4)}-${P.slice(4)}`),
 )
+
+// ---------- persistence report ----------
+{
+  const { changed, lost, late } = persistenceDiff(
+    new Map(Object.entries({ same: 'a', tasks: 'b', key: 'c', gone: 'd', cron: 'unavailable' })),
+    new Map(Object.entries({ same: 'a', tasks: 'unavailable', key: 'e', added: 'f', cron: 'g' })),
+  )
+  check('persistence: what one snapshot could not read is told from a change', changed.sort().join() === 'added,gone,key' && lost.join() === 'tasks' && late.join() === 'cron')
+  const com = '\\b\\Two\r\n\\One\r\nend\r\n'
+  const csv = '"\\One","N/A","Ready"\r\n"\\b\\Two","1/1/2027","Ready"\r\n"\\b\\Two","N/A","Ready"\r\n'
+  check('persistence: both ways of listing the scheduled tasks give the same', taskPaths(com).join() === taskPaths(csv).join() && taskPaths(com).length === 2, [taskPaths(com), taskPaths(csv)])
+}
 
 // ---------- Windows persistence report ----------
 {

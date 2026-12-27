@@ -158,5 +158,9 @@
   "forecast temperature rain": "pronóstico tiempo temperatura lluvia",
   "captions video": "subtítulos vídeo",
   "language theme dark light privacy passphrase nearby offline": "idioma tema oscuro claro privacidad contraseña cerca sin conexión",
-  "Whether text in an image you paste is read by OCR, and whether that text is copied to your clipboard automatically": "Si el texto de una imagen que pegas se lee con OCR y si ese texto se copia automáticamente a tu portapapeles"
+  "Whether text in an image you paste is read by OCR, and whether that text is copied to your clipboard automatically": "Si el texto de una imagen que pegas se lee con OCR y si ese texto se copia automáticamente a tu portapapeles",
+  "Open this link?": "¿Abrir este enlace?",
+  "Open links to {site} without asking from now on": "Abrir los enlaces a {site} sin preguntar a partir de ahora",
+  "Open in a new tab": "Abrir en otra pestaña",
+  "Open it anyway": "Abrir de todos modos"
 }

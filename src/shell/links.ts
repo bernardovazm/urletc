@@ -1,11 +1,12 @@
-// Addresses in what somebody wrote, as links that open in a new tab (ARCHITECTURE 6). What shows is
-// the address itself, and one that would read as another site than the one it leads to stays text.
+// Addresses in what somebody wrote, as links that open in a new tab once that is confirmed
+// (open-link.ts, ARCHITECTURE 6). What shows is the address itself, and one that would read as another
+// site than the one it leads to stays text.
 
 import { carriesKeyLink } from '../core/key-links'
 import { el } from './ui'
 
 /** A link to `href` in a new tab, which learns nothing of this page. */
-export const newTab = (href: string, text = href): HTMLElement => el('a', { href, target: '_blank', rel: 'noopener noreferrer', dir: 'ltr', text })
+export const newTab = (href: string, text = href): HTMLElement => el('a', { href, target: '_blank', rel: 'noopener noreferrer', dir: 'ltr', 'data-said': '', text })
 
 // What ends an address and shows that it does: spaces, quotes and pictures, so an emoji typed right
 // after one is no part of it. A carriage return takes no room on the screen and is not among them.

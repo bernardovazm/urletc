@@ -1,3 +1,4 @@
+import { X } from 'lucide'
 import { LANGS, chosenLang, detectLang, setChosenLang, t, type Lang } from '../core/i18n'
 import { askedNotTo, lastReport, reportsWanted, setReportsWanted } from '../core/report'
 import { OCR_MODE_EVENT, getOcrMode, getTranslateMode, setOcrMode, setTranslateMode, type OcrMode, type TranslateMode } from '../core/prefs'
@@ -5,7 +6,9 @@ import { disablePassphrase, enablePassphrase, getItem, getStoreMode, lockAll, re
 import { relayOnlyAtLoad } from '../p2p/policy'
 import { checkRelay, deploymentRelay, describeRelay, parseIceServers, validateIceServers, type RelayCheck } from '../p2p/turn'
 import { coffeeLink } from '../shell/coffee'
+import { icon } from '../shell/icons'
 import { micSettings } from '../shell/mic-settings'
+import { letThrough, readSites } from '../shell/open-link'
 import type { ToolModule } from '../shell/registry'
 import { currentTheme, toggleTheme } from '../shell/theme'
 import { button, el, toast } from '../shell/ui'
@@ -283,6 +286,22 @@ const tool: ToolModule = {
       acChk.addEventListener('change', () => void setCloseGuard(acChk.checked))
       const rpChk = el('input', { type: 'checkbox', class: 'reports-chk' }) as HTMLInputElement
       rpChk.checked = reportsWanted()
+      // Sites let through in the question before a link opens; nothing shows while there is none.
+      const lkBox = el('div', { class: 'stack' })
+      const listSites = (sites: string[]) =>
+        lkBox.replaceChildren(
+          ...(sites.length
+            ? [el('div', { class: 'group-label', text: t('Links') }), el('div', { class: 'muted small', text: t('Links to these sites open without asking.') })]
+            : []),
+          ...sites.map((site) =>
+            el('div', { class: 'row small link-let' }, [
+              el('span', { dir: 'ltr', text: site }),
+              button(icon(X), () => void letThrough(site, false).then(readSites).then(listSites), 'icon sm', t('Ask again before opening links to {site}', { site })),
+            ]),
+          ),
+        )
+      listSites(await readSites())
+
       const rpNote = el('p', { class: 'muted small', text: t('Off, because this browser asks sites not to track.') })
       const rpJson = el('pre', { class: 'small report-json' })
       const rpLast = el('details', { class: 'small report-last' }, [el('summary', { text: t('Last report sent') }), rpJson])
@@ -328,6 +347,7 @@ const tool: ToolModule = {
             ),
           }),
         ]),
+        lkBox,
         el('div', { class: 'group-label', text: t('Relay server (TURN)') }),
         turnStatus,
         turnIn,

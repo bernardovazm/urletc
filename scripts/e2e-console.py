@@ -4585,12 +4585,57 @@ with sync_playwright() as p:
               str(lk_b.locator('a').all_inner_texts()))
         check('link: the sender has it too', pg_a.locator('.msg.me .bubble a').all_inner_texts() == [f'{BASE}/icon.svg'])
         lk_at = pg_b.url
+        # Nothing opens at the press: a dialog shows where the link leads first.
+        lk_ask = pg_b.locator('.link-ask')
+        lk_yes = lk_ask.locator('button', has_text=re.compile('^Open '))
+        lk_tabs = lambda: len(ctx_b.pages)
+        lk_n = lk_tabs()
+        lk_b.locator('a').dblclick()
+        lk_ask.wait_for()
+        pg_b.wait_for_timeout(300)
+        check('link: a double press opens nothing, it asks and shows the address', lk_tabs() == lk_n and lk_ask.count() == 1
+              and lk_ask.locator('.link-full').inner_text() == f'{BASE}/icon.svg' and lk_ask.locator('.link-site').inner_text() == BASE.split('//')[1], lk_ask.inner_text())
+        check('link: Enter there is Cancel, which has the focus', lk_ask.locator('button', has_text='Cancel').evaluate('b => b === document.activeElement'))
+        check('link: a link to this site itself cannot be let through for good', lk_ask.locator('.link-trust').count() == 0)
+        pg_b.keyboard.press('Enter')
+        lk_ask.wait_for(state='detached')
+        lk_b.locator('a').click(button='middle')
+        lk_ask.wait_for()
+        pg_b.keyboard.press('Escape')
+        lk_ask.wait_for(state='detached')
+        check('link: the wheel button asks too, and Escape opens nothing', lk_tabs() == lk_n)
+        lk_b.locator('a').click()
         with ctx_b.expect_page(timeout=10000) as lk_new:
-            lk_b.locator('a').click()
+            lk_yes.click()
         lk_new.value.wait_for_load_state()
-        check('link: a press opens it in a new tab that knows nothing of this one', lk_new.value.url == f'{BASE}/icon.svg' and pg_b.url == lk_at
+        check('link: confirmed, it opens in a new tab that knows nothing of this one', lk_new.value.url == f'{BASE}/icon.svg' and pg_b.url == lk_at
+              and lk_new.value.evaluate('[window.opener, document.referrer]') == [None, ''] and lk_ask.count() == 0, lk_new.value.url)
+        lk_new.value.close()
+
+        ctx_b.route(re.compile(r'^https?://(docs\.example\.com|192\.0\.2\.7)/'), lambda r: r.fulfill(content_type='text/html', body='<title>there</title>'))
+        pg_a.locator('.composer textarea').fill('https://docs.example.com/one https://docs.example.com/two http://192.0.2.7/login')
+        pg_a.locator('.composer textarea').press('Enter')
+        lk_s = pg_b.locator('.msg .bubble', has_text='docs.example.com').locator('a')
+        poll(lambda: lk_s.count() == 3, 20)
+        lk_s.nth(2).click()
+        lk_ask.locator('.link-doubt.grave').wait_for()
+        check('link: an address with something against it says so and is not one to let through',
+              lk_ask.locator('.link-trust').count() == 0 and lk_ask.locator('button.danger').inner_text() == 'Open it anyway', lk_ask.inner_text())
+        lk_ask.locator('button', has_text='Cancel').click()
+        lk_s.nth(0).click()
+        lk_ask.wait_for()
+        check('link: the site itself stands out from what comes before it', lk_ask.locator('.link-site strong').inner_text() == 'example.com', lk_ask.inner_text())
+        lk_ask.locator('.link-trust input').check()
+        with ctx_b.expect_page(timeout=10000) as lk_new:
+            lk_yes.click()
+        lk_new.value.close()
+        with ctx_b.expect_page(timeout=10000) as lk_new:
+            lk_s.nth(1).click()
+        lk_new.value.wait_for_load_state()
+        check('link: a site let through opens at the press from then on', lk_new.value.url == 'https://docs.example.com/two' and lk_ask.count() == 0
               and lk_new.value.evaluate('[window.opener, document.referrer]') == [None, ''], lk_new.value.url)
         lk_new.value.close()
+        ctx_b.unroute(re.compile(r'^https?://(docs\.example\.com|192\.0\.2\.7)/'))
 
         # An interrupted transfer has to terminate and say so. A half-file held with no
         # card and no error still occupies a slot against the sixteen-file ceiling, and

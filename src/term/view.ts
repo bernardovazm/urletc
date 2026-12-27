@@ -27,6 +27,7 @@ import * as core from '../p2p/term-core.mjs'
 import type { TermChannel } from '../p2p/term-core.mjs'
 import { icon } from '../shell/icons'
 import { trackKeyboardInset } from '../shell/kb-inset'
+import { openLink } from '../shell/open-link'
 import { button, el, setLabel, waitingText, type Label } from '../shell/ui'
 import { deviceKey, touch } from './device'
 import { openScreens, type OpenScreen } from './screens'
@@ -282,7 +283,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     theme: { background: '#060707', foreground: '#e8e8e8', cursor: '#ffffff' },
     linkHandler: {
       allowNonHttpProtocols: false,
-      activate: (_e, uri) => openLink(uri),
+      activate: (_e, uri) => followLink(uri),
     },
   })
   const fit = new FitAddon()
@@ -392,7 +393,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     if (agentPeer) send(core.F.RESIZE, core.encodeSize(term.cols, term.rows))
   }
 
-  function openLink(uri: string): void {
+  function followLink(uri: string): void {
     let u: URL
     try {
       u = new URL(uri)
@@ -405,8 +406,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
       note.textContent = t('A link to urletc printed in the terminal was not opened.')
       return
     }
-    if ((u.protocol === 'https:' || u.protocol === 'http:') && confirm(t('Open this link from the terminal?\n\n{host}\n{href}', { host: u.host, href: u.href })))
-      window.open(u.href, '_blank', 'noopener,noreferrer')
+    if (u.protocol === 'https:' || u.protocol === 'http:') void openLink(u.href, t('Open this link from the terminal?'))
   }
 
   // A hello whose key exchange WebCrypto refuses (deriveBits throws on a small-order X25519

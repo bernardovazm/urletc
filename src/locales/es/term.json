@@ -30,7 +30,6 @@
   "{name} here is not the computer this device opened under that name before.": "{name} aquí no es la computadora que este dispositivo abrió antes con ese nombre.",
   "If urletc was installed again there, open it from this room's list, which asks before trusting it.": "Si urletc se instaló de nuevo allí, ábrela desde la lista de esta sala, que pregunta antes de confiar en ella.",
   "A link to urletc printed in the terminal was not opened.": "No se abrió un enlace a urletc que apareció en la terminal.",
-  "Open this link from the terminal?\n\n{host}\n{href}": "¿Abrir este enlace de la terminal?\n\n{host}\n{href}",
   "Two computers answer to {name} in this room: use the link with its id.": "Dos computadoras responden como {name} en esta sala: usa el enlace con su id.",
   "This room's list has a link for each, under Copy link.": "La lista de esta sala tiene un enlace para cada una, en Copiar enlace.",
   "The password is 12 letters and digits.": "La contraseña tiene 12 letras y dígitos.",
@@ -147,5 +146,6 @@
   "Waiting for what this page already runs on this computer…": "Esperando lo que esta página ya ejecuta en este equipo…",
   "Allow device {mark} in the urletc window on this computer to share its sound.": "Permite el dispositivo {mark} en la ventana de urletc de este equipo para compartir su sonido.",
   "This browser could not play the sound of this computer.": "Este navegador no pudo reproducir el sonido de este equipo.",
-  "In a tab of its own it opens at once.": "En una pestaña propia se abre al instante."
+  "In a tab of its own it opens at once.": "En una pestaña propia se abre al instante.",
+  "Open this link from the terminal?": "¿Abrir este enlace de la terminal?"
 }

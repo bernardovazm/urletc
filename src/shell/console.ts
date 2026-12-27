@@ -104,6 +104,7 @@ import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
 import { trackKeyboardInset } from './kb-inset'
 import { linked } from './links'
+import { readSites } from './open-link'
 import { openMic, warmMic, type MicLine, type MicOptions } from './mic'
 import { micFill, micLevel } from './mic-level'
 import { micSettings } from './mic-settings'
@@ -6566,6 +6567,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // the Connect modal because it only concerns paired devices; the sidebar carries the
   // roster plus the two controls above it, collapsed by default everywhere (the people
   // button opens it).
+  void readSites()
   let sidebarOpen = (await getItem<boolean>('sidebar-open')) ?? false
   const setSidebarOpen = (v: boolean) => {
     sidebarOpen = v

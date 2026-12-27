@@ -2029,7 +2029,7 @@ heard at once on the stream that is out, with nothing published again.
   with their names on hover. Removing a device from the roster takes two presses within 3 s; the
   refresh button at the top of the people panel forgets removals, leaves every room, reconnects
   the rendezvous sockets and joins again.
-- **Links:** an address in a message opens in a new tab (`src/shell/links.ts`), also one typed
+- **Links:** an address in a message is a link (`src/shell/links.ts`), also one typed
   without `https://` where its ending makes it plain (`globo.com`, `www.usp.br`, `wa.me/...`). The
   address itself is what shows, so it has to lead where it reads. One stays text when it has a user
   name in it, or a host with anything but digits, dots, hyphens and the letters of western European
@@ -2039,6 +2039,13 @@ heard at once on the stream that is out, with nothing published again.
   or opens a persistent room or a terminal stays text too, or a stranger's message would do it at
   one press. What an AI answered follows the same rules, since a sender says by itself that a
   message is one.
+  Pressing one opens nothing yet (`src/shell/open-link.ts`): a dialog shows the site in bold, the
+  whole address, what `url-safety` finds against it and whether a blocklist has it, and only then
+  opens a new tab. It covers a press by mistake, so Cancel has the focus, and the button that opens
+  is off for the first 0.7 s and again when a warning arrives, against the second press of a double
+  one. A site can be let through from there, per host, unless something speaks against the address or
+  it is urletc itself; Settings lists those sites and takes them back. Links printed in a terminal
+  ask the same way.
 - **Finding things:** an empty feed offers Share my screen, Join with a code and See the tools;
   on a phone (`pointer: coarse`) joining comes first and sharing is left to the message box's
   button. Above them stand this device's name and the room's code, changed by typing over them;

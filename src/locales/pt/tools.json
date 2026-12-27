@@ -733,5 +733,8 @@
   "Take {label} off the top bar": "Tirar {label} da barra superior",
   "Put {label} on the top bar: one press copies a new one": "Colocar {label} na barra superior: um clique copia um valor novo",
   "Pin {label}": "Fixar {label}",
-  "A link to urletc itself.": "Um link do próprio urletc."
+  "A link to urletc itself.": "Um link do próprio urletc.",
+  "Links": "Links",
+  "Links to these sites open without asking.": "Links destes sites abrem sem perguntar.",
+  "Ask again before opening links to {site}": "Voltar a perguntar antes de abrir links de {site}"
 }

@@ -414,6 +414,36 @@ label.row > span {
   padding-inline: 0;
   padding-top: 0.75rem;
 }
+/* The question before a link opens: the site in plain sight, the whole address under it. */
+.modal.link-ask {
+  max-width: 30rem;
+}
+.link-site {
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+.link-full {
+  max-height: 6rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.link-doubt {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+.link-doubt svg {
+  flex: none;
+  margin-top: 0.2em;
+}
+.link-doubt.grave svg,
+.link-doubt.grave strong {
+  color: var(--danger);
+}
+.link-trust span,
+.link-let span {
+  overflow-wrap: anywhere;
+}
 .topbar button.armed {
   color: var(--bg);
   background: var(--danger);

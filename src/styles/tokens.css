@@ -414,8 +414,8 @@ label.row > span {
   padding-inline: 0;
   padding-top: 0.75rem;
 }
-/* Private messages and calls: a window of its own over the page's corner, with a stronger edge than a
-   card, so it is not taken for a part of the room. */
+/* A private call: a box of its own over the page's corner, with a stronger edge than a card, so it is
+   not taken for a part of the room. */
 .direct {
   position: fixed;
   inset: auto 1rem calc(1rem + var(--kb-inset, 0px)) auto;
@@ -429,8 +429,7 @@ label.row > span {
 .direct .hidden {
   display: none;
 }
-.direct > div,
-.direct > section {
+.direct > div {
   padding: 0.7rem;
   background: var(--surface);
   border: 1px solid var(--field-border);
@@ -496,50 +495,6 @@ label.row > span {
 .direct-own {
   width: 6rem;
 }
-.direct-talk {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  height: 30rem;
-  min-height: 0;
-}
-.direct-head,
-.direct-box {
-  flex-wrap: nowrap;
-}
-.direct-box textarea {
-  flex: 1;
-  min-width: 0;
-  max-height: 8rem;
-  resize: none;
-}
-.direct-feed {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 0.6rem;
-  min-height: 4rem;
-  overflow: auto;
-}
-.direct-note {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  align-items: flex-start;
-  max-width: 90%;
-}
-.direct-note.me {
-  align-items: flex-end;
-  align-self: flex-end;
-}
-.direct-note .bubble {
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-.direct-note img.preview {
-  max-width: 100%;
-  max-height: 14rem;
-}
 .direct-file {
   display: flex;
   flex-wrap: wrap;
@@ -548,41 +503,149 @@ label.row > span {
 .direct-at {
   gap: 0.35rem;
 }
-.direct-note.me .direct-at {
-  flex-direction: row-reverse;
-}
-/* Seen when the message is pointed at or reached by keyboard; always there on a phone. */
-@media (hover: hover) {
-  .direct-copy {
-    opacity: 0;
-  }
-  .direct-note:hover .direct-copy,
-  .direct-copy:focus-visible {
-    opacity: 1;
-  }
-}
-.direct-event {
-  align-self: center;
-  text-align: center;
-}
 .direct-twin,
-.direct-event.missed {
+.sys.missed {
   color: var(--warn);
+}
+/* Private messages, in the feed beside the room's: an edge in place of a filled ground, so that what the
+   room did not get is told apart at a glance. The message box takes the same edge while it is for
+   chosen people. */
+.msg.private .bubble,
+.msg.me.private .bubble {
+  color: var(--fg);
+  background: transparent;
+  border: 1px dashed var(--field-border);
+}
+.msg.private .who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.5rem;
+  align-items: center;
+}
+.msg.private .only {
+  display: inline-flex;
+  gap: 0.25rem;
+  align-items: center;
+  color: var(--fg-dim);
+}
+.msg.private .direct-at > button {
+  padding: 0.15rem 0.45rem;
+}
+.direct-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  max-height: 22rem;
+  overflow: auto;
+}
+.composer:has(.to-bar.only) {
+  border-style: dashed;
+}
+.to-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.1rem 0.2rem 0.4rem;
+  margin-bottom: 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.to-bar.hidden {
+  display: none;
+}
+.to-row {
+  gap: 0.4rem;
+  align-items: center;
+}
+.to-row > .ico {
+  flex: none;
+}
+.to-names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.4rem;
+  align-items: center;
+  min-width: 0;
+}
+.to-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 14rem;
+}
+.to-chip > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.to-chip:not(:only-of-type) {
+  padding-inline-start: 0.4rem;
+  border: 1px solid var(--border-strong);
+}
+.to-row button,
+.to-ask button {
+  padding: 0.25rem 0.5rem;
+}
+.to-warn {
+  color: var(--fg-dim);
+}
+.to-ask {
+  gap: 0.4rem 0.5rem;
+  padding: 0.4rem;
+  background: var(--surface-2);
+}
+.to-ask > span {
+  flex: 1 1 100%;
+}
+.composer .bar .to-btn {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+  max-width: 13rem;
+  padding: 0.35rem 0.5rem;
+  white-space: nowrap;
+}
+.composer .bar .to-btn.hidden {
+  display: none;
+}
+.composer .bar .to-btn > .lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer .bar .to-btn.on {
+  border-color: var(--fg-dim);
+}
+.composer .bar .to-btn + button.primary {
+  margin-left: 0.2rem;
+}
+.to-menu {
+  width: max-content;
+  max-width: min(24rem, calc(100vw - 1rem));
+}
+.to-menu > button {
+  gap: 0.5rem;
+  border-color: transparent;
+}
+.to-menu > button > .ico {
+  flex: none;
+  visibility: hidden;
+}
+.to-menu > button[aria-checked='true'] > .ico {
+  visibility: visible;
+}
+.to-menu > button > .name {
+  flex: 1;
+  min-width: 0;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: start;
+  white-space: nowrap;
+}
+.only-mark {
+  margin-inline-end: 0.25rem;
 }
 .direct-menu .armed {
   color: var(--bg);
   background: var(--danger);
-}
-.direct-held {
-  gap: 0.25rem;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-.direct-toast {
-  display: flex;
-  gap: 0.75rem;
-  align-items: center;
-  justify-content: space-between;
 }
 .roster-toggle.news {
   position: relative;
@@ -606,6 +669,10 @@ label.row > span {
   text-align: center;
   background: var(--fg);
   border-radius: 1em;
+}
+.direct-row[aria-pressed='true'],
+.peer button.private[aria-pressed='true'] {
+  border-color: var(--fg-dim);
 }
 .direct-row {
   display: flex;
@@ -640,20 +707,18 @@ label.row > span {
     right: calc(var(--direct-w) + var(--sidebar-w) + 1rem);
   }
 }
-@media (max-width: 1199px) {
-  body:has(.direct-talk:not(.hidden)) #toasts {
-    top: 4rem;
-    bottom: auto;
-  }
-}
 @media (max-width: 640px) {
   .direct {
     inset: auto 0 var(--kb-inset, 0px) 0;
     width: 100%;
     max-height: calc(100dvh - 3rem);
   }
-  .direct-talk {
-    height: min(34rem, 75dvh);
+  .composer .bar .to-btn > .lbl {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }
 /* The question before a link opens: the site in plain sight, the whole address under it. */
@@ -1813,7 +1878,7 @@ button.icon.on {
 }
 @media not all and (min-width: 1000px) and (min-aspect-ratio: 5/4) {
   :root.stage-max .feed,
-  :root.stage-max .composer :is(textarea, .tray, .ai-slot),
+  :root.stage-max .composer :is(textarea, .tray, .to-slot, .ai-slot),
   :root.stage-max .composer .bar > :not(.live-toggle),
   :root.stage-max .composer-wrap:not(:has(.live-toggle:not(.hidden))) {
     display: none;
@@ -1865,6 +1930,13 @@ button.icon.on {
     width: auto;
     padding: 0.35rem 0.45rem;
   }
+  :root.stage-max .composer .bar .to-btn > .lbl {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
   /* Send, the microphone, a file and your live mic and camera toggles stay; the rest is a
      Shrink away. */
   :root.stage-max .composer .bar > :not(.live-toggle):not(.beside-stage):not(.primary):not(.spacer) {
@@ -1873,7 +1945,7 @@ button.icon.on {
   /* Hide chat leaves what a narrow window does: the stage, and under it the toggles of your own
      live mic or camera. */
   :root.stage-max.chat-off .feed,
-  :root.stage-max.chat-off .composer :is(textarea, .tray, .ai-slot),
+  :root.stage-max.chat-off .composer :is(textarea, .tray, .to-slot, .ai-slot),
   :root.stage-max.chat-off .composer .bar > :not(.live-toggle),
   :root.stage-max.chat-off .composer-wrap:not(:has(.live-toggle:not(.hidden))) {
     display: none;

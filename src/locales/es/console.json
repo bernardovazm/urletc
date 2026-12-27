@@ -682,5 +682,29 @@
   "Send it and its answers to everyone connected": "Enviar la pregunta y las respuestas a todos los conectados",
   "A routine is asked while urletc is open in this browser, in the room it was made in. One missed meanwhile is asked once when the room is open again.": "Una rutina se pregunta mientras urletc está abierto en este navegador, en la sala en la que se creó. Si pierde una hora, se pregunta una vez cuando la sala vuelva a abrirse.",
   "Commands in the answers:": "Comandos en las respuestas:",
-  "Routines: ask something again at set times": "Rutinas: preguntar algo de nuevo a horas fijas"
+  "Routines: ask something again at set times": "Rutinas: preguntar algo de nuevo a horas fijas",
+  "Everyone": "Todos",
+  "{names} is not here now": "{names} no está aquí ahora",
+  "{names}, nearby, can get messages and files, not your voice or a picture. Join a room together first.": "{names}, cerca de ti, puede recibir mensajes y archivos, pero no tu voz ni imagen. Entren primero en la misma sala.",
+  "{name} speaks or shows something only to some of you now, and you are one of them.": "{name} ahora habla o muestra algo solo a algunas personas, y tú eres una de ellas.",
+  "{name} speaks to everyone again.": "{name} vuelve a hablar para todos.",
+  "Only for some": "Solo para algunas personas",
+  "Only {name}": "Solo {name}",
+  "Only {names} get it.": "Solo {names} lo recibe.",
+  "Only {names} hear you.": "Solo {names} te oye.",
+  "Only {n} people": {
+    "one": "Solo {n} persona",
+    "other": "Solo {n} personas"
+  },
+  "Only to {names}": "Solo para {names}",
+  "Only you, and whoever else they chose, get this": "Solo tú, y quien más haya elegido esa persona, recibe esto",
+  "Private messages, not here now": "Mensajes privados, quienes no están aquí ahora",
+  "Send only to {names} (Enter)": "Enviar solo a {names} (Enter)",
+  "Share your screen only with {names}": "Compartir tu pantalla solo con {names}",
+  "Show your camera only to {names}": "Mostrar tu cámara solo a {names}",
+  "Speak only to {names}": "Hablar solo a {names}",
+  "To: {who}. Choose who gets it": "Para: {who}. Elegir quién lo recibe",
+  "Write only to {who}, or call them": "Escribir solo a {who}, o llamar",
+  "Write to everyone again": "Volver a escribir a todos",
+  "{name} speaks only to others now.": "{name} ahora habla solo a otras personas."
 }

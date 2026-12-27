@@ -106,7 +106,8 @@ import { button, copyText, el, openModal, setLabel, toast, waitingText, type Lab
 import { trackKeyboardInset } from './kb-inset'
 import { linked } from './links'
 import { readSites } from './open-link'
-import type { Direct, DirectHost, Person } from './direct/window'
+import type { Direct } from './direct/private'
+import { keptTo, type DirectHost, type Person, type Who } from './direct/host'
 import { holdScreen, onCallElsewhere, onScreenElsewhere } from './direct/lock'
 import { openMic, warmMic, type MicLine, type MicOptions } from './mic'
 import { micFill, micLevel } from './mic-level'
@@ -328,6 +329,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const soundSyncs = new Set<() => void>() // the roster's sound controls, which follow those on the pictures
   const pendingStreams = new Map<string, Array<[MediaStream, unknown]>>()
   const localStreams = new Map<MediaStream, StreamMeta>() // own published streams and their metadata
+  // Whom a camera or a screen of this device goes to, where that is not the room, and who alone hears
+  // its microphone (ARCHITECTURE 5.10).
+  const localTo = new Map<MediaStream, readonly Who[]>()
+  let voiceTo: readonly Who[] = []
   const micLines = new Map<MediaStream, MicLine>() // what is done to the microphone in them
 
   // Chromeless stage view for OBS/scenes: #/stage/<code> renders only the video stage,
@@ -762,6 +767,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const copyCard = (node: HTMLElement): void => {
     const img = node.querySelector<HTMLImageElement>('img.preview')
     const text = cardText(node)
+    // What is private stays off the clipboard's own card, which reads it as this page gets the focus.
+    if ('private' in node.dataset) return text ? void copyText(text, directHost.copy) : toast(tr('Nothing to copy'))
     if (img?.complete && img.naturalWidth && typeof ClipboardItem === 'function') {
       const parts: Record<string, Promise<Blob>> = { 'image/png': imagePng(img) }
       const read = outputs(node)[0]?.textContent
@@ -787,7 +794,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const trimmable = (wrap: Element) => {
     const node = wrap.firstElementChild
     if (!node) return false
-    if (node.matches('.msg')) return !node.hasAttribute('data-log-order')
+    if (node.matches('.msg')) return !node.hasAttribute('data-log-order') && !node.querySelector('.direct-file')
     return node.matches('.sys') && !node.querySelector('button, a, input')
   }
   // Once per burst: a room history adds hundreds of cards in one go.
@@ -948,6 +955,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       text: now.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }),
     })
     return addCard(el('div', { class: 'sys' }, [...(ico ? [icon(ico)] : []), t, ...(place ? [' ', time] : [])]), undefined, place)
+  }
+  /** One about what is for chosen people, which the AI is not to read. */
+  const privateSys = (...a: Parameters<typeof sys>) => {
+    const item = sys(...a)
+    item.firstElementChild?.setAttribute('data-private', '')
+    return item
   }
   // Join and leave lines are kept to the last two per identity key: a phone or a tab
   // rejoining a room every few minutes added two lines per visit to a tab nobody was
@@ -1437,6 +1450,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   let onStatus: (connected: number) => void = () => {}
   let peopleBtn: HTMLElement | null = null
   let direct: Direct | null = null // private messages and calls, once there was one
+  // Whom the message box was for before the page was loaded again. It is for them, and nothing goes,
+  // until the rest is there.
+  const boxWasFor: readonly Who[] = p2pReady && !stageView && !logView ? keptTo() : []
+  const boxFor = (): readonly Who[] => direct?.to() ?? boxWasFor
   let callElsewhere = false // another tab of this browser is in a private call
   let screenElsewhere = false // another tab of it shares a screen
   const updateStatus = () => {
@@ -1557,6 +1574,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   /** The mute and the volume of a device's voice, or of what its screens play. */
+  const onlyMark = () =>
+    el('span', { class: 'only-mark', role: 'img', 'aria-label': tr('Only for some'), title: tr('Only you, and whoever else they chose, get this') }, [icon(Lock, 'xs')])
   const soundLine = (peerId: string, sound: Sound): HTMLElement => {
     const label = sourceLabel(peerId, sound === 'screen' ? 'screen' : 'mic')
     const all = () => soundsOf(peerId, sound)
@@ -1583,7 +1602,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     sync()
     soundSyncs.add(sync)
-    return el('div', { class: 'sound' }, [mute, el('span', { class: 'small', text: sound === 'screen' ? tr('Screen') : tr('Voice') }), slider])
+    const few = stageTiles.some((x) => x.peerId === peerId && soundOfKind(x.kind) === sound && onlyForSome.has(x.id))
+    return el('div', { class: 'sound' }, [mute, el('span', { class: 'small' }, [...(few ? [onlyMark()] : []), sound === 'screen' ? tr('Screen') : tr('Voice')]), slider])
   }
 
   const peerRow = (p: RosterPeer, tier: Tier) => {
@@ -1604,8 +1624,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           : button(icon(LinkIcon), () => void invitePeer(p), 'icon sm', tr('Connect to {who}: send them your room code so you can message', { who })),
       )
     }
-    if (p.ready && MEDIA_TIERS.includes(tier) && p.pubKeyHex !== ownKeyHex && !stageView)
-      ctl.append(privateButton(p.pubKeyHex, tr('Write to {who} or call them in private', { who })))
+    if (p.ready && BROADCAST_TIERS.includes(tier) && p.pubKeyHex !== ownKeyHex && !stageView) ctl.append(privateButton(p.pubKeyHex, who))
     if (p.ready && p.pubKeyHex && !isVerified) ctl.append(button(icon(ShieldCheck), () => verifyPeer(p), 'icon sm', tr('Verify {who} by comparing safety numbers', { who })))
     if (p.deviceId) ctl.append(dropButton(p, tier, who))
     const [word, cls] = peerState(p, tier, pending)
@@ -1636,12 +1655,29 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   const unreadMark = (n: number): HTMLElement[] => (n ? [el('span', { class: 'unread', text: n > 9 ? '9+' : String(n), title: trp(n, '{n} new', '{n} new') })] : [])
-  const privateButton = (key: string, title: string) =>
-    button([icon(MessageSquareLock), ...unreadMark(watched() ? 0 : (direct?.unread(key) ?? 0))], () => withDirect((d) => d.open(key)), 'icon sm private', title)
+  /** Makes the message box that person's alone, or everybody's again. */
+  const writeTo = (key: string, on: boolean) =>
+    withDirect((d) => {
+      d.pick(on ? [key] : [])
+      if (matchMedia('(max-width: 820px)').matches) setSidebarOpen(false) // it lies over the box there
+      focusBox()
+    })
+  const privateButton = (key: string, who: string) => {
+    const on = boxFor().length === 1 && boxFor()[0].key === key
+    const b = button(
+      [icon(MessageSquareLock), ...unreadMark(watched() ? 0 : (direct?.unread(key) ?? 0))],
+      () => writeTo(key, !on),
+      'icon sm private',
+      on ? tr('Write to everyone again') : tr('Write only to {who}, or call them', { who }),
+    )
+    b.setAttribute('aria-pressed', String(on))
+    return b
+  }
   let privateOpen = true
-  /** The conversations there are, also with people who are in no room now. */
-  const privateRows = (): HTMLElement[] => {
-    const heads = (direct?.heads() ?? []).slice(0, 12)
+  /** The conversations with people who are in none of the rows below. */
+  const privateRows = (merged: ReturnType<typeof mergedPeers>): HTMLElement[] => {
+    const listed = new Set(merged.filter((x) => x.peer.ready && BROADCAST_TIERS.includes(x.tier)).map((x) => x.peer.pubKeyHex))
+    const heads = (direct?.heads() ?? []).filter((h) => !listed.has(h.key)).slice(0, 12)
     if (!heads.length) return []
     // Whoever watches this screen would read who talks to whom.
     const hide = watched()
@@ -1649,18 +1685,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     group.open = privateOpen && !hide
     group.addEventListener('toggle', () => void (hide || (privateOpen = group.open)))
     group.append(
-      el('summary', { class: 'group-label' }, [icon(ChevronRight, 'xs'), tr('Private messages'), ...unreadMark(heads.reduce((n, h) => n + h.unread, 0))]),
+      el('summary', { class: 'group-label' }, [icon(ChevronRight, 'xs'), tr('Private messages, not here now'), ...unreadMark(heads.reduce((n, h) => n + h.unread, 0))]),
       ...heads.map((h) => {
-        const here = privatePeople().some((p) => p.key === h.key)
-        return button(
-          [
-            el('span', { class: `dot${here ? ' ok' : ''}`, title: here ? tr('connected') : tr('In no room with you now') }),
-            el('span', { class: 'name', text: h.name }),
-            ...unreadMark(h.unread),
-          ],
-          () => withDirect((d) => d.open(h.key)),
+        const on = boxFor().length === 1 && boxFor()[0].key === h.key
+        const b = button(
+          [el('span', { class: 'dot' }), el('span', { class: 'name', text: h.name }), ...unreadMark(h.unread)],
+          () => writeTo(h.key, !on),
           'ghost small direct-row',
+          tr('In no room with you now'),
         )
+        b.setAttribute('aria-pressed', String(on))
+        return b
       }),
     )
     return [group]
@@ -1695,7 +1730,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       return
     }
     const merged = mergedPeers()
-    peersBox.append(...privateRows())
+    peersBox.append(...privateRows(merged))
     for (const tier of TIER_ORDER) {
       if (!sessions.has(tier)) continue
       const rows = merged.filter((x) => x.tier === tier)
@@ -2158,12 +2193,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }),
     )
     syncSend()
+    boxHolds()
   }
   const hold = (w: Held) => {
     if (isPicture(w.file)) {
       w.card?.remove() // not sent after all
       w.card = undefined
-    } else if (!w.card?.isConnected) return
+    } else if (w.card && !w.card.isConnected) return
     waiting.add(w)
     renderTray()
   }
@@ -2185,6 +2221,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     for (const w of held) {
       letGo(w)
       queued.add(w)
+      if (!isPicture(w.file) && !w.card) fileInFeed(w)
       if (w.line) w.line.textContent = tr('Sending...')
       if (isPicture(w.file) && !shown) w.card = addCard(pictureMsg(w.file, w.name, w.sent ?? null), () => dropHeld(w))
     }
@@ -2322,6 +2359,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // What each remote screen shows, by tile id, as the page that shares it says (session.ts), which
   // can be before the stream itself is here.
   const sharedScreens = new Map<string, SharedScreen>()
+  // What comes from others for chosen people only, by peer and stream, and the line that said so.
+  const onlyForSome = new Set<string>()
+  const leftOut = new Set<string>() // those that did, and now go to others
+  const onlyLines = new Map<string, HTMLElement>()
+  const MAX_ONLY = 100
   const controlSubs = new Set<() => void>()
   // The sound of a whole screen from the urletc on this computer, which leaves programs out
   // (pc-sound.ts). One share has it, since the computer has one sound.
@@ -2565,13 +2607,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** Every ready device on a tier that carries media: what your own sources go to. Removing a
    *  device from the list stops what it sends here, not what this device sends it, so it
    *  counts. One device reachable on two tiers counts once. */
-  const audience = (): string[] => {
+  const audience = (stream: MediaStream, kind: SourceKind): string[] => {
     const seen = new Set<string>()
     const names: string[] = []
+    const only = localTo.get(stream) ?? (kind === 'mic' ? voiceTo : [])
     for (const tier of MEDIA_TIERS)
       for (const p of rosters.get(tier) ?? []) {
         const k = p.pubKeyHex || p.peerId
-        if (!p.ready || seen.has(k)) continue
+        if (!p.ready || seen.has(k) || (only.length && !only.some((w) => w.key === k))) continue
         seen.add(k)
         names.push(peerLabel(p, tier))
       }
@@ -2598,7 +2641,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   ])
   tilesHead.after(stageInvite)
   const syncStageInvite = () =>
-    stageInvite.classList.toggle('hidden', !localStreams.size || offline || stageView || mergedPeers().some((x) => x.peer.ready && MEDIA_TIERS.includes(x.tier)))
+    stageInvite.classList.toggle(
+      'hidden',
+      !localStreams.size || localTo.size > 0 || offline || stageView || mergedPeers().some((x) => x.peer.ready && MEDIA_TIERS.includes(x.tier)),
+    )
 
   // ---------- how loud others are ----------
   // Someone's voice and what their screen plays are set apart: a game is turned down so that its
@@ -2862,9 +2908,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
             return
           }
           built = true
-          const names = audience()
+          const names = audience(opts.stream, opts.kind)
+          const chosen = localTo.has(opts.stream) || (opts.kind === 'mic' && voiceTo.length > 0)
           if (opts.kind === 'screen') countGot(opts.stream, names.length > 0)
-          reach.replaceChildren(icon(Eye, 'xs'), String(names.length))
+          reach.replaceChildren(icon(chosen ? Lock : Eye, 'xs'), chosen && names.length ? listOf(names) : String(names.length))
           reach.title = names.length
             ? tr('Goes to {names}. Devices other than yours show it covered until they press Show.', {
                 names: new Intl.ListFormat(locale(), { type: 'conjunction' }).format(names),
@@ -2882,6 +2929,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       relabelers.push(() =>
         plate.replaceChildren(
           icon(labelIcon(opts.kind), 'xs'),
+          ...(onlyForSome.has(tile.id) ? [onlyMark()] : []),
           opts.peerId === null ? tr('{label} (you)', { label: tile.label }) : withSound() ? tr('{label} · sound', { label: tile.label }) : tile.label,
         ),
       )
@@ -3343,7 +3391,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const privatePeople = (): Person[] => {
     const seen = new Set<string>()
     const out: Person[] = []
-    for (const tier of MEDIA_TIERS)
+    for (const tier of BROADCAST_TIERS)
       for (const p of rosters.get(tier) ?? []) {
         if (!p.ready || seen.has(p.peerId) || dropped.has(p.deviceId) || p.pubKeyHex === ownKeyHex) continue
         seen.add(p.peerId)
@@ -3356,6 +3404,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           verified: verified.has(p.pubKeyHex),
           own: (rosters.get('personal') ?? []).some((x) => x.pubKeyHex === p.pubKeyHex),
           can: !!p.direct,
+          calls: MEDIA_TIERS.includes(tier),
         })
       }
     return out
@@ -3363,7 +3412,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const directHost: DirectHost = {
     people: privatePeople,
     send: (to, m) => sessions.get(to.via as Tier)?.sendDirect(to, m) ?? Promise.resolve(false),
-    sendFile: async (to, file, id) => !!(await sessions.get(to.via as Tier)?.sendFile(file, undefined, { ...to, id }))?.length,
+    sendFile: async (to, file, id, others) => !!(await sessions.get(to.via as Tier)?.sendFile(file, undefined, { key: to.key, peerId: to.peerId, id, ...others }))?.length,
     publish: (to, stream, meta) => void sessions.get(to.via as Tier)?.addMedia(stream, meta, to),
     swap: (to, stream, old, track) => sessions.get(to.via as Tier)?.swapSound(stream, old, track),
     unpublish: (to, stream) => sessions.get(to.via as Tier)?.removeMedia(stream),
@@ -3379,6 +3428,22 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       peopleBtn?.classList.toggle('news', n > 0)
     },
     attention: markActivity,
+    myName: () => displayName,
+    card: (node, quiet, gone) => addCard(node, (closed) => gone(!!closed), quiet ? 'quiet' : 'bottom'),
+    fold: collapsibleCard,
+    keepEnd: keepBottom,
+    reading: () => document.visibilityState === 'visible' && document.hasFocus() && feed.clientHeight > 0 && !watched(),
+    arrived(says) {
+      announce(says)
+      arrived()
+    },
+    toChanged: () => syncTo(),
+    resend: () => send(),
+    focusBox: () => focusBox(),
+    place: (menu, at) => placeMenu(menu, at.getBoundingClientRect()),
+    micOpen: () => !inPrivate() && roomVoices().length > 0,
+    heardBy: () => (roomVoices().length ? voiceTo : []),
+    hearMe,
     async copy(text) {
       await navigator.clipboard.writeText(text)
       lastClipboardSig = clipboardSignature(await readClipboardIfGranted())
@@ -3388,20 +3453,41 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** In the order they came, also while the window is still loading. */
   const withDirect = (then: (d: Direct) => void): void => {
     if (direct) return then(direct)
-    directRun ??= import('./direct/window').then((m) => m.mountDirect(directHost)).then((d) => (direct = d))
+    directRun ??= import('./direct/private')
+      .then((m) => m.mountPrivate(directHost, [...boxWasFor]))
+      .then((d) => {
+        direct = d
+        toSlot.append(d.bar)
+        boxHolds()
+        syncTo()
+        directHost.changed()
+        return d
+      })
     void directRun.then(then, () => {
       directRun = null
       toast(tr('Private messages could not be loaded. Reload the page and try again.'))
     })
   }
   const inPrivate = () => callElsewhere || !!direct?.inCall()
+  /** The own microphones the room gets, or some of it: not one of a camera that is for few. */
+  const roomVoices = () => [...localStreams].filter(([s, m]) => m.kind !== 'screen' && !localTo.has(s) && s.getAudioTracks().length > 0).map(([s]) => s)
+  const keysOf = (who: readonly Who[]): ReadonlySet<string> | null => (who.length ? new Set(who.map((w) => w.key)) : null)
+  /** Who alone hears the microphone in the rooms, none for everybody. It is a choice of its own: the
+   *  message box being for everybody again does not make the voice so. */
+  function hearMe(by: readonly Who[]): void {
+    voiceTo = by
+    for (const s of mediaTiers()) s.hearMe(keysOf(by))
+    direct?.redraw()
+    syncAudience()
+    syncMediaButtons()
+  }
   const guardTab = () => setTransientGuard(localStreams.size > 0 || !!direct?.inCall())
   /** What is private says less while others watch this screen, which shows every tab. */
   const watched = () => screenElsewhere || localScreens().length > 0
   const screenSeen = () => {
     holdScreen(localScreens().length > 0)
     if (!direct) return
-    direct.peopleChanged()
+    direct.redraw()
     renderRoster()
   }
   const ROOM_MIC_OFF = () => tr('The microphone of the room stays off while you are in a private call.')
@@ -3574,6 +3660,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     'icon',
     tr('Share your camera and microphone with your room and your paired devices, never with nearby ones'),
   )
+  const screenStart = screenCapture ? button(icon(ScreenShare), () => void startMedia('screen'), 'icon') : null
   micStart.addEventListener('pointerenter', () => void warmMic())
   const micMore = button(icon(SlidersHorizontal), () => openMicSettings(), 'icon mic-more beside-stage hidden', tr('Microphone settings'))
   const openMicSettings = () => {
@@ -3625,6 +3712,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           ? tr('Mute your microphone')
           : tr('Unmute your microphone')
     camToggle.title = vOn ? tr('Turn your camera off') : tr('Turn your camera on')
+    const only = boxFor()
+    micStart.title = only.length
+      ? tr('Speak only to {names}', { names: listOf(only.map((w) => w.name)) })
+      : tr('Share your microphone with your room and your paired devices, never with nearby ones. It can also caption what you say, on this device')
+    camStart.title = only.length
+      ? tr('Show your camera only to {names}', { names: listOf(only.map((w) => w.name)) })
+      : tr('Share your camera and microphone with your room and your paired devices, never with nearby ones')
+    if (screenStart)
+      screenStart.title = only.length
+        ? tr('Share your screen only with {names}', { names: listOf(only.map((w) => w.name)) })
+        : tr('Share your screen with your room and your paired devices, never with nearby ones')
+    for (const b of [micStart, camStart, screenStart]) b?.setAttribute('aria-label', b.title)
     micToggle.setAttribute('aria-label', micToggle.title)
     camToggle.setAttribute('aria-label', camToggle.title)
     micToggle.setAttribute('aria-pressed', String(!aOn))
@@ -3639,14 +3738,28 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   async function publishLocal(kind: SourceKind, opts: LiveOptions = {}): Promise<void> {
     if (stageView) return // a chromeless stage viewer never publishes
     if (kind !== 'screen' && inPrivate() && !opts.off?.includes('audio')) return toast(ROOM_MIC_OFF(), 5000)
+    // What starts goes to whom the message box is for, and what is only opened anew to whom it went.
+    const here = privatePeople()
+    const near = (w: Who) => here.some((p) => p.key === w.key) && !here.some((p) => p.key === w.key && p.calls)
+    const aims = opts.was ? opts.was.to : boxFor().filter((w) => !near(w))
+    const names = listOf(aims.map((w) => w.name))
+    if (!opts.was && aims.length) opts.again = { to: aims, voice: aims }
+    if (!opts.was && boxFor().length && !aims.some((w) => here.some((p) => p.key === w.key)))
+      return toast(
+        aims.length
+          ? tr('{names} is not here now', { names })
+          : tr('{names}, nearby, can get messages and files, not your voice or a picture. Join a room together first.', { names: listOf(boxFor().map((w) => w.name)) }),
+        6000,
+      )
     const before = stops
     let line: MicLine | null = null
     if (kind !== 'screen') {
       const again = () => {
         if (!line || !localStreams.has(line.stream)) return
         const off = line.stream.getTracks().flatMap((t) => (t.enabled ? [] : [t.kind]))
+        const was = { to: localTo.get(line.stream) ?? [], voice: voiceTo }
         unpublish(line.stream)
-        void startMedia(kind === 'cam' ? 'video' : 'audio', { ...opts, off })
+        void startMedia(kind === 'cam' ? 'video' : 'audio', { ...opts, off, was })
       }
       line = await openMic({ ...opts, onStale: again })
     }
@@ -3663,6 +3776,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // Receivers name a source from their own roster, in their own language. The label on the
     // wire is for a client that shows it as sent: English, naming this device in the third person.
     const meta: StreamMeta = { kind, label: `${displayName}'s ${kind === 'cam' ? 'camera' : kind}` } // i18n-ignore
+    // A microphone goes to the room and is heard by some of it, so that a press can let everyone hear
+    // it. A picture is offered to nobody else.
+    if (kind !== 'mic' && aims.length) localTo.set(stream, aims)
+    else if (kind !== 'screen' && !roomVoices().length) hearMe(opts.was ? opts.was.voice : aims)
     localStreams.set(stream, meta)
     if (kind === 'screen') {
       const kept = await getItem<ShareMode>('share-mode')
@@ -3678,7 +3795,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     guardTab() // a live source dies with the tab, so closing it asks first
     if (kind === 'screen') screenSeen()
     const targets = mediaTiers()
-    for (const s of targets) await s.addMedia(stream, meta)
+    for (const s of targets) await s.addMedia(stream, meta, keysOf(localTo.get(stream) ?? []) ?? undefined)
     const tile = addStageTile({ peerId: null, kind, label: sourceLabel(null, kind), stream, localMuted: true })
     if (kind === 'screen') {
       describeScreens()
@@ -3701,7 +3818,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (!localStreams.has(stream)) return // it ended while the sessions were being offered it
     notifyStage()
     syncMediaButtons()
+    direct?.redraw()
     if (!targets.length) sys(tr('Started locally. Pair a device or share a code to stream it.'))
+    else if (localTo.has(stream)) privateSys(tr('Only {names} get it.', { names }), Lock)
+    else if (kind === 'mic' && voiceTo.length) privateSys(tr('Only {names} hear you.', { names: listOf(voiceTo.map((w) => w.name)) }), Lock)
     else if (sessions.has('nearby')) sys(tr('Only your devices and this room get it, not people nearby.'))
     if (kind !== 'screen' && stream.getAudioTracks().length) void maybeOfferCaptions(stream)
   }
@@ -3891,6 +4011,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   interface LiveOptions extends MicOptions {
     /** The kinds of track that start turned off. */
     off?: string[]
+    /** Whom it went to and who heard the microphone, of one that is opened anew. */
+    was?: { to: readonly Who[]; voice: readonly Who[] }
+    /** Whom it was to go to, for a second try. */
+    again?: LiveOptions['was']
   }
   /** `again` opens anew what was live, as it was. */
   async function startMedia(mode: 'audio' | 'video' | 'screen', again?: LiveOptions) {
@@ -3909,8 +4033,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const kind: SourceKind = mode === 'screen' ? 'screen' : mode === 'video' ? 'cam' : 'mic'
     mediaNote?.remove()
     mediaNote = null
+    const opts: LiveOptions = again ?? { video: mode === 'video' }
     try {
-      await publishLocal(kind, again ?? { video: mode === 'video' })
+      await publishLocal(kind, opts)
     } catch (e) {
       const name = (e as DOMException).name
       // Closing the browser's picker is an answer, not a failure.
@@ -3919,7 +4044,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         el('div', { class: 'sys media-note', role: 'alert' }, [
           icon(TriangleExclamationPoint),
           el('span', { text: mediaErrorText(mode, name) }),
-          button(tr('Try again'), () => void startMedia(mode), 'ghost small'),
+          button(tr('Try again'), () => void startMedia(mode, { ...opts, was: opts.was ?? opts.again }), 'ghost small'),
         ]),
       )
     }
@@ -4068,13 +4193,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  stopping the track: stopping tears the source down, removes it from every session and
    *  forces a fresh getUserMedia with a new stream id on resume, so peers watch you
    *  disappear and come back. Flipping `enabled` keeps the transport and the id; you go
-   *  quiet/black. Returns the new on-state. */
+   *  quiet/black. */
+  let turnedOff = new Set<MediaStreamTrack>() // by the last press that turned some off
   function setLocalEnabled(k: 'audio' | 'video', on: boolean): void {
     if (k === 'audio' && on && inPrivate()) return toast(ROOM_MIC_OFF(), 5000)
-    for (const t of localTracksOf(k)) t.enabled = on
+    const tracks = localTracksOf(k)
+    // What was off before stays off: the room's microphone does not come on with that of a camera
+    // which is for one person.
+    const back = tracks.filter((t) => turnedOff.has(t))
+    if (!on && tracks.some((t) => t.enabled)) turnedOff = new Set([...[...turnedOff].filter((t) => t.kind !== k), ...tracks.filter((t) => t.enabled)])
+    for (const t of tracks) t.enabled = on && (!back.length || back.includes(t))
     if (k === 'audio') {
-      captions?.handle.setEnabled(on)
-      for (const line of micLines.values()) line.mute(!on)
+      const heard = (s: MediaStream) => s.getAudioTracks().some((t) => t.enabled)
+      if (captions) captions.handle.setEnabled(heard(captions.stream))
+      for (const [s, line] of micLines) line.mute(!heard(s))
     }
     syncMediaButtons()
   }
@@ -4089,6 +4221,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (pcSound?.stream === stream) endPcSound(false)
     if (captions?.stream === stream) endCaptions() // its clone would keep the mic open
     localStreams.delete(stream)
+    localTo.delete(stream)
+    if (voiceTo.length && !roomVoices().length) hearMe([])
     micLines.delete(stream)
     void watchOwnScreen()
     guardTab()
@@ -4501,7 +4635,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (m.source === 'builtin' && !byItself) countView(m.id)
     if (!byItself) showFeed()
     // The AI chat is on or off: its links, pins and launcher entry turn it on.
-    if (m.id === 'ask-ai' && m.source === 'builtin') return setAiOpen(true)
+    if (m.id === 'ask-ai' && m.source === 'builtin') return pressAi()
     const isClipboard = m.id === 'clipboard' && m.source === 'builtin'
     if (isClipboard && !byItself) {
       keepClipboardClosed(false)
@@ -4655,18 +4789,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   // The box names who gets what is typed, people nearby above all: they connect by themselves.
   onStatus = (connected) => {
+    syncToButton()
+    const only = boxFor()
     const to = mergedPeers().filter((x) => x.peer.ready && BROADCAST_TIERS.includes(x.tier))
     const near = to.filter((x) => x.tier === 'nearby')
     const rest = to.filter((x) => x.tier !== 'nearby')
     // The AI chat is one more that gets it, or the only one.
     const ai = aiOpen && aiChat ? [aiChat.who()] : []
     const names = (list: typeof to, first: string[] = []) => listOf([...first, ...list.map((x) => nameOf(x.peer.pubKeyHex))])
-    if (aiOpen && !aiChat) ta.placeholder = tr('Ask the AI')
+    if (only.length) ta.placeholder = tr('Only to {names}', { names: listOf(only.map((w) => w.name)) })
+    else if (aiOpen && !aiChat) ta.placeholder = tr('Ask the AI')
     else if (ai.length && (!to.length || !aiChat?.shares())) ta.placeholder = tr('Ask {name} about this page, or anything', { name: ai[0] })
     else if (!p2pReady) ta.placeholder = tr('Type, or / for tools')
     else if (!to.length) ta.placeholder = tr('Message your devices, or type / for tools')
-    // Beside a private window this box must not read like that one, also with one person in the room.
-    else if (direct?.showing()) ta.placeholder = tr('To the whole room: {names}', { names: names(to, ai) })
     else if (near.length && (rest.length || ai.length)) ta.placeholder = tr('Message {names} and, nearby, {others}', { names: names(rest, ai), others: names(near) })
     else if (near.length) ta.placeholder = tr('Message {names} (nearby), or type / for tools', { names: names(near) })
     else if (ai.length) ta.placeholder = tr('Message {names}', { names: names(to, ai) })
@@ -4679,9 +4814,44 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const imgInput = el('input', { type: 'file', accept: 'image/*', multiple: '', class: 'hidden' }) as HTMLInputElement
 
   let asked: string | null = null
+  /** The private half asks before a text goes to more people than it was written for. */
+  const boxHolds = () => direct?.typed(!!ta.value.trim() || waiting.size > 0)
+  const emptied = () => {
+    ta.value = ''
+    autosize()
+    syncSend()
+    boxHolds()
+  }
+  const focusBox = () => {
+    if (composerCollapsed) composerCollapseBtn.click()
+    ta.focus()
+  }
   const send = (e?: Event) => {
     const text = ta.value.trim()
     const held = [...waiting]
+    if ((text || held.length) && !text.startsWith('/')) {
+      if (boxFor().length && !direct) return withDirect(() => send())
+      if (direct?.unsure()) return
+      if (direct && boxFor().length) {
+        if (
+          !direct.send(
+            text,
+            held.map((w) => w.file),
+          )
+        )
+          return
+        for (const w of held) {
+          letGo(w)
+          // Its card says it is only on this device, unless it was read out there.
+          const item = w.card?.closest('.feed-item')
+          if (!item || item.querySelector('.stt-out')) continue
+          removers.get(item)?.()
+          item.remove()
+        }
+        return emptied()
+      }
+      direct?.roomSpoke()
+    } else if (boxFor().length && !text) return
     const found = p2pReady ? chatCodeCandidate(text) : null
     const c = found && found.code !== codeLabel ? found : null
     // Never switch rooms under people who are in the current one: they would lose you
@@ -4695,10 +4865,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (!aiChat?.send(text, held)) return void (asked = text)
       if (aiChat.shares() && reachableCount()) sendHeld(held, true)
       else for (const w of held) letGo(w)
-      ta.value = ''
-      autosize()
-      syncSend()
-      return
+      return emptied()
     }
     if (!text) {
       if (held.length && reachableCount()) sendHeld(held)
@@ -4710,8 +4877,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // keyboard can pick one (focus left in the emptied field reached nothing).
       openTools(text.slice(1).trim(), slashBtn, true)
       const entries = launcher?.querySelectorAll<HTMLElement>('.tool-item > button.tool-open') ?? []
-      ta.value = ''
-      autosize()
+      emptied()
       if (entries.length === 1) entries[0].click()
       return
     }
@@ -4760,15 +4926,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (outbox.length === 1)
         toast(logged ? tr('Saving to the room history. No device is connected right now.') : tr('No one connected. Message queued; sends when a device joins'))
     }
-    ta.value = ''
-    autosize()
+    emptied()
     if (reachable) sendHeld(held)
   }
   // The list opens as soon as "/" is typed and narrows with each letter.
   ta.addEventListener('input', () => {
     autosize()
     syncSend()
-    if (aiOpen) aiChat?.typing()
+    boxHolds()
+    if (aiOpen && !boxFor().length) aiChat?.typing()
     if (/^\/[^/\n]*$/.test(ta.value)) {
       openTools(ta.value.slice(1).trim(), slashBtn, false, composer) // above the box, not over what is typed
       typedLauncher = true
@@ -4798,9 +4964,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       else addCard(pictureMsg(file, held.name, null))
       return
     }
-    const { card, body } = collapsibleCard([el('strong', { text: name }), el('span', { class: 'muted small card-size', text: sizeText(file.size) })])
+    const held: Held = { file, name: name || tr('the file'), press: null }
+    // For chosen people it is over the message box alone: its card has a button that sends it to all.
+    if (!boxFor().length) fileInFeed(held)
+    if (p2pReady || aiOpen) hold(held)
+  }
+  /** The card of a file that is not a picture. */
+  function fileInFeed(held: Held): void {
+    const { file } = held
+    const { card, body } = collapsibleCard([el('strong', { text: shownName(file) }), el('span', { class: 'muted small card-size', text: sizeText(file.size) })])
     const actions = el('div', { class: 'row' })
-    const held: Held = { file, name: name || tr('the file'), card, press: null }
+    held.card = card
     if (isAudioFile(file)) {
       // A voice note or other audio file transcribes on arrival, on this device. The first
       // one asks for the model download; once allowed, later ones start at once.
@@ -4824,16 +4998,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         URL.revokeObjectURL(u)
         dropHeld(held)
       })
-      if (p2pReady || aiOpen) hold(held)
       void runSttInto(file, stt)
       return
-    } else {
-      const sf = sendFileBtn(() => file, held)
-      if (sf) actions.append(sf)
-      body.append(actions)
     }
+    const sf = sendFileBtn(() => file, held)
+    if (sf) actions.append(sf)
+    body.append(actions)
     addCard(card, () => dropHeld(held))
-    if (p2pReady || aiOpen) hold(held)
   }
   /** File names from a paste that carries file locations rather than files: text/uri-list,
    *  or text/plain made only of file:// URIs. At most 10, names only, decoded. */
@@ -4974,12 +5145,41 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     tr('Collapse / expand the message box (the controls stay)'),
   )
   const sendBtn = button(tr('Send'), send, 'primary', tr('Send to every connected device (Enter)'))
+  /** Whom the box is for, beside the button that sends. */
+  const toBtn = button('', () => withDirect((d) => d.openPicker(toBtn)), 'ghost to-btn beside-stage hidden', tr('Choose who gets it'))
+  toBtn.setAttribute('aria-haspopup', 'menu')
+  toBtn.setAttribute('aria-expanded', 'false')
+  const syncToButton = () => {
+    const only = boxFor()
+    const says = !only.length ? tr('Everyone') : only.length === 1 ? tr('Only {name}', { name: only[0].name }) : trp(only.length, 'Only {n} person', 'Only {n} people')
+    toBtn.classList.toggle('hidden', !only.length && !privatePeople().length)
+    toBtn.classList.toggle('on', only.length > 0)
+    if (toBtn.dataset.says === says) return
+    toBtn.dataset.says = says
+    // The names stand over the box already.
+    setLabel(toBtn, [icon(only.length ? Lock : Users), ...(only.length ? [] : [el('span', { class: 'lbl', text: says })]), icon(ChevronDown, 'xs')])
+    toBtn.setAttribute('aria-label', tr('To: {who}. Choose who gets it', { who: says }))
+  }
+  /** Whom the box is for changed. */
+  const syncTo = () => {
+    syncAi()
+    syncMediaButtons()
+    renderRoster()
+  }
+  const toSlot = el('div', { class: 'to-slot' })
   // Hidden until this device has used the AI chat or met a computer with urletc: Tools has it too.
-  const aiBtn = button(icon(BotMessageSquare), () => setAiOpen(!aiOpen), 'icon ai-toggle beside-stage hidden', tr('Ask the AI from this box'))
+  // While the box is for chosen people the AI gets nothing, so the press brings it back.
+  const aiBtn = button(
+    icon(BotMessageSquare),
+    () => (!aiOpen || boxFor().length ? pressAi() : setAiOpen(false)),
+    'icon ai-toggle beside-stage hidden',
+    tr('Ask the AI from this box'),
+  )
   aiBtn.setAttribute('aria-label', tr('AI chat'))
   aiBtn.setAttribute('aria-pressed', 'false')
   const aiSlot = el('div', { class: 'ai-slot hidden' })
   const composer = el('div', { class: 'composer' }, [
+    toSlot,
     aiSlot,
     tray,
     ta,
@@ -4993,14 +5193,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       camToggle,
       // Not where the browser cannot capture a screen (most phones), as in the top bar: the press
       // ended in a toast that read as a refused permission.
-      ...(screenCapture
-        ? [button(icon(ScreenShare), () => void startMedia('screen'), 'icon', tr('Share your screen with your room and your paired devices, never with nearby ones'))]
-        : []),
+      ...(screenStart ? [screenStart] : []),
       stopAll,
       slashBtn,
       aiBtn,
       el('span', { class: 'spacer' }),
       composerCollapseBtn,
+      toBtn,
       sendBtn,
     ]),
   ])
@@ -5162,6 +5361,25 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (who) presenceLine(who, t, key ? Lock : undefined)
       else if (about?.warn) sys(t, TriangleExclamationPoint)
       else sys(t, undefined, 'quiet')
+    },
+    onOnly: (peerId, id, on, out) => {
+      const p = MEDIA_TIERS.includes(tier) && rosters.get(tier)?.find((x) => x.peerId === peerId)
+      if (!p || isDropped(peerId)) return
+      const key = `${peerId}:${id}`
+      if (onlyForSome.has(key) === on && leftOut.has(key) === out) return
+      if (!out) leftOut.delete(key)
+      else if (leftOut.add(key).size > MAX_ONLY) leftOut.delete(leftOut.values().next().value!)
+      if (!on) onlyForSome.delete(key)
+      else if (onlyForSome.add(key).size > MAX_ONLY) onlyForSome.delete(onlyForSome.values().next().value!)
+      relabelTiles()
+      renderRoster()
+      onlyLines.get(peerId)?.remove()
+      onlyLines.set(
+        peerId,
+        on
+          ? privateSys(tr('{name} speaks or shows something only to some of you now, and you are one of them.', { name: p.name }), Lock, 'quiet')
+          : privateSys(out ? tr('{name} speaks only to others now.', { name: p.name }) : tr('{name} speaks to everyone again.', { name: p.name }), undefined, 'quiet'),
+      )
     },
     onDirect: (peerId, key, m) => {
       if (droppedKeys().has(key) || key === ownKeyHex) return
@@ -5335,7 +5553,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         presenceOnly: tier === 'presence',
         allowHistory: HISTORY_TIERS.includes(tier),
         // Not in a stage view: what rings there rings on somebody's broadcast.
-        allowDirect: MEDIA_TIERS.includes(tier) && !stageView && !logView,
+        allowDirect: stageView || logView || tier === 'presence' ? undefined : MEDIA_TIERS.includes(tier) ? 'calls' : 'text',
         askFiles: tier === 'nearby',
         ownDevices: tier === 'personal',
         stillWanted: () => !offline,
@@ -5356,7 +5574,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       sessions.set(tier, s)
       rosters.set(tier, [])
       applyHistory() // before any handshake completes, so the first peer is already governed
-      if (MEDIA_TIERS.includes(tier)) for (const [ls, meta] of localStreams) await s.addMedia(ls, meta)
+      if (MEDIA_TIERS.includes(tier)) {
+        s.hearMe(keysOf(voiceTo))
+        for (const [ls, meta] of localStreams) await s.addMedia(ls, meta, keysOf(localTo.get(ls) ?? []) ?? undefined)
+      }
       describeScreens()
       renderRoster()
       updateStatus()
@@ -6559,7 +6780,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const out: FeedItem[] = []
       for (const item of feedInner.querySelectorAll<HTMLElement>(':scope > .feed-item')) {
         const node = item.firstElementChild as HTMLElement | null
-        if (!node || node.dataset.ai === 'chat' || askedHere(node)) continue
+        if (!node || node.dataset.ai === 'chat' || 'private' in node.dataset || askedHere(node)) continue
         if (node.classList.contains('sys')) {
           const text = node.textContent?.trim()
           if (text) out.push({ kind: 'line', text })
@@ -6675,6 +6896,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
     },
     draft: (take) => {
+      if (boxFor().length) return ''
       const text = ta.value
       if (take) {
         ta.value = ''
@@ -6699,19 +6921,28 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         throw e
       }))
   const syncAi = () => {
-    aiBtn.setAttribute('aria-pressed', String(aiOpen))
-    aiBtn.title = aiOpen ? tr('Turn the AI chat off') : tr('Ask the AI from this box')
+    const on = aiOpen && !boxFor().length
+    aiBtn.setAttribute('aria-pressed', String(on))
+    aiBtn.title = on ? tr('Turn the AI chat off') : tr('Ask the AI from this box')
     aiBtn.classList.toggle('hidden', !aiOffered)
-    aiSlot.classList.toggle('hidden', !aiOpen)
+    aiSlot.classList.toggle('hidden', !on)
     syncSend()
     updateStatus()
   }
   /** Send says Stop while an answer is being written and there is nothing to send. */
   function syncSend(): void {
-    const stops = aiOpen && !!aiChat?.busy() && !ta.value.trim() && !waiting.size
+    const only = boxFor()
+    const ai = aiOpen && !only.length
+    const stops = ai && !!aiChat?.busy() && !ta.value.trim() && !waiting.size
     const says = stops ? tr('Stop') : tr('Send')
     if (sendBtn.textContent !== says) setLabel(sendBtn, says)
-    sendBtn.title = stops ? tr('Stop the answer') : aiOpen && !aiChat?.shares() ? tr('Ask the AI (Enter)') : tr('Send to every connected device (Enter)')
+    sendBtn.title = only.length
+      ? tr('Send only to {names} (Enter)', { names: listOf(only.map((w) => w.name)) })
+      : stops
+        ? tr('Stop the answer')
+        : ai && !aiChat?.shares()
+          ? tr('Ask the AI (Enter)')
+          : tr('Send to every connected device (Enter)')
   }
   const offerAi = () => {
     if (aiOffered) return
@@ -6720,6 +6951,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     syncAi()
   }
   window.addEventListener('wt:computers', offerAi)
+  /** At a press, which takes the box back from whom it was for: the AI answers in the room. */
+  function pressAi() {
+    if (boxFor().length) withDirect((d) => d.pick([]))
+    setAiOpen(true)
+  }
   function setAiOpen(v: boolean, focus = true) {
     if (v) offerAi()
     aiOpen = v
@@ -6744,10 +6980,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           else toast(tr('Failed: {error}', { error: (e as Error).message }))
         },
       )
-    if (focus) {
-      if (composerCollapsed) composerCollapseBtn.click()
-      ta.focus()
-    }
+    if (focus) focusBox()
   }
   if (aiOffered) syncAi()
   // Asked while a page is open in their room, with the AI chat on or off. One asked with it off
@@ -6771,7 +7004,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // button opens it).
   void readSites()
   // The conversations of before show in the people panel, and what waits in them goes.
-  if (!stageView && !logView) void getItem<unknown[]>('direct').then((had) => had?.length && withDirect(() => renderRoster()))
+  if (boxWasFor.length) withDirect(() => {})
+  else if (!stageView && !logView) void getItem<unknown[]>('direct').then((had) => had?.length && withDirect(() => renderRoster()))
   let sidebarOpen = (await getItem<boolean>('sidebar-open')) ?? false
   const setSidebarOpen = (v: boolean) => {
     sidebarOpen = v
@@ -7061,7 +7295,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // Enter sends it. A phone's keyboard would cover what was pasted.
         if (document.activeElement === document.body && !matchMedia('(pointer: coarse)').matches) ta.focus()
       })
-      if (isPicture(file)) void toClipboardCard(detectPaste(dt, [file]))
+      if (isPicture(file) && !boxFor().length) void toClipboardCard(detectPaste(dt, [file]))
       return
     }
     // A file copied in a Linux file manager (and some others) reaches the page as its
@@ -7087,7 +7321,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // Auto-share goes to this account's paired devices only, never to nearby/code peers.
       const personal = sessions.get('personal')
       if (autoShare && personal && personal.peerCount() > 0 && items[0].text) void personal.sendChat(items[0].text)
-    } else if (chatCodeCandidate(items[0].text ?? '')?.auto || ownLink(items)) return
+    } else if (boxFor().length || chatCodeCandidate(items[0].text ?? '')?.auto || ownLink(items)) return
     void toClipboardCard(items)
   })
 

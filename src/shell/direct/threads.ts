@@ -20,6 +20,11 @@ export interface Note {
   secs?: number
   /** When it came here. */
   at?: number
+  /** Who else got it, by key and the name they had, and how many more did. */
+  with?: { key: string; name: string }[]
+  more?: number
+  /** What it is one of: a file goes to each of several people under an id of its own. */
+  of?: string
 }
 export interface Head {
   key: string

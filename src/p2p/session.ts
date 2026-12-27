@@ -457,6 +457,13 @@ const MAX_PENDING_HISTORY_ASKS = 32 // peers whose unanswered request we remembe
 // Message ids are minted by the sender and are the dedupe key on arrival, so they are
 // bounded and character-restricted like every other inbound string.
 const HISTORY_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/
+
+/** Who else a private message or file says it went to, as far as that is well formed. */
+function others(env: { to?: unknown; more?: unknown }): { to?: string[]; more?: number } {
+  const to = Array.isArray(env.to) ? [...new Set(env.to.filter((k): k is string => typeof k === 'string' && /^[0-9a-f]{64}$/.test(k)))].slice(0, MAX_DIRECT_TO) : []
+  const more = Number(env.more)
+  return { ...(to.length ? { to } : {}), ...(Number.isInteger(more) && more > 0 ? { more: Math.min(more, 99) } : {}) }
+}
 /** The AI a message names, by whom it was said or of whom it was asked: a peer's words, bounded as
  *  its name is. */
 const aiNames = (m: { by?: unknown; to?: unknown }): Pick<ChatMessage, 'by' | 'to'> => {
@@ -533,7 +540,13 @@ export interface One {
 /** What one device says to one other alone (ARCHITECTURE 5.10): a message, that it arrived, and the
  *  steps of a call. A stream of a call is named here before it goes out, by the id both ends know it
  *  by, since the label that travels with it is paired with it only by the order of arrival. */
-export type DirectSignal = { t: 'dm'; id: string; ts: number; text: string } | { t: 'dok'; id: string } | { t: 'call'; id: string; op: CallOp; stream?: string; kind?: PrivateKind }
+export type DirectSignal =
+  /** `to` are the identity keys of who else got it, of those in the same room, and `more` how many
+   *  others did: a key of another room is nobody's business here. */
+  | { t: 'dm'; id: string; ts: number; text: string; to?: string[]; more?: number }
+  | { t: 'dok'; id: string }
+  | { t: 'call'; id: string; op: CallOp; stream?: string; kind?: PrivateKind }
+const MAX_DIRECT_TO = 32
 
 /** What a shared screen shows, for the viewers who would control it. */
 export interface SharedScreen {
@@ -588,6 +601,9 @@ export interface FileOffer {
   size: number
   /** Sent in private. */
   direct?: boolean
+  /** Who else it goes to, as with a private message. */
+  to?: string[]
+  more?: number
   /** False when too much is arriving already; the offer then stays. Throws once the sender is gone. */
   accept(): Promise<boolean>
   decline(): void
@@ -673,6 +689,8 @@ export interface SessionEvents {
   onPeerStream?: (peerId: string, stream: MediaStream, meta?: unknown) => void
   /** What the stream `id` of that peer shows; it can come before the stream, and again. */
   onScreen?: (peerId: string, id: string, screen: SharedScreen) => void
+  /** Whether the stream `id` of that peer goes to chosen people only, this one among them. */
+  onOnly?: (peerId: string, id: string, on: boolean, out: boolean) => void
   onPeerLeave?: (peerId: string) => void
   onDirect?: (peerId: string, pubKeyHex: string, m: DirectSignal) => void
   /**
@@ -716,7 +734,7 @@ export interface RoomSession {
    */
   sendChat(text: string, skipKeys?: ReadonlySet<string>, id?: string, ai?: Pick<ChatMessage, 'by' | 'to'>): Promise<string[]>
   /** With `only`, to that one peer, in private, under the id given. */
-  sendFile(file: File, skipKeys?: ReadonlySet<string>, only?: One & { id: string }): Promise<string[]>
+  sendFile(file: File, skipKeys?: ReadonlySet<string>, only?: One & { id: string; to?: string[]; more?: number }): Promise<string[]>
   /** To one peer alone. False when it cannot take it. */
   sendDirect(to: One, m: DirectSignal): Promise<boolean>
   /** Rename this device live. Connected peers get a ratcheted announce and future
@@ -725,8 +743,13 @@ export interface RoomSession {
   setName(name: string): Promise<void>
   /** Publish a stream to the room. `meta` (e.g. {kind,label}) rides Trystero's per-stream
    *  metadata so recipients can label the source (webcam vs screen vs mic). With `only`, that one
-   *  peer gets it and nobody else, whoever joins later included. */
-  addMedia(stream: MediaStream, meta?: unknown, only?: One): Promise<void>
+   *  peer gets it, or whoever has one of those identity keys, and nobody else, whoever joins later
+   *  included. */
+  addMedia(stream: MediaStream, meta?: unknown, only?: One | ReadonlySet<string>): Promise<void>
+  /** Lets only the people of these identity keys hear the microphone, or everybody again with null.
+   *  Nothing is negotiated, so it holds from one word to the next. The sound of a shared screen and a
+   *  private call are apart from it. */
+  hearMe(keys: ReadonlySet<string> | null): void
   /** Sends `track` in the place of `old`, once the caller put it there in a published stream; with
    *  no `old`, beside what the stream has. */
   swapSound(stream: MediaStream, old: MediaStreamTrack | undefined, track: MediaStreamTrack): void
@@ -818,12 +841,13 @@ type Envelope =
   | { t: 'chat'; id: string; text: string; by?: string; to?: string }
   | { t: 'name'; name: string }
   // `ask`: the sender waits for 'fgo'. Without it the chunks are already on their way.
-  | { t: 'file'; fileId: string; name: string; ftype: string; size: number; total: number; key: string; ask?: true; direct?: true }
+  | { t: 'file'; fileId: string; name: string; ftype: string; size: number; total: number; key: string; ask?: true; direct?: true; to?: string[]; more?: number }
   | { t: 'fgo'; fileId: string }
   | { t: 'fno'; fileId: string }
   | { t: 'fend'; fileId: string }
   | { t: 'fneed'; fileId: string; missing: number[] }
   | ({ t: 'screen'; id: string } & SharedScreen)
+  | { t: 'only'; id: string; on: boolean; out?: true }
   | { t: 'can'; direct: 1 }
   | DirectSignal
 type FileEnvelope = Extract<Envelope, { t: 'file' }>
@@ -943,9 +967,9 @@ export async function joinRoomSession(opts: {
   askFiles?: boolean
   /** The room of this person's own paired devices, so an arrival is said as one of them. */
   ownDevices?: boolean
-  /** Private messages and calls pass here (ARCHITECTURE 5.10). Off unless asked for, as with
-   *  allowHistory; presenceOnly wins over it. */
-  allowDirect?: boolean
+  /** Private messages and files pass here (ARCHITECTURE 5.10), and calls with 'calls'. Off unless
+   *  asked for, as with allowHistory; presenceOnly wins over it. */
+  allowDirect?: 'text' | 'calls'
   /** Read right before the room is joined; false aborts with JoinCancelled. */
   stillWanted?: () => boolean
   events: SessionEvents
@@ -1025,15 +1049,69 @@ export async function joinRoomSession(opts: {
     if (closedFiles.size > MAX_CLOSED_FILES) closedFiles.delete(closedFiles.values().next().value as string)
   }
   const activeStreams = new Map<MediaStream, unknown>() // stream to its metadata, kept for re-send on handshake
-  // The one peer a private stream is for. sendStream and sendSound, the only two that hand a track to
-  // a connection, ask here, so nothing that offers "every stream" can offer one of these.
+  // Who a stream is for, where that is not the room: one peer in a call, or the people of some
+  // identity keys. sendStream and sendSound, the only two that hand a track to a connection, ask here,
+  // so nothing that offers "every stream" can offer one of these.
   // A peer names itself, so it is the identity key that counts.
-  const onlyFor = new Map<MediaStream, One>()
+  const onlyFor = new Map<MediaStream, One | ReadonlySet<string>>()
   const directOk = !!opts.allowDirect && !opts.presenceOnly
-  const isOne = (to: One) => directOk && peers.get(to.peerId)?.info.pubKeyHex === to.key
+  const callsOk = directOk && opts.allowDirect === 'calls'
+  const keyOf = (peerId: string) => peers.get(peerId)?.info.pubKeyHex ?? ''
+  const isOne = (to: One) => directOk && keyOf(to.peerId) === to.key
+  const isKeys = (x: One | ReadonlySet<string>): x is ReadonlySet<string> => 'has' in x
+  /** By key, and their page takes what is private: a stage view goes by the same key as the page of
+   *  whoever broadcasts it. */
+  const isAmong = (peerId: string, keys: ReadonlySet<string>) => !!peers.get(peerId)?.info.direct && keys.has(keyOf(peerId))
   const mayGet = (peerId: string, stream: MediaStream) => {
     const one = onlyFor.get(stream)
-    return !one || (one.peerId === peerId && isOne(one))
+    return !one || (isKeys(one) ? isAmong(peerId, one) : one.peerId === peerId && isOne(one))
+  }
+  // Who hears the microphone, where not everybody does. The others keep their connection for it with
+  // nothing on it: a sender without a track sends nothing at all, and takes it back at once.
+  let heardBy: ReadonlySet<string> | null = null
+  const silenced = new Map<RTCRtpSender, { peerId: string; pc: RTCPeerConnection; stream: MediaStream; track: MediaStreamTrack }>()
+  /** The track of a sender, also of one that is silenced. */
+  const trackOf = (s: RTCRtpSender) => s.track ?? silenced.get(s)?.track ?? null
+  const isVoice = (stream: MediaStream) => metaKind(activeStreams.get(stream)) !== 'screen' && !(onlyFor.has(stream) && !isKeys(onlyFor.get(stream)!))
+  function syncVoice(peerId: string): void {
+    const pc = room.getPeers()[peerId]
+    if (!pc) return
+    if (!heardBy || isAmong(peerId, heardBy)) {
+      for (const [s, was] of silenced)
+        if (was.peerId === peerId) {
+          silenced.delete(s)
+          void s.replaceTrack(was.track).catch(() => {})
+        }
+      return
+    }
+    for (const s of pc.getSenders()) {
+      const track = s.track
+      if (track?.kind !== 'audio') continue
+      const stream = [...activeStreams.keys()].find((x) => x.getTracks().includes(track))
+      if (!stream || !isVoice(stream)) continue
+      silenced.set(s, { peerId, pc, stream, track })
+      // One that cannot be emptied is taken away: not being heard is what was asked for.
+      s.replaceTrack(null).catch(() => pc.removeTrack(s))
+    }
+  }
+  /** Says which of what is published goes to this peer among a few. */
+  const toldOnly = new Map<string, 'on' | 'out'>()
+  function tellOnly(peerId: string): void {
+    if (!peers.get(peerId)?.channel) return
+    for (const stream of activeStreams.keys()) {
+      const one = onlyFor.get(stream)
+      if ((one && !isKeys(one)) || !mayGet(peerId, stream)) continue
+      const few = !!heardBy && isVoice(stream) && stream.getAudioTracks().length > 0
+      const on = !!one || (few && isAmong(peerId, heardBy!))
+      const id = `${peerId} ${stream.id}`
+      const was = toldOnly.get(id)
+      // Somebody who never was among the few does not learn that there are any.
+      const now = on ? 'on' : few && was ? 'out' : undefined
+      if (now === was) continue
+      if (now) toldOnly.set(id, now)
+      else toldOnly.delete(id)
+      void sendTo(peerId, { t: 'only', id: stream.id, on, ...(now === 'out' ? { out: true as const } : {}) })
+    }
   }
   async function sendTo(peerId: string, env: Envelope): Promise<boolean> {
     const st = peers.get(peerId)
@@ -1360,6 +1438,8 @@ export async function joinRoomSession(opts: {
     // Emitted directly because transportState no longer holds the peer, and before
     // onPeerLeave so the app can drop its own per-peer state afterwards.
     if (st?.info.ready && broke) ev.onPeerTransport?.(transportEvent(peerId, 'failed', st))
+    for (const [s, was] of silenced) if (was.peerId === peerId) silenced.delete(s)
+    for (const id of toldOnly.keys()) if (id.startsWith(`${peerId} `)) toldOnly.delete(id)
     ev.onPeerLeave?.(peerId)
     if (!broke && st?.info.ready) ev.onSystem?.(t('{name} left.', { name: st.info.name }), { leftWith: st.info.pubKeyHex })
   }
@@ -1425,6 +1505,7 @@ export async function joinRoomSession(opts: {
     for (const [stream, meta] of activeStreams) void offerMedia(peerId, stream, meta)
     for (const [stream, screen] of screens) void tellScreen(peerId, stream, screen)
     if (directOk) void sendTo(peerId, { t: 'can', direct: 1 })
+    tellOnly(peerId)
     // Backfill is requested here, after the peer's signature verified and its ratchet
     // exists, so the ask is authenticated and sealed like everything else.
     void askHistory(peerId, st)
@@ -1584,6 +1665,11 @@ export async function joinRoomSession(opts: {
     } catch {
       if (++st.openFailures >= MAX_OPEN_FAILURES && peers.get(peerId) === st) {
         droppedPeers.add(peerId)
+        // The connection stays up, so what is published is taken off it: nothing below asks about a
+        // peer that is not listed.
+        const pc = currentPc(peerId)
+        for (const s of pc?.getSenders() ?? []) if (s.track) pc!.removeTrack(s)
+        for (const [s, was] of silenced) if (was.peerId === peerId) silenced.delete(s)
         forgetPeer(peerId)
         ev.onPeerLeave?.(peerId) // the app drops its media and per-peer state as on a leave
         ev.onSystem?.(t('Stopped listening to {name}: its messages keep failing to decrypt.', { name: st.info.name }), WARN)
@@ -1684,6 +1770,7 @@ export async function joinRoomSession(opts: {
       total: raw.total,
       key: String(raw.key ?? '').slice(0, 64),
       direct: raw.direct,
+      ...(raw.direct ? others(raw) : {}),
     }
     const asks = raw.ask === true
     const answer = async (a: 'fgo' | 'fno') => {
@@ -1698,6 +1785,8 @@ export async function joinRoomSession(opts: {
       name: env.name,
       size: env.size,
       direct: env.direct,
+      to: env.to,
+      more: env.more,
       decline: () => {
         if (endOffer(peerId, id)) void answer('fno').catch(() => {})
       },
@@ -1766,6 +1855,9 @@ export async function joinRoomSession(opts: {
         mon: Number.isInteger(mon) && mon >= 0 && mon < 64 ? mon : -1,
         pc: /^[0-9a-f]{16}$/.test(pc) ? pc : '',
       })
+    } else if (env.t === 'only') {
+      const id = String(env.id ?? '')
+      if (id && id.length <= 100) ev.onOnly?.(ctx.peerId, id, env.on === true, env.out === true)
     } else if (env.t === 'file') {
       // fileId keys two maps and now also identifies a stored history record, so it is
       // bounded here rather than trusted. Ours are UUIDs, which pass.
@@ -1781,6 +1873,9 @@ export async function joinRoomSession(opts: {
     } else if (env.t === 'can') {
       if (!directOk || st.info.direct || env.direct !== 1) return
       st.info = { ...st.info, direct: true }
+      for (const [stream, meta] of activeStreams) if (onlyFor.has(stream)) void offerMedia(ctx.peerId, stream, meta)
+      syncVoice(ctx.peerId)
+      tellOnly(ctx.peerId)
       emitRoster()
     } else if (env.t === 'dm' || env.t === 'dok' || env.t === 'call') {
       if (!directOk) return
@@ -1792,8 +1887,9 @@ export async function joinRoomSession(opts: {
         const ts = Number(env.ts)
         if (!text) return
         // When it was written, which can be days before it goes; a clock ahead of this one is now.
-        m = { t: 'dm', id, text, ts: ts >= MIN_HISTORY_TS && ts <= Date.now() ? Math.floor(ts) : Date.now() }
+        m = { t: 'dm', id, text, ts: ts >= MIN_HISTORY_TS && ts <= Date.now() ? Math.floor(ts) : Date.now(), ...others(env) }
       } else if (env.t === 'dok') m = { t: 'dok', id }
+      else if (!callsOk) return
       else if (env.op === 'with') {
         const stream = String(env.stream ?? '')
         if (!stream || stream.length > 100 || !PRIVATE_KINDS.includes(env.kind!)) return
@@ -2085,15 +2181,18 @@ export async function joinRoomSession(opts: {
     const pc = room.getPeers()[peerId]
     if (!pc) return
     const senders = pc.getSenders()
-    const sender = old && senders.find((s) => s.track === old)
+    const sender = old && senders.find((s) => trackOf(s) === old)
     if (!mayGet(peerId, stream)) return
     // Unpublished while this waited, when its tracks were looked up without the old one.
     if (!activeStreams.has(stream)) return sender && pc.removeTrack(sender)
+    const quiet = sender && silenced.get(sender)
+    if (quiet) return void (quiet.track = track)
     if (sender) return sender.replaceTrack(track)
     const tracks = stream.getTracks()
     // A stream not sent yet goes with this track in it.
-    if (!tracks.includes(track) || senders.some((s) => s.track === track) || !senders.some((s) => s.track && tracks.includes(s.track))) return
+    if (!tracks.includes(track) || senders.some((s) => trackOf(s) === track) || !senders.some((s) => trackOf(s) && tracks.includes(trackOf(s)!))) return
     pc.addTrack(track, stream)
+    syncVoice(peerId) // before anything is negotiated for it
     runAdaptTick()
     await negotiated(pc, stream)
     runAdaptTick()
@@ -2106,10 +2205,12 @@ export async function joinRoomSession(opts: {
     if (!pc) return
     // A second addTrack of a carried track throws, after Trystero has already sent the
     // metadata, which leaves an orphan entry in the receiver's queue.
-    const carried = new Set(pc.getSenders().map((x) => x.track))
+    const carried = new Set(pc.getSenders().map(trackOf))
     if (stream.getTracks().every((t) => carried.has(t))) return
     // meta is always a {kind,label} object (or undefined), a valid JSON value for Trystero.
     await Promise.all(room.addStream(stream, { target: peerId, metadata: meta as Record<string, string> | undefined }))
+    syncVoice(peerId) // the track was added just now, and nothing is negotiated for it yet
+    tellOnly(peerId)
     runAdaptTick() // the new senders start on the browser default until this asserts the profile
     await negotiated(pc, stream)
     runAdaptTick() // and only now is there a list of codecs to pick from
@@ -2126,7 +2227,7 @@ export async function joinRoomSession(opts: {
       try {
         return (
           pc.connectionState === 'closed' ||
-          pc.getTransceivers().every((t) => !t.sender.track || !tracks.includes(t.sender.track) || t.currentDirection === 'sendrecv' || t.currentDirection === 'sendonly')
+          pc.getTransceivers().every((t) => !trackOf(t.sender) || !tracks.includes(trackOf(t.sender)!) || t.currentDirection === 'sendrecv' || t.currentDirection === 'sendonly')
         )
       } catch {
         return true
@@ -2599,7 +2700,7 @@ export async function joinRoomSession(opts: {
       return isOne(to) && peers.get(to.peerId)?.info.direct ? sendTo(to.peerId, m) : Promise.resolve(false)
     },
 
-    async sendFile(file: File, skipKeys?: ReadonlySet<string>, only?: One & { id: string }) {
+    async sendFile(file: File, skipKeys?: ReadonlySet<string>, only?: One & { id: string; to?: string[]; more?: number }) {
       if (opts.presenceOnly || (only && !isOne(only))) return []
       const ready = [...peers.entries()].filter(([peerId, st]) => st.channel && !skipKeys?.has(st.info.pubKeyHex) && (!only || (peerId === only.peerId && st.info.direct)))
       if (!ready.length) return []
@@ -2623,7 +2724,7 @@ export async function joinRoomSession(opts: {
           total,
           key: bytesToB64(keyBytes),
           ...(waits ? { ask: true as const } : {}),
-          ...(only ? { direct: true as const } : {}),
+          ...(only ? { direct: true as const, to: only.to, more: only.more } : {}),
         }
         try {
           await msg.send(await st.channel!.seal(enc.encode(JSON.stringify(env))), { target: peerId })
@@ -2662,11 +2763,11 @@ export async function joinRoomSession(opts: {
       return recipients.filter(([peerId]) => live.includes(peerId)).map(([, st]) => st.info.pubKeyHex)
     },
 
-    async addMedia(stream: MediaStream, meta?: unknown, only?: One) {
+    async addMedia(stream: MediaStream, meta?: unknown, only?: One | ReadonlySet<string>) {
       if (opts.presenceOnly) return
       if (only) {
-        if (!isOne(only)) return
-        onlyFor.set(stream, { peerId: only.peerId, key: only.key })
+        if (!isKeys(only) && (!callsOk || !isOne(only))) return
+        onlyFor.set(stream, isKeys(only) ? new Set(only) : { peerId: only.peerId, key: only.key })
       }
       activeStreams.set(stream, meta)
       // Authenticated peers only. room.addStream() without a target reaches every peer
@@ -2682,6 +2783,14 @@ export async function joinRoomSession(opts: {
       for (const peerId of peers.keys()) if (mediaChain.has(peerId)) queueMedia(peerId, () => sendSound(peerId, stream, old, track))
     },
 
+    hearMe(keys) {
+      heardBy = keys && new Set(keys)
+      for (const peerId of peers.keys()) {
+        syncVoice(peerId)
+        tellOnly(peerId)
+      }
+    },
+
     describeScreen(stream, screen) {
       if (!activeStreams.has(stream)) return
       screens.set(stream, screen)
@@ -2691,6 +2800,13 @@ export async function joinRoomSession(opts: {
     removeMedia(stream: MediaStream) {
       activeStreams.delete(stream)
       screens.delete(stream)
+      // The library finds what to take back by its track, which these have not.
+      for (const [s, was] of silenced)
+        if (was.stream === stream) {
+          silenced.delete(s)
+          if (was.pc.signalingState !== 'closed') was.pc.removeTrack(s)
+        }
+      for (const id of toldOnly.keys()) if (id.endsWith(` ${stream.id}`)) toldOnly.delete(id)
       room.removeStream(stream)
       onlyFor.delete(stream)
       syncAdaptLoop() // stops the loop when the last stream goes, as well as on leave()
@@ -2705,6 +2821,7 @@ export async function joinRoomSession(opts: {
       stopTransportWatch()
       for (const s of activeStreams.keys()) room.removeStream(s)
       activeStreams.clear()
+      silenced.clear()
       onlyFor.clear()
       screens.clear()
       mediaChain.clear()

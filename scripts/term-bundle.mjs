@@ -45,6 +45,7 @@ export async function bundleTermAgent(commit = buildCommit()) {
         // The Windows C# sources travel inside the file; CRLF from a Windows checkout is folded
         // so the bytes match a Linux build of the same commit.
         __URLETC_WIN_HELPER__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-win.cs'), 'utf8').replace(/\r\n/g, '\n')),
+        __URLETC_WIN_SOUND__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-sound.cs'), 'utf8').replace(/\r\n/g, '\n')),
         __URLETC_WIN_TRAY__: JSON.stringify(readFileSync(path.join(REPO, 'scripts', 'term-tray.cs'), 'utf8').replace(/\r\n/g, '\n')),
         // The browser extension that answers the AI chat (term-ai.mjs).
         __URLETC_EXTENSION__: JSON.stringify(appExtension()),

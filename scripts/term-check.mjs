@@ -15,6 +15,7 @@ import * as core from '../src/p2p/term-core.mjs'
 import { ASK_MS, doorkeeper, MAX_QUESTIONS, REFUSED_MS } from './term-asks.mjs'
 import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
 import { questionTexts as linuxQuestion } from './term-linux.mjs'
+import { planCapture, soundApps, soundWant } from './term-sound.mjs'
 import { cleanWinEnv, execScript, OWN_RUN_LABEL, questionAnswer, questionArgs, questionTexts, splitOwnRun, taskPaths, traySource, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
 import { detachedManifest, FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
 import {
@@ -60,7 +61,7 @@ const json = (v) => JSON.stringify(v)
 check('protocol: version 3, kind shell', core.TERM_VERSION === 3 && core.TERM_KIND === 'shell')
 check(
   'protocol: frame types as agent and devices number them',
-  JSON.stringify(core.F) === JSON.stringify({ OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9, ASK: 10, CONTROL: 11, INPUT: 12 }),
+  JSON.stringify(core.F) === JSON.stringify({ OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9, ASK: 10, CONTROL: 11, INPUT: 12, SOUND: 13, PCM: 14 }),
   JSON.stringify(core.F),
 )
 {
@@ -929,6 +930,34 @@ check(
   )
 }
 
+// ---------- the sound of the computer, without some programs ----------
+{
+  const p = (pid, parent, exe) => ({ pid, parent, exe })
+  const procs = [p(0, 0, '[system process]'), p(4, 0, 'system'), p(10, 1, 'explorer.exe'), p(20, 10, 'discord.exe'), p(21, 20, 'discord.exe'), p(22, 20, 'discord.exe'), p(30, 10, 'chrome.exe'), p(31, 30, 'chrome.exe'), p(40, 10, 'steam.exe'), p(41, 40, 'game.exe'), p(50, 999, 'spotify.exe'), p(51, 50, 'spotify.exe')]
+  const s = (...pids) => pids.map((pid) => ({ pid, loud: pid !== 51, system: false }))
+  const plan = (o) => planCapture({ procs, sessions: s(21, 22, 31, 41, 51), out: new Set(), ...o })
+  const is = (got, exclude, pids, lost = []) => json(got) === json({ exclude, pids, lost })
+  const D = new Set(['discord.exe'])
+  check('sound: with nothing left out, or nothing of it running, everything is heard', is(plan({}), true, [4]) && is(plan({ out: new Set(['zoom.exe']) }), true, [4]))
+  check('sound: one program is left out with all its processes', is(plan({ out: D }), true, [20]) && is(plan({ out: new Set(['discord.exe', 'explorer.exe']) }), true, [10]))
+  check('sound: of two, the others are heard one by one, and none twice', is(plan({ out: D, browser: 31 }), false, [41, 51]) && is(plan({ out: D, browser: 31, sessions: s(40, 41, 51) }), false, [40, 51]))
+  check('sound: two of the same program are two', is(planCapture({ procs: [...procs, p(60, 10, 'discord.exe')], sessions: s(21, 60, 51), out: D }), false, [51]))
+  check('sound: a program that started one left out cannot be heard without it', is(plan({ out: D, browser: 31, sessions: s(10, 41) }), false, [41], ['explorer.exe']))
+  check('sound: a loop of parents, as reused process ids make, ends', is(planCapture({ procs: [p(1, 2, 'a.exe'), p(2, 1, 'discord.exe')], sessions: s(1), out: D }), true, [2]))
+  const apps = soundApps({ procs, sessions: [...s(22, 31, 41, 51), { pid: 10, loud: true, system: true }], out: D, browser: 31, names: new Map([['game.exe', 'A Game']]) })
+  check(
+    'sound: the list has each program once, by name, with why it is not heard',
+    json(apps.map((a) => [a.name, a.exe, a.loud, a.left])) === json([['A Game', 'game.exe', true, ''], ['chrome', 'chrome.exe', true, 'voices'], ['discord', 'discord.exe', true, 'you'], ['spotify', 'spotify.exe', false, '']]),
+    json(apps),
+  )
+  const want = (m) => { const w = soundWant(m); return w && [[...w.out], w.voices] }
+  check('sound: a request names files in any case', json(want({ out: ['Discord.EXE', 'osu!.exe'], voices: true })) === json([['discord.exe', 'osu!.exe'], true]) && json(want({ out: [] })) === json([[], false]))
+  check('sound: what is no list is refused', [{}, { out: 'discord.exe' }, { out: null }].every((m) => want(m) === null))
+  const long = `${'n'.repeat(200)}.exe`
+  check('sound: what cannot be the name of a file is passed over, and the rest is kept', json(want({ out: [1, '', 'a\\b.exe', 'a\nb.exe', 'x'.repeat(256), long, 'discord.exe'] })) === json([[long, 'discord.exe'], false]))
+  check('sound: no more names than a request may have', soundWant({ out: Array.from({ length: 100 }, (_, i) => `${i}.exe`) }).out.size === 64)
+}
+
 // ---------- the single file the app serves ----------
 // Its digest is published so a download can be checked against another build of the same
 // commit; that only works while the output depends on nothing but the tree and the commit.
@@ -939,8 +968,9 @@ check('bundle: the commit is part of the file, so another commit has another dig
 check('bundle: no path of the machine that built it is inside', ![process.cwd(), os.homedir(), path.resolve(SCRIPTS, '..')].some((p) => b1.code.includes(p)))
 const source = (f) => readFileSync(path.join(SCRIPTS, f), 'utf8').replace(/\r\n/g, '\n')
 check(
-  'bundle: it carries the Windows helper and tray sources and the tray icon, with no define left unresolved',
+  'bundle: it carries the Windows helper, sound and tray sources and the tray icon, with no define left unresolved',
   b1.code.includes(JSON.stringify(source('term-win.cs'))) &&
+    b1.code.includes(JSON.stringify(source('term-sound.cs'))) &&
     b1.code.includes(JSON.stringify(source('term-tray.cs'))) &&
     b1.code.includes(JSON.stringify(readFileSync(path.join(SCRIPTS, 'urletc.ico')).toString('base64'))) &&
     !/__URLETC_[A-Z_]+__/.test(b1.code),

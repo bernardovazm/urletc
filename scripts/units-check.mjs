@@ -2,8 +2,11 @@
 // leaves for a model, how what is on the page is kept apart from the request, how an answer
 // splits into commands and into messages, which commands ask for a second look), the QR codes,
 // the names peers choose, which hosts belong to one site, what an outgoing picture is asked to be
-// (ARCHITECTURE 6), and what part of one a zoom shows.
+// (ARCHITECTURE 6), what part of one a zoom shows, and the clock between a computer's sound and the
+// page's (ARCHITECTURE 5.8).
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
 import { rolldown } from 'rolldown'
 
 let pass = 0
@@ -777,6 +780,58 @@ check(
   check('zoom: and then shows no bar', same(zoomAt(WHOLE, 4, 0, 0, wide), 4, 0, -1) && same(panBy({ scale: 4, x: 0, y: -1.5 }, 0, -9, wide), 4, 0, -2))
   check('zoom: a mouse notch is about a quarter, with Ctrl too, and a pinch goes by small steps', [false, true].every((ctrlKey) => near(wheelFactor({ deltaY: -120, deltaMode: 0, ctrlKey }), Math.exp(0.24))) && near(wheelFactor({ deltaY: -3, deltaMode: 0, ctrlKey: true }), Math.exp(0.03)))
   check('zoom: keys', zoomKey(WHOLE, '-') === null && zoomKey(WHOLE, 'ArrowLeft') === null && zoomKey(WHOLE, '+').scale === 1.25 && zoomKey({ scale: 2, x: 0, y: 0 }, '0') === WHOLE && zoomKey({ scale: 2, x: 0, y: 0 }, 'q') === null)
+}
+
+// ---------- the sound of the computer, at the page's clock ----------
+{
+  let Sound
+  class AudioWorkletProcessor {
+    port = {}
+  }
+  vm.runInNewContext(readFileSync(new URL('../src/term/sound.worklet.js', import.meta.url), 'utf8'), { AudioWorkletProcessor, registerProcessor: (_, c) => (Sound = c), Int16Array, Float32Array, Math })
+  const tone = (n) => 0.5 * Math.sin((2 * Math.PI * 440 * n) / 48000)
+  /** `seconds` of a tone, sent in packets of 20 ms by a clock `ppm` faster, `late(n)` ms after their
+   *  time, and what is played: the frames that are none, and the largest step from one to the next. */
+  const play = (s, seconds, { ppm = 0, late = () => 0, from = 0, silent = false } = {}) => {
+    let [sent, gaps, step, last] = [from, 0, 0, null]
+    const out = [new Float32Array(128), new Float32Array(128)]
+    for (let at = 0; at < seconds * 48000; at += 128) {
+      while (((sent - from + 960) / (1 + ppm / 1e6)) + late((sent - from) / 960) * 48 <= at) {
+        const pcm = new Int16Array(1920)
+        for (let i = 0; i < 960; i++) [pcm[i * 2], pcm[i * 2 + 1]] = [Math.round(tone(sent + i) * 32767), silent ? 0 : -Math.round(tone(sent + i) * 32767)]
+        s.port.onmessage({ data: pcm.buffer })
+        sent += 960
+      }
+      out[0].fill(9)
+      out[1].fill(9)
+      s.process([], [out])
+      for (const [i, v] of out[0].entries()) {
+        if (v === 9) {
+          gaps++
+          last = null
+          continue
+        }
+        if (last !== null) step = Math.max(step, Math.abs(v - last), Math.abs(v + out[1][i]))
+        last = v
+      }
+    }
+    return { gaps, step, behind: s.w - s.p }
+  }
+  const smooth = 0.5 * 2 * Math.PI * (440 / 48000) * 1.05 // the steepest step of the tone itself
+  const fast = play(new Sound(), 120, { ppm: 300 })
+  const slow = play(new Sound(), 120, { ppm: -300 })
+  check('sound: two clocks 300 ppm apart make no gap and no click in 2 minutes', [fast, slow].every((r) => r.gaps < 4800 && r.step < smooth), JSON.stringify([fast, slow]))
+  check('sound: and what waits stays near 60 ms', [fast, slow].every((r) => r.behind > 1500 && r.behind < 4500), JSON.stringify([fast, slow]))
+  const s = new Sound()
+  play(s, 5)
+  const target = s.target
+  play(s, 5, { late: (n) => (n === 100 ? 90 : 0), from: 960 * 250 })
+  check('sound: a packet that comes too late has more wait from then on', target === 2880 && s.target === 3840, s.target)
+  s.port.onmessage({ data: new ArrayBuffer(0) })
+  play(s, 1, { late: () => 2000 })
+  check('sound: silence is no lateness', s.target === 3840 && !s.run, s.target)
+  for (let n = 0; n < 60; n++) s.port.onmessage({ data: new Int16Array(1920).buffer })
+  check('sound: a stall is skipped, not played late', s.w - s.p <= s.target + 4800, s.w - s.p)
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

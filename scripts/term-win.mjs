@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { csTexts, question } from './term-texts.mjs'
 
 const checkout = (name) => readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), name), 'utf8')
+const soundSource = () => (typeof __URLETC_WIN_SOUND__ === 'string' ? __URLETC_WIN_SOUND__ : checkout('term-sound.cs'))
 const helperSource = () => (typeof __URLETC_WIN_HELPER__ === 'string' ? __URLETC_WIN_HELPER__ : checkout('term-win.cs'))
 export const traySource = () => (typeof __URLETC_WIN_TRAY__ === 'string' ? __URLETC_WIN_TRAY__ : checkout('term-tray.cs')).replace('//TEXTS', () => csTexts())
 
@@ -458,10 +459,11 @@ function compileFailure(what, output) {
   )
 }
 
-/** Starts the helper and resolves once it compiled and speaks. */
-export async function startHelper(dir) {
-  const source = helperSource()
-  const file = path.join(dir, `helper-${digest(source)}.cs`)
+/** Starts a helper, for programs or for the sound (term-sound.mjs), and resolves once it compiled
+ *  and speaks. */
+export async function startHelper(dir, kind = 'helper') {
+  const [source, main] = kind === 'sound' ? [soundSource(), 'UrletcSound'] : [helperSource(), 'UrletcHelper']
+  const file = path.join(dir, `${kind}-${digest(source)}.cs`)
   // Rewritten only when it differs: a spare helper may be compiling this file meanwhile, and a
   // rewrite truncates it first.
   let held = ''
@@ -471,11 +473,13 @@ export async function startHelper(dir) {
     // not written yet
   }
   if (held !== source) writeFileSync(file, source, { mode: 0o600 })
-  const command = `$ErrorActionPreference='Stop'; Add-Type -Path ${psQuote(file)}; exit [UrletcHelper]::Run()`
+  const command = `$ErrorActionPreference='Stop'; Add-Type -Path ${psQuote(file)}; exit [${main}]::Run()`
   const child = spawn(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   })
+  // It compiles beside a browser that may be coding the screen, which takes a small computer whole.
+  if (child.pid) ahead(child.pid)
   // A write after the helper died fails here; its exit reports it.
   child.stdin.on('error', () => {})
   const handlers = new Map()

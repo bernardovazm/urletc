@@ -688,6 +688,9 @@ export interface RoomSession {
   /** Publish a stream to the room. `meta` (e.g. {kind,label}) rides Trystero's per-stream
    *  metadata so recipients can label the source (webcam vs screen vs mic). */
   addMedia(stream: MediaStream, meta?: unknown): Promise<void>
+  /** Sends `track` in the place of `old`, once the caller put it there in a published stream; with
+   *  no `old`, beside what the stream has. */
+  swapSound(stream: MediaStream, old: MediaStreamTrack | undefined, track: MediaStreamTrack): void
   removeMedia(stream: MediaStream): void
   /** Tells every peer, and those still to come, what a published screen shows. */
   describeScreen(stream: MediaStream, screen: SharedScreen): void
@@ -1959,10 +1962,30 @@ export async function joinRoomSession(opts: {
   // Each offer now waits until the previous one has been negotiated.
   const mediaChain = new Map<string, Promise<void>>()
 
-  function offerMedia(peerId: string, stream: MediaStream, meta: unknown): Promise<void> {
-    const next = (mediaChain.get(peerId) ?? Promise.resolve()).then(() => sendStream(peerId, stream, meta)).catch(() => {})
+  function queueMedia(peerId: string, send: () => Promise<void>): Promise<void> {
+    const next = (mediaChain.get(peerId) ?? Promise.resolve()).then(send).catch(() => {})
     mediaChain.set(peerId, next)
     return next
+  }
+  const offerMedia = (peerId: string, stream: MediaStream, meta: unknown) => queueMedia(peerId, () => sendStream(peerId, stream, meta))
+
+  /** swapSound for one peer. The receiver keeps its track where there was one, and gets one more in
+   *  the stream it already shows where there was none. */
+  async function sendSound(peerId: string, stream: MediaStream, old: MediaStreamTrack | undefined, track: MediaStreamTrack): Promise<void> {
+    const pc = room.getPeers()[peerId]
+    if (!pc) return
+    const senders = pc.getSenders()
+    const sender = old && senders.find((s) => s.track === old)
+    // Unpublished while this waited, when its tracks were looked up without the old one.
+    if (!activeStreams.has(stream)) return sender && pc.removeTrack(sender)
+    if (sender) return sender.replaceTrack(track)
+    const tracks = stream.getTracks()
+    // A stream not sent yet goes with this track in it.
+    if (!tracks.includes(track) || senders.some((s) => s.track === track) || !senders.some((s) => s.track && tracks.includes(s.track))) return
+    pc.addTrack(track, stream)
+    runAdaptTick()
+    await negotiated(pc, stream)
+    runAdaptTick()
   }
 
   async function sendStream(peerId: string, stream: MediaStream, meta: unknown): Promise<void> {
@@ -2486,6 +2509,11 @@ export async function joinRoomSession(opts: {
       // queue can hold an offer for seconds, and the caller only needs it enqueued.
       for (const [peerId, st] of peers) if (st.channel) void offerMedia(peerId, stream, meta)
       syncAdaptLoop()
+    },
+
+    swapSound(stream, old, track) {
+      if (!activeStreams.has(stream)) return
+      for (const peerId of peers.keys()) if (mediaChain.has(peerId)) queueMedia(peerId, () => sendSound(peerId, stream, old, track))
     },
 
     describeScreen(stream, screen) {

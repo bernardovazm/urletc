@@ -7,7 +7,7 @@ export const ANSWERS_KIND: 'answers'
 export type RoomKind = typeof TERM_KIND | typeof ANSWERS_KIND
 export const TERM_RELAYS: string[]
 export const STUN_SERVERS: RTCIceServer[]
-export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; EXEC: number; ERR: number; EXIT: number; WAIT: number; ASK: number; CONTROL: number; INPUT: number }
+export const F: { OUT: number; IN: number; RESIZE: number; STATE: number; BYE: number; EXEC: number; ERR: number; EXIT: number; WAIT: number; ASK: number; CONTROL: number; INPUT: number; SOUND: number; PCM: number }
 export const MAX_IN: number
 export const MAX_PAYLOAD: number
 

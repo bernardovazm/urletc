@@ -134,6 +134,7 @@ export async function runCommand(code: string, agentId: string, command: string,
       code,
       agentId,
       relayOnly: o.relayOnly,
+      brief: true,
       password: o.password,
       onWait(what) {
         if (what === 'computer') {

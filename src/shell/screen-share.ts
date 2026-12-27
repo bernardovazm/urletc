@@ -73,6 +73,7 @@ export function screenShareSupport(): ScreenShareSupport {
         t(
           'Audio is offered only where the browser allows it, and only when you tick the box there: a tab carries its own sound; from Chrome 141 a window can carry its own sound alone, such as a game without the voice call running beside it; an entire screen carries everything the computer plays, such as a call in another app, on the systems that offer it, apart from the sound of this tab. Which entries offer it is decided inside the picker, so it cannot be read here in advance.',
         ),
+        t('With the urletc app open on a Windows computer, in the same room, an entire screen can leave the sound of chosen programs out, Discord to begin with.'),
         split(),
       ],
     }

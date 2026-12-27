@@ -21,13 +21,15 @@ export const TERM_RELAYS = ['wss://relay.snort.social', 'wss://bucket.coracle.so
 export const STUN_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }]
 
 /** Frame types. OUT, ERR, STATE and EXIT come from the agent; IN, RESIZE, EXEC and INPUT from the
- *  device; BYE and CONTROL from either. ASK, from either, is the answers room's only one between
+ *  device, PCM from the agent; BYE, CONTROL and SOUND from either. ASK, from either, is the answers room's only one between
  *  STATE and BYE. */
-export const F = { OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9, ASK: 10, CONTROL: 11, INPUT: 12 }
+export const F = { OUT: 1, IN: 2, RESIZE: 3, STATE: 4, BYE: 5, EXEC: 6, ERR: 7, EXIT: 8, WAIT: 9, ASK: 10, CONTROL: 11, INPUT: 12, SOUND: 13, PCM: 14 }
 export const MAX_IN = 4096 // bytes of keyboard input per frame
 // Plaintext is padded to one of these sizes, so frame length shows a size class and never a
 // keystroke count or a password's length.
 const BUCKETS = [64, 1024, 16384]
+// Sound is 50 frames a second, silent or not: a size of its own, at a quarter of the traffic.
+const PCM_BUCKET = 4096
 const HEADER = 5 // type u8, payload length u32
 export const MAX_PAYLOAD = BUCKETS[BUCKETS.length - 1] - HEADER
 
@@ -352,7 +354,7 @@ export class TermChannel {
   async #seal(type, payload) {
     if (this.broken) throw new Error('channel closed')
     if (payload.length > MAX_PAYLOAD) throw new Error('frame too large')
-    const size = BUCKETS.find((b) => b >= payload.length + HEADER)
+    const size = type === F.PCM && payload.length + HEADER <= PCM_BUCKET ? PCM_BUCKET : BUCKETS.find((b) => b >= payload.length + HEADER)
     const pt = new Uint8Array(size)
     pt[0] = type
     new DataView(pt.buffer).setUint32(1, payload.length)
@@ -369,7 +371,7 @@ export class TermChannel {
     if (this.broken) throw new Error('channel closed')
     try {
       const b = frame instanceof Uint8Array ? frame : new Uint8Array(frame)
-      if (b.length < 8 + 16 + BUCKETS[0] || !BUCKETS.includes(b.length - 8 - 16)) throw new Error('bad frame size')
+      if (b.length < 8 + 16 + BUCKETS[0] || ![...BUCKETS, PCM_BUCKET].includes(b.length - 8 - 16)) throw new Error('bad frame size')
       const ctr = new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0)
       if (ctr !== this.recvCtr) throw new Error('frame out of order')
       const pt = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: TermChannel.iv(this.recvDir, ctr) }, this.recvKey, b.subarray(8)))

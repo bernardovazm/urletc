@@ -636,5 +636,11 @@
   "Use the mouse and keyboard of the computer in {label}": "Usar el ratón y el teclado del equipo en {label}",
   "Stop control": "Terminar control",
   "{name} has your mouse and keyboard": "{name} tiene tu ratón y teclado",
-  "The control could not be loaded. Reload the page and try again.": "No se pudo cargar el control. Recarga la página e inténtalo de nuevo."
+  "The control could not be loaded. Reload the page and try again.": "No se pudo cargar el control. Recarga la página e inténtalo de nuevo.",
+  "With the urletc app open on a Windows computer, in the same room, an entire screen can leave the sound of chosen programs out, Discord to begin with.": "Con la app de urletc abierta en un equipo con Windows, en la misma sala, la pantalla completa puede dejar fuera el sonido de los programas elegidos, empezando por Discord.",
+  "This takes the newest urletc app, on Windows 10 or 11: open it on this computer, in this room. Download App in Tools has it.": "Esto necesita la versión más nueva de la app de urletc, en Windows 10 u 11: ábrela en este equipo, en esta sala. Está en Descargar app, en Herramientas.",
+  "Leave programs out": "Dejar programas fuera",
+  "Share this computer's sound": "Compartir el sonido de este equipo",
+  "urletc on this computer sends its sound without the programs you leave out, such as Discord": "El urletc de este equipo envía su sonido sin los programas que dejes fuera, como Discord",
+  "The sound of this computer could not be loaded, so viewers hear nothing. Reload the page and try again.": "No se pudo cargar el sonido de este equipo, así que quienes miran no oyen nada. Recarga la página e inténtalo de nuevo."
 }

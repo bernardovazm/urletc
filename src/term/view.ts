@@ -454,7 +454,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   const answer = async (h: Hello, id: string, pw: string) => {
     behind = !room.claim(id)
     // The hello that follows it is the one to answer.
-    if (behind) return say(t('Waiting for what this page already runs on {name}…', { name: label }))
+    if (behind) return say(t('Waiting for what this page already runs on {name}…', { name: label }), t('In a tab of its own it opens at once.'))
     // Answered already, or being closed: a fresh one is on its way.
     if (room.spent(id)) return room.unclaim(id)
     answering.add(id)

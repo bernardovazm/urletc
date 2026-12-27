@@ -1888,8 +1888,48 @@ video.tile {
 .stage.layout-spotlight .stage-tile.own-screen:not(.spot) .share-add {
   display: none;
 }
-.menu.stop-menu {
+.menu.stop-menu,
+.menu.sound-menu {
   position: fixed;
+}
+/* The sound of this computer: its state and buttons in the share's bar, and the list of programs
+   (pc-sound.ts). */
+.tile-bar .share-pc {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.4rem;
+}
+.tile-bar .share-pc form {
+  display: flex;
+  gap: 0.3rem;
+}
+.tile-bar .share-pcsound:empty,
+.tile-bar .share-pcask:empty {
+  display: none;
+}
+.menu.sound-menu {
+  max-width: min(340px, calc(100vw - 16px));
+}
+.menu.sound-menu > :not(hr, button) {
+  padding: 0.25rem 0.45rem;
+}
+.sound-app {
+  padding: 0.25rem 0;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+.sound-app-name {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sound-app > .ico {
+  margin-top: 0.35em;
+}
+.sound-app .quiet {
+  visibility: hidden;
 }
 
 /* Video from outside your own devices, before it is shown (console.ts coverTile). The blur
@@ -2485,6 +2525,11 @@ pre {
 .menu button {
   width: 100%;
   justify-content: flex-start;
+}
+.menu-sep {
+  margin: 0.3rem 0;
+  border: 0;
+  border-top: 1px solid var(--border);
 }
 /* tool launcher: fixed panel anchored to its button; a grid, so it scrolls only where the
    viewport is shorter than the grid. placeMenu() sets max-height to the room on the

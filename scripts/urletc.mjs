@@ -86,6 +86,7 @@ import { answersRoom } from './term-answers.mjs'
 import { ASK_MS, doorkeeper, MAX_QUESTIONS, REFUSED_MS } from './term-asks.mjs'
 // Namespace imports: each is called only on its own system.
 import * as linux from './term-linux.mjs'
+import { fakeSound, SOUND_BUILD, soundWant, winSound } from './term-sound.mjs'
 import * as win from './term-win.mjs'
 
 const ORIGIN = process.env.URLETC_ORIGIN || 'https://urletc.vercel.app'
@@ -179,6 +180,9 @@ const IDLE_UNIT_MS = Number(process.env.URLETC_TERM_IDLE_SECONDS) > 0 ? Number(p
 // Tests only: a computer that is not Windows takes control requests too, with one made-up monitor,
 // and writes what it would do to this file.
 const CONTROL_FILE = process.env.URLETC_TERM_CONTROL_FILE || ''
+// Whether this computer can send its sound without some of its programs (term-sound.mjs).
+const SOUND = !!CONTROL_FILE || (WIN && Number(os.release().split('.')[2]) >= SOUND_BUILD)
+const SOUND_BEHIND = 40_000 // bytes on their way to the page, 0.2 s, past which more is left out
 // Wrong passwords: this many joins that never opened a frame in PW_WINDOW_MS refuse every join
 // for PW_LOCK_MS.
 const PW_TRIES = 5
@@ -194,6 +198,8 @@ export const BYE = {
   password: "That computer's password changed.",
   locked: 'Too many wrong passwords. Try again in a minute.',
   controlled: 'Another device controls that computer.',
+  soundHere: 'Only a page on that computer can send its sound.',
+  soundTaken: 'Another page on this computer sends its sound already.',
   controlStopped: 'Someone at that computer stopped the control. It can be asked for again in a minute.',
   stopped: 'urletc stopped on that computer.',
 }
@@ -1095,15 +1101,15 @@ function joinShellRoom(joinRoom, PC, d) {
 
 /** Whether the other end of a connection is on this computer: ICE settled on an address of its own.
  *  A page gives its local addresses as .local names, and what it sends still comes from one. */
-async function onThisComputer(pc) {
+async function portHere(pc) {
   try {
     const stats = [...(await pc.getStats()).values()]
     const by = (id) => stats.find((s) => s.id === id)
     const remote = by(by(stats.find((s) => s.type === 'transport')?.selectedCandidatePairId)?.remoteCandidateId)
     const address = remote?.address ?? remote?.ip
-    return !!address && Object.values(os.networkInterfaces()).some((list) => list?.some((a) => a.address === address))
+    return address && Object.values(os.networkInterfaces()).some((list) => list?.some((a) => a.address === address)) ? remote.port : 0
   } catch {
-    return false
+    return 0
   }
 }
 
@@ -1365,6 +1371,8 @@ async function agent(o) {
   const shells = new Map()
   /** @type {Set<any>} commands running */
   const runs = new Set()
+  /** The page here that sends this computer's sound: {p, want, source, ...}, or null. */
+  let sound = null
   /** The device that has this computer's mouse and keyboard: {p, by, screen, ...}, or null. */
   let hands = null
   const handsOff = new Map() // device keys somebody here stopped, and until when they stay out
@@ -1435,7 +1443,7 @@ async function agent(o) {
       link(),
       autostart ? '1' : '0',
       devices()
-        .filter((d) => d.connected)
+        .filter((d) => d.connected && d.kind !== 'sound') // a page of this computer's own browser
         .map((d) => d.code)
         .join(','),
       asking() ? '1' : '0',
@@ -1564,7 +1572,7 @@ async function agent(o) {
   }
 
   // ----- idle: access turns off after cfg.idle minutes with no shell, command or question -----
-  const busy = () => shells.size + runs.size + door.open().length > 0 || !!hands
+  const busy = () => shells.size + runs.size + door.open().length > 0 || !!hands || !!sound
   /** Restarts the idle clock; called when access turns on and when the last session or question
    *  ends. A clock that runs out while something is busy does nothing: the end restarts it. */
   function armIdle() {
@@ -1624,7 +1632,7 @@ async function agent(o) {
 
   function drop(p, why, bye = '') {
     if (p.gone) return
-    if (bye) send(p, core.F.BYE, core.encodeJson({ reason: bye }), true)
+    if (bye) send(p, core.F.BYE, core.encodeJson({ reason: bye, stopped: Number(bye === BYE.stopped) }), true)
     p.gone = true
     clearTimeout(p.timer)
     clearTimeout(p.warm)
@@ -1647,6 +1655,7 @@ async function agent(o) {
     }
     if (p.run) endRun(p.run, why)
     if (p.hands) endHands(p.hands, why)
+    if (p.sound) endSound(p.sound, why)
     showState()
   }
 
@@ -2034,7 +2043,67 @@ async function agent(o) {
 
   /** A request let through: the shell (with the input that came while it waited), the mouse and
    *  keyboard, or the command. */
+  // ----- the sound of this computer: for one page here, which sends it with the screen it shares -----
+  const openSound = (o) => (CONTROL_FILE ? fakeSound(o, (line) => appendFileSync(CONTROL_FILE, `${line}\n`)) : winSound({ dir: stateDir(), port: o.port, ...o }))
+
+  async function startSound(p, req) {
+    p.mode = 'sound'
+    p.since = Date.now()
+    if (!p.here) return drop(p, 'not here', BYE.soundHere)
+    if (sound && sound.p.dev !== p.dev) {
+      audit('busy', { device: p.code })
+      return drop(p, 'busy', BYE.soundTaken)
+    }
+    const before = sound
+    const s = { p, want: req.want, done: false, source: null, starting: null, killed: null }
+    p.sound = sound = s
+    if (before) drop(before.p, 'replaced')
+    audit('sound', { device: p.code })
+    showState()
+    // What a page that fell behind misses is gone: played later, it would lag behind the picture.
+    const onPcm = (b) => p.backlog < SOUND_BEHIND && send(p, core.F.PCM, b)
+    const onApps = (apps) => send(p, core.F.SOUND, core.encodeJson({ apps }))
+    s.starting = Promise.resolve(before?.killed).then(() => (s.done ? null : openSound({ port: p.port, onPcm, onApps })))
+    const source = await s.starting.catch((e) => {
+      process.stderr.write(`sound: ${e?.message ?? e}\n`)
+      drop(p, 'could not start', 'The sound of that computer could not be captured.')
+    })
+    if (!source || s.done) return
+    s.source = source
+    void source.exited.then(() => s.done || drop(p, 'helper ended', 'The sound of that computer could not be captured.'))
+    source.set(s.want)
+    void source.up.then(() => s.done || send(p, core.F.SOUND, core.encodeJson({ on: 1 })))
+  }
+
+  function soundFrame(s, f) {
+    if (s.done || f.type !== core.F.SOUND) return
+    const m = core.decodeJson(f.payload)
+    if (m?.op === 'stop') {
+      endSound(s, 'left')
+      return void s.p.q.then(() => restart(s.p))
+    }
+    const want = m?.op === 'set' && soundWant(m)
+    if (!want) return drop(s.p, 'bad frame')
+    s.want = want
+    s.source?.set(want)
+  }
+
+  function endSound(s, why) {
+    if (s.done) return
+    s.done = true
+    if (sound === s) sound = null
+    audit('sound-end', { device: s.p.code, why })
+    showState()
+    s.killed = track(
+      Promise.resolve(s.starting)
+        .catch(() => null)
+        .then((source) => source?.kill()),
+    )
+    idleCheckpoint()
+  }
+
   function begin(p, req) {
+    if (req.type === core.F.SOUND) return startSound(p, req)
     if (req.type === core.F.CONTROL) return startHands(p, req)
     if (req.type !== core.F.RESIZE) return startRun(p, req.command, req.again)
     const started = openShell(p, req.size)
@@ -2054,6 +2123,11 @@ async function agent(o) {
       const h = hands
       drop(h.p, 'ended', bye)
       killed.push(h.killed)
+    }
+    if (sound) {
+      const s = sound
+      drop(s.p, 'ended', bye)
+      killed.push(s.killed)
     }
     for (const p of [...peers.values()]) if (p.channel || p.joinTaken) drop(p, 'ended', bye)
     return Promise.all(killed)
@@ -2097,7 +2171,8 @@ async function agent(o) {
     const fps = core.dtlsFingerprints(r.room.getPeers()[peerId])
     if (!fps) return drop(p, 'no certificates')
     p.fps = fps
-    p.here = await onThisComputer(r.room.getPeers()[peerId])
+    p.port = await portHere(r.room.getPeers()[peerId])
+    p.here = p.port > 0
     // Someone in the room may open a shell or run a command: a helper waits compiled for it,
     // and a persistence baseline is taken.
     if (WIN) p.warm = setTimeout(() => warm(p), WARM_MS)
@@ -2138,7 +2213,7 @@ async function agent(o) {
     if (p.gone || p.gen !== gen) return
     Object.assign(p, { made, psk, pw: !!password })
     const ai = browser ? Number(cfg.ai) : 2
-    await r.th.send({ ...made.message, ai, ctl: WIN || CONTROL_FILE ? 1 : 0, here: Number(p.here) }, { target: p.peerId }).catch(() => drop(p, 'send failed'))
+    await r.th.send({ ...made.message, ai, ctl: WIN || CONTROL_FILE ? 1 : 0, snd: SOUND ? 1 : 0, here: Number(p.here) }, { target: p.peerId }).catch(() => drop(p, 'send failed'))
   }
   /** A fresh hello on every connection still before its join, so lists watching the room show
    *  a new name, password flag or ask flag by agent id. Connections with a channel keep theirs.
@@ -2215,12 +2290,16 @@ async function agent(o) {
       const size = core.decodeSize(f.payload)
       return size && { type: core.F.RESIZE, size, input: [] }
     }
-    if (f.type !== core.F.EXEC && f.type !== core.F.CONTROL) return null
+    if (f.type !== core.F.EXEC && f.type !== core.F.CONTROL && f.type !== core.F.SOUND) return null
     let r = null
     try {
       r = core.decodeJson(f.payload)
     } catch {
       /* no request */
+    }
+    if (f.type === core.F.SOUND) {
+      const want = SOUND && r?.op === 'start' ? soundWant(r) : null
+      return want && { type: f.type, want }
     }
     if (f.type === core.F.CONTROL)
       return (WIN || CONTROL_FILE) && r?.op === 'start' ? { type: f.type, name: cleanName(r.name ?? '', 32), screen: Number(r.screen), w: Number(r.w), h: Number(r.h) } : null
@@ -2230,7 +2309,7 @@ async function agent(o) {
   async function onFrame(r, data, peerId) {
     const p = peers.get(peerId)
     if (!p?.channel || p.gone || p.room !== r) return
-    // Before decrypting: only a device with a shell, or with the mouse and keyboard, has more to send
+    // Before decrypting: only a device with a shell, the mouse and keyboard or the sound has more to send
     // than its request and a goodbye, and what it sends is capped well above what a person makes. A
     // shell waiting for its question holds
     // what is typed meanwhile, up to EARLY_INPUT.
@@ -2240,7 +2319,7 @@ async function agent(o) {
       p.rateStart = now
       p.rateFrames = 0
     }
-    if ((p.mode !== 'shell' && p.mode !== 'control' && p.held?.type !== core.F.RESIZE && p.frames > 8) || ++p.rateFrames > 400) return drop(p, 'flooding')
+    if ((!['shell', 'control', 'sound'].includes(p.mode) && p.held?.type !== core.F.RESIZE && p.frames > 8) || ++p.rateFrames > 400) return drop(p, 'flooding')
     // Only bytes: new Uint8Array() of an array-like object walks it element by element.
     if (!(data instanceof Uint8Array || data instanceof ArrayBuffer)) return drop(p, 'bad frame')
     let f
@@ -2252,7 +2331,7 @@ async function agent(o) {
     if (p.gone) return
     p.opened = true
     if (f.type === core.F.BYE) {
-      const s = p.mode !== 'control' && shells.get(p.dev)
+      const s = p.mode !== 'control' && p.mode !== 'sound' && shells.get(p.dev)
       if (s) endShell(s, 'left')
       return drop(p, 'left')
     }
@@ -2274,6 +2353,7 @@ async function agent(o) {
       return begin(p, req)
     }
     if (p.hands) return handsFrame(p.hands, f)
+    if (p.sound) return soundFrame(p.sound, f)
     const s = p.mode === 'shell' && p.shell
     if (!s) return
     if (f.type === core.F.IN) shellInput(s, f.payload)
@@ -2810,7 +2890,7 @@ function printInfo(i, extra = []) {
   const list = (connected) =>
     i.devices
       .filter((d) => d.connected === connected)
-      .map((d) => `${d.code} (${{ run: 'a command', control: 'the mouse and keyboard' }[d.kind] ?? 'a shell'} since ${hhmm(d.since)})`)
+      .map((d) => `${d.code} (${{ run: 'a command', control: 'the mouse and keyboard', sound: 'the sound of this computer' }[d.kind] ?? 'a shell'} since ${hhmm(d.since)})`)
       .join(', ')
   const now = list(true)
   const waiting = list(false)

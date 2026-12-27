@@ -13,67 +13,14 @@ page names who has the mouse and keyboard and takes them back, which holds for a
 on the request waits for `allow`; leaving frees the computer for the next request on the same
 connection; and turning terminal access off ends it.
 """
-import glob
 import json
-import os
-import random
 import re
-import shutil
-import signal
-import subprocess
-import sys
-import tempfile
 import time
 from playwright.sync_api import sync_playwright
+from e2e_agent import CONNECT, MONITOR, Computer, check, page_of, poll, report, share
 
-BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
-REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-AGENT = os.path.join(REPO, 'scripts', 'urletc.mjs')
-CONNECT = 90  # seconds; third-party relays are slow before they are wrong
-passed, failed = [], []
-
-
-def check(name, cond, extra=''):
-    (passed if cond else failed).append(f'{name}{": " + extra if extra and not cond else ""}')
-    print(('PASS' if cond else 'FAIL'), name, extra if not cond else '', flush=True)
-
-
-def poll(fn, timeout, page):
-    """fn() until it is true, with the page's events handled meanwhile."""
-    end = time.time() + timeout
-    val = fn()
-    while not val and time.time() < end:
-        page.wait_for_timeout(150)
-        val = fn()
-    return val
-
-
-def namespace():
-    if os.environ.get('E2E_NS'):
-        return os.environ['E2E_NS']
-    for f in glob.glob(os.path.join(REPO, 'dist', 'assets', 'session-*.js')):
-        m = re.search(r'`urletc-([A-Za-z0-9]+)`', open(f, encoding='utf-8').read())
-        if m:
-            return m.group(1)
-    return ''
-
-
-WORK = tempfile.mkdtemp(prefix='urletc-control-')
-INPUTS = os.path.join(WORK, 'inputs')
-open(INPUTS, 'w').close()
-CODE = 'e2' + ''.join(random.choice('23456789abcdefghjkmnpqrstuvwxyz') for _ in range(8))
-ENV = {
-    'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'SHELL': '/bin/bash', 'LANG': 'C.UTF-8', 'HOME': WORK,
-    'URLETC_ORIGIN': BASE, 'URLETC_NS': namespace(), 'URLETC_TERM_HOME': os.path.join(WORK, 'state'), 'URLETC_TERM_CONTROL_FILE': INPUTS,
-}
-
-
-def cli(*args):
-    return subprocess.run(['node', AGENT, *args], cwd=WORK, env=ENV, capture_output=True, text=True, timeout=60)
-
-
-def lines(start=0):
-    return open(INPUTS).read().splitlines()[start:]
+desk = Computer()
+cli, lines = desk.cli, desk.lines
 
 
 def records(start=0):
@@ -89,43 +36,15 @@ def records(start=0):
     return out
 
 
-# The monitor: a picture whose settings say so, as Chromium's do. `__surface` changes what is shared.
-MONITOR = """
-  window.__surface = 'monitor'
-  navigator.mediaDevices.getDisplayMedia = async () => {
-    const c = document.createElement('canvas'); c.width = 1280; c.height = 720
-    const g = c.getContext('2d')
-    setInterval(() => { g.fillStyle = '#204060'; g.fillRect(0, 0, 1280, 720); g.fillStyle = '#fff'; g.fillRect((Date.now() / 20) % 1200, 0, 40, 720) }, 100)
-    const s = c.captureStream(12), t = s.getVideoTracks()[0], settings = t.getSettings.bind(t)
-    t.getSettings = () => ({ ...settings(), displaySurface: window.__surface })
-    Object.defineProperty(t, 'label', { get: () => 'screen:0:0' })
-    return s
-  }
-"""
-COVER_OFF = "setInterval(() => window.dispatchEvent(new CustomEvent('wt:cover-video', { detail: false })), 500)"
-agent = None
 try:
-    agent = subprocess.Popen(['node', AGENT, 'agent', '--no-tray', '--room', CODE, '--name', 'desk', '--allow-root'], cwd=WORK, env=ENV,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     with sync_playwright() as p:
         browser = p.chromium.launch(args=['--use-fake-ui-for-media-stream'])
-
-        def page_of(name, init=COVER_OFF):
-            ctx = browser.new_context(viewport={'width': 1280, 'height': 860}, locale='en-US')
-            ctx.add_init_script(init)
-            pg = ctx.new_page()
-            pg.errors = []
-            pg.on('pageerror', lambda e: pg.errors.append(str(e)))
-            pg.goto(f'{BASE}/#/join/{CODE}')
-            pg.wait_for_selector('.composer', timeout=30000)
-            return pg
-
-        sharer, ana, bob = page_of('sharer', MONITOR), page_of('ana'), page_of('bob')
+        sharer, ana, bob = page_of(browser, desk.code, MONITOR), page_of(browser, desk.code), page_of(browser, desk.code)
         tile = lambda pg: pg.locator('.stage-tile.kind-screen')
         take = lambda pg: tile(pg).locator('.tile-control')
         bar = lambda pg: pg.locator('.control-bar')
         said = lambda pg: bar(pg).locator('.control-status').inner_text() if bar(pg).count() else ''
-        sharer.locator('.composer .bar button[title^="Share your screen"]').click()
+        share(sharer)
         ok = poll(lambda: tile(ana).count() == 1 and tile(bob).count() == 1, CONNECT, ana)
         check('both viewers get the shared screen', ok)
         check('a whole screen can be controlled', poll(lambda: take(ana).evaluate("b => !b.classList.contains('hidden')"), 20, ana))
@@ -262,22 +181,12 @@ try:
         sharer.evaluate("window.__surface = 'window'")
         check('a window in place of the screen takes Control away', poll(lambda: 'not a whole screen' in said(bob), 15, bob) and take(ana).evaluate("b => b.classList.contains('hidden')"), said(bob))
         check('no page error', not (sharer.errors or ana.errors or bob.errors), str((sharer.errors, ana.errors, bob.errors))[:600])
-        audit = [json.loads(line) for line in open(os.path.join(WORK, 'state', 'audit.jsonl'))]
+        audit = [json.loads(line) for line in desk.audit()]
         check('audit: each control and its end are there, and nothing typed', {'control', 'control-end'} <= {a['ev'] for a in audit} and not any('2a' in str(a.get('input', '')) for a in audit))
         browser.close()
 except Exception:
     import traceback
     check('the run itself completes', False, traceback.format_exc()[-1500:])
 finally:
-    cli('stop')
-    if agent and agent.poll() is None:
-        os.killpg(agent.pid, signal.SIGKILL)
-    shutil.rmtree(WORK, ignore_errors=True)
-
-print(f'\n=== control: {len(passed)} passed, {len(failed)} failed ===')
-for f in failed:
-    print('  FAIL', f)
-    # Job logs need an account to read, while annotations are public through the check-runs API.
-    if os.environ.get('GITHUB_ACTIONS'):
-        print('::error title=e2e-control check failed::' + f.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
-sys.exit(1 if failed else 0)
+    desk.close()
+report('control')

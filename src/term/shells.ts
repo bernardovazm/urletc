@@ -34,6 +34,8 @@ export interface ShellAgent {
   /** Whether it takes control of its mouse and keyboard, as it says itself; absent from a version
    *  that does not say, which closes a connection that sends it anything but a join. */
   control?: boolean
+  /** Whether it sends its sound to a page on it, without the programs left out there. */
+  sound: boolean
   /** Whether it says this page is open on that same computer. */
   here: boolean
   peerId: string
@@ -159,6 +161,9 @@ export interface ShellRoomUse {
    *  same one: false when another user of the page holds it. */
   claim(peerId: string): boolean
   unclaim(peerId: string): void
+  /** Asks the user that holds connection `peerId` for it, for a moment. */
+  want(peerId: string): void
+  onWanted: (() => void) | null
   /** Marks connection `peerId` as spent: a command's join answered its hello, or this page is
    *  about to close it. The computer's next hello comes on that connection once the command
    *  ends, or on a new one within seconds, so lists keep the computer meanwhile. */
@@ -270,6 +275,8 @@ export function useShellRoom(code: string, relayOnly: boolean, kind: Kind = core
     onNote: null,
     onFrame: null,
     onLeave: null,
+    onWanted: null,
+    want: (peerId) => h.claims.get(peerId)?.onWanted?.(),
     claim(peerId) {
       const holder = h.claims.get(peerId)
       if (released || (holder && holder !== use)) return false
@@ -294,6 +301,7 @@ export function useShellRoom(code: string, relayOnly: boolean, kind: Kind = core
       use.onNote = null
       use.onFrame = null
       use.onLeave = null
+      use.onWanted = null
       if (!h.users.delete(use) || h.users.size) return
       if (hubs.get(key) === h) hubs.delete(key)
       const done = h.close()
@@ -368,9 +376,20 @@ function openWatch(code: string, relayOnly: boolean, kind: Kind): Watch {
         const h = await readHello(d, use.peers()[peerId], roomId, kind)
         if (!h || closed || inbox.get(peerId) !== box) continue
         // Unsigned: what a computer says of itself, and which page is on it.
-        const { ai, ctl, here } = d as { ai?: unknown; ctl?: unknown; here?: unknown }
+        const { ai, ctl, snd, here } = d as { ai?: unknown; ctl?: unknown; snd?: unknown; here?: unknown }
         const answers = ai === 1 ? 'on' : ai === 0 ? 'off' : ai === 2 ? 'no-browser' : undefined
-        byPeer.set(peerId, { id: h.id, name: h.name, os: h.os, pw: h.pw, ask: h.ask, answers, control: ctl === 1 ? true : ctl === 0 ? false : undefined, here: here === 1, peerId })
+        byPeer.set(peerId, {
+          id: h.id,
+          name: h.name,
+          os: h.os,
+          pw: h.pw,
+          ask: h.ask,
+          answers,
+          control: ctl === 1 ? true : ctl === 0 ? false : undefined,
+          sound: snd === 1,
+          here: here === 1,
+          peerId,
+        })
         update()
       }
     } finally {

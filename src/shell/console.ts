@@ -91,6 +91,7 @@ import { currentId, registry, type RoomCaps, type ToolManifest, type ToolModule 
 import type { AiChat, AiHost, FeedItem } from './ai/types'
 import { Router } from './router'
 import { setStudio, type SourceKind, type StageLayout, type StreamMeta, type StudioController, type StudioSource } from './studio'
+import type { PcSoundShare } from './pc-sound'
 import { DISPLAY_MEDIA_OPTIONS, screenShareSupport } from './screen-share'
 import { marketTickers } from './ticker-markets'
 import { weatherTicker } from './ticker-weather'
@@ -2278,6 +2279,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // can be before the stream itself is here.
   const sharedScreens = new Map<string, SharedScreen>()
   const controlSubs = new Set<() => void>()
+  // The sound of a whole screen from the urletc on this computer, which leaves programs out
+  // (pc-sound.ts). One share has it, since the computer has one sound.
+  let pcSound: { stream: MediaStream; code: string; own?: MediaStreamTrack; share?: PcSoundShare } | null = null
   const syncControls = () => {
     for (const f of [...controlSubs]) f()
   }
@@ -2285,6 +2289,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     renderStage()
     updateStageHead()
     for (const f of stageSubs) f()
+    syncVoices()
   }
 
   // Without a fullscreenchange listener the button icon and its name keep saying "Full
@@ -2707,7 +2712,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         relabelers.push(syncPip)
         ctl.append(pipBtn)
       }
-      if (opts.stream.getAudioTracks().length && opts.peerId) {
+      const hasSound = () => opts.stream.getAudioTracks().length > 0
+      if (opts.peerId) {
         const peerId = opts.peerId
         const mb = button(
           icon(Volume2),
@@ -2725,6 +2731,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           setLabel(mb, icon(media.muted ? VolumeX : Volume2))
           mb.title = media.muted ? tr('Unmute {label}', { label: tile.label }) : tr('Mute {label}', { label: tile.label })
           mb.setAttribute('aria-label', mb.title)
+          mb.classList.toggle('hidden', !hasSound()) // a share can get its sound later
         }
         media.addEventListener('volumechange', syncMb)
         relabelers.push(syncMb)
@@ -2774,11 +2781,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const foot = el('div', { class: 'tile-foot' }, reach ? [plate, reach, ctl] : [plate, ctl])
       // A remote screen that carries sound says so: of two screens from one person, the one
       // with the music is the one a viewer turns down.
-      const withSound = opts.peerId !== null && opts.kind === 'screen' && opts.stream.getAudioTracks().length > 0
+      const withSound = () => opts.peerId !== null && opts.kind === 'screen' && hasSound()
       relabelers.push(() =>
         plate.replaceChildren(
           icon(labelIcon(opts.kind), 'xs'),
-          opts.peerId === null ? tr('{label} (you)', { label: tile.label }) : withSound ? tr('{label} · sound', { label: tile.label }) : tile.label,
+          opts.peerId === null ? tr('{label} (you)', { label: tile.label }) : withSound() ? tr('{label} · sound', { label: tile.label }) : tile.label,
         ),
       )
       if (opts.peerId === null && opts.kind === 'screen') {
@@ -2832,35 +2839,68 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   function shareBar(tile: StageTile, relabelers: Array<() => void>): HTMLElement {
     const stream = tile.stream
     const video = stream.getVideoTracks()[0]
-    const audio = stream.getAudioTracks()[0]
     const name = el('span', { class: 'share-name' })
     relabelers.push(() => (name.textContent = shareName(sourceOrdinal(tile), stream, false)))
 
-    let sound: HTMLElement
-    if (audio) {
-      const syncSound = () => {
-        sound.textContent = audio.enabled ? tr('Viewers hear it') : tr('Muted for viewers')
-        sound.setAttribute('aria-pressed', String(!audio.enabled))
-        sound.title = audio.enabled ? tr('Mute the sound of {label} for everyone watching', { label: tile.label }) : tr('Send the sound of {label} again', { label: tile.label })
-        sound.classList.toggle('off', !audio.enabled)
-      }
-      sound = button(
-        '',
-        () => {
-          audio.enabled = !audio.enabled
-          syncSound()
-        },
-        'ghost small share-sound',
-      )
-      syncSound()
-    } else {
-      // The audio checkbox is in the browser's picker, and only for some surfaces, so a
-      // share without sound says where it would have come from.
-      const why = screenShareSupport().audio
-        ? tr('No sound was captured. To share sound, pick a tab (or, from Chrome 141, a window) and tick its audio box in the picker.')
-        : tr('No sound was captured. This browser shares picture only.')
-      sound = el('span', { class: 'muted small share-nosound', text: tr('No sound'), title: why })
+    const sound = el('span', { class: 'share-pc' })
+    const mute = button(
+      '',
+      () => {
+        const s = soundOf(stream)
+        if (s.muted === 'page') s.asked = true
+        s.muted = s.muted ? undefined : 'person'
+        if (!s.muted) offerPcSound()
+        syncControls()
+      },
+      'ghost small share-sound',
+    )
+    // The audio checkbox is in the browser's picker, and only for some surfaces, so a
+    // share without sound says where it would have come from.
+    const why = screenShareSupport().audio
+      ? tr('No sound was captured. To share sound, pick a tab (or, from Chrome 141, a window) and tick its audio box in the picker.')
+      : tr('No sound was captured. This browser shares picture only.')
+    const none = el('span', { class: 'muted small share-nosound', text: tr('No sound'), title: why })
+    const program = button(
+      '',
+      () =>
+        controlled.sound
+          ? void startPcSound(stream, true)
+          : toast(tr('This takes the newest urletc app, on Windows 10 or 11: open it on this computer, in this room. Download App in Tools has it.')),
+      'ghost small share-fromprogram',
+    )
+    let soundBuilt = false
+    const syncSound = () => {
+      if (soundBuilt && !sound.isConnected) return void controlSubs.delete(syncSound)
+      soundBuilt = true
+      applySound(stream)
+      const audio = liveSound(stream)
+      const loading = pcSound?.stream === stream && !pcSound.share
+      const mine = pcSound?.stream === stream ? pcSound.share : null
+      const { by, muted } = soundOf(stream)
+      const off = !!muted
+      // Silenced by the page, nobody here has heard yet what pressing it sends.
+      mute.textContent = muted === 'page' ? tr("Use the browser's sound") : off ? tr('Muted for viewers') : tr('Viewers hear it')
+      mute.setAttribute('aria-pressed', String(off))
+      mute.title =
+        muted === 'page'
+          ? tr('Everything this computer plays, with every program in it')
+          : off
+            ? tr('Send the sound of {label} again', { label: tile.label })
+            : tr('Mute the sound of {label} for everyone watching', { label: tile.label })
+      mute.classList.toggle('off', off)
+      const offered = !mine && !loading && surfaceOf(stream) === 'monitor' && (controlled.sound ? !pcSound?.share?.on() : !!audio && onWindows)
+      program.textContent = audio ? tr('Leave programs out') : tr("Share this computer's sound")
+      program.title = tr('urletc on this computer sends its sound without the programs you leave out, such as Discord')
+      const parts = [
+        ...(audio && (by === 'browser' || mine?.on()) ? [mute] : !audio && !mine && !loading && !offered ? [none] : []),
+        ...(mine ? [mine.bar] : offered ? [program] : []),
+      ]
+      // Only when it changed: what is put in again loses the focus.
+      if (parts.length !== sound.children.length || parts.some((p, i) => sound.children[i] !== p)) sound.replaceChildren(...parts)
     }
+    controlSubs.add(syncSound)
+    relabelers.push(syncSound)
+    syncSound()
 
     const mode = el('select', { class: 'share-mode', 'aria-label': tr('Optimize this screen for') }) as HTMLSelectElement
     for (const [k, name] of Object.entries(SHARE_MODES)) mode.append(el('option', { value: k, text: name }))
@@ -2886,6 +2926,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         surface = surfaceOf(stream)
         describeScreens()
         void watchOwnScreen()
+        offerPcSound()
+        syncControls()
       }
       const least = video && sentRates(video).sort((a, b) => a.width * a.fps - b.width * b.fps)[0]
       rate.textContent = least ? tr('{height}p · {fps} fps · {mbps} Mb/s', { height: least.height, fps: least.fps, mbps: (least.bps / 1e6).toFixed(1) }) : ''
@@ -3175,7 +3217,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       t.addEventListener('mute', () => window.setTimeout(gone, 3000)) // transient mutes shouldn't tear it down
     }
     stream.getTracks().forEach(watchTrack)
-    stream.addEventListener('addtrack', (e) => watchTrack(e.track))
+    stream.addEventListener('addtrack', (e) => {
+      watchTrack(e.track)
+      tile.relabel()
+      syncVoices()
+      renderRoster()
+    })
     stream.addEventListener('removetrack', () => window.setTimeout(gone, 0))
     notifyStage()
     markActivity() // a peer going live is the loudest thing that can happen off screen
@@ -3370,6 +3417,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const kept = await getItem<ShareMode>('share-mode')
       for (const t of stream.getVideoTracks()) setShareMode(t, kept && kept in SHARE_MODES ? kept : 'auto')
     }
+    // Silent from the start where the program carried the last one: what the browser captured has
+    // every program in it.
+    if (kind === 'screen' && surfaceOf(stream) === 'monitor' && stream.getAudioTracks().length) {
+      if (pcSound) soundOf(stream).muted = 'page' // its viewers would hear the computer twice
+      applySound(stream)
+      if (!pcSound && toolCode() && (await getItem('pc-sound'))) await startPcSound(stream)
+    }
     setTransientGuard(true) // a live source dies with the tab, so closing it asks first
     const targets = mediaTiers()
     for (const s of targets) await s.addMedia(stream, meta)
@@ -3385,8 +3439,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // source left published there stays tiled and guarded here, and is re-offered as a
     // dead track to every peer that joins later. track.stop() fires no `ended`, so this
     // only runs for an end the page did not ask for.
+    // A screen is its picture: its sound may come from the program, which goes on.
+    const lives = () => (kind === 'screen' ? stream.getVideoTracks() : stream.getTracks())
     const ended = () => {
-      if (localStreams.has(stream) && !stream.getTracks().some((t) => t.readyState === 'live')) unpublish(stream)
+      if (localStreams.has(stream) && !lives().some((t) => t.readyState === 'live')) unpublish(stream)
     }
     for (const t of stream.getTracks()) t.addEventListener('ended', ended)
     ended()
@@ -3424,7 +3480,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // The urletc on this computer, while a page here shares a whole screen: which of the room's
   // computers it is, for the viewers, and who has its mouse and keyboard.
   let ownScreen: { code: string; watch?: { stopControl(): void; close(): void } } | null = null
-  let controlled = { pc: '', by: '', name: '' }
+  let controlled = { pc: '', by: '', name: '', sound: false }
   /** Tells the viewers what each screen shared from here shows. */
   function describeScreens(): void {
     for (const stream of localScreens()) {
@@ -3444,9 +3500,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const elsewhere = now.pc !== controlled.pc
       controlled = now
       if (elsewhere) describeScreens()
+      offerPcSound()
       syncControls()
     }
-    set({ pc: '', by: '', name: '' })
+    set({ pc: '', by: '', name: '', sound: false })
     if (!mine) return
     const mod = await import('../term/controlled').catch(() => null)
     if (mod && ownScreen === mine) mine.watch = mod.watchControlled(mine.code, relayOnly, set)
@@ -3455,6 +3512,98 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     void watchOwnScreen()
     syncControls()
   })
+
+  const onWindows = /^win/i.test((navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || '')
+  /** What a share sends as its sound. Once the program was asked for it, what the browser captured,
+   *  with every program in it, stays silent whatever becomes of the program, until somebody here asks
+   *  for that instead (`asked`). A mute of the page's own is told from a person's, which nothing lifts
+   *  but that person. */
+  const soundOf = (stream: MediaStream): { by: 'browser' | 'program'; asked?: boolean; muted?: 'person' | 'page' } => {
+    const s = shareSounds.get(stream) ?? { by: 'browser' }
+    shareSounds.set(stream, s)
+    return s
+  }
+  const shareSounds = new WeakMap<MediaStream, ReturnType<typeof soundOf>>()
+  /** Its sound, but for a track the program ended, which keeps the place of the next one. */
+  const liveSound = (stream: MediaStream) => stream.getAudioTracks().find((t) => t.readyState === 'live')
+  function applySound(stream: MediaStream): void {
+    const { by, muted } = soundOf(stream)
+    const heard = !muted && (by === 'browser' || (pcSound?.stream === stream && !!pcSound.share?.on()))
+    for (const t of stream.getAudioTracks()) t.enabled = heard
+  }
+  const playsVoices = () => stageTiles.some((t) => t.peerId !== null && !t.media.muted && t.stream.getAudioTracks().length > 0)
+  function syncVoices(): void {
+    pcSound?.share?.sync()
+  }
+  document.addEventListener('volumechange', syncVoices, true)
+  function swapSound(stream: MediaStream, next: MediaStreamTrack): void {
+    const old = stream.getAudioTracks()[0]
+    if (old === next || !localStreams.has(stream)) return
+    if (old) stream.removeTrack(old)
+    stream.addTrack(next)
+    applySound(stream)
+    for (const s of mediaTiers()) s.swapSound(stream, old, next)
+    relabelTiles()
+  }
+  /** Takes the program's sound for a share, in the place of what the browser captured. */
+  async function startPcSound(stream: MediaStream, pressed = false): Promise<void> {
+    const code = toolCode() ?? ''
+    const state = soundOf(stream)
+    state.by = 'program'
+    state.asked = false
+    if (pressed) state.muted = undefined
+    if (pcSound && pcSound.stream !== stream) Object.assign(soundOf(pcSound.stream), { by: 'browser', muted: 'page' })
+    endPcSound(true)
+    const mine: NonNullable<typeof pcSound> = (pcSound = { stream, code, own: liveSound(stream) })
+    applySound(stream)
+    const mod = await import('./pc-sound').catch(() => null)
+    const share = await mod?.sharePcSound({
+      code,
+      relayOnly,
+      own: mine.own,
+      swap: (track) => swapSound(stream, track),
+      voices: playsVoices,
+      useOwn: () => {
+        Object.assign(state, { by: 'browser', asked: true, muted: undefined })
+        endPcSound(true)
+        syncControls()
+      },
+      placeMenu,
+      tell: sys,
+    })
+    if (pcSound !== mine) return share?.close()
+    if (!share) {
+      pcSound = null
+      Object.assign(state, { by: 'browser', muted: 'page' })
+      syncControls()
+      return toast(tr('The sound of this computer could not be loaded, so viewers hear nothing. Reload the page and try again.'))
+    }
+    mine.share = share
+    share.changed = syncControls
+    share.found(controlled.sound ? controlled.pc : '')
+    syncControls()
+  }
+  /** Ends it; `back` puts what the browser captured in its place again. */
+  function endPcSound(back: boolean): void {
+    const was = pcSound
+    if (!was) return
+    pcSound = null
+    was.share?.close()
+    if (back && was.own) swapSound(was.stream, was.own)
+    else was.own?.stop()
+  }
+  /** Starts it by itself for a whole screen shared with its sound, and ends it with that. */
+  function offerPcSound(): void {
+    const whole = (s: MediaStream) => surfaceOf(s) === 'monitor'
+    if (pcSound && !(localStreams.has(pcSound.stream) && whole(pcSound.stream))) {
+      soundOf(pcSound.stream).by = 'browser' // what it captures now is the sound of that window or tab
+      endPcSound(true)
+    }
+    if (pcSound && pcSound.code !== (toolCode() ?? '')) void startPcSound(pcSound.stream)
+    if (pcSound) return pcSound.share?.found(controlled.sound ? controlled.pc : '')
+    const next = controlled.sound && localScreens().find((s) => whole(s) && liveSound(s) && !soundOf(s).asked && !soundOf(s).muted)
+    if (next) void startPcSound(next)
+  }
 
   /** Picking a tab normally switches the browser to it. Sharing a second tab (music beside
    *  a game table) then left the app, and with it the controls for the share just made, so
@@ -3650,6 +3799,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (countGot(stream, false) >= STREAM_MS) void streamed()
     for (const sess of mediaTiers()) sess.removeMedia(stream)
     stream.getTracks().forEach((t) => t.stop())
+    if (pcSound?.stream === stream) endPcSound(false)
     if (captions?.stream === stream) endCaptions() // its clone would keep the mic open
     localStreams.delete(stream)
     void watchOwnScreen()
@@ -6352,7 +6502,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         return
       }
       const chunks: Blob[] = []
-      const rec = new MediaRecorder(tile.stream)
+      const rec = new MediaRecorder(new MediaStream(tile.stream.getTracks())) // of its own: a track changed in it ends the recording
       tile.recorder = rec
       rec.ondataavailable = (e) => {
         if (e.data.size) chunks.push(e.data)

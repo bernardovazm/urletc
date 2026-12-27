@@ -1553,7 +1553,7 @@ the shell room derivation, the password key, the handshake transcripts and the f
   and keyboard of that computer, when it runs urletc on Windows in the same room with terminal
   access on. It is a third kind of request beside a shell and a command, CONTROL instead of RESIZE
   or EXEC, so the password, asking, the short-code rule and the idle clock hold as they are, one yes
-  covers all three, and access off ends it. It adds no reach: a shell of the same account can send
+  covers every kind, and access off ends it. It adds no reach: a shell of the same account can send
   the same input. `src/term/control.ts` is the viewer's side, over `dial` (`src/term/dial.ts`),
   which a command from the page uses too.
   - *Which computer.* The page that shares finds the program on its own computer: the agent compares
@@ -1594,7 +1594,44 @@ the shell room derivation, the password key, the handshake transcripts and the f
     the press for the first device, 3 s into the share, and after 2 to 3 s for the next ones.
   - *Not covered.* Wayland and X11 have no portable equivalent without a prompt per session or a
     package, so a Linux agent refuses the request; `URLETC_TERM_CONTROL_FILE` makes one take it and
-    write to a file, for `scripts/e2e-control.py`.
+    write to a file, for `scripts/e2e-control.py`, and send two tones as its sound, for
+    `scripts/e2e-sound.py`.
+- **The sound of a shared screen.** The browser captures all that a computer plays or nothing, so a
+  person in a Discord call who shares the whole screen with sound sends the others their own voices.
+  The urletc on that computer captures it without some programs, and its track takes the place of the
+  browser's. It is a fourth kind of request, SOUND, under the same password, question and idle clock,
+  and taken from a page on the same computer alone (`here` above), since a room's other devices have
+  no use for what a computer plays that nobody shares.
+  - *What is captured.* Windows' process loopback (build 19041 on) hears one process with its
+    children, or everything but that. `planCapture` in `scripts/term-sound.mjs` asks for everything
+    but the one program left out, and with more of them for each program that has an audio session,
+    mixed in `scripts/term-sound.cs`. A program is left out from the topmost process of its name,
+    since Discord plays voices in one process and its other sounds in another. One that started a
+    program left out cannot be heard without it, and the list says so. Discord's three builds are
+    out until the person ticks them; the choice is kept in the browser by file name. Processes are
+    listed twice a second, so one left out that starts and plays at once is heard until the next
+    list. A capture that fails takes the one before it along, which may have a program that is out
+    now; after five failures in 30 s the request ends and the page says so.
+  - *The browser itself* is left out while the page plays anybody's voice, which that person would
+    hear back; the agent finds its process as the owner of the UDP port at the other end of the
+    connection. What else that browser plays goes with it, and the list says that too.
+  - *On the way.* 48 kHz stereo in frames of 20 ms, 1.5 Mb/s inside the computer. Past 40 kB unsent
+    more is dropped, since late sound lags behind the picture for good. After 1 s of silence nothing
+    is sent. `src/term/sound.worklet.js` plays it into a track with no speaker: about 60 ms wait
+    there, held by reading up to 0.2 % faster or slower, because the sound card's clock is not the
+    page's, and 20 ms more after each time it ran dry.
+  - *In the share* (`src/shell/pc-sound.ts`). A whole screen shared with its sound box ticked asks by
+    itself. From then on what the browser captured is silent, also when the program does not answer
+    or the rooms are joined anew: going back to it, with every program in it, is the person's press,
+    and only the person takes back a mute of their own. `swapSound` in
+    `src/p2p/session.ts` replaces the track at each sender, with no new negotiation; a share without
+    sound gets a second track in the stream it has.
+  - *One connection.* It holds the page's connection to its own computer. A command of the page goes
+    first and the sound goes on after it; one that comes while the capture compiles waits for that,
+    and not for an answer to `ask`. A terminal says to open it in a tab of its own.
+  - Compiling the capture took 8 to 11 s on the Celeron above beside its browser coding the screen.
+    With one program playing 1000 Hz as `discord.exe` and one 1700 Hz as `osu!.exe`, a viewer got the
+    second alone, and not its own voice, which that browser played.
 - **Ending.** Ending a shell or command sends HUP, CONT and then KILL to every process in its
   session or carrying its environment marker, which covers setsid and nohup jobs and a command's
   background jobs; on Windows it ends the job object. `stop`, SIGTERM, SIGINT, SIGHUP and Quit in
@@ -1861,12 +1898,13 @@ the shell room derivation, the password key, the handshake transcripts and the f
 - **Measured.** `run -- hostname` against an agent on the same Linux host over the real relays
   took 3.1 to 3.7 s from starting the client to its exit (Node 24; Node start-up, PBKDF2,
   rendezvous, WebRTC and the persistence baseline included); PBKDF2 alone is about 0.1 s. A device
-  that died was noticed after about 11 s. `scripts/term-check.mjs` (172 checks, no network),
-  `scripts/linux-check.mjs` (102 checks: the program on a session bus of its own, with stand-ins
-  for the panel, the notices and the windows), `scripts/e2e-term.py` and
-  `scripts/e2e-control.py` run in `e2e.sh`; the CI's
+  that died was noticed after about 11 s. `scripts/term-check.mjs` (183 checks, no network),
+  `scripts/linux-check.mjs` (104 checks: the program on a session bus of its own, with stand-ins
+  for the panel, the notices and the windows), `scripts/e2e-term.py`, `scripts/e2e-control.py` and
+  `scripts/e2e-sound.py` run in `e2e.sh`; the CI's
   windows job runs `scripts/e2e-windows.py` on windows-latest against the served file and the
-  exe, and `scripts/e2e-win-control.mjs`, which drives a form there through the control helper.
+  exe, `scripts/e2e-win-control.mjs`, which drives a form there through the control helper, and
+  `scripts/e2e-win-sound.mjs`, which leaves programs that play a tone out of the captured sound.
 
 
 

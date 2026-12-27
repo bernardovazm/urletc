@@ -1,5 +1,5 @@
-// This page's way to one computer of a room's Shells (ARCHITECTURE 5.8), for a command (run.ts) and
-// for the control of a shared screen (control.ts): it finds the computer in the shell room, answers
+// This page's way to one computer of a room's Shells (ARCHITECTURE 5.8), for a command (run.ts), for
+// the control of a shared screen (control.ts) and for this computer's sound (sound.ts): it finds the computer in the shell room, answers
 // its hello under this tab's device key and the computer's password, and hands over the frames once
 // the computer let it in. No xterm here.
 
@@ -18,6 +18,10 @@ export interface DialOptions {
   /** The computer, by its agent id. */
   agentId: string
   relayOnly: boolean
+  /** It takes a moment, so it goes before what of this page has the connection and can wait. */
+  brief?: boolean
+  /** Something brief needs the connection. */
+  onWanted?: () => void
   /** The computer's password; null gives up. `wrong` after one that did not open. */
   password?: (name: string, wrong: boolean) => Promise<string | null>
   /** What it waits for now: the computer, something else of this page that has the connection, or the
@@ -85,7 +89,9 @@ export function dial(o: DialOptions): Dial {
     if (!room.claim(id)) {
       if (screenOf(code, agentId)) return end('in-use', inUse())
       queued = id
-      return o.onWait('queue')
+      o.onWait('queue')
+      if (o.brief) room.want(id)
+      return
     }
     // Answered already: a fresh hello is on its way.
     if (room.spent(id)) return room.unclaim(id)
@@ -199,6 +205,7 @@ export function dial(o: DialOptions): Dial {
       if (id !== peer) return
       frames = frames.then(() => receive(data)).catch(() => {})
     }
+    room.onWanted = () => o.onWanted?.()
     room.onLeave = (id) => {
       if (done) return
       if (id === queued) {

@@ -2423,6 +2423,15 @@ tool, game or history. There is one message box and one feed, for whoever is con
   decoded before that (`cover-pictures`, on by default in Settings). One press settles it for that
   device for good, in both (`let-from`, the last 300 identity keys, kept on this device). A file
   accepted by hand shows at once.
+- **The room code off the page** (`src/shell/codes.ts`), for somebody whose screen others see. The eye
+  beside it (`codes-hidden`) puts dots in its place wherever text on the page has it, tools, messages
+  and tooltips included, as the text is written, so no place has to ask; fields that hold a code or a
+  link with one show dots and keep their value. A link of a message to a room gets the address of the
+  site instead, which a browser shows while the mouse is on it, and what copies or opens asks `textOf`
+  and `hrefOf` for what stood there. The address bar holds no `#/join/` and no `#/r/` meanwhile, and
+  the tab's room is in `sessionStorage` for a reload. The other tabs follow over a `BroadcastChannel`,
+  the page of a terminal among them. A QR code shows on its button alone, and a `#/stage/` link keeps
+  the code in the address.
 - **The top bar** can be unpinned (`bar-folds`): it slides away and comes back while the mouse is at
   the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. The press
   that finds it folded sets nothing in it off, since a button may have come under it meanwhile. The

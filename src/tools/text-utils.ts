@@ -1,5 +1,6 @@
 import { locale, t, tp } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
+import { textOf } from '../shell/codes'
 import { button, copyButton, el, toast } from '../shell/ui'
 
 export interface TextStats {
@@ -91,7 +92,7 @@ const tool: ToolModule = {
           t('Trim each line + copy'),
         ),
         button(t('Entities'), () => void nlp(), 'ghost', t('Extract people, places and organizations')),
-        copyButton(() => out.textContent ?? '', ctx.clipboard.write, t('Copy'), 'ghost'),
+        copyButton(() => textOf(out), ctx.clipboard.write, t('Copy'), 'ghost'),
       ]),
       out,
     )

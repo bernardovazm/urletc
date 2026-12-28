@@ -31,6 +31,7 @@ import {
   Dices,
   Download,
   Eye,
+  EyeOff,
   FileText,
   Image as ImageIcon,
   LayoutGrid,
@@ -145,6 +146,7 @@ import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
 import { trackKeyboardInset } from './kb-inset'
 import { linked } from './links'
+import { addCode, chooseHidden, codesHidden, followChoice, textOf } from './codes'
 import { readSites } from './open-link'
 import type { BoxDictation } from '../dictate/box'
 import type { Direct } from './direct/private'
@@ -228,10 +230,39 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** Every code this page was told of, for keeping them out of what goes to a model: the feed still
    *  names rooms left since. */
   const knownCodes = new Set<string>()
+  const noteCode = (code: string) => {
+    knownCodes.add(code)
+    addCode(code)
+  }
+  // Off the page and out of the address bar, for somebody who streams their screen. This tab's own room
+  // is kept beside it then, since a reload has nothing in the address to go by.
+  let codesChosen = () => {}
+  await followChoice(() => codesChosen())
+  const TAB_ROOM = 'urletc-room'
+  const tabRoom = (() => {
+    try {
+      return location.hash.replace(/^#\/?$/, '') ? '' : (sessionStorage.getItem(TAB_ROOM) ?? '')
+    } catch {
+      return '' // no storage: the room used last
+    }
+  })()
+  const tabCode = JOIN_PATH.exec(tabRoom)
+  /** The secret of the persistent room whose own link this tab was opened with. */
+  let linkedSecret = /^\/r\/([A-Za-z0-9_-]{22})$/.exec(tabRoom)?.[1] ?? ''
+  const tabSecret = linkedSecret
+  /** Keeps `path` for a reload where the address bar does not show it. */
+  const keepForTab = (path: string) => {
+    try {
+      if (codesHidden() && path) sessionStorage.setItem(TAB_ROOM, path)
+      else sessionStorage.removeItem(TAB_ROOM)
+    } catch {
+      // as above
+    }
+  }
   const setCodeLabel = (code: string) => {
     if (code === codeLabel) return
     codeLabel = code
-    if (code) knownCodes.add(code)
+    if (code) noteCode(code)
     for (const fn of [...roomSubs]) {
       try {
         fn(toolCode())
@@ -385,7 +416,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // that tier of that one room: nearby, the public list and any other room keep the cover.
   // It lives in the address bar, written from this state like p=1, so a reload keeps it and
   // the room link copied here passes it on.
-  let privateCode = mountJoin && joinFlags(mountJoin[2]).private ? normalizeJoinCode(mountJoin[1]) : ''
+  const cameBy = mountJoin ?? tabCode
+  let privateCode = cameBy && joinFlags(cameBy[2]).private ? normalizeJoinCode(cameBy[1]) : ''
   const privateRoomOpen = () => !!codeLabel && codeLabel === privateCode
   const stageRoute = /^#\/stage\/([A-Za-z0-9-]{2,64})$/.exec(location.hash)
   const stageViewCode = stageRoute ? stageRoute[1] : null
@@ -817,12 +849,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (own) return own()
     const msgs = [...node.querySelectorAll<HTMLElement>('.msg')]
     if (msgs.length > 1)
-      return msgs.map((m) => `${m.querySelector('.said-by')?.textContent ?? ''}: ${cardTexts.get(m)?.() ?? m.querySelector('.bubble')?.textContent ?? ''}`).join('\n')
+      return msgs.map((m) => `${m.querySelector('.said-by')?.textContent ?? ''}: ${cardTexts.get(m)?.() ?? textOf(m.querySelector('.bubble') ?? new Text())}`).join('\n')
     const bubble = node.querySelector<HTMLElement>('.bubble')
-    if (bubble) return bubble.textContent ?? ''
+    if (bubble) return textOf(bubble)
     const outs = outputs(node)
-    if (outs.length) return outs.map((p) => p.textContent).join('\n\n')
-    return node.innerText.trim()
+    if (outs.length) return outs.map(textOf).join('\n\n')
+    return codesHidden() ? textOf(node).trim() : node.innerText.trim()
   }
   /** An image as PNG, redrawn from the element on screen: the blob URL it came from is
    *  revoked once it has loaded. Past Safari's 16.7 Mpx canvas limit toBlob yields nothing,
@@ -5433,7 +5465,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       actions.append(
         stt.retry,
-        copyBtn(() => out.textContent ?? ''),
+        copyBtn(() => textOf(out)),
       )
       const sf = sendFileBtn(() => file, held)
       if (sf) actions.append(sf)
@@ -5917,6 +5949,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // Switching rooms is a user decision, so it takes a user gesture.
       const c = m.mine || m.by ? null : chatCodeCandidate(m.text)
       if (c && c.code !== codeLabel) {
+        addCode(c.code)
         // A code from anyone but a paired device names a room someone else chose, so live
         // sources stop instead of following the switch into it, as with an invite.
         const stranger = tier !== 'personal'
@@ -6214,7 +6247,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  next write drops it. */
   const syncCodeUrl = () => {
     if (stageView || logView) return
+    const persistent = !!memberRoom && codeLabel === memberRoom.code
     const h = location.hash
+    if (persistent && h === `#/r/${memberRoom!.secret}`) linkedSecret = memberRoom!.secret
+    const path = persistent ? (linkedSecret === memberRoom!.secret ? `/r/${linkedSecret}` : '') : codeLabel ? `/join/${codeLabel}${joinQuery(codeLabel)}` : ''
+    keepForTab(path)
     if (h && h !== '#' && h !== '#/' && !JOIN_PATH.test(h.replace(/^#/, '')) && !/^#\/r\/[A-Za-z0-9_-]{22}$/.test(h)) return
     const base = `${location.pathname}${location.search}`
     // A persistent room never puts its live code in the address bar (that code opens the live
@@ -6222,9 +6259,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // would land in browser history and synced history on a silent restore. The address
     // keeps #/r/<S> only when the room was opened from that very link; 'log-room' restores
     // the room on reload.
-    const persistent = !!memberRoom && codeLabel === memberRoom.code
-    const next = persistent ? (h === `#/r/${memberRoom!.secret}` ? `${base}${h}` : base) : codeLabel ? `${base}#/join/${codeLabel}${joinQuery(codeLabel)}` : base
+    const next = path && !codesHidden() ? `${base}#${path}` : base
     if (`${base}${h}` !== next) history.replaceState(null, '', next)
+  }
+
+  /** A room's own path out of the address at once where codes are hidden: joining takes a while, and may
+   *  have to wait for rooms to be on. */
+  const offAddress = (path: string) => {
+    if (!codesHidden() || stageView || logView) return
+    keepForTab(path)
+    history.replaceState(null, '', `${location.pathname}${location.search}`)
   }
 
   /** The flags a #/join link to `code` carries from this device's own state. */
@@ -6323,7 +6367,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // Normalised here, at the one place every route goes through, so the chip, the address
     // bar and the recent-rooms list always hold the same spelling of a code.
     const code = raw ? normalizeJoinCode(raw) : null
-    if (code) knownCodes.add(code)
+    if (code) noteCode(code)
     // Joins held back (rooms off, or relay only with no relay): the request is refused out
     // loud before anything is left, and kept to be joined once they can be. Joining nothing
     // would otherwise have cleared the stored code and the #/join link.
@@ -6518,6 +6562,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     dismissInvite(sig.peerId)
     if (inboundInvites.size >= MAX_INBOUND_INVITES) return
     const who = tr('device {id}', { id: sig.deviceId.slice(0, 6) })
+    addCode(sig.code)
     const card = el('div', { class: 'sys' })
     const join = button(
       tr('Connect to {code}', { code: sig.code.toUpperCase() }),
@@ -6670,7 +6715,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     sys(tr('Joined room {code}. Whoever is in it shows up here in a few seconds.', { code: code.toUpperCase() }))
     lookForOthers(code)
   }
-  const { field: startCode, use: useStartCode } = codeField('caps', saidJoined)
+  const { field: startCode, use: useStartCode } = codeField('caps veil', saidJoined)
   /** Join with a code: typed where this room's own stands. */
   const askCode = () => {
     if (!startCode.offsetParent) return void openConnect(toolsBtn)
@@ -6848,7 +6893,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       )
       const codeInput = el('input', {
         type: 'text',
-        class: 'full mono-input',
+        class: 'full mono-input veil',
         placeholder: tr('Code from the other device, e.g. X3172B7B'),
         maxlength: '20',
         'aria-label': tr('Join code'),
@@ -6891,7 +6936,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // already joined to this room (#/join/<code>, see the router).
         const invite = inviteLink(codeLabel)
         const inviteQr = el('div', { class: 'qr-box' })
-        const { field: mine, use: useMine } = codeField('code-big', (code) => {
+        const { field: mine, use: useMine } = codeField('code-big veil', (code) => {
           sys(tr('Your join code is now {code}.', { code: code.toUpperCase() }))
           void render()
         })
@@ -6953,7 +6998,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       try {
         const link = pairLink(await ensurePersonalSecret())
         const pairQr = el('div', { class: 'qr-box' })
-        const field = el('input', { type: 'text', class: 'full', value: link, readonly: '', 'aria-label': tr('Pairing link') }) as HTMLInputElement
+        const field = el('input', { type: 'text', class: 'full veil', value: link, readonly: '', 'aria-label': tr('Pairing link') }) as HTMLInputElement
         const autoChk = el('input', { type: 'checkbox' }) as HTMLInputElement
         autoChk.checked = autoShare
         autoChk.addEventListener('change', () => {
@@ -6995,6 +7040,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const rooms = await recentRooms()
       if (rooms.length) {
         content.append(el('div', { class: 'group-label', text: tr('Rooms you were in') }))
+        rooms.forEach((r) => addCode(r.code))
         const list = el('div', { class: 'recent-rooms stack' })
         for (const r of rooms) {
           const CODE = r.code.toUpperCase()
@@ -7063,7 +7109,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         LOG_WARNINGS.map((t) => el('li', { text: t })),
       )
       const linkRow = (label: string, url: string) => {
-        const field = el('input', { type: 'text', class: 'log-link-input full', readonly: 'readonly', value: url, 'aria-label': label, spellcheck: 'false' }) as HTMLInputElement
+        const field = el('input', {
+          type: 'text',
+          class: 'log-link-input full veil',
+          readonly: 'readonly',
+          value: url,
+          'aria-label': label,
+          spellcheck: 'false',
+        }) as HTMLInputElement
         return el('div', { class: 'log-link stack' }, [
           el('div', { class: 'small', text: label }),
           el('div', { class: 'row' }, [field, button(tr('Copy'), () => void copyText(url), 'ghost', tr('Copy the {label}', { label: label.toLowerCase() }))]),
@@ -7260,6 +7313,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         : ''
     codeChip.dataset.label = tr('code')
     codeChip.classList.toggle('hidden', !codeLabel)
+    codeEye.classList.toggle('hidden', !codeLabel)
     codeChip.classList.toggle('saved-room', persistent)
     codeChip.title = saving
       ? tr('Persistent room: its history is saved encrypted on 5 public relays. Click to copy the member link.')
@@ -7269,6 +7323,27 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           ? tr('{title} Opened from a private link, so video here shows without a cover.', { title: CODE_CHIP_TITLE })
           : CODE_CHIP_TITLE
   }
+  const codeEye = button(
+    '',
+    () => {
+      chooseHidden(!codesHidden())
+      codesChosen()
+      if (codesHidden()) toast(tr('The code is off the page and out of the address bar. Copying it still works.'), 4000)
+    },
+    'icon sm quiet code-eye hidden',
+  )
+  const drawEye = () => {
+    const title = codesHidden() ? tr('Show the room code') : tr('Hide the room code, for when others see this screen')
+    setLabel(codeEye, icon(codesHidden() ? EyeOff : Eye))
+    codeEye.title = title
+    codeEye.setAttribute('aria-label', title)
+    codeEye.classList.toggle('on', codesHidden())
+  }
+  codesChosen = () => {
+    drawEye()
+    syncCodeUrl()
+  }
+  drawEye()
   /** The room link, minted on demand. A code is created if there is not one yet, so the
    *  button always has something to hand over instead of being disabled on a fresh load. */
   const copyRoomLink = async () => {
@@ -7606,6 +7681,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     el('h1', { class: 'brand', text: 'urletc' }), // i18n-ignore product name
     statusChip,
     codeChip,
+    codeEye,
     el('span', { class: 'spacer' }),
     // Text buttons first, then every icon button in one run. Splitting the four icon
     // controls around Tools and Connect made two of them read as part of the text group.
@@ -7660,7 +7736,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     ? null
     : mountTickers({
         topbar,
-        after: codeChip,
+        after: codeEye,
         placeMenu,
         launch: (id) => {
           const m = registry.get(id)
@@ -7821,6 +7897,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // #/r/<S> opens a persistent room: its log first, then its live room.
     const pr = /^\/r\/([A-Za-z0-9_-]{1,64})$/.exec(path)
     if (pr) {
+      linkedSecret = pr[1]
+      offAddress(path)
       if (p2pReady) void openMemberRoom(pr[1])
       return
     }
@@ -7831,6 +7909,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const j = JOIN_PATH.exec(path)
     if (j && p2pReady) {
       const code = normalizeJoinCode(j[1])
+      addCode(code)
+      offAddress(path)
       const wasPrivate = privateCode
       // The urletc app opens its room with "app" (scripts/urletc.mjs, openRoom); "ai" turns
       // the AI chat on.
@@ -8342,13 +8422,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   //    topbar chip and in the address bar.
   void (async () => {
     if (codeAsked) return // an invite link (#/join/...) already claimed the code room
-    const saved = normalizeJoinCode((await getItem<string>('join-code')) ?? '')
-    const savedRoom = await getItem<string>('log-room').catch(() => undefined)
+    const saved = normalizeJoinCode(tabCode?.[1] ?? (await getItem<string>('join-code')) ?? '')
+    const savedRoom = tabSecret || (tabCode ? undefined : await getItem<string>('log-room').catch(() => undefined))
     if (codeAsked) return
     // With rooms off the stored persistent room is still restored, joinless, so turning
     // rooms on opens it (openMemberRoom stops before any socket while offline).
     if (offline) {
       if (typeof savedRoom === 'string' && /^[A-Za-z0-9_-]{22}$/.test(savedRoom)) await openMemberRoom(savedRoom)
+      else if (tabCode) pendingCode = saved
       return
     }
     if (typeof savedRoom === 'string' && /^[A-Za-z0-9_-]{22}$/.test(savedRoom)) {

@@ -1,5 +1,6 @@
 import { t } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
+import { textOf } from '../shell/codes'
 import { button, copyButton, el, toast } from '../shell/ui'
 import { JsonPrecisionError, parseJson } from './json-lossless'
 
@@ -38,7 +39,7 @@ const tool: ToolModule = {
         button(t('Format'), () => run(2), 'primary'),
         button(t('Minify'), () => run(0)),
         button(t('Paste from clipboard'), paste),
-        copyButton(() => out.textContent ?? '', ctx.clipboard.write),
+        copyButton(() => textOf(out), ctx.clipboard.write),
       ]),
       out,
     )

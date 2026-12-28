@@ -2,6 +2,7 @@
 // plain sight, what its address and the blocklists say against it, and a way back from a press by
 // mistake. Whole sites can be let through; those links open at the press.
 
+import { hrefOf } from './codes'
 import { TriangleExclamationPoint, X } from 'lucide'
 import { t } from '../core/i18n'
 import { getItem, setItem } from '../core/store'
@@ -102,7 +103,7 @@ const press = (e: MouseEvent) => {
   if (!a || (e.type === 'auxclick' && e.button !== 1)) return
   if (known.has(a.host) && a.origin !== location.origin) return
   e.preventDefault()
-  void openLink(a.href)
+  void openLink(hrefOf(a))
 }
 document.addEventListener('click', press, true)
 document.addEventListener('auxclick', press, true)

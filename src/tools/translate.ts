@@ -13,6 +13,7 @@
 import { locale, t } from '../core/i18n'
 import { getTranslateMode } from '../core/prefs'
 import { workerError } from '../core/worker-error'
+import { textOf } from '../shell/codes'
 import { button, consent, copyButton, el } from '../shell/ui'
 import { FILES, FROM_EN, MT_CACHE, TO_EN, modelBytes } from '../workers/mt-assets'
 
@@ -362,7 +363,7 @@ export async function attachTranslation(out: HTMLElement, text: string, ocrConfi
   const to = languageName(target)
   const status = el('span', { class: 'muted small' })
   const result = el('pre', { class: 'translation-out hidden', lang: target })
-  const copy = copyButton(() => result.textContent ?? '', undefined, t('Copy translation'))
+  const copy = copyButton(() => textOf(result), undefined, t('Copy translation'))
   copy.classList.add('hidden')
   const head = el('div', { class: 'row small translation-head' }, [status, copy])
   const block = el('div', { class: 'translation', role: 'group', 'aria-label': t('Translation into {language}', { language: to }) }, [head, result])

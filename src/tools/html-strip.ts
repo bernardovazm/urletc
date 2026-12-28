@@ -1,5 +1,6 @@
 import { t } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
+import { textOf } from '../shell/codes'
 import { button, copyButton, el } from '../shell/ui'
 
 // `DOMParser.parseFromString` is a TrustedHTML sink, like innerHTML, outerHTML,
@@ -140,7 +141,7 @@ const tool: ToolModule = {
       out.textContent = stripHtml(input.value) || t('(empty)')
     }
 
-    container.append(input, el('div', { class: 'row' }, [button(t('Strip to text'), run, 'primary'), copyButton(() => out.textContent ?? '', ctx.clipboard.write)]), out)
+    container.append(input, el('div', { class: 'row' }, [button(t('Strip to text'), run, 'primary'), copyButton(() => textOf(out), ctx.clipboard.write)]), out)
   },
 }
 

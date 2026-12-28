@@ -5,6 +5,7 @@ import { locale, t, tp } from '../../core/i18n'
 import { OCR_MODE_EVENT, getOcrMode, setOcrMode, type OcrMode } from '../../core/prefs'
 import { icon } from '../../shell/icons'
 import type { ToolContext, ToolModule } from '../../shell/registry'
+import { textOf } from '../../shell/codes'
 import { button, copyButton, el } from '../../shell/ui'
 import {
   addToHistory,
@@ -360,7 +361,7 @@ async function buildActions(d: Detected, body: HTMLElement, ctx: ToolContext, fa
         }
       }
       const mode = await getOcrMode()
-      const actions = el('div', { class: 'row' }, [copyButton(() => out.textContent ?? '', ctx.clipboard.write)])
+      const actions = el('div', { class: 'row' }, [copyButton(() => textOf(out), ctx.clipboard.write)])
       if (mode === 'off') {
         out.textContent = t('OCR is off in Settings.')
         actions.prepend(button(t('Run OCR'), () => void run(false), 'primary'))

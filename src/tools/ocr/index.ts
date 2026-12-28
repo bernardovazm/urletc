@@ -2,6 +2,7 @@ import { delMany } from 'idb-keyval'
 import { createWorker, OEM, PSM } from 'tesseract.js'
 import { t } from '../../core/i18n'
 import type { ToolContext, ToolModule } from '../../shell/registry'
+import { textOf } from '../../shell/codes'
 import { button, copyButton, el, toast } from '../../shell/ui'
 import { prepareForOcr } from './preprocess'
 
@@ -298,7 +299,7 @@ const tool: ToolModule = {
       el('div', { class: 'row' }, [file, button(t('Use clipboard image'), () => void fromClipboard())]),
       status,
       preview,
-      el('div', { class: 'row' }, [copyButton(() => out.textContent ?? '', ctx.clipboard.write, t('Copy text'))]),
+      el('div', { class: 'row' }, [copyButton(() => textOf(out), ctx.clipboard.write, t('Copy text'))]),
       out,
     )
   },

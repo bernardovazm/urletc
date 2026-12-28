@@ -735,5 +735,8 @@
   "Tap the top edge to see the bar again": "Toca el borde superior para ver la barra otra vez",
   "Point at the top edge to see the bar again": "Señala el borde superior para ver la barra otra vez",
   "Video from other devices is no longer hidden. Settings, under What others share, hides it again.": "El video de otros dispositivos ya no está oculto. En Configuración, en \"Lo que comparten los demás\", puedes ocultarlo de nuevo.",
-  "{name} is watching {what}": "{name} está viendo {what}"
+  "{name} is watching {what}": "{name} está viendo {what}",
+  "The code is off the page and out of the address bar. Copying it still works.": "El código ya no está en la página ni en la barra de direcciones. Copiarlo sigue funcionando.",
+  "Show the room code": "Mostrar el código de la sala",
+  "Hide the room code, for when others see this screen": "Ocultar el código de la sala, para cuando otros ven esta pantalla"
 }

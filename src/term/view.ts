@@ -25,6 +25,7 @@ import { getItem, setItem } from '../core/store'
 import { holdUpdateWhile } from '../core/update-hold'
 import * as core from '../p2p/term-core.mjs'
 import type { TermChannel } from '../p2p/term-core.mjs'
+import { addCode, followChoice } from '../shell/codes'
 import { icon } from '../shell/icons'
 import { trackKeyboardInset } from '../shell/kb-inset'
 import { openLink } from '../shell/open-link'
@@ -176,6 +177,8 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
   trackKeyboardInset()
   document.title = t('Terminal · urletc')
   const target = storedTarget()
+  if (target && target !== 'old') addCode(target.code)
+  await followChoice()
   if (target === 'old' || !target) showField(app, target === 'old')
   else if (target.id || target.name) await connect(app, target)
   else await showList(app, target.code)
@@ -183,7 +186,7 @@ export async function mountTerm(app: HTMLElement): Promise<void> {
 
 /** One field for a room's link or code. A link that names a computer opens it at once. */
 function showField(app: HTMLElement, old: boolean): void {
-  const input = el('input', { name: 'room', class: 'full', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }) as HTMLInputElement
+  const input = el('input', { name: 'room', class: 'full veil', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }) as HTMLInputElement
   const error = el('p', { class: 'term-error small', role: 'alert' })
   const form = el('form', { class: 'term-form stack' }, [
     ...(old ? [el('p', { class: 'term-elsewhere small', text: oldLink() })] : []),
@@ -211,6 +214,7 @@ function showField(app: HTMLElement, old: boolean): void {
 /** The computers in `code`'s shell room. Open connects in this tab once the list has left
  *  the room, which the terminal then joins again. */
 async function showList(app: HTMLElement, code: string): Promise<void> {
+  addCode(code)
   const body = el('div', { class: 'term-form term-list stack' })
   const f = frame(app, body)
   f.say(t('Computers in {code}', { code: code.toUpperCase() }))

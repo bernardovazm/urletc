@@ -3190,6 +3190,16 @@ button.offline-toggle.on {
     content: none;
   }
 }
+/* Room codes kept off the page (src/shell/codes.ts), in the fields that hold one or a link with it. */
+.codes-hidden .veil {
+  -webkit-text-security: disc;
+}
+@media (max-width: 560px) {
+  /* No room for it, and nobody streams their phone's bar; once on, it is the way back. */
+  .topbar button.code-eye:not(.on) {
+    display: none;
+  }
+}
 .badge.ok {
   color: var(--ok);
   border-color: var(--ok);

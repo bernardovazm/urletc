@@ -1,5 +1,6 @@
 import { t } from '../core/i18n'
 import type { ToolContext, ToolModule } from '../shell/registry'
+import { textOf } from '../shell/codes'
 import { button, copyButton, el } from '../shell/ui'
 
 // UTF-8 safe Base64 via TextEncoder/TextDecoder (btoa/atob are latin1-only).
@@ -36,11 +37,7 @@ const tool: ToolModule = {
       }
     }
 
-    container.append(
-      input,
-      el('div', { class: 'row' }, [button(t('Encode'), enc, 'primary'), button(t('Decode'), dec), copyButton(() => out.textContent ?? '', ctx.clipboard.write)]),
-      out,
-    )
+    container.append(input, el('div', { class: 'row' }, [button(t('Encode'), enc, 'primary'), button(t('Decode'), dec), copyButton(() => textOf(out), ctx.clipboard.write)]), out)
   },
 }
 

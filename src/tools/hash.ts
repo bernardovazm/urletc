@@ -1,6 +1,7 @@
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { toHex } from '../core/crypto'
 import { t } from '../core/i18n'
+import { textOf } from '../shell/codes'
 import { button, copyButton, el } from '../shell/ui'
 
 // SHA family via native WebCrypto over text or file bytes, all on-device.
@@ -78,7 +79,7 @@ const tool: ToolModule = {
       el('div', { class: 'row' }, [
         button(t('Hash text'), () => void hashText(), 'primary'),
         button(t('Hash a file'), () => fileInput.click(), 'ghost', t('Hash the bytes of a file on-device')),
-        copyButton(() => out.textContent ?? '', ctx.clipboard.write),
+        copyButton(() => textOf(out), ctx.clipboard.write),
       ]),
       fileInput,
       out,

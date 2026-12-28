@@ -4641,8 +4641,13 @@ with sync_playwright() as p:
               and sent_a.locator('button', has_text='Send again').count() == 1 and sent_a.locator('button', has_text='Run OCR').count() == 1, transfer_diag())
         offered = poll(lambda: 'Incoming file' in feed_text(pg_b), 90)
         check('the receiving device is told a file is coming', bool(offered), transfer_diag())
-        landed = poll(lambda: pg_b.locator('.card img.preview').count() > 0, 180)
-        check('a sent image actually arrives on the other device', bool(landed), transfer_diag())
+        covered = poll(lambda: pg_b.locator('.card .pic-cover').count() == 1, 180)
+        check('a picture from somebody new arrives covered, and is not loaded', bool(covered) and pg_b.locator('.card img').count() == 0
+              and 'you have not opened a picture from' in pg_b.locator('.pic-cover').inner_text(), transfer_diag())
+        if covered:
+            pg_b.locator('.pic-cover button', has_text='Show').click()
+        landed = poll(lambda: pg_b.locator('.card img.preview').count() > 0, 10)
+        check('a sent image actually arrives on the other device', bool(landed) and pg_b.locator('.pic-cover').count() == 0, transfer_diag())
         if landed:
             # A truncated transfer produces a card with a broken <img>, so the assertion
             # is on the decoded pixels: matching dimensions mean every chunk was
@@ -4751,7 +4756,7 @@ with sync_playwright() as p:
                 txt = feed_text(pg_b)
                 if drop_name in txt and 'did not finish' in txt:
                     return 'abandoned'
-                if pg_b.locator('.card', has_text=drop_name).locator('img.preview').count() > 0:
+                if pg_b.locator('.card', has_text=drop_name).locator('img.preview, .pic-cover').count() > 0:
                     return 'completed'
                 return None
 
@@ -6158,7 +6163,7 @@ with sync_playwright() as p:
                     and 'connected' in (fl_a.locator('.topbar .badge').inner_text() or ''), 150)
     check('the file contexts share a code room', bool(fl_reach), fl_a.locator('.feed').inner_text()[-160:])
     send_picture(fl_a, FL_PNG)
-    fl_card = fl_b.locator('.feed-item', has=fl_b.locator('img.preview'))
+    fl_card = fl_b.locator('.feed-item', has=fl_b.locator('.pic-cover'))
     check('the file arrives', bool(poll(lambda: fl_card.count() == 1, 90)), fl_b.locator('.feed').inner_text()[-160:])
     fl_b.locator('.topbar button[data-tool="connect"]').click()
     fl_b.locator('.modal button', has_text='Leave room').click()

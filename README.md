@@ -56,7 +56,9 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   runs urletc on Windows, under the same rules as its terminal; its own mouse goes first.
 - Sound of a shared screen: with urletc open on the same Windows computer, Programs under the screen
   chooses what viewers hear. Discord starts left out, and so do the room's own voices.
-- Stage: video from outside your devices arrives covered until you press Show;
+- Stage: video from outside your devices arrives covered until you press Show, and so does the
+  first picture of anyone new; the eye beside the room code keeps it off the page and out of the
+  address;
   `#/join/<code>?private` opens the room uncovered; the stage link is an OBS browser
   source.
 - Late joiners: paired devices get the earlier feed by default; code rooms only when

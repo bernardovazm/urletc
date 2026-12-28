@@ -240,6 +240,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // default: a room link shown on a stream lets anyone watching join, and their first share
   // would otherwise land uncovered on the stage being broadcast.
   let coverVideo = (await getItem<boolean>('cover-video')) ?? true
+  // The same for a picture sent as a file, which is not even decoded before that. Asked once for each
+  // person: whose pictures were shown is kept.
+  let coverPictures = (await getItem<boolean>('cover-pictures')) ?? true
+  const letFrom = new Set((await getItem<string[]>('let-from')) ?? [])
   // This device's TURN relay, as Settings stored it (the normalized list, never the raw
   // paste). Handed to the engine when it loads; null falls back to the deployment's relay.
   let turnServers = (await getItem<RTCIceServer[]>('turn-servers')) ?? null
@@ -306,6 +310,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const inboundInvites = new Map<string, HTMLElement>()
   // Files offered over nearby and not answered yet, by peer and offer.
   const offerCards = new Map<string, HTMLElement>()
+  const acceptedFiles = new Set<string>() // by hand, named as those
   // Declared here rather than beside startPresence() because syncCodeUrl() reads it, and
   // syncCodeUrl runs from the deep-link router, which dispatches long before the presence
   // bootstrap further down would have initialised it.
@@ -2295,7 +2300,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   const sizeText = (n: number) => (n < 1024 ? tr('{n} B', { n }) : tr('{n} KB', { n: Math.round(n / 1024) }))
-  const fileCard = (f: ReceivedFile, via?: string) => {
+  const fileCard = (f: ReceivedFile, via?: string, accepted = false) => {
     const who = via ? `${senderLabel(f.from)} · ${via}` : senderLabel(f.from)
     // Images arrive with nothing else identifying them, so a file card names its sender.
     // The sender sits in the summary rather than the body so it survives collapsing, and
@@ -2306,9 +2311,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       el('span', { class: 'card-from', text: tr('from {who}', { who }) }),
     ])
     if (f.ftype.startsWith('image/')) {
-      const img = el('img', { class: 'preview', alt: tr('{name}, from {who}', { name: f.name, who }) }) as HTMLImageElement
-      img.src = f.url
-      body.append(img)
+      const alt = tr('{name}, from {who}', { name: f.name, who })
+      body.append(coveredPicture(accepted ? null : f.peerId, senderLabel(f.from), () => el('img', { class: 'preview', alt, src: f.url })))
     }
     body.append(el('a', { href: f.url, download: f.name, class: 'small with-icon' }, [icon(Download), tr('Download')]))
     return card
@@ -3398,8 +3402,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       .then((i) => (ownKeyHex = i.publicKeyHex))
       .catch(() => {})
   const coveredMedia = new Map<HTMLMediaElement, () => void>() // covered media to its reveal
-  function needsCover(peerId: string): string | null {
-    if (!coverVideo) return null
+  /** The key of somebody this device has no reason to know, or null. */
+  function strangerKey(peerId: string): string | null {
     const hit = mergedPeers().find((x) => x.peer.peerId === peerId)
     const key = hit?.peer.pubKeyHex ?? `peer:${peerId}`
     if (hit && (hit.tier === 'personal' || (ownKeyHex && hit.peer.pubKeyHex === ownKeyHex) || verified.has(hit.peer.pubKeyHex))) return null
@@ -3407,6 +3411,51 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // the tier it reached first, which may be nearby.
     if (privateRoomOpen() && (rosters.get('code') ?? []).some((p) => p.peerId === peerId)) return null
     return shownFrom.has(key) ? null : key
+  }
+  const needsCover = (peerId: string): string | null => (coverVideo ? strangerKey(peerId) : null)
+  const pictureKey = (peerId: string): string | null => {
+    const key = coverPictures ? strangerKey(peerId) : null
+    return key && !letFrom.has(key) ? key : null
+  }
+  const MAX_LET = 300
+  /** From now on without asking: pictures under the key of whoever sends them. */
+  function letShow(key: string): void {
+    letFrom.add(key)
+    // One without an identity is somebody else at the next visit.
+    void setItem('let-from', [...letFrom].filter((k) => !k.includes('peer:')).slice(-MAX_LET))
+    showPictures()
+  }
+  const pictures = new Set<{ from: string; cover: HTMLElement; was: boolean; show: () => void }>()
+  /** Shows what no longer has to wait. */
+  function showPictures(): void {
+    for (const x of [...pictures]) if (!coverPictures || letFrom.has(x.from)) x.show()
+  }
+  /** `picture` in place, or for somebody new what stands for it until it is asked for. */
+  function coveredPicture(peerId: string | null, who: string, picture: () => HTMLElement): HTMLElement {
+    return coverPicture(peerId === null ? null : pictureKey(peerId), who, picture)
+  }
+  function coverPicture(from: string | null, who: string, picture: () => HTMLElement): HTMLElement {
+    if (!from) return picture()
+    // Drawn anew, what was in the page before is not there any more.
+    for (const x of pictures) {
+      if (x.cover.isConnected) x.was = true
+      else if (x.was) pictures.delete(x)
+    }
+    const cover = el('div', { class: 'pic-cover' }, [
+      el('span', { text: tr('Hidden: you have not opened a picture from {who} before.', { who }) }),
+      button(tr('Show'), () => letShow(from), 'ghost small', tr('Show this picture and the next ones from {who}', { who })),
+    ])
+    const waits = {
+      from,
+      cover,
+      was: false,
+      show: () => {
+        pictures.delete(waits)
+        cover.replaceWith(picture())
+      },
+    }
+    pictures.add(waits)
+    return cover
   }
   /** Cover what now needs it and show what no longer does, after the setting or a room's
    *  private flag changed. A source shown by hand stays shown. */
@@ -3437,7 +3486,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (stopCovering.checked) {
         void setItem('cover-video', false)
         window.dispatchEvent(new CustomEvent('wt:cover-video', { detail: false }))
-        sys(tr('Video from other devices is no longer hidden. Settings, under Screen sharing, hides it again.'))
+        sys(tr('Video from other devices is no longer hidden. Settings, under What others share, hides it again.'))
         return
       }
       shownFrom.add(key)
@@ -3608,6 +3657,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     covered: (from) => !!needsCover(from.peerId),
     uncover: (from) => void shownFrom.add(needsCover(from.peerId) ?? from.key),
     screenShared: () => watched(),
+    picture: (key, who, make) => {
+      const here = mergedPeers().find((x) => x.peer.pubKeyHex === key)
+      const from = here ? pictureKey(here.peer.peerId) : coverPictures && !verified.has(key) && !letFrom.has(key) ? key : null
+      return coverPicture(from, who, make)
+    },
     captureScreen: screenCapture ? captureScreen : null,
     changed: () => {
       renderRoster()
@@ -5765,11 +5819,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     onFileProgress: (id, _name, done, total) => direct?.fileMoved(id, done, total),
     onFileOffer: (o) => {
       if (o.direct) return withDirect((d) => d.offer(o.pubKeyHex, o))
-      const accept = () =>
-        o.accept().catch(() => {
+      // Taken by hand, it was asked for.
+      const accept = (byHand = true) => {
+        if (byHand) acceptedFiles.add(`${o.peerId}:${o.id}`)
+        return o.accept().catch(() => {
           toast(tr('{who} left before the file could be sent.', { who: senderLabel(o.from) }))
           return true
         })
+      }
       const ask = () => {
         const who = `${senderLabel(o.from)} · ${provenance(tier, o.from) ?? ''}`
         const card = el('div', { class: 'sys file-offer' }, [
@@ -5783,7 +5840,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         announce(tr('{who} wants to send you a file: {name}', { who: senderLabel(o.from), name: o.name }))
         arrived()
       }
-      if (verified.has(o.pubKeyHex)) void accept().then((ok) => ok || ask())
+      if (verified.has(o.pubKeyHex)) void accept(false).then((ok) => ok || ask())
       else ask()
     },
     onFileOver: (id, refused) => direct?.fileOver(id, refused),
@@ -5798,7 +5855,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       remember({ id: f.id, deviceId: f.from, name: senderLabel(f.from), text: f.name, ts: Date.now(), kind: 'file', size: f.size, tier, room: histRoom })
       // The card owns the blob URL: the session hands it over and never revokes it, so a
       // Download link keeps working after the room that delivered the file is left.
-      addCard(fileCard(f, provenance(tier, f.from)), () => URL.revokeObjectURL(f.url))
+      addCard(fileCard(f, provenance(tier, f.from), acceptedFiles.delete(`${f.peerId}:${f.id}`)), () => URL.revokeObjectURL(f.url))
       announce(tr('File received: {name}', { name: f.name }))
       arrived()
     },
@@ -8017,6 +8074,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         sys(tr('Public list off, so you no longer appear to other users.'))
       })
     }
+  })
+  window.addEventListener('wt:cover-pictures', (e) => {
+    coverPictures = !!(e as CustomEvent).detail
+    showPictures()
   })
   window.addEventListener('wt:cover-video', (e) => {
     coverVideo = !!(e as CustomEvent).detail

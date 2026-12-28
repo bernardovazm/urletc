@@ -1406,6 +1406,21 @@ details.card > .card-body {
   background: #000;
   border: 0;
 }
+/* A picture from somebody new, until it is asked for. */
+.pic-cover {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 0.85rem;
+}
+.pic-cover > span {
+  flex: 1 1 12rem;
+  overflow-wrap: anywhere;
+}
 .clip-history-head button.armed {
   color: var(--bg);
   background: var(--danger);

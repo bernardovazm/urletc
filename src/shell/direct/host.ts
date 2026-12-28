@@ -55,6 +55,8 @@ export interface DirectHost {
   /** Video of this person stays covered until asked for, as on the stage. */
   covered(from: Line): boolean
   uncover(from: Line): void
+  /** A picture of this person, or what stands for it until it is asked for. */
+  picture(key: string, who: string, make: () => HTMLElement): HTMLElement
   /** The room sees the screen of this device, whichever tab of it shares it. */
   screenShared(): boolean
   /** Null where the browser captures no screen. */

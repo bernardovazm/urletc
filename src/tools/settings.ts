@@ -187,6 +187,12 @@ const tool: ToolModule = {
         void setItem('cover-video', cvChk.checked)
         window.dispatchEvent(new CustomEvent('wt:cover-video', { detail: cvChk.checked }))
       })
+      const cpChk = el('input', { type: 'checkbox', class: 'cover-pictures-chk' }) as HTMLInputElement
+      cpChk.checked = (await getItem<boolean>('cover-pictures')) ?? true
+      cpChk.addEventListener('change', () => {
+        void setItem('cover-pictures', cpChk.checked)
+        window.dispatchEvent(new CustomEvent('wt:cover-pictures', { detail: cpChk.checked }))
+      })
       // TURN relay. The parsed, normalized list is what gets stored; the raw paste is never
       // kept, and nothing here is sent to peers. The console applies a change live
       // (wt:turn), so rooms already joined use it for the connections they build next.
@@ -360,7 +366,7 @@ const tool: ToolModule = {
         ]),
         el('div', { class: 'group-label', text: t('Microphone') }),
         micSettings(),
-        el('div', { class: 'group-label', text: t('Screen sharing') }),
+        el('div', { class: 'group-label', text: t('What others share') }),
         el('label', { class: 'row small' }, [
           cvChk,
           el('span', {
@@ -369,6 +375,7 @@ const tool: ToolModule = {
             ),
           }),
         ]),
+        el('label', { class: 'row small' }, [cpChk, el('span', { text: t('Hide the first picture of anyone new until I press Show.') })]),
         lkBox,
         el('div', { class: 'group-label', text: t('Private messages') }),
         el('label', { class: 'row small' }, [

@@ -115,7 +115,6 @@
   "Presence": "Presencia",
   "Nearby discovery: devices on this network find each other automatically. Turn it off to stay invisible outside your rooms. Off while relay only is on.": "Detección cercana: los dispositivos de esta red se encuentran automáticamente. Desactívala para permanecer invisible fuera de tus salas. Desactivada mientras «Solo relé» está activo.",
   "Nearby discovery: devices on this network find each other automatically. Turn it off to stay invisible outside your rooms.": "Detección cercana: los dispositivos de esta red se encuentran automáticamente. Desactívala para permanecer invisible fuera de tus salas.",
-  "Screen sharing": "Compartir pantalla",
   "Relay server (TURN)": "Servidor de relé (TURN)",
   "Save": "Guardar",
   "Check and save this relay on this device": "Comprobar y guardar este relé en este dispositivo",
@@ -164,6 +163,8 @@
   "Only that urletc was opened": "Solo que se abrió urletc",
   "Nothing": "Nada",
   "No reports so far, because this browser asks sites not to track.": "Sin informes por ahora, porque este navegador pide a los sitios que no rastreen.",
+  "What others share": "Lo que comparten los demás",
+  "Hide the first picture of anyone new until I press Show.": "Ocultar la primera imagen de alguien nuevo hasta que pulse Mostrar.",
   "This browser sends:": "Este navegador envía:",
   "A report helps fix urletc: its version, the browser, the features used, the kinds of error, and how connections and shared pictures perform. That urletc was opened is a count, with the kind of link and whether it is the first time that day, and nothing else about you or this browser. Never messages, names, files, links or room codes. Only the people who maintain urletc can open them.": "Un informe ayuda a corregir urletc: su versión, el navegador, las funciones usadas, los tipos de error y cómo van las conexiones y las imágenes compartidas. Que se abrió urletc es un recuento, con el tipo de enlace y si es la primera vez ese día, y nada más sobre ti ni este navegador. Nunca mensajes, nombres, archivos, enlaces ni códigos de sala. Solo quienes mantienen urletc pueden abrirlos.",
   "Hide video from people outside my own devices until I press Show, so a stranger who joins from a room link seen on a stream stays off my stage. Add ?private to a room link to skip this in that room.": "Ocultar el video de personas que no sean mis propios dispositivos hasta que presione Mostrar, para que un extraño que se una desde un enlace de sala visto en una transmisión no aparezca en mi escena. Agrega ?private a un enlace de sala para omitir esto en esa sala."

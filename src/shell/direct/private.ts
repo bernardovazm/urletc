@@ -127,6 +127,7 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
   const moved = new Map<string, number>() // how far one is, in percent
   const sentTo = new Map<string, string>() // whose conversation a file sent from this tab is in
   const offers = new Map<string, FileOffer>()
+  const accepted = new Set<string>() // by hand
   const asked = new Map<string, Pick<Note, 'with' | 'more'>>() // who else gets a file taken at once
 
   const when = (ts: number) => {
@@ -233,10 +234,12 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     else {
       const f = opened.get(n.id)
       if (f?.type.startsWith('image/')) {
-        const img = el('img', { class: 'preview', src: f.url, alt: n.text })
-        img.addEventListener('load', () => host.keepEnd(() => img.classList.remove('hidden')))
-        img.classList.add('hidden')
-        out.push(img)
+        const make = () => {
+          const img = el('img', { class: 'preview hidden', src: f.url, alt: n.text })
+          img.addEventListener('load', () => host.keepEnd(() => img.classList.remove('hidden')))
+          return img
+        }
+        out.push(n.mine || accepted.has(n.id) ? make() : host.picture(key, nameOf(key), make))
       }
       const pcts = [...of.values()].flatMap((x) => moved.get(x.id) ?? [])
       const o = offers.get(n.id)
@@ -247,7 +250,17 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
           ...(f
             ? [el('a', { href: f.url, download: n.text, text: t('Download') })]
             : o
-              ? [button(t('Accept'), () => void take(o), 'primary small'), button(t('Decline'), () => o.decline(), 'ghost small')]
+              ? [
+                  button(
+                    t('Accept'),
+                    () => {
+                      accepted.add(n.id) // asked for, so it is shown
+                      void take(o)
+                    },
+                    'primary small',
+                  ),
+                  button(t('Decline'), () => o.decline(), 'ghost small'),
+                ]
               : pcts.length
                 ? []
                 : [el('span', { class: 'muted small', text: t('Not on this page') })]),

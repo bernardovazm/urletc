@@ -17,6 +17,7 @@ goes when they are back, or is left on the relays for them, where nobody else ca
 it is, and is gone from there once they have it; and somebody whose computer slept is back once it is
 awake. The relays the letters are left on are fakes.
 """
+import base64
 import os
 import random
 import signal
@@ -165,6 +166,7 @@ hears = lambda pg: poll(lambda: sounds(pg, '.direct-media audio'), 40, pg)
 silent = lambda pg, where='audio': (lambda x: x is None or x < -80)(loud(pg, where))
 MIC = '.composer .bar button[title^="Share your microphone"], .composer .bar button[title^="Speak only"]'
 stop_all = lambda pg: pg.locator('.composer .bar button[title^="Stop sharing"]').first.click()
+DOT = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')
 file = lambda name: {'name': name, 'mimeType': 'application/octet-stream', 'buffer': b'z' * 3000}
 
 
@@ -340,6 +342,20 @@ def messages(browser):
     me.locator('.composer button.primary').click()
     got = lambda pg, name: cards(pg, name).locator('.direct-file')
     check('a file from somebody written to comes at once', poll(lambda: got(ana, 'held.txt').locator('a[download]').count() == 1, 40, ana), notes(ana))
+    def picture(name):
+        me.locator('.composer-wrap input[type=file]').first.set_input_files({'name': name, 'mimeType': 'image/png', 'buffer': DOT})
+        poll(lambda: me.locator('.tray-item').count() == 1, 5, me)
+        me.locator('.composer button.primary').click()
+    picture('one.png')
+    cover = cards(ana, 'one.png').locator('.pic-cover')
+    check('the first picture of somebody new is covered here too, and not loaded', poll(lambda: cover.count() == 1, 40, ana) and cards(ana, 'one.png').locator('img').count() == 0 and me.locator('.pic-cover').count() == 0, notes(ana))
+    write(me, 'did it get there?')
+    poll(lambda: cards(ana, 'did it get there?').count() == 1, 20, ana)
+    check('and stays so while the feed is drawn anew', cover.count() == 1)
+    cover.locator('button', has_text='Show').click()
+    check('until it is asked for', poll(lambda: cards(ana, 'one.png').locator('img').evaluate_all('(all) => all.length === 1 && all[0].naturalWidth === 1'), 5, ana) and cover.count() == 0)
+    picture('two.png')
+    check('the next one shows at once', poll(lambda: cards(ana, 'two.png').locator('img').count() == 1, 40, ana) and ana.locator('.pic-cover').count() == 0, notes(ana))
     everyone(ana)
     only(cid, 'ana')
     attach(cid, 'odd.bin')

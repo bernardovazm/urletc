@@ -240,7 +240,6 @@
   "Sound held by the browser. Click to play it": "El navegador retuvo el sonido. Haz clic para reproducirlo",
   "The browser holds back the sound of live streams until you interact with this page.": "El navegador retiene el sonido de las transmisiones en vivo hasta que interactúas con esta página.",
   "Turn sound on": "Activar sonido",
-  "Video from other devices is no longer hidden. Settings, under Screen sharing, hides it again.": "El video de otros dispositivos ya no está oculto. En Configuración, bajo Compartir pantalla, puedes ocultarlo de nuevo.",
   "Don't cover screens again (I'm not streaming)": "No volver a cubrir pantallas (no estoy transmitiendo)",
   "Hidden: not from one of your devices.": "Oculto: no proviene de uno de tus dispositivos.",
   "Show {label} and all other hidden video, and stop hiding video": "Mostrar {label} y todo el demás video oculto, y dejar de ocultar video",
@@ -729,9 +728,12 @@
   "Your screen already shows in the private call": "Tu pantalla ya se ve en la llamada privada",
   "Stop sharing with the room": "Dejar de compartir con la sala",
   "A message holds {max} characters and this one has {n}. Send it in parts, or as a file.": "Un mensaje admite {max} caracteres y este tiene {n}. Envíalo en partes o como archivo.",
+  "Hidden: you have not opened a picture from {who} before.": "Oculta: aún no has abierto ninguna imagen de {who}.",
+  "Show this picture and the next ones from {who}": "Mostrar esta imagen y las próximas de {who}",
   "Keep this bar in place": "Mantener esta barra en su sitio",
   "Unpin this bar: it folds away and shows when you point at the top edge": "Soltar esta barra: se pliega y aparece al señalar el borde superior",
   "Unpin this bar": "Soltar esta barra",
   "Tap the top edge to see the bar again": "Toca el borde superior para ver la barra otra vez",
-  "Point at the top edge to see the bar again": "Señala el borde superior para ver la barra otra vez"
+  "Point at the top edge to see the bar again": "Señala el borde superior para ver la barra otra vez",
+  "Video from other devices is no longer hidden. Settings, under What others share, hides it again.": "El video de otros dispositivos ya no está oculto. En Configuración, en \"Lo que comparten los demás\", puedes ocultarlo de nuevo."
 }

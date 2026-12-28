@@ -2398,6 +2398,11 @@ tool, game or history. There is one message box and one feed, for whoever is con
   this device's state (so a reload keeps it and the room link copied there passes it on), and
   is never stored. It is applied rather than asked, unlike `p=1`, because it only decides how
   video already sent to this device is drawn; whoever streams opens their own room without it.
+- **Covered pictures:** the first picture of a device that is neither paired nor verified arrives as
+  a line with its name and a Show button, in the room and in private messages (5.10), and is not
+  decoded before that (`cover-pictures`, on by default in Settings). One press settles it for that
+  device for good, in both (`let-from`, the last 300 identity keys, kept on this device). A file
+  accepted by hand shows at once.
 - **The top bar** can be unpinned (`bar-folds`): it slides away and comes back while the mouse is at
   the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. The press
   that finds it folded sets nothing in it off, since a button may have come under it meanwhile. The

@@ -603,6 +603,7 @@ export interface ReceivedFile {
   /** deviceId of the sender. Attributed here because a file arriving with no author is
    *  a file the app cannot filter, e.g. when the user has dropped that peer. */
   from: string
+  peerId: string
   /** The sender's identity key when the file came in private, and is not the room's to see. */
   direct?: string
 }
@@ -1714,7 +1715,7 @@ export async function joinRoomSession(opts: {
         incoming.delete(fileId)
         closeFile(pendKey(inc.peerId, fileId))
         const url = URL.createObjectURL(blob)
-        ev.onFileReceived?.({ id: inc.id, name: inc.name, ftype: inc.ftype, url, size: inc.size, from: inc.from, direct: inc.direct })
+        ev.onFileReceived?.({ id: inc.id, name: inc.name, ftype: inc.ftype, url, size: inc.size, from: inc.from, peerId: inc.peerId, direct: inc.direct })
       }
     } catch {
       if (!inc.failed) ev.onSystem?.(t('Failed to decrypt a file chunk.'), { ...WARN, direct: inc.direct })

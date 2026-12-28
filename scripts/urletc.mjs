@@ -80,7 +80,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { syncClock } from '../src/p2p/clock-core.mjs'
 import { cleanName } from '../src/p2p/name-core.mjs'
-import { answersOverAll } from '../src/p2p/relay-core.mjs'
+import { answersOverAll, closeWhenLost } from '../src/p2p/relay-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
 import { appExtension, browserName, chatBrowser, findBrowser } from './term-ai.mjs'
 import { answersRoom } from './term-answers.mjs'
@@ -1027,6 +1027,7 @@ function peerConnection(Base, lan, metered) {
       const udp6 = lan ? ROUTE.udp6 : ''
       const iface = ROUTE.udp4 ? { iceInterfaceAddresses: { udp4: ROUTE.udp4, ...(udp6 ? { udp6 } : {}) } } : {}
       super({ ...config, iceUseIpv4: true, iceUseIpv6: !!udp6, ...iface })
+      closeWhenLost(this)
       if (metered) {
         this.connectionStateChange?.subscribe?.((state) => {
           if (state === 'connecting') NET.tried++

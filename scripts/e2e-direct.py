@@ -12,10 +12,13 @@ stranger's file waits for a yes; a call rings, is answered and is heard by that 
 room's microphone silent and staying so afterwards; the camera is covered until asked for; a screen
 shared with the room goes without this computer's sound during the call, and what is private names
 nobody on it; a third caller hears that the line is busy; decline, a ring taken back, and one answered
-in another tab; a blocked person gets nothing through; and what is written to somebody away waits and
-goes when they are back.
+in another tab; a blocked person gets nothing through; what is written to somebody away waits and
+goes when they are back; and somebody whose computer slept is back once it is awake.
 """
+import os
 import random
+import signal
+import subprocess
 import sys
 import traceback
 from playwright.sync_api import sync_playwright
@@ -856,7 +859,40 @@ def late(browser):
         check('which its own button does', poll(lambda: stranger.count() == 1 and 'ignored' not in me.locator('.sidebar').inner_text(), 5, me), me.locator('.sidebar').inner_text())
 
 
-PARTS = {'messages': messages, 'apart': apart_one, 'slips': slips, 'late': late, 'heard': heard, 'calls': calls, 'others': others}
+def asleep(browser):
+    """A computer that sleeps for a quarter of a minute, with a browser process of its own."""
+    global code
+    code = 'e2' + ''.join(random.choice('23456789abcdefghjkmnpqrstuvwxyz') for _ in range(8))
+    names = lambda pg: pg.locator('.peer .name').all_inner_texts()
+    me = person(browser, 'moss')
+    # Chromium passes over a flag it does not know, by which its processes are found.
+    other = browser.browser_type.launch(args=[f'--asleep={code}'])
+    try:
+        ana = person(other, 'ana')
+        arrived = poll(lambda: 'ana' in names(me) and 'moss' in names(ana), CONNECT, me)
+        out = subprocess.run(['ps', '-eo', 'pid,ppid,args'], capture_output=True, text=True).stdout.splitlines()[1:]
+        rows = [line.split(None, 2) for line in out]
+        ids = {int(r[0]) for r in rows if len(r) > 2 and f'--asleep={code}' in r[2]}
+        for _ in range(4):
+            ids |= {int(r[0]) for r in rows if int(r[1]) in ids}
+        for i in ids:
+            os.kill(i, signal.SIGSTOP)
+        try:
+            missed = poll(lambda: 'ana' not in names(me), 25, me)
+            me.wait_for_timeout(3000)
+        finally:
+            for i in ids:
+                os.kill(i, signal.SIGCONT)
+        check('asleep: a computer that sleeps leaves the list', arrived and missed, str((arrived, missed, names(me))))
+        back = poll(lambda: 'ana' in names(me) and 'moss' in names(ana), CONNECT, me)
+        write(ana, 'slept well')
+        write(me, 'good morning')
+        check('asleep: awake, it is back, and both hear each other', back and poll(lambda: 'slept well' in room(me) and 'good morning' in room(ana), 20, me), str((back, names(me), names(ana))))
+    finally:
+        other.close()
+
+
+PARTS = {'messages': messages, 'apart': apart_one, 'slips': slips, 'late': late, 'asleep': asleep, 'heard': heard, 'calls': calls, 'others': others}
 with sync_playwright() as p:
     for part in sys.argv[1:] or PARTS:
         # Each has a browser of its own, so that any of them can run alone.

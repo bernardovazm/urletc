@@ -896,6 +896,16 @@ time the other side led. The tracked `RTCPeerConnection` class passed as `rtcPol
 replaces the pending one in `have-local-offer` and gathers again. Trystero 0.26.0 makes the
 same change upstream (dmotz/trystero#204).
 
+Trystero also gives up a connection that has read `disconnected` for 5 s, and leaves it open. A
+computer that stands still for ten seconds or more, asleep or out of memory, then finds its own side
+as it was once it goes on: the browser it had left still answered its connectivity checks, Trystero
+takes no offer from a page it holds a live connection to, and the two did not hear each other again
+until one of them reloaded. Both the page and the terminal program close such a connection 0.1 s
+before Trystero lets go of it (`closeWhenLost` in `relay-core.mjs`), which tells the other side as
+soon as it runs again. After 14 s of sleep two pages heard each other again 0.9 s later, and after
+13 s without the program the control of its screen was back in 1.6 s; before, neither came back
+within 100 s.
+
 The pool ends with the last room left. The refresh button leaves the rooms, closes every
 connection and joins again, while the room a computer of the room answers in
 (`src/term/shells.ts`) is left on its own and can end after that, so that the pool stayed.

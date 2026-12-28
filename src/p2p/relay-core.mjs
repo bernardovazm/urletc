@@ -1,5 +1,5 @@
 // What the page (session.ts) and the Node program (scripts/urletc.mjs) both do on Trystero's relay
-// sockets. Plain JavaScript so the two share it.
+// sockets and connections. Plain JavaScript so the two share it.
 //
 // Trystero answers an offer, and sends the addresses that follow, over the one relay whose copy of
 // the offer came first. Where that relay refuses either for its rate limit, the pair waits 23 s and
@@ -70,4 +70,31 @@ export function answersOverAll(Native, sockets, sign) {
       sent(this, data)
     }
   }
+}
+
+/** A little less than the 5 s Trystero gives a connection that reads 'disconnected'. */
+const LOST_MS = 4_900
+
+/**
+ * Closes a connection that Trystero is about to give up. It would leave it open, and an open one
+ * goes on answering: a computer that stood still for ten seconds (asleep, or out of memory) finds
+ * its side as it was once it goes on, takes no new connection from a page it still has one with, and
+ * neither hears the other again until one of them reloads.
+ */
+export function closeWhenLost(pc) {
+  let timer = 0
+  const look = () => {
+    const states = [pc.connectionState, pc.iceConnectionState]
+    if (!states.includes('disconnected') || states.includes('closed')) {
+      clearTimeout(timer)
+      timer = 0
+    } else
+      timer ||= setTimeout(() => {
+        pc.close()
+        // close() tells the other side and nobody here.
+        pc.onconnectionstatechange?.(new Event('connectionstatechange'))
+      }, LOST_MS)
+  }
+  pc.addEventListener('connectionstatechange', look)
+  pc.addEventListener('iceconnectionstatechange', look)
 }

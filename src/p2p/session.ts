@@ -28,7 +28,7 @@ import { noteSent } from '../core/report'
 import { holdUpdateWhile } from '../core/update-hold'
 import { clockSynced } from './clock'
 import { cleanFileName, cleanName } from './name-core.mjs'
-import { answersOverAll } from './relay-core.mjs'
+import { answersOverAll, closeWhenLost } from './relay-core.mjs'
 import { ManifestSchema, verifyManifest, type Manifest } from '../workshop/manifest'
 import { normalizeJoinCode } from './discovery'
 import { SecureChannel, type SealedMessage } from './ratchet'
@@ -161,6 +161,7 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
       // A connection closed by close() fires no event, so closed ones are dropped here.
       for (const pc of openConnections) if (pc.connectionState === 'closed') openConnections.delete(pc)
       openConnections.add(this)
+      closeWhenLost(this)
       // Built while rooms are off, by a signal Trystero was still handling when its room was
       // left: closed once Trystero's own synchronous setup on it has run.
       if (disconnected) setTimeout(() => this.close())

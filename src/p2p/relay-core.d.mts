@@ -5,3 +5,5 @@ export function answersOverAll(
   sockets: () => Record<string, WebSocket | undefined>,
   sign: (topic: string, content: string) => Promise<string>,
 ): typeof WebSocket
+
+export function closeWhenLost(pc: RTCPeerConnection): void

@@ -15,8 +15,9 @@ away waits and goes when they are back.
 """
 import random
 import sys
+import traceback
 from playwright.sync_api import sync_playwright
-from e2e_agent import BASE, CONNECT, COVER_OFF, MONITOR, check, poll, report, share
+from e2e_agent import BASE, CONNECT, COVER_OFF, MONITOR, check, count_refusals, poll, report, share
 
 PCS = """
   window.__pcs = []
@@ -77,6 +78,7 @@ code = ''
 def enter(ctx, name=None, path=None, nearby=False):
     pg = ctx.new_page()
     pg.on('pageerror', lambda e: errors.append(f'{name}: {e}'))
+    count_refusals(pg)
     pg.goto(f'{BASE}/{path or f"#/join/{code}"}')
     pg.wait_for_selector('.composer', timeout=30000)
     if not nearby:
@@ -160,7 +162,7 @@ def trio(browser):
     all3 = person(browser, 'moss', MONITOR + 'window.__tone = 500'), person(browser, 'ana', MONITOR), person(browser, 'cid', COVER_OFF)
     me, ana, cid = all3
     met = poll(lambda: all(private(a, b).count() for a in all3 for b in ('moss', 'ana', 'cid') if a is not all3[('moss', 'ana', 'cid').index(b)]), CONNECT, me)
-    check('everybody in the room can be written to alone', met, str([x.locator('.peer').all_inner_texts() for x in all3]))
+    check('everybody in the room can be written to alone', met, str([(x.locator('.peer').all_inner_texts(), x.locator('.feed').inner_text()[-300:], x.refusals) for x in all3]))
     write(me, 'for the whole room')
     return all3
 
@@ -578,7 +580,11 @@ with sync_playwright() as p:
     for part in sys.argv[1:] or PARTS:
         # Each has a browser of its own, so that any of them can run alone.
         browser = p.chromium.launch(args=['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'])
-        PARTS[part](browser)
+        try:
+            PARTS[part](browser)
+        except Exception:
+            # What failed before it is often why, and only what is reported can be read of a CI run.
+            check(f'{part}: runs to its end', False, traceback.format_exc()[-1500:])
         browser.close()
     check('no script error on any page', not errors, str(errors)[:300])
 report('direct')

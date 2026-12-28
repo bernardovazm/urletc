@@ -100,12 +100,24 @@ MONITOR = """
 COVER_OFF = "setInterval(() => window.dispatchEvent(new CustomEvent('wt:cover-video', { detail: false })), 500)"
 
 
+def count_refusals(pg):
+    """How often each relay refused what the page sent, for a check that failed to say."""
+    pg.refusals = {}
+
+    def said(m):
+        if 'relay failure from' in m.text:
+            what = m.text.split('relay failure from', 1)[1].strip()[:80]
+            pg.refusals[what] = pg.refusals.get(what, 0) + 1
+    pg.on('console', said)
+
+
 def page_of(browser, code, init=COVER_OFF):
     ctx = browser.new_context(viewport={'width': 1280, 'height': 860}, locale='en-US')
     ctx.add_init_script(init)
     pg = ctx.new_page()
     pg.errors = []
     pg.on('pageerror', lambda e: pg.errors.append(str(e)))
+    count_refusals(pg)
     pg.goto(f'{BASE}/#/join/{code}')
     pg.wait_for_selector('.composer', timeout=30000)
     return pg

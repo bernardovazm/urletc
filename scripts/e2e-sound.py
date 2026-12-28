@@ -177,7 +177,7 @@ try:
         dana = page_of(browser, desk.code, LEAD_SLOW + MONITOR)
         dana.evaluate("window.dispatchEvent(new CustomEvent('wt:nearby', { detail: false }))")
         share(dana)
-        check('a page just opened shares its screen', poll(lambda: tile(ana).count() == 1, CONNECT, ana))
+        check('a page just opened shares its screen', poll(lambda: tile(ana).count() == 1, CONNECT, ana), str([(x.locator('.feed').inner_text()[-300:], x.refusals) for x in (dana, ana)]))
         dana.wait_for_timeout(3000)
         dana.evaluate("window.__lead = false; document.querySelector('.refresh-rooms').click()")
         check('its rooms refreshed: the share goes', poll(lambda: tile(ana).count() == 0, 20, ana))

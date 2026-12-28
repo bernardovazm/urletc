@@ -23,8 +23,7 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   It reads the open cards, the room and its computers, and the commands it proposes run on a
   computer with urletc when you press Run, or by themselves if you say so, with the output sent
   back. No key and no account: the urletc program on a computer in the room asks for every device
-  there, in a browser window of its own, with nothing to install in yours. Without the program you
-  copy and paste. API keys (Gemini, OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek) and
+  there, in a browser window of its own. Without the program you copy and paste. API keys (Gemini, OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek) and
   local models (Ollama, LM Studio) are in its settings. Room codes, links and keys are masked
   first. Routines ask something again every hour, day or week while urletc is open, and what a
   chat settles is kept for the next ones in the room, whichever AI answers.
@@ -75,8 +74,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
 
 Details, threat model and limits: [ARCHITECTURE.md](ARCHITECTURE.md).
 
-🇧🇷 Alternativa ao compartilhamento de tela do Discord no Brasil: abra o site e mande o link, sem
-conta e sem instalar nada.
+🇧🇷 Alternativa ao compartilhamento de tela do Discord no Brasil: abra o site no navegador e
+compartilhe o link, sem conta.
 
 ## Develop
 

@@ -19,7 +19,7 @@
 // presenceOnly, never nearby) and carries only past chat records, so a peer joining a room
 // later can be handed what was said before it arrived.
 
-import { getRelaySockets, joinRoom, pauseRelayReconnection, resumeRelayReconnection, selfId, type Room } from 'trystero/nostr'
+import { createEvent, getRelaySockets, joinRoom, pauseRelayReconnection, resumeRelayReconnection, selfId, type Room } from 'trystero/nostr'
 import { aesKeyFromBytes, b64ToBytes, bytesToB64, deriveSharedSecret, randomBytes, safetyNumber, sha256, signEd25519, toHex, verifyEd25519 } from '../core/crypto'
 import { CALL_OPS, PRIVATE_KINDS, type CallOp, type PrivateKind } from '../core/call-ops'
 import { loadOrCreateIdentity } from '../core/identity'
@@ -28,6 +28,7 @@ import { noteSent } from '../core/report'
 import { holdUpdateWhile } from '../core/update-hold'
 import { clockSynced } from './clock'
 import { cleanFileName, cleanName } from './name-core.mjs'
+import { answersOverAll } from './relay-core.mjs'
 import { ManifestSchema, verifyManifest, type Manifest } from '../workshop/manifest'
 import { normalizeJoinCode } from './discovery'
 import { SecureChannel, type SealedMessage } from './ratchet'
@@ -263,31 +264,20 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
 // opens one socket per server at a time, so every other tab waits behind it: two pages with
 // one working relay each, not the same one, took 137 s to meet.
 //
-// Trystero answers an offer, and sends the addresses that follow, over the one relay whose copy of
-// the offer came first. A relay that refuses either for its rate limit costs the pair Trystero's
-// 23 s wait and a "could not connect" before the next try, so these go over every open relay. Which
-// copy arrives makes no difference: the first answer to an offer is taken and the others ignored.
+// Answers go over every open relay (relay-core.mjs).
 let disconnected = false
 let socketsWatched = false
 const RELAY_OPEN_MS = 15_000
-/** An answer or an address of the answering side, by the order of the fields in Trystero's message. */
-const ANSWERS = /^\["EVENT",.*"content":"\{\\"peerId\\":\\"\w+\\",\\"(answer|candidate)\\":/
 function watchRelaySockets(): void {
   if (socketsWatched || typeof WebSocket !== 'function') return
   socketsWatched = true
   const Native = WebSocket
-  globalThis.WebSocket = class extends Native {
+  globalThis.WebSocket = class extends answersOverAll(Native, getRelaySockets, createEvent) {
     constructor(url: string | URL, protocols?: string | string[]) {
       super(url, protocols)
       if (!NOSTR_RELAYS.some((r) => this.url.startsWith(r))) return
       if (disconnected) this.close()
       else setTimeout(() => this.readyState === Native.CONNECTING && this.close(), RELAY_OPEN_MS)
-    }
-    override send(data: Parameters<WebSocket['send']>[0]): void {
-      super.send(data)
-      if (typeof data !== 'string' || !ANSWERS.test(data)) return
-      for (const other of Object.values(getRelaySockets() as Record<string, WebSocket | undefined>))
-        if (other && other !== this && other.readyState === Native.OPEN) Native.prototype.send.call(other, data)
     }
   }
 }

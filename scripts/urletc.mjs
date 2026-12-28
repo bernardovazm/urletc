@@ -80,6 +80,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { syncClock } from '../src/p2p/clock-core.mjs'
 import { cleanName } from '../src/p2p/name-core.mjs'
+import { answersOverAll } from '../src/p2p/relay-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
 import { appExtension, browserName, chatBrowser, findBrowser } from './term-ai.mjs'
 import { answersRoom } from './term-answers.mjs'
@@ -1091,6 +1092,15 @@ async function channelRoom(pc, n) {
   return ch.readyState === 'open'
 }
 
+let trystero = null
+/** Trystero, whose answers go over every open relay (src/p2p/relay-core.mjs). */
+async function rendezvous() {
+  if (trystero) return trystero
+  trystero = await import('trystero/nostr')
+  globalThis.WebSocket = answersOverAll(globalThis.WebSocket, trystero.getRelaySockets, trystero.createEvent)
+  return trystero
+}
+
 function joinShellRoom(joinRoom, PC, d) {
   const room = joinRoom(
     { appId: `${APP_ID}/${d.roomId}`, password: d.password, relayConfig: { urls: core.TERM_RELAYS }, rtcConfig: { iceServers: core.STUN_SERVERS }, rtcPolyfill: PC },
@@ -1360,7 +1370,7 @@ async function agent(o) {
   const audit = auditLog()
   const OS = WIN ? 'windows' : 'linux'
   const account = os.userInfo().username
-  const [{ joinRoom, getRelaySockets }, { RTCPeerConnection }, found] = await Promise.all([import('trystero/nostr'), import('werift'), findBrowser(), syncClock(fetch, CLOCK_URL)])
+  const [{ joinRoom, getRelaySockets }, { RTCPeerConnection }, found] = await Promise.all([rendezvous(), import('werift'), findBrowser(), syncClock(fetch, CLOCK_URL)])
   let browser = found // the one that answers the AI chat
   setInterval(() => void syncClock(fetch, CLOCK_URL), CLOCK_RESYNC_MS).unref()
   await watchRoute()
@@ -3309,7 +3319,7 @@ const knownFile = () => statePath('known.json')
  * the same device key.
  */
 export async function reachAgent(t, { lan = true, key = null, password = async () => null } = {}) {
-  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift'), watchRoute(), syncClock(fetch, CLOCK_URL)])
+  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([rendezvous(), import('werift'), watchRoute(), syncClock(fetch, CLOCK_URL)])
   const derived = await core.deriveShellRoom(t.code)
   const dev = key ?? (await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']))
   const devPub = new Uint8Array(await crypto.subtle.exportKey('raw', dev.publicKey))

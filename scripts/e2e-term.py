@@ -113,7 +113,7 @@ def new_code():
 
 NS = namespace()
 WORK = tempfile.mkdtemp(prefix='urletc-e2e-')
-CODE, CODE2, CODE_R, CODE_I = new_code(), new_code(), new_code(), new_code()
+CODE, CODE2, CODE_R, CODE_I, CODE_F = (new_code() for _ in range(5))
 JOIN = f'{BASE}/#/join/{CODE}'
 OLD_LINK = f'{BASE}/#/shell/team-room/ana-pc/k7m2p9x4q3w8/a1b2c3d4e5f60718'
 BASE_ENV = {
@@ -1047,6 +1047,28 @@ try:
             AGENT != os.path.join(REPO, 'scripts', 'urletc.mjs') and r.returncode == 0 and 'CLOCK-OK' in r.stdout and took < 20,
             f'{took:.1f}s {r.returncode} {r.stdout[-100:]} {r.stderr[-300:]}',
         )
+        # Whichever side answers, the first relay to be handed the answer refuses it. Sent over that
+        # one alone, it cost a wait of 23 s (src/p2p/relay-core.mjs).
+        refuse, refused = os.path.join(WORK, 'refuse-answers.mjs'), os.path.join(WORK, 'refused')
+        open(refuse, 'w').write('''import { appendFileSync } from 'node:fs'
+const Real = globalThis.WebSocket
+let by = ''
+globalThis.WebSocket = class extends Real {
+  send(data) {
+    if (!/"content":"[^}]*"answer/.test(data)) return super.send(data)
+    if (!by) appendFileSync(process.env.E2E_REFUSED, `${(by = this.url)}\\n`)
+    if (by !== this.url) super.send(data)
+  }
+}
+''')
+        refusing = {'NODE_OPTIONS': f'--import file://{refuse}', 'E2E_REFUSED': refused}
+        ref = Agent({**computer('r'), **refusing}, '--room', CODE_F, '--name', 'relay-pc', '--lan', '--allow-root')
+        t0 = time.time()
+        r = cli('run', '-', '--lan', '--', 'echo MET', env={**CLIENT, **refusing}, stdin=link(CODE_F, 'relay-pc') + '\n')
+        took = time.time() - t0
+        by = open(refused).read().split() if os.path.exists(refused) else []
+        check('run: an answer that a relay refuses reaches the other side over another, with no wait for the next try', r.returncode == 0 and 'MET' in r.stdout and by and took < 20, f'{took:.1f}s {by} {r.returncode} {r.stderr[-300:]}')
+        ref.stop()
         r = cli('run', '--lan', '--', 'true', env={**CLIENT, 'URLETC_TERM_LINK': link(CODE)})
         check('run: a link naming no computer exits 2 and says how to name one', r.returncode == 2 and 'Name a computer' in r.stderr, f'{r.returncode} {r.stderr[-300:]}')
 

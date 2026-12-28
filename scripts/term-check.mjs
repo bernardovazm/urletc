@@ -11,6 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
+import { answersOverAll } from '../src/p2p/relay-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
 import { ASK_MS, doorkeeper, MAX_QUESTIONS, REFUSED_MS } from './term-asks.mjs'
 import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
@@ -820,6 +821,51 @@ const relays = /const NOSTR_RELAYS = \[([^\]]*)\]/
   .match(/'(wss:[^']+)'/g)
   ?.map((s) => s.slice(1, -1))
 check('relays: the agent rendezvous on the same relays as the app', JSON.stringify(relays) === JSON.stringify(core.TERM_RELAYS), JSON.stringify(relays))
+{
+  class Socket extends EventTarget {
+    readyState = 1
+    out = []
+    send(data) {
+      this.out.push(data)
+    }
+  }
+  const sockets = {}
+  let n = 0
+  const event = (topic, content) => JSON.stringify(['EVENT', { kind: 22222, tags: [['x', topic]], content, id: `e${++n}` }])
+  const Answering = answersOverAll(Socket, () => sockets, async (topic, content) => event(topic, content))
+  const say = (message) => event('them', JSON.stringify({ peerId: 'abc123', ...message }))
+  const hear = async (ws, data) => {
+    ws.dispatchEvent(new MessageEvent('message', { data }))
+    await new Promise((done) => setTimeout(done))
+  }
+  const offer = (offerId) => `["EVENT","sub",${JSON.stringify({ content: JSON.stringify({ peerId: 'def456', offer: 'x', offerId }) })}]`
+  const got = (ws) => ws.out.map((d) => JSON.parse(JSON.parse(d)[1].content)).map((m) => m.answer ?? m.candidate ?? '?')
+  const [a, b, late, other] = Array.from({ length: 4 }, () => new Answering())
+  Object.assign(sockets, { a, b, late, gone: undefined })
+  late.readyState = 0
+  a.send(say({ answer: 'a1', offerId: 'o1' }))
+  a.send(say({ candidate: 'c1', offerId: 'o1' }))
+  check('relays: an answer and its addresses go over the other open relays too', got(a).join() === 'a1,c1' && got(b).join() === 'a1,c1' && !late.out.length)
+  for (const d of [say({ offer: 'x', offerId: 'o2' }), say({}), '["REQ","answer"]', new Uint8Array(4)]) a.send(d)
+  check('relays: an offer and an announcement over none', b.out.length === 2)
+  late.readyState = 1
+  await hear(late, offer('o9'))
+  await hear(late, '["EOSE","o1"]')
+  await hear(other, offer('o1'))
+  check('relays: another offer brings them over no relay, and the same one over none that is not of the room', !late.out.length && !other.out.length)
+  await hear(late, offer('o1'))
+  await hear(late, offer('o1'))
+  check('relays: the same offer brings them over one that opened later, once and signed anew', got(late).join() === 'a1,c1' && !b.out.includes(late.out[0]) && a.out.length === 6)
+  await hear(b, offer('o1'))
+  await hear(b, `["OK","${JSON.parse(b.out[1])[1].id}",false,"rate-limited: slow down"]`)
+  await hear(b, offer('o1'))
+  check('relays: and what one refused over that one again', got(b).join() === 'a1,c1,c1', got(b).join())
+  a.send(say({ answer: 'a2', offerId: 'o1' }))
+  const again = new Answering()
+  sockets.b = again
+  await hear(again, offer('o1'))
+  check('relays: a later answer to the same offer takes the place of the first', got(again).join() === 'a2', got(again).join())
+}
 const stun = /const STUN_SERVERS: RTCIceServer\[\] = (\[[^\n]*\])/.exec(session)?.[1]
 check('relays: and gather from the same STUN servers', !!stun && core.STUN_SERVERS.every((s) => stun.includes(s.urls)))
 const msg = `see ${byId} now`

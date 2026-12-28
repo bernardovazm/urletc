@@ -870,17 +870,19 @@ dependency.
 
 ### 5.1 Discovery and signaling via Trystero over Nostr `[v]`
 Trystero v0.25.2 (June 2026) `[v]` is actively maintained and ships scoped `@trystero-p2p/*`
-packages including a self-hostable `ws-relay` `[v]`. The app joins through `trystero/nostr`
-alone, on the three relays in `NOSTR_RELAYS` (`src/p2p/session.ts`). The BitTorrent tracker
-fallback is not built, and no tracker origin is in `connect-src`. Implement establishment
-retry and timeout, since relay latency can stall SDP. A relay socket still connecting after 15 s
-is closed so that Trystero makes another: a handshake that loses its packets hangs for over a
-minute, Chromium opens one socket per server at a time, so every other tab waits behind it, and
-two pages left with no working relay in common took 137 s to meet. Trystero sends an answer,
-and the addresses that follow it, over the one relay whose copy of the offer came first; they go
-over every open relay instead, since one refused for a rate limit cost the pair Trystero's 23 s
-wait. Three people entering a room over relays that each refuse 30% of messages met in 0.8 s
-(median of 27) instead of 29 s (of 6).
+packages including a self-hostable `ws-relay` `[v]`. The app joins through `trystero/nostr` alone,
+on the three relays in `NOSTR_RELAYS` (`src/p2p/session.ts`). The BitTorrent tracker fallback is not
+built, and no tracker origin is in `connect-src`. Implement establishment retry and timeout, since
+relay latency can stall SDP. A relay socket still connecting after 15 s is closed so that Trystero
+makes another: a handshake that loses its packets hangs for over a minute, Chromium opens one socket
+per server at a time, so every other tab waits behind it, and two pages left with no working relay
+in common took 137 s to meet. Trystero sends an answer, and the addresses that follow it, over the
+one relay whose copy of the offer came first; they go over every open relay instead
+(`src/p2p/relay-core.mjs`, in the page and the terminal program), since one refused for a rate limit
+cost the pair Trystero's 23 s wait. A relay that opened later or refused them gets them, stamped
+anew, when the same offer comes over it: the first offer often arrives with one relay open. Over
+relays that each refuse 30% of messages, three people entering a room met in 0.8 s (median of 27)
+instead of 29 s (of 6), and `run -- true` took at most 2.4 s, where 7 of 14 had taken 25 to 61 s.
 
 Trystero 0.25 keeps one pool of offering connections per page and ICE-restarts a pooled
 offer older than 57 s as it hands it out, rolling back the unanswered offer first. Chromium

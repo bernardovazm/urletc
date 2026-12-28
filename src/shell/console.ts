@@ -58,6 +58,7 @@ import {
   RefreshCw,
   ScreenShare,
   ScreenShareOff,
+  Speech,
   ShieldCheck,
   SlidersHorizontal,
   Trash,
@@ -121,6 +122,7 @@ import { button, copyText, el, openModal, setLabel, toast, waitingText, type Lab
 import { trackKeyboardInset } from './kb-inset'
 import { linked } from './links'
 import { readSites } from './open-link'
+import type { BoxDictation } from '../dictate/box'
 import type { Direct } from './direct/private'
 import { keep, kept, type DirectHost, type Person, type Who } from './direct/host'
 import { holdScreen, onCallElsewhere, onScreenElsewhere } from './direct/lock'
@@ -3836,15 +3838,36 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       showCaption(tr('Captions failed: {error}', { error: (e as Error).message }), true)
     }
   }
-  async function maybeOfferCaptions(stream: MediaStream) {
-    if ((await getItem<boolean>('live-captions')) ?? false) {
-      void beginCaptions(stream)
-      return
+  let dictation: BoxDictation | null = null
+  /** What is said goes into the message box, and is sent by whoever said it. */
+  async function dictate(): Promise<void> {
+    if (!dictation) {
+      const made = await import('../dictate/box').then((m) => m.mountBoxDictation(ta)).catch(() => null)
+      if (!made) return void toast(tr('Dictation could not be loaded. Reload the page and try again.'))
+      if (!dictation) composer.insertBefore((dictation = made).row, ta)
     }
-    if (captionsOffered) return
+    noteUse('dictate/box')
+    if (composerCollapsed) composerCollapseBtn.click()
+    if (!matchMedia('(pointer: coarse)').matches) ta.focus() // which brings up a keyboard over what is heard
+    dictation.start()
+  }
+  let offer: HTMLElement | null = null
+  const offOffer = () => {
+    const item = offer?.closest('.feed-item')
+    offer = null
+    if (!item) return
+    removers.get(item)?.()
+    item.remove()
+  }
+  /** A microphone that goes on can write as well. Asked once for each page, and each time while the box
+   *  is the AI chat's, where what is said is likely a question to type. */
+  async function offerWriting(stream: MediaStream) {
+    const captioned = (await getItem<boolean>('live-captions')) ?? false
+    if (captioned) void beginCaptions(stream)
+    if ((captionsOffered && !aiOpen) || dictation?.on()) return
     captionsOffered = true
     const enable = button(
-      tr('Turn on live captions'),
+      tr('As live captions'),
       () => {
         void setItem('live-captions', true)
         void beginCaptions(stream)
@@ -3853,7 +3876,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       'ghost small',
       tr('Transcribe your mic on this device (a small model downloads once); auto-on for future shares'),
     )
-    addCard(el('div', { class: 'sys' }, [el('span', { text: tr('Mic is live. Want on-device captions of what you say?') + ' ' }), enable]))
+    const write = button(
+      [icon(Speech), tr('In the message box')],
+      () => {
+        offOffer()
+        void dictate()
+      },
+      'ghost small',
+      tr('What you say is typed there, and sent only when you send it'),
+    )
+    const node = el('div', { class: 'sys mic-writes' }, [el('span', { text: tr('Your microphone is on. Write what you say?') }), write, ...(captioned ? [] : [enable])])
+    offOffer()
+    offer = node
+    addCard(node)
   }
 
   // Mute/blank toggles. They only appear once you actually publish a track of that kind,
@@ -4039,7 +4074,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     syncMediaButtons()
     if (!targets.length) sys(tr('Started locally. Pair a device or share a code to stream it.'))
     else if (!only.length && sessions.has('nearby')) sys(tr('Only your devices and this room get it, not people nearby.'))
-    if (kind !== 'screen' && stream.getAudioTracks().length) void maybeOfferCaptions(stream)
+    if (kind !== 'screen' && stream.getAudioTracks().length) void offerWriting(stream)
   }
 
   // ---------- mouse and keyboard of a shared screen (ARCHITECTURE 5.8) ----------
@@ -4629,8 +4664,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // By name first. What a tool is for ("terminal", "traduzir") counts only when no name
     // matches, so one that does still opens at once.
     const named =
-      has('share screen', tr('Share screen'), 'go offline', 'reconnect', 'offline', 'rooms off', tr('Go offline'), 'connect', tr('Connect')) ||
-      orderedTools().some((m) => has(m.name, m.id))
+      has(
+        'share screen',
+        tr('Share screen'),
+        'dictate',
+        'dictation',
+        tr('Dictate'),
+        'go offline',
+        'reconnect',
+        'offline',
+        'rooms off',
+        tr('Go offline'),
+        'connect',
+        tr('Connect'),
+      ) || orderedTools().some((m) => has(m.name, m.id))
     const hit = (...names: string[]) => has(...names)
     const about = (words: string) => !named && has(words)
     // A pinned tool stays listed, to be unpinned here; taken once, so that it does not leave from
@@ -4679,6 +4726,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         b.addEventListener('mouseenter', scheduleGenClose)
         b.dataset.tool = OFFLINE_ENTRY
         menu.append(el('div', { class: 'tool-item' }, [b, pinToggle(OFFLINE_ENTRY, tr('Go offline'))]))
+      }
+      if (hit('dictate', 'dictation', tr('Dictate'))) {
+        const b = button(
+          [icon(Speech), tr('Dictate')],
+          () => {
+            closeLauncher()
+            void dictate()
+          },
+          'ghost tool-open',
+          tr('What you say is typed into the message box, and sent only when you send it'),
+        )
+        b.addEventListener('mouseenter', scheduleGenClose)
+        menu.append(el('div', { class: 'tool-item' }, [b]))
       }
       if (hit('connect', tr('Connect')) || about(tr('room code join leave invite pair phone link nearby'))) {
         const b = button(
@@ -5033,11 +5093,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (composerCollapsed) composerCollapseBtn.click()
     ta.focus()
   }
-  const send = (e?: Event) => {
+  const send = (e?: Event): void => {
+    if (!dictation?.on()) return sendNow(e)
+    void dictation.finish().then((read) => (read ? sendNow(e) : toast(tr('The last words are still being written. Read them, then send.'), 5000)))
+  }
+  const sendNow = (e?: Event): void => {
     const text = ta.value.trim()
     const held = [...waiting]
     if ((text || held.length) && !text.startsWith('/')) {
-      if (boxFor().length && !direct) return withDirect(() => send())
+      if (boxFor().length && !direct) return void withDirect(() => sendNow())
       if (direct?.unsure()) return
       if (direct?.only()) {
         if (

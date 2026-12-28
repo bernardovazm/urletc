@@ -44,5 +44,6 @@
   "Press Dictate or Ctrl+Space and speak.": "Pulsa Dictar o Ctrl+Space y habla.",
   "This browser has no speech recognition of its own: Whisper transcribes on this device, a moment after each pause.": "Este navegador no tiene reconocimiento de voz propio: Whisper transcribe en este dispositivo, un momento después de cada pausa.",
   "Open dictation in a tab of its own: text appears as you speak": "Abrir el dictado en una pestaña propia: el texto aparece mientras hablas",
-  "Files and recordings transcribe privately on your device with Whisper. Dictate opens a page where text appears as you speak.": "Los archivos y las grabaciones se transcriben en privado en tu dispositivo con Whisper. Dictar abre una página donde el texto aparece mientras hablas."
+  "Files and recordings transcribe privately on your device with Whisper. Dictate opens a page where text appears as you speak.": "Los archivos y las grabaciones se transcriben en privado en tu dispositivo con Whisper. Dictar abre una página donde el texto aparece mientras hablas.",
+  "Stop dictating": "Dejar de dictar"
 }

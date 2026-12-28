@@ -27,7 +27,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   first. Routines ask something again every hour, day or week while urletc is open, and what a
   chat settles is kept for the next ones in the room, whichever AI answers.
 - Dictation (`#/dictate`): a page of its own that keeps listening through pauses, takes
-  spoken punctuation and autosaves notes; the browser's recognizer or Whisper on the device.
+  spoken punctuation and autosaves notes; the browser's recognizer or Whisper on the device. The
+  message box takes dictation too.
 - Discovery: same network, a join code for anyone anywhere, or permanent pairing of your
   own devices; the public list is opt-in.
 - End-to-end encryption: text and files use a per-session ratchet (forward secrecy);

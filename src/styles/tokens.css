@@ -475,7 +475,71 @@ label.row > span {
 }
 .direct-call input[type='range'] {
   flex: 1;
-  min-width: 3rem;
+  max-width: 16rem;
+  margin-inline-start: auto;
+}
+.call-volume.hidden {
+  display: none;
+}
+/* What dictation hears, over the message box it types into. */
+.dictate-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  gap: 0.25rem 0.5rem;
+  align-items: center;
+  padding: 0.1rem 0.2rem 0.4rem;
+}
+.dictate-row.hidden,
+.dictate-interim:empty,
+.dictate-asks:empty {
+  display: none;
+}
+.dictate-row > .ico {
+  color: var(--ok);
+}
+.dictate-said {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dictate-interim {
+  margin-inline-start: 0.5rem;
+}
+.dictate-asks {
+  grid-column: 2 / -1;
+  gap: 0.4rem;
+}
+.dictate-lang {
+  padding: 0.15rem 0.3rem;
+}
+/* A line of its own for what is longer than one word, beside which the controls leave no room. */
+@media (max-width: 640px) {
+  .dictate-said {
+    display: contents;
+  }
+  .dictate-lang {
+    grid-column: 3;
+  }
+  .dictate-interim,
+  .dictate-row:has(.dictate-asks button) .dictate-status {
+    grid-row: 2;
+    grid-column: 2 / -1;
+    margin: 0;
+  }
+}
+.mic-writes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  justify-content: center;
+}
+.call-media {
+  display: flex;
+  gap: 0.4rem;
+  align-items: flex-end;
+}
+.call-media:not(:has(video:not(.hidden), .direct-cover)) {
+  display: none;
 }
 .direct-media {
   display: flex;

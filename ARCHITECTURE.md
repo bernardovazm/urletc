@@ -471,6 +471,14 @@ Files and video are solid; live mic is best effort. The pipeline runs in a dedic
   only for a text that changed, and are announced to other tabs; a tab with unsaved words of its
   own when another tab saves the same note keeps them as a new note.
   Ctrl+Space toggles, and an update waits while listening.
+- The message box takes dictation too (`src/dictate/box.ts`, over the same `choice.ts` as the page:
+  recognizers, consent, languages and what to say of an error). A line over the box says that
+  something listens, shows the words not confirmed yet and has the language and the end. Nothing
+  sends by itself, and Send ends it first: the words on that line go along, while phrases Whisper
+  still has to write go into the box, unsent, since nobody has read them. A microphone that goes on
+  offers it in the feed, once for each page, and each time while the box is the AI chat's; Tools has
+  it with the microphone shared with nobody. What the room hears and what is written are apart:
+  muting one leaves the other.
 - Do not hardcode WebGPU as the fast path. Benchmark WASM against WebGPU at runtime on a
   short clip and pick the winner; WASM frequently wins on Apple Silicon and q8.
 - Cache weights in OPFS after an explicit, size-disclosed, user-triggered download. Verify

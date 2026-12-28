@@ -1791,6 +1791,90 @@ with sync_playwright() as p:
     check('dictate: no page error', not _derrs, str(_derrs[:3]))
     dctx.close()
 
+    # --- 13g4. dictation into the message box: offered when the microphone goes on, sent only by hand ---
+    bctx = browser.new_context(locale='en-US', viewport={'width': 1280, 'height': 800}, permissions=['microphone'])
+    bctx.add_init_script(FAKE_SR)
+    bpg = bctx.new_page()
+    bpg.set_default_timeout(8000)
+    _berrs = []
+    bpg.on('pageerror', lambda e: _berrs.append(str(e)))
+    bpg.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
+    bpg.wait_for_selector('.composer textarea', timeout=30000)
+    B_BOX, B_ROW = '.composer textarea', '.composer .dictate-row'
+    def _bsent(text):
+        return bpg.locator('.msg', has_text=text).count()
+    def _bmic():
+        bpg.locator('.composer .bar button[title^="Share your microphone"]').click()
+    bpg.fill(B_BOX, 'Before after')
+    bpg.evaluate("(q) => document.querySelector(q).setSelectionRange(6, 6)", B_BOX)
+    _bmic()
+    _bwrite = bpg.locator('.mic-writes button', has_text='In the message box')
+    _bwrite.wait_for(timeout=15000)
+    check('box dictation: nothing listens for text until it is asked for', bpg.evaluate('window.__sr.length') == 0 and bpg.locator(B_ROW).count() == 0)
+    _bwrite.click()
+    check('box dictation: the offer leaves the feed once it is taken', bool(poll_page(bpg, lambda: bpg.locator('.mic-writes').count() == 0, 5)))
+    _bask = bpg.locator(f'{B_ROW} button.primary')
+    check('box dictation: the online service asks once, over the box, before listening',
+          bool(poll_page(bpg, lambda: _bask.count() == 1, 8)) and bpg.evaluate('window.__sr.length') == 0,
+          bpg.locator(B_ROW).inner_text() if bpg.locator(B_ROW).count() else 'no row')
+    _bask.click()
+    check('box dictation: it listens in the language of the page',
+          bool(poll_page(bpg, lambda: bpg.evaluate('window.__sr.length === 1 && window.__sr[0].started && window.__sr[0].lang.startsWith("en")'), 5)),
+          str(bpg.evaluate('window.__sr.map((r) => [r.lang, r.started])')))
+    bpg.evaluate("__emit(0, [['the build', false]], 0)")
+    check('box dictation: words still being recognized show over the box and not in it',
+          bpg.locator('.dictate-interim').inner_text().strip() == 'the build' and bpg.input_value(B_BOX) == 'Before after')
+    bpg.evaluate("__emit(0, [['the build failed comma', true]], 0)")
+    check('box dictation: what was said goes in where the caret is, with spoken punctuation',
+          bool(poll_page(bpg, lambda: bpg.input_value(B_BOX) == 'Before the build failed, after', 3)), repr(bpg.input_value(B_BOX)))
+    check('box dictation: nothing is sent by itself', _bsent('the build failed') == 0)
+    # Send ends the dictation, and takes along the words that show over the box and are not in it yet.
+    bpg.evaluate("__emit(0, [['the build failed comma', true], ['twice', false]], 1)")
+    bpg.locator('.composer .bar button', has_text='Send').click()
+    check('box dictation: Send takes along the words still shown over the box, in one message',
+          bool(poll_page(bpg, lambda: _bsent('Before the build failed, twice after') == 1 and bpg.input_value(B_BOX) == '', 5)),
+          repr((bpg.input_value(B_BOX), bpg.locator('.msg').all_inner_texts()[-2:])))
+    check('box dictation: it has stopped and its line is gone', bool(poll_page(bpg, lambda: not bpg.locator(B_ROW).is_visible(), 5)))
+    bpg.evaluate("__emit(0, [['late words', true]], 0)")
+    check('box dictation: a word that comes after the end is not written in the next message', bpg.input_value(B_BOX) == '', repr(bpg.input_value(B_BOX)))
+    # The microphone the room hears is apart from it, and the offer is not repeated.
+    bpg.locator('.composer .bar button[title*="Stop sharing"]').click()
+    bpg.wait_for_timeout(600)
+    _bmic()
+    bpg.locator('.composer .bar button[title="Mute your microphone"]').wait_for(timeout=10000)
+    bpg.wait_for_timeout(800)
+    check('box dictation: the offer comes once for each page', bpg.locator('.mic-writes').count() == 0)
+    bpg.locator('.composer .bar button[title*="Stop sharing"]').click()
+    bpg.locator('.topbar .tools-btn').click()
+    bpg.locator('.tool-more').click()
+    bpg.locator('.tool-item > button.tool-open', has_text='AI chat').click()
+    bpg.wait_for_timeout(600)
+    _bmic()
+    check('box dictation: with the AI chat on, the microphone offers it again',
+          bool(poll_page(bpg, lambda: bpg.locator('.mic-writes button', has_text='In the message box').count() == 1, 8)))
+    bpg.locator('.mic-writes button', has_text='In the message box').click()
+    _bn = poll_page(bpg, lambda: bpg.evaluate('window.__sr.length === 2 && window.__sr[1].started'), 6)
+    bpg.evaluate("__emit(1, [['why did it fail question mark', true]], 0)")
+    check('box dictation: the consent given once is kept, and a question can be said to the AI chat',
+          bool(_bn) and bool(poll_page(bpg, lambda: bpg.input_value(B_BOX) == 'Why did it fail?', 3)), repr(bpg.input_value(B_BOX)))
+    bpg.locator(f'{B_ROW} button[title="Stop dictating"]').click()
+    check('box dictation: its X stops it and leaves what was written',
+          bool(poll_page(bpg, lambda: not bpg.locator(B_ROW).is_visible(), 5)) and bpg.input_value(B_BOX) == 'Why did it fail?')
+    bpg.fill(B_BOX, '')
+    # The microphone need not be shared with anybody.
+    bpg.locator('.composer .bar button[title*="Stop sharing"]').click()
+    bpg.locator('.topbar .tools-btn').click()
+    bpg.keyboard.type('dictate')
+    bpg.locator('.tool-item > button.tool-open', has_text='Dictate').first.click()
+    check('box dictation: it starts from the tools with the microphone shared with nobody',
+          bool(poll_page(bpg, lambda: bpg.evaluate('window.__sr.length === 3 && window.__sr[2].started'), 6))
+          and bpg.locator('.composer .bar button[title^="Share your microphone"]').is_visible(), str(bpg.evaluate('window.__sr.length')))
+    bpg.evaluate("__err(2, 'not-allowed'); __end(2)")
+    check('box dictation: a blocked microphone says so over the box',
+          bool(poll_page(bpg, lambda: 'microphone' in bpg.locator(B_ROW).inner_text().lower(), 3)), bpg.locator(B_ROW).inner_text())
+    check('box dictation: no page error', not _berrs, str(_berrs[:3]))
+    bctx.close()
+
     # --- 13h. locale drives the default generator region, pt-BR gives Brazil ---
     ctx2 = browser.new_context(locale='pt-BR')
     pg2 = ctx2.new_page()
@@ -1969,9 +2053,12 @@ with sync_playwright() as p:
     page.locator('.composer .bar button[title^="Share your microphone"]').click()
     try:
         page.wait_for_selector('.sys button', timeout=10000)
-        check('mic share offers live captions', page.locator('.sys button', has_text='Turn on live captions').count() == 1)
+        _offer = page.locator('.sys.mic-writes')
+        check('mic share offers to write what is said, in the message box or as live captions',
+              _offer.count() == 1 and [b.strip() for b in _offer.locator('button').all_inner_texts()] == ['In the message box', 'As live captions'],
+              str(_offer.locator('button').all_inner_texts()))
     except Exception:
-        check('mic share offers live captions', False, 'no offer card appeared')
+        check('mic share offers to write what is said, in the message box or as live captions', False, 'no offer card appeared')
     check('a live microphone shows one microphone button, the mute, and the stop button beside it',
           page.locator('.composer .bar button[title="Mute your microphone"]').is_visible()
           and not page.locator('.composer .bar button[title^="Share your microphone"]').is_visible()
@@ -6035,7 +6122,7 @@ with sync_playwright() as p:
     cp.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
     cp.wait_for_selector('.composer', timeout=30000)
     cp.locator('.composer .bar button[title^="Share your camera"]').click()
-    c_offer = cp.locator('.sys button', has_text='Turn on live captions')
+    c_offer = cp.locator('.sys button', has_text='As live captions')
     check('a camera share with sound offers captions', bool(poll(lambda: c_offer.count() == 1, 15)))
     c_offer.click()
     C_LIVE = "() => window.__clones.filter(t => t.kind === 'audio' && t.readyState === 'live')"

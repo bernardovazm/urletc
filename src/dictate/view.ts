@@ -10,7 +10,8 @@ import { holdUpdateWhile } from '../core/update-hold'
 import { icon } from '../shell/icons'
 import { button, el, setLabel, toast, waitingText } from '../shell/ui'
 import { applyCommands, commandsFor, fit } from './commands'
-import { nativeEngine, nativeSupport, recognitionClass, whisperEngine, type DictateError, type Engine } from './engines'
+import { LANGUAGES, agreed, choiceLabel, enginesFor, keepEngine, keepLanguage, keptLanguage, makeEngine, nameOf, sayError, spokenMarks, type Asks, type Choice } from './choice'
+import { recognitionClass, type DictateError, type Engine } from './engines'
 
 interface Note {
   id: string
@@ -29,37 +30,8 @@ const noteKey = (id: string) => `dictation:${id}`
 const MAX_NOTES = 100
 const STOP_MS = 3_000
 
-// The languages Speech to text offers, by their tag and Whisper's name.
-const LANGUAGES: Array<[string, string]> = [
-  ['pt-BR', 'portuguese'],
-  ['en-US', 'english'],
-  ['es-ES', 'spanish'],
-  ['fr-FR', 'french'],
-  ['de-DE', 'german'],
-  ['it-IT', 'italian'],
-  ['nl-NL', 'dutch'],
-  ['pl-PL', 'polish'],
-  ['ru-RU', 'russian'],
-  ['tr-TR', 'turkish'],
-  ['ja-JP', 'japanese'],
-  ['zh-CN', 'chinese'],
-  ['ko-KR', 'korean'],
-  ['hi-IN', 'hindi'],
-  ['ar-SA', 'arabic'],
-]
-const nameOf = (bcp: string) => {
-  try {
-    const n = new Intl.DisplayNames([locale()], { type: 'language' }).of(bcp.split('-')[0]) ?? bcp
-    return n.charAt(0).toLocaleUpperCase(locale()) + n.slice(1)
-  } catch {
-    return bcp
-  }
-}
-
 export async function mountDictate(app: HTMLElement): Promise<void> {
   document.title = `${t('Dictation')} · urletc` // i18n-ignore product name
-  const SR = recognitionClass()
-
   // ---------- notes ----------
   let index: NoteRef[] = ((await getItem<NoteRef[]>(INDEX_KEY)) ?? []).filter((n) => n && typeof n.id === 'string')
   const blank = (): Note => ({ id: crypto.randomUUID(), text: '', updated: Date.now() })
@@ -148,12 +120,10 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
     { class: 'dict-lang', 'aria-label': t('Language') },
     LANGUAGES.map(([bcp]) => el('option', { value: bcp, text: nameOf(bcp) })),
   ) as HTMLSelectElement
-  const appLang = ({ pt: 'pt-BR', es: 'es-ES', en: 'en-US' } as Record<string, string>)[currentLang()] ?? 'en-US'
-  langSel.value = (await getItem<string>('dictate-lang')) ?? appLang
-  if (!langSel.value) langSel.value = appLang
+  langSel.value = await keptLanguage()
   const engineSel = el('select', { class: 'dict-engine', 'aria-label': t('Recognition') }) as HTMLSelectElement
   const commandsBox = el('input', { type: 'checkbox' }) as HTMLInputElement
-  commandsBox.checked = (await getItem<boolean>('dictate-commands')) ?? true
+  commandsBox.checked = await spokenMarks()
 
   const noteSel = el('select', { class: 'dict-notes', 'aria-label': t('Notes') }) as HTMLSelectElement
   const renderNotes = () => {
@@ -202,19 +172,8 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
   editor.focus()
 
   // ---------- engines ----------
-  type Choice = 'device' | 'cloud' | 'whisper'
-  // Safari's service is Apple's; every other browser with one online uses Google's.
-  const service = /Safari/.test(navigator.userAgent) && !/Chrome|Chromium/.test(navigator.userAgent) ? 'Apple' : 'Google' // i18n-ignore company names
-  const choiceLabel = (c: Choice) => (c === 'whisper' ? t('Whisper, on this device') : c === 'device' ? t('The browser, on this device') : t('{service}, online', { service }))
-  let support = { local: 'unavailable', cloud: 'unavailable' } as Awaited<ReturnType<typeof nativeSupport>>
   const renderEngines = async () => {
-    support = SR ? await nativeSupport(SR, langSel.value) : support
-    const choices: Choice[] = []
-    if (SR && support.local !== 'unavailable') choices.push('device')
-    if (SR && support.cloud === 'available') choices.push('cloud')
-    choices.push('whisper')
-    const saved = (await getItem<Choice>('dictate-engine')) ?? ''
-    const pick: Choice = choices.includes(saved as Choice) ? (saved as Choice) : support.local === 'available' ? 'device' : choices.includes('cloud') ? 'cloud' : choices[0]
+    const { choices, pick } = await enginesFor(langSel.value)
     engineSel.replaceChildren(...choices.map((c) => el('option', { value: c, text: choiceLabel(c) })))
     engineSel.value = pick
   }
@@ -258,15 +217,6 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
     if (document.activeElement !== editor) editor.scrollTop = editor.scrollHeight
   }
 
-  const fixButtons = (err: DictateError): HTMLElement[] =>
-    err.fixes.map((f) =>
-      f === 'retry'
-        ? button(t('Try again'), () => start(), 'ghost small')
-        : f === 'whisper'
-          ? button(t('Use Whisper on this device'), () => void choose('whisper'), 'ghost small')
-          : button(t('Install'), () => void install(), 'ghost small'),
-    )
-
   // Called once the engine in use has said its last.
   let whenIdle: Array<() => void> = []
   const idle = () => {
@@ -295,58 +245,29 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
     onError: (err: DictateError) => {
       setMic(false)
       interim.textContent = ''
-      say(err.message, fixButtons(err))
+      sayError(err, lang, asks)
       idle()
     },
   })
 
   const choose = async (c: Choice) => {
+    await keepEngine(c)
+    await renderEngines()
     engineSel.value = c
-    await setItem('dictate-engine', c)
     start()
   }
-
-  const install = async () => {
-    if (!SR?.install) return
-    say(t('Installing the speech pack…'))
-    try {
-      const ok = await SR.install({ langs: [langSel.value], processLocally: true })
-      if (!ok) return say(t('The speech pack was not installed.'), [button(t('Use Whisper on this device'), () => void choose('whisper'), 'ghost small')])
-      await renderEngines()
-      await choose('device')
-    } catch (e) {
-      say(t('The speech pack was not installed: {error}', { error: (e as Error).message }), [button(t('Use Whisper on this device'), () => void choose('whisper'), 'ghost small')])
-    }
-  }
-
-  // An online engine hears everything said while it listens, so it is agreed to once.
-  const cloudOk = async (): Promise<boolean> => {
-    if (await getItem<boolean>('stt-cloud-ok')) return true
-    say(t('{service} turns what you say into text on its servers, as it does for its own dictation.', { service }), [
-      button(
-        t('Continue'),
-        () => {
-          void setItem('stt-cloud-ok', true).then(() => start())
-        },
-        'primary small',
-      ),
-      button(t('Use Whisper on this device'), () => void choose('whisper'), 'ghost small'),
-    ])
-    return false
-  }
+  const asks: Asks = { say: (text, actions) => say(text, actions), start: () => start(), choose: (c) => void choose(c) }
 
   function start() {
     if (engine) return
     const c = engineSel.value as Choice
     const lang = langSel.value
     void (async () => {
-      if (c === 'cloud' && !(await cloudOk())) return
+      if (!(await agreed(c, asks))) return
       if (engine) return
       target = { id: note.id }
-      const events = eventsFor(target, lang)
-      if (c === 'whisper') engine = whisperEngine({ language: LANGUAGES.find(([b]) => b === lang)?.[1] ?? '' }, events, (s) => say(s))
-      else if (SR) engine = nativeEngine(SR, { lang, langName: nameOf(lang), local: c === 'device' }, events)
-      else return
+      engine = makeEngine(c, lang, eventsFor(target, lang), (s) => say(s))
+      if (!engine) return
       say(t('Starting…'))
       engine.start()
     })()
@@ -370,7 +291,7 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
   }
 
   langSel.addEventListener('change', () => {
-    void setItem('dictate-lang', langSel.value)
+    void keepLanguage(langSel.value)
     renderHelp()
     const was = listening
     void stop()
@@ -378,7 +299,7 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
       .then(() => was && restart())
   })
   engineSel.addEventListener('change', () => {
-    void setItem('dictate-engine', engineSel.value)
+    void keepEngine(engineSel.value as Choice)
     const was = listening
     void stop().then(() => was && restart())
   })
@@ -462,5 +383,9 @@ export async function mountDictate(app: HTMLElement): Promise<void> {
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
   }
 
-  say(SR ? t('Press Dictate or Ctrl+Space and speak.') : t('This browser has no speech recognition of its own: Whisper transcribes on this device, a moment after each pause.'))
+  say(
+    recognitionClass()
+      ? t('Press Dictate or Ctrl+Space and speak.')
+      : t('This browser has no speech recognition of its own: Whisper transcribes on this device, a moment after each pause.'),
+  )
 }

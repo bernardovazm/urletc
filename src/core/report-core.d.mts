@@ -71,6 +71,15 @@ export interface Report {
   out?: OutEntry[]
   in?: InEntry[]
 }
+export interface View {
+  v: 1
+  n: string
+  at: number
+  view: string
+  first?: 1
+}
+export const VIEWS: string[]
+/** What is made of a View is one too, and anything else a Report. */
 export function clean(r: unknown): Report | null
-export function seal(report: Report, to?: string): Promise<string | null>
-export function open(text: string, privateKey: CryptoKey, to?: string): Promise<Report | null>
+export function seal(report: Report | View, to?: string): Promise<string | null>
+export function open(text: string, privateKey: CryptoKey, to?: string): Promise<Report | View | null>

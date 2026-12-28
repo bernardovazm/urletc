@@ -9,7 +9,7 @@ import { makeHandler } from '../api/report.mjs'
 import { KEEP_S, REPORT_KIND, REPORT_RELAYS, REPORT_TAG, REPORTS_TO, clean, isSealed, open, seal } from '../src/core/report-core.mjs'
 import { makeLimiter } from '../src/p2p/limit-core.mjs'
 import { fakeNet } from './fake-relays.mjs'
-import { errorLines, fetchReports, main, seenAs, shareLines, summaryLines, verdict } from './reports.mjs'
+import { errorLines, fetchReports, main, seenAs, shareLines, summaryLines, verdict, viewLines } from './reports.mjs'
 
 let pass = 0
 let fail = 0
@@ -140,6 +140,14 @@ check('reader: each report once, and what others sealed is counted apart', read.
 const lines = shareLines(read.reports).join('\n')
 check('reader: a share has both ends of it, and what held it back', /a1b2c3d4 {2}screen \(monitor\)/.test(lines) && lines.includes('1920x1080@60 as 1280x720@24') && lines.includes('seen by firefox 151') && lines.includes('to 1, held back by: the connection to this viewer') && lines.includes('this viewer had: freezes from the connection'), lines)
 check('reader: one share alone', shareLines(read.reports, 'ffffffff').length === 0 && shareLines(read.reports, 'a1b2c3d4').length > 3)
+const seenPages = [
+  { v: 1, n: 'a'.repeat(16), at: now, view: '/room', first: 1 },
+  { v: 1, n: 'b'.repeat(16), at: now, view: '/room' },
+  { v: 1, n: 'c'.repeat(16), at: now, view: '/', first: 1 },
+]
+check('clean: an opened page has its kind and its hour, and nothing of who opened it', json(clean({ ...seenPages[0], day: 'x', br: ['chrome', 150], lang: 'pt', ref: SECRET })) === json(seenPages[0]))
+check('clean: and only the kinds there are', clean({ ...seenPages[0], view: '/join/secret' }) === null && clean({ ...seenPages[0], view: undefined }) === null)
+check('reader: opened pages by day, with the browsers they came from', /^ {2}\d\d[/.-]\d\d +3 +2 browsers {2}\/room 2, \/ 1$/.test(viewLines(seenPages)[1]) && viewLines([]).length === 0, viewLines(seenPages).join('\n'))
 check('reader: errors by how often', errorLines(read.reports)[0].startsWith('3 x TypeError of-nothing index-Ab12.js:1:2345'), errorLines(read.reports).join('\n'))
 check('reader: who reported and what they used', summaryLines(read.reports)[0].startsWith('2 reports from 2 browsers') && summaryLines(read.reports).some((l) => /^ +2 {2}json-format$/.test(l)), summaryLines(read.reports).join('\n'))
 const o = (x = {}) => ({ ...out, held: {}, low: 20, ...x })

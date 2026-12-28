@@ -58,8 +58,17 @@ const kind = one('screen', 'cam', 'mic')
 const picture = tuple(num(16384), num(16384), num(240))
 const link = { kbps: num(1e6), rtt: num(60_000), loss: num(100, 1), jitter: num(10_000), nack: num(1e6), pli: num(1e6), relay: yes }
 
+/** The kinds of page a view is counted under, as countedPath in metrics-core.mjs gives them. */
+export const VIEWS = ['/', '/room', '/read', '/live', '/pair']
+/** That a page was opened, and nothing of who or what opened it. `first`: that day, in that browser. */
+const view = obj({ v: one(1), n: like(HEX16), at: num(4e9), view: one(...VIEWS), first: yes })
+
 /** The report rebuilt from known fields, or null. */
 export function clean(r) {
+  if (r && typeof r === 'object' && 'view' in r) {
+    const out = view(r)
+    return out.v === 1 && out.n && out.at && out.view ? out : null
+  }
   const out = obj({
     v: one(1),
     n: like(HEX16), // of this report: the same one from three relays is one

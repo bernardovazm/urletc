@@ -3,10 +3,15 @@
 //
 // Counts, kinds and measurements alone, from the fixed list in report-core.mjs, sealed in the page
 // to a key whose other half is on no server. Messages, names, files, links and codes have no field
-// to go in. The switch in Settings stops it at once, and page view counting with it (metrics.ts).
+// to go in.
+//
+// That a page was opened is counted apart from that, also where the browser asks sites not to track:
+// the kind of page and whether it is this browser's first that day, with no id to tie two of them
+// together. Settings chooses between both, the count alone and nothing.
 
 import { currentLang } from './i18n'
-import { clean, seal, type Report } from './report-core.mjs'
+import { countedPath } from './metrics-core.mjs'
+import { clean, seal, type Report, type View } from './report-core.mjs'
 import { Pictures, type InReading, type OutReading } from './report-sums'
 import { commit } from 'virtual:term-agent'
 
@@ -16,6 +21,8 @@ const SWITCH = 'wt-reports'
 const LAST = 'wt-report-last'
 const DAY = 'wt-report-day'
 const WAITING = 'wt-report-waiting'
+/** The day this browser was last counted, by its own clock. */
+const OPENED = 'wt-report-opened'
 /** One tab's report in the making, sent by the next page to load if this one goes. */
 const OPEN = 'wt-report:'
 
@@ -29,6 +36,7 @@ const ENDED_MS = 15_000 // without a reading, a picture is over
 const HOURLY = 20 // for a tab
 const DAILY = 100 // for a browser
 const MAX_WAITING = 5
+const VIEW_APART_MS = 60_000
 
 type Tier = keyof NonNullable<Report['conn']>
 type Conn = 'ok' | 'relay' | 'never' | 'lost'
@@ -68,26 +76,30 @@ export function askedNotTo(): boolean {
   const nav = navigator as Navigator & { globalPrivacyControl?: boolean }
   return !!nav.globalPrivacyControl || nav.doNotTrack === '1'
 }
-/** On unless turned off, or unless the browser asks sites not to track and nobody turned it on. */
-export function reportsWanted(): boolean {
+/** Reports and the count of opened pages, the count alone, or nothing. */
+export type Sends = 'on' | 'views' | 'off'
+/** Unset it is all, or the count alone where the browser asks sites not to track. */
+export function sends(): Sends {
   const s = stored(SWITCH)
-  return s === 'on' || (s !== 'off' && !askedNotTo())
+  return s === 'on' || s === 'views' || s === 'off' ? s : askedNotTo() ? 'views' : 'on'
 }
-export function setReportsWanted(want: boolean): void {
-  stored(SWITCH, want ? 'on' : 'off')
-  if (!want) forget()
-  on = want && running
+export const reportsWanted = (): boolean => sends() === 'on'
+export function setSends(what: Sends): void {
+  stored(SWITCH, what)
+  if (what !== 'on') forget()
+  on = what === 'on' && running
 }
 /** Nothing of it stays once it is off. */
 function forget(): void {
   fresh()
-  for (const key of [LAST, DAY, WAITING, ...openKeys()]) stored(key, null)
+  for (const key of [LAST, DAY, WAITING, ...(sends() === 'off' ? [OPENED] : []), ...openKeys()]) stored(key, null)
 }
 /** The last report this browser sent, as it was before sealing. */
 export const lastReport = (): Report | null => parsed<Report | null>(LAST, null)
 /** With rooms off the page keeps to itself, and so do reports: they wait. */
 export function holdReports(hold: boolean): void {
   held = hold
+  if (!hold) void sendViews()
 }
 export const reportsHeld = (): boolean => held
 
@@ -316,6 +328,30 @@ async function post(body: string): Promise<'taken' | 'refused' | ''> {
   }
 }
 
+// ---------- opened pages ----------
+const views: string[] = []
+let viewing = false
+let viewedAt = 0
+/** Counts a view of the kind of page this is. */
+export function noteView(): void {
+  if (!running || sends() === 'off' || views.length >= 5 || Date.now() - viewedAt < VIEW_APART_MS) return
+  viewedAt = Date.now()
+  views.push(countedPath(location.href))
+  void sendViews()
+}
+/** One at a time, so that a day has one first. What does not arrive is not tried again. */
+async function sendViews(): Promise<void> {
+  if (viewing) return
+  viewing = true
+  while (views.length && running && !held && sends() !== 'off') {
+    const date = new Date().toLocaleDateString('sv-SE')
+    const view: View = { v: 1, n: hex(8), at: Math.floor(Date.now() / 3_600_000) * 3600, view: views.shift()!, ...(stored(OPENED) === date ? {} : { first: 1 }) }
+    const text = await seal(view).catch(() => null)
+    if (text && (await post(text)) === 'taken' && sends() !== 'off') stored(OPENED, date)
+  }
+  viewing = false
+}
+
 // ---------- when ----------
 let savedAt = 0
 let pictureSent = 0 // when a report last went out with the picture that is on
@@ -382,6 +418,9 @@ export function startReports(): void {
   if (!import.meta.env.PROD || location.hostname !== HOST || navigator.webdriver || !navigator.locks) return
   running = true
   on = reportsWanted()
+  // A tab in the background loads itself again after a deploy, with nobody there.
+  if (document.visibilityState === 'visible') noteView()
+  else document.addEventListener('visibilitychange', noteView, { once: true })
   // Everything here is being deleted, and the page reloads: nothing of it is kept on the way out.
   window.addEventListener('wt:wiped', () => {
     on = running = false

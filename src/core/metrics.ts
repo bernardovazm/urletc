@@ -7,12 +7,12 @@
 // query or token can reach it. The script and its endpoints are same-origin
 // (/_vercel/insights/), so the CSP and the Trusted Types policy stay as they are. Vercel
 // tells visitors apart by a hash of the request that it drops after 24 hours; no cookie or
-// storage is used. The switch for the reports (report.ts) governs these too, and a browser sending
-// Global Privacy Control or Do Not Track is not counted unless somebody turned it on there. After
-// the load, nothing is counted while rooms are off.
+// storage is used. It counts where the reports are on (report.ts), so not a browser that sends
+// Global Privacy Control or Do Not Track, and lists for ad blockers name its script: report.ts counts
+// every opened page itself. After the load, nothing is counted while rooms are off.
 
 import { countedPath } from './metrics-core.mjs'
-import { noteUse, reportsHeld, reportsWanted } from './report'
+import { noteUse, noteView, reportsHeld, reportsWanted } from './report'
 
 /** Only the production site counts: previews, forks and local builds never load the script. */
 const HOST = 'urletc.vercel.app'
@@ -24,6 +24,15 @@ let on = false
 
 export function startMetrics(): void {
   if (!import.meta.env.PROD || location.hostname !== HOST) return
+  // A tab stays open for days, and its one view with the day it was loaded.
+  let seen = Date.now()
+  document.addEventListener('visibilitychange', () => {
+    const away = Date.now() - seen
+    seen = Date.now()
+    if (document.visibilityState !== 'visible' || away < AWAY_MS || reportsHeld()) return
+    noteView()
+    if (on) w.va?.('pageview', { path: '/' })
+  })
   if (!reportsWanted()) return
   // The queue the script drains on load, as in Vercel's plain HTML snippet.
   w.va = w.va ?? ((...args: unknown[]) => void (w.vaq = w.vaq ?? []).push(args))
@@ -35,13 +44,6 @@ export function startMetrics(): void {
   s.src = '/_vercel/insights/script.js'
   document.head.append(s)
   on = true
-  // A tab stays open for days, and its one view with the day it was loaded.
-  let seen = Date.now()
-  document.addEventListener('visibilitychange', () => {
-    const away = Date.now() - seen
-    seen = Date.now()
-    if (document.visibilityState === 'visible' && away >= AWAY_MS && !reportsHeld()) w.va?.('pageview', { path: '/' })
-  })
 }
 
 /** One view of a built-in tool, counted as `/t/<id>`, here and in the reports. */

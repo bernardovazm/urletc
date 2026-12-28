@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Reads the usage reports pages send (src/core/report.ts, ARCHITECTURE section 10) from the relays that
-// keep them for 30 days, and says what limited each shared picture. Node 22+, after `npm ci`.
+// Reads what pages send (src/core/report.ts, ARCHITECTURE section 10) from the relays that keep it for 30
+// days: how often urletc was opened, how it was used and what limited each shared picture. Node 22+,
+// after `npm ci`.
 //
 //   node scripts/reports.mjs key                       makes the reading key, prints its public half
 //   node scripts/reports.mjs [--days N] [--live] [--share REF] [--errors] [--json]
@@ -193,6 +194,18 @@ export function errorLines(reports) {
   return [...all].sort((a, b) => b[1].n - a[1].n).map(([key, e]) => `${e.n} x ${key}  [${[...e.on].join(', ')}; ${[...e.app].join(', ')}]`)
 }
 
+/** Opened pages by day of this computer, busiest kind first. Whoever keeps Vercel's count away, by an ad
+ *  blocker or by asking not to be tracked, is in here. */
+export function viewLines(views) {
+  if (!views.length) return []
+  const days = Map.groupBy(views, (v) => clock(v.at).slice(0, 5))
+  return [
+    'opened, with how many browsers that day',
+    ...[...days].map(([day, of]) => `  ${day}  ${String(of.length).padStart(4)}  ${String(of.filter((v) => v.first).length).padStart(3)} browsers  ${tally(of.map((v) => [v.view, 1])).map(([k, n]) => `${k} ${n}`).join(', ')}`),
+    '',
+  ]
+}
+
 export function summaryLines(reports, now = Date.now() / 1000) {
   const live = new Set(reports.filter((r) => now - r.at < LIVE_S).map((r) => r.day))
   const lines = [`${reports.length} reports from ${new Set(reports.map((r) => r.day)).size} browsers (a browser counts anew each day), ${live.size} of them in the last 20 minutes`]
@@ -220,12 +233,15 @@ export async function main(argv, io = {}) {
   const key = await crypto.subtle.importKey('jwk', jwk, { name: 'X25519' }, false, ['deriveBits'])
   if (!io.to && jwk.x !== REPORTS_TO) print('Note: this key is not the one the page seals to (REPORTS_TO).')
   const now = Math.floor(Date.now() / 1000)
-  const { reports, refused, down } = await fetchReports({ key, to: io.to ?? jwk.x, since: now - (opts.live ? LIVE_S : opts.days * 86_400), WebSocket: io.WebSocket })
+  const got = await fetchReports({ key, to: io.to ?? jwk.x, since: now - (opts.live ? LIVE_S : opts.days * 86_400), WebSocket: io.WebSocket })
+  const { refused, down } = got
+  const [views, reports] = [got.reports.filter((r) => r.view), got.reports.filter((r) => !r.view)]
   for (const url of down) print(`${url} did not answer in full`)
   if (refused) print(`${refused} events are no reports for this key`)
-  if (opts.json) return (print(JSON.stringify(reports, null, 1)), 0)
+  if (opts.json) return (print(JSON.stringify(got.reports, null, 1)), 0)
   if (opts.share) return (shareLines(reports, opts.share).forEach(print), 0)
   if (opts.errors) return (errorLines(reports).forEach(print), 0)
+  viewLines(views).forEach(print)
   summaryLines(reports).forEach(print)
   print('')
   shareLines(reports).forEach(print)

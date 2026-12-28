@@ -116,7 +116,6 @@
   "Nearby discovery: devices on this network find each other automatically. Turn it off to stay invisible outside your rooms. Off while relay only is on.": "Detección cercana: los dispositivos de esta red se encuentran automáticamente. Desactívala para permanecer invisible fuera de tus salas. Desactivada mientras «Solo relé» está activo.",
   "Nearby discovery: devices on this network find each other automatically. Turn it off to stay invisible outside your rooms.": "Detección cercana: los dispositivos de esta red se encuentran automáticamente. Desactívala para permanecer invisible fuera de tus salas.",
   "Screen sharing": "Compartir pantalla",
-  "Hide video from people outside my own devices until I press Show, so a stranger who joins from a room link seen on a stream stays off my stage. Add ?private to a room link to skip this in that room.": "Ocultar el video de personas que no sean mis propios dispositivos hasta que presione Mostrar, para que un extraño que se una desde un enlace de sala visto en una transmisión no aparezca en mi escena. Agrega ?private a un enlace de sala para omitir esto en esa sala.",
   "Relay server (TURN)": "Servidor de relé (TURN)",
   "Save": "Guardar",
   "Check and save this relay on this device": "Comprobar y guardar este relé en este dispositivo",
@@ -124,10 +123,8 @@
   "Used only when a direct connection fails. The relay carries traffic that is already encrypted, and sees both devices' addresses. Kept on this device and never sent to peers. A free plan's monthly allowance runs out quickly under video: Metered counts every relayed byte in and out, so its free 500 MB is roughly 15 to 30 minutes of screen sharing.": "Se usa solo cuando falla una conexión directa. El relé transporta tráfico que ya está cifrado y ve las direcciones de ambos dispositivos. Se guarda en este dispositivo y nunca se envía a los pares. El límite mensual de un plan gratuito se agota rápido con video: Metered cuenta cada byte retransmitido de entrada y salida, así que sus 500 MB gratis son aproximadamente de 15 a 30 minutos de pantalla compartida.",
   "This tab": "Esta pestaña",
   "Usage and quality reports": "Informes de uso y calidad",
-  "Send reports that help fix urletc: its version, the browser, the features used, the kinds of error, and how connections and shared pictures perform. Never messages, names, files, links or room codes. Only the people who maintain urletc can open them.": "Enviar informes que ayudan a corregir urletc: la versión, el navegador, las funciones usadas, los tipos de error y el rendimiento de las conexiones y de las imágenes compartidas. Nunca mensajes, nombres, archivos, enlaces ni códigos de sala. Solo quienes mantienen urletc pueden abrirlos.",
-  "Off, because this browser asks sites not to track.": "Desactivado, porque este navegador pide a los sitios que no rastreen.",
   "Last report sent": "Último informe enviado",
-  "Nothing sent yet.": "Todavía no se ha enviado nada.",
+  "No report sent yet.": "Todavía no se ha enviado ningún informe.",
   "Ask when closing tab, sharing asks anyway while it runs. The browser shows its own generic confirmation, only after you have interacted with the page, and the wording cannot be changed.": "Preguntar al cerrar la pestaña; al compartir se pregunta de todos modos mientras está activo. El navegador muestra su propia confirmación genérica, solo después de que hayas interactuado con la página, y el texto no se puede cambiar.",
   "Delete everything on this device": "Borrar todo en este dispositivo",
   "Delete everything stored on this device? Stored messages, this device identity and its pairing, and saved preferences are erased. This cannot be undone.": "¿Borrar todo lo guardado en este dispositivo? Se borran los mensajes guardados, la identidad de este dispositivo y su vinculación, y las preferencias guardadas. Esto no se puede deshacer.",
@@ -162,5 +159,12 @@
   "Open this link?": "¿Abrir este enlace?",
   "Open links to {site} without asking from now on": "Abrir los enlaces a {site} sin preguntar a partir de ahora",
   "Open in a new tab": "Abrir en otra pestaña",
-  "Open it anyway": "Abrir de todos modos"
+  "Open it anyway": "Abrir de todos modos",
+  "Reports, and that urletc was opened": "Informes, y que se abrió urletc",
+  "Only that urletc was opened": "Solo que se abrió urletc",
+  "Nothing": "Nada",
+  "No reports so far, because this browser asks sites not to track.": "Sin informes por ahora, porque este navegador pide a los sitios que no rastreen.",
+  "This browser sends:": "Este navegador envía:",
+  "A report helps fix urletc: its version, the browser, the features used, the kinds of error, and how connections and shared pictures perform. That urletc was opened is a count, with the kind of link and whether it is the first time that day, and nothing else about you or this browser. Never messages, names, files, links or room codes. Only the people who maintain urletc can open them.": "Un informe ayuda a corregir urletc: su versión, el navegador, las funciones usadas, los tipos de error y cómo van las conexiones y las imágenes compartidas. Que se abrió urletc es un recuento, con el tipo de enlace y si es la primera vez ese día, y nada más sobre ti ni este navegador. Nunca mensajes, nombres, archivos, enlaces ni códigos de sala. Solo quienes mantienen urletc pueden abrirlos.",
+  "Hide video from people outside my own devices until I press Show, so a stranger who joins from a room link seen on a stream stays off my stage. Add ?private to a room link to skip this in that room.": "Ocultar el video de personas que no sean mis propios dispositivos hasta que presione Mostrar, para que un extraño que se una desde un enlace de sala visto en una transmisión no aparezca en mi escena. Agrega ?private a un enlace de sala para omitir esto en esa sala."
 }

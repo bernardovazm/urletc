@@ -5,7 +5,9 @@ device-to-device chat, file transfer, voice, video and screen sharing over WebRT
 UI framework, no backend beyond two stateless functions: one renders shared pages, one passes
 usage reports on. The production site counts page views by link kind and tool, and sends reports
 on how connections and shared pictures perform, never messages, names, files, links or room keys.
-One switch in Settings turns both off.
+A browser that asks sites not to track sends only that the site was opened, by what kind of link and
+whether for the first time that day. Settings > Usage and quality reports changes that, down to
+nothing.
 
 Live: [urletc.vercel.app](https://urletc.vercel.app)
 

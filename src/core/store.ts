@@ -423,8 +423,8 @@ async function wipeStore(): Promise<void> {
   try {
     const reports = localStorage.getItem('wt-reports')
     localStorage.clear() // wt-theme, plus anything else this origin parked there
-    // Unset means on (report.ts), and nobody who turned them off asks for that here.
-    if (reports === 'off') localStorage.setItem('wt-reports', reports)
+    // Unset means on (report.ts), and nobody who chose less asks for that here.
+    if (reports === 'off' || reports === 'views') localStorage.setItem('wt-reports', reports)
   } catch {
     // storage blocked by policy, so there is nothing of ours in it
   }

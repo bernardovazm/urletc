@@ -1,6 +1,6 @@
 import { X } from 'lucide'
 import { LANGS, chosenLang, detectLang, setChosenLang, t, type Lang } from '../core/i18n'
-import { askedNotTo, lastReport, reportsWanted, setReportsWanted } from '../core/report'
+import { askedNotTo, lastReport, sends, setSends, type Sends } from '../core/report'
 import { OCR_MODE_EVENT, getOcrMode, getTranslateMode, setOcrMode, setTranslateMode, type OcrMode, type TranslateMode } from '../core/prefs'
 import { disablePassphrase, enablePassphrase, getItem, getStoreMode, lockAll, removeItem, setItem, wipeAll } from '../core/store'
 import { relayOnlyAtLoad } from '../p2p/policy'
@@ -285,8 +285,12 @@ const tool: ToolModule = {
       const acChk = el('input', { type: 'checkbox' }) as HTMLInputElement
       acChk.checked = await getCloseGuard()
       acChk.addEventListener('change', () => void setCloseGuard(acChk.checked))
-      const rpChk = el('input', { type: 'checkbox', class: 'reports-chk' }) as HTMLInputElement
-      rpChk.checked = reportsWanted()
+      const rpSel = el('select', { class: 'reports-sel' }, [
+        el('option', { value: 'on', text: t('Reports, and that urletc was opened') }),
+        el('option', { value: 'views', text: t('Only that urletc was opened') }),
+        el('option', { value: 'off', text: t('Nothing') }),
+      ]) as HTMLSelectElement
+      rpSel.value = sends()
       // Sites let through in the question before a link opens; nothing shows while there is none.
       const lkBox = el('div', { class: 'stack' })
       const listSites = (sites: string[]) =>
@@ -320,16 +324,16 @@ const tool: ToolModule = {
         )
       listBlocked(await blockedPeople())
 
-      const rpNote = el('p', { class: 'muted small', text: t('Off, because this browser asks sites not to track.') })
+      const rpNote = el('p', { class: 'muted small', text: t('No reports so far, because this browser asks sites not to track.') })
       const rpJson = el('pre', { class: 'small report-json' })
       const rpLast = el('details', { class: 'small report-last' }, [el('summary', { text: t('Last report sent') }), rpJson])
       const syncReports = () => {
-        rpNote.classList.toggle('hidden', rpChk.checked || !askedNotTo())
+        rpNote.classList.toggle('hidden', rpSel.value !== 'views' || !askedNotTo())
         const last = lastReport()
-        rpJson.textContent = last ? JSON.stringify(last, null, 1) : t('Nothing sent yet.')
+        rpJson.textContent = last ? JSON.stringify(last, null, 1) : t('No report sent yet.')
       }
-      rpChk.addEventListener('change', () => {
-        setReportsWanted(rpChk.checked)
+      rpSel.addEventListener('change', () => {
+        setSends(rpSel.value as Sends)
         syncReports()
       })
       rpLast.addEventListener('toggle', syncReports)
@@ -397,14 +401,13 @@ const tool: ToolModule = {
           ),
         }),
         el('div', { class: 'group-label', text: t('Usage and quality reports') }),
-        el('label', { class: 'row small' }, [
-          rpChk,
-          el('span', {
-            text: t(
-              'Send reports that help fix urletc: its version, the browser, the features used, the kinds of error, and how connections and shared pictures perform. Never messages, names, files, links or room codes. Only the people who maintain urletc can open them.',
-            ),
-          }),
-        ]),
+        el('label', { class: 'row small' }, [el('span', { text: t('This browser sends:') }), rpSel]),
+        el('p', {
+          class: 'muted small',
+          text: t(
+            'A report helps fix urletc: its version, the browser, the features used, the kinds of error, and how connections and shared pictures perform. That urletc was opened is a count, with the kind of link and whether it is the first time that day, and nothing else about you or this browser. Never messages, names, files, links or room codes. Only the people who maintain urletc can open them.',
+          ),
+        }),
         rpNote,
         rpLast,
         el('div', { class: 'group-label', text: t('This tab') }),

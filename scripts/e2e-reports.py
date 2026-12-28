@@ -5,7 +5,9 @@ key in the scripts is replaced on the way by one whose other half is here.
 Asserted: a fault is reported by its kind and place and not its words; a minute into a share both ends
 report the same picture; no report has the room code, a name or a message; Settings shows the last
 one; what a closed tab had not sent goes with the next page; turned off, nothing of it stays or is
-sent, not even what waited; nor does it outlive deleting everything here; nor under Global Privacy Control, nor with rooms off, nor from an automated browser.
+sent, not even what waited; nor does it outlive deleting everything here; nor with rooms off, nor from
+an automated browser. Under Global Privacy Control only that a page was opened is counted, as anywhere,
+with nothing about the browser.
 """
 import json
 import os
@@ -73,8 +75,11 @@ class Visitor:
         pg.wait_for_selector('.composer', timeout=30000)
         return pg
 
-    def sent(self):
-        return opened(self.posts)
+    def sent(self, since=0):
+        return [r for r in opened(self.posts[since:]) if not (r and 'view' in r)]
+
+    def views(self):
+        return [r for r in opened(self.posts) if r and 'view' in r]
 
 
 code = 'e2' + os.urandom(4).hex()
@@ -85,6 +90,9 @@ try:
         ann, ben = Visitor(browser, PERSON + MONITOR), Visitor(browser, PERSON + COVER_OFF + ';' + RELAYED)
         # What is asked not to report, or is no person, is let run meanwhile.
         quiet = [Visitor(browser, PERSON + "Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { get: () => true })"), Visitor(browser, '')]
+        # A tab in the background, until somebody looks at it.
+        back = Visitor(browser, PERSON + "let away = true; Object.defineProperty(Document.prototype, 'visibilityState', { get: () => away ? 'hidden' : 'visible' }); window.__look = () => { away = false; document.dispatchEvent(new Event('visibilitychange')) }")
+        unseen = back.open('#/t/settings')
         others = [v.open('#/t/settings') for v in quiet]
         a, b = ann.open(f'#/join/{code}'), ben.open(f'#/join/{code}')
         tile = b.locator('.stage-tile.kind-screen')
@@ -115,11 +123,12 @@ try:
         check('and those through a relay, once each', sum(c.get('relay', 0) for c in far) == 1 == sum(c.get('ok', 0) for c in far) and seen.get('relay') == 1, str((far, seen.get('relay'))))
         every = json.dumps(ann.sent() + ben.sent())
         names = [pg.locator('input[aria-label="This device name"]').first.input_value() for pg in (a, b)]
+        check('an opened page is counted by its kind, the first of that day in this browser told apart, and nothing else', all([sorted(v) for v in x.views()] == [['at', 'first', 'n', 'v', 'view']] and x.views()[0]['view'] == '/live' and x.views()[0]['at'] % 3600 == 0 for x in (ann, ben)), str((ann.views(), ben.views())))
         check('no report has the code, a message or a name in it', None not in ann.sent() + ben.sent() and code not in every and 'plum' not in every and all(names) and not any(x in every for x in names), every[:600])
 
         # --- Settings ---
         a.evaluate("location.hash = '#/t/settings'")
-        box = a.locator('.reports-chk')
+        box = a.locator('.reports-sel')
         box.wait_for(state='visible', timeout=15000)
         a.locator('.report-last summary').click()
         shown = json.loads(a.locator('.report-json').inner_text())
@@ -132,8 +141,9 @@ try:
         b.wait_for_timeout(500)
         b.goto('about:blank')
         b = ben.open(f'#/join/{code}')
-        left = poll(lambda: [r for r in opened(ben.posts[n:]) if r and r['why'] == 'left'], 40, b)
-        check('what a page that went had not sent goes with the next one', left and left[0].get('use', {}).get('message') == 1, str(opened(ben.posts[n:]))[:600])
+        left = poll(lambda: [r for r in ben.sent(n) if r and r['why'] == 'left'], 40, b)
+        check('what a page that went had not sent goes with the next one', left and left[0].get('use', {}).get('message') == 1, str(ben.sent(n))[:600])
+        check('a page opened again that day is another view of the same browser', [v.get('first') for v in ben.views()] == [1, None], str(ben.views()))
 
         # --- off, with reports waiting for a connection ---
         waits = lambda pg: pg.evaluate("JSON.parse(localStorage.getItem('wt-report-waiting') ?? '[]').length")
@@ -145,15 +155,15 @@ try:
         ann.down, ann.slow, n = False, True, len(ann.posts)
         a.evaluate("setTimeout(() => { throw new RangeError('late') }, 0)")
         poll(lambda: ann.asked, 30, a)
-        box.uncheck()
+        box.select_option('off')
         for r in ann.asked:
             r.fulfill(status=204)
         ann.slow = False
         a.wait_for_timeout(3000)
         check('turned off while they go out, no other follows', len(ann.posts) == n + 1, str(len(ann.posts) - n))
-        kept = lambda pg: pg.evaluate("Object.keys(localStorage).filter((k) => k.startsWith('wt-report') && k !== 'wt-reports')")
+        kept = lambda pg: pg.evaluate("Object.keys(localStorage).filter((k) => k.startsWith('wt-report') && !['wt-reports', 'wt-report-opened'].includes(k))")
         n = len(ann.posts)
-        check('turned off, nothing of it stays', kept(a) == [] and a.locator('.report-json').inner_text() == 'Nothing sent yet.', str(kept(a)))
+        check('turned off, nothing of it stays', kept(a) == [] and a.evaluate("localStorage.getItem('wt-report-opened')") is None and a.locator('.report-json').inner_text() == 'No report sent yet.', str(kept(a)))
         a.evaluate("setTimeout(() => { throw new Error('again') }, 0)")
         a.wait_for_timeout(13000)
         a.reload()
@@ -174,17 +184,27 @@ try:
         check('deleting everything here deletes that too', gone and kept(b) == [], str(kept(b)))
         n = len(ben.posts)  # one with the picture can be due while the button is pressed
         b.wait_for_timeout(13000)
-        check('and nothing from before goes out', len(ben.posts) == n, str(opened(ben.posts[n:]))[:400])
+        check('and nothing from before goes out', not ben.sent(n), str(ben.sent(n))[:400])
 
         for pg in others:
-            pg.locator('.reports-chk').wait_for(state='visible', timeout=15000)
+            pg.locator('.reports-sel').wait_for(state='visible', timeout=15000)
             pg.evaluate("setTimeout(() => { throw new Error('x') }, 0)")
-        check('Settings says so where the browser asks not to be tracked', not others[0].locator('.reports-chk').is_checked() and others[0].get_by_text('this browser asks sites not to track').is_visible())
+        check('Settings says so where the browser asks not to be tracked', others[0].locator('.reports-sel').input_value() == 'views' and others[0].get_by_text('this browser asks sites not to track').is_visible())
         others[0].wait_for_timeout(13000)
-        check('which sends nothing, and an automated browser neither', not quiet[0].posts and not quiet[1].posts, str([len(v.posts) for v in quiet]))
-        others[0].locator('.reports-chk').check()
+        check('which sends only that it was opened, and an automated browser nothing', len(quiet[0].posts) == 1 == len(quiet[0].views()) and not quiet[1].posts, str([len(v.posts) for v in quiet]))
+        others[0].locator('.reports-sel').select_option('on')
         others[0].evaluate("setTimeout(() => { null.x }, 0)")
-        check('until somebody turns it on there', poll(lambda: quiet[0].posts, 20, others[0]))
+        check('until somebody turns it on there', poll(lambda: quiet[0].sent(), 20, others[0]))
+
+        none = not back.posts
+        unseen.evaluate('__look()')
+        check('a page that loads in the background counts once it is looked at', none and poll(lambda: len(back.views()) == 1, 10, unseen), str((none, back.views())))
+        unseen.locator('.reports-sel').select_option('views')
+        unseen.on('dialog', lambda d: d.accept())
+        unseen.evaluate('window.__before = 1')
+        unseen.get_by_role('button', name='Delete everything on this device').click()
+        poll(lambda: unseen.evaluate('!window.__before'), 30, unseen)
+        check('deleting everything here keeps the choice of the count alone', unseen.evaluate("localStorage.getItem('wt-reports')") == 'views')
 
         # --- rooms off: the page contacts no one ---
         n = len(quiet[0].posts)

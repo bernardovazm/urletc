@@ -2873,8 +2873,9 @@ than through Vercel.
   same-origin, so `script-src` and `connect-src` need no new origin and the Trusted Types
   policy accepts the script URL. Vercel tells visitors apart by a hash of the request that it
   drops after 24 hours; there is no cookie. A tab looked at again after 30 minutes hidden is
-  counted once more, since one left open for days has a single load. The switch for the reports
-  below governs page views too. The script itself sends nothing from an automated browser
+  counted once more, since one left open for days has a single load. These views are sent only where
+  the reports below are, and the lists that ad blockers use name `/_vercel/insights/script.js`, so
+  they miss many people. The script itself sends nothing from an automated browser
   (`navigator.webdriver` or a headless user agent), so test runs are not counted; checked
   against Vercel's production script served locally, it posted only
   `{"o":"https://urletc.vercel.app/room"}` and `{"o":"https://urletc.vercel.app/t/markets"}`
@@ -2884,6 +2885,16 @@ than through Vercel.
   (totals, then pages, days, referrers, countries and devices) with an access token from
   `VERCEL_TOKEN`, which goes only in the `Authorization` header to `api.vercel.com`.
   `scripts/metrics-check.mjs` runs in `e2e.sh`.
+
+- **Opened pages.** Every opened page of the production site, and a tab looked at again after 30
+  minutes, sends one small report of its own over the way described below (`noteView`), also where
+  the browser sends Global Privacy Control or Do Not Track. One that loads in the background counts
+  once it is looked at, since hidden tabs load themselves again after a deploy. It holds the class
+  of page as above, the hour, whether it is the first of this browser that day, and a random number
+  of its own, against counting it twice. Nothing in it ties two of them together or tells the
+  browser, the system or the language. For the first of the day, by the clock of the browser, the
+  page keeps the date in `localStorage` (`wt-report-opened`). `node scripts/reports.mjs` prints them
+  by day of the computer it runs on: how often, and from how many browsers.
 
 - **Usage and quality reports.** What page views cannot say: why a shared picture was poor, which
   errors people meet, whether connections come up. The production site's pages send one a minute
@@ -2912,11 +2923,12 @@ than through Vercel.
     and what has not the length and letters of a sealed report, and takes 30 a minute from one
     address. It cannot tell what is in one, and anybody can send an invented one, so they are read as
     hints.
-  - *The switch* is in Settings, with the last report as it was before sealing. Unset it is on, or off
-    where the browser sends Global Privacy Control or Do Not Track. Turning it off deletes what was
-    waiting. With rooms off reports wait, in every tab, and page views after the load are not counted.
-    Deleting everything on the device takes what was waiting along and keeps an off, since unset
-    would mean on.
+  - *The switch* is in Settings, with the last report as it was before sealing: reports and opened
+    pages, opened pages alone, or nothing. Unset it is the first, or the second where the browser
+    sends Global Privacy Control or Do Not Track. Leaving the first deletes what was waiting. With
+    rooms off reports wait, in every tab, and page views after the load are not counted. Deleting
+    everything on the device takes what was waiting along and keeps a choice of less, since unset
+    would mean all.
   - *What a page had not sent when it went* is in `localStorage`, and the next page sends it, as
     `left` when the page said goodbye and `died` when it did not. Each tab holds a Web Lock named
     after its entry, so one that is still open is left alone.

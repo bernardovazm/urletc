@@ -507,14 +507,21 @@ label.row > span {
 .sys.missed {
   color: var(--warn);
 }
-/* Private messages, in the feed beside the room's: an edge in place of a filled ground, so that what the
-   room did not get is told apart at a glance. The message box takes the same edge while it is for
-   chosen people. */
+/* Private messages, in the feed beside the room's: a line down the side in place of a filled ground, so
+   that what the room did not get is told apart at a glance and looks like no field. The message box has
+   the same line while it is for chosen people. */
 .msg.private .bubble,
 .msg.me.private .bubble {
+  width: fit-content;
   color: var(--fg);
   background: transparent;
-  border: 1px dashed var(--field-border);
+  border-inline-start: 2px solid var(--fg-dim);
+  border-radius: 0;
+  padding-block: 0.2rem;
+}
+.msg.me.private .bubble {
+  border-inline: 0 solid var(--fg-dim);
+  border-inline-end-width: 2px;
 }
 .msg.private .who {
   display: flex;
@@ -539,7 +546,7 @@ label.row > span {
   overflow: auto;
 }
 .composer:has(.to-bar.only) {
-  border-style: dashed;
+  border-inline-start: 2px solid var(--fg);
 }
 .to-bar {
   display: flex;
@@ -560,25 +567,10 @@ label.row > span {
   flex: none;
 }
 .to-names {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.2rem 0.4rem;
-  align-items: center;
-  min-width: 0;
-}
-.to-chip {
-  display: inline-flex;
-  align-items: center;
-  max-width: 14rem;
-}
-.to-chip > strong {
   overflow: hidden;
+  min-width: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.to-chip:not(:only-of-type) {
-  padding-inline-start: 0.4rem;
-  border: 1px solid var(--border-strong);
 }
 .to-row button,
 .to-ask button {
@@ -595,55 +587,13 @@ label.row > span {
 .to-ask > span {
   flex: 1 1 100%;
 }
-.composer .bar .to-btn {
-  display: inline-flex;
-  gap: 0.35rem;
-  align-items: center;
-  max-width: 13rem;
-  padding: 0.35rem 0.5rem;
-  white-space: nowrap;
-}
-.composer .bar .to-btn.hidden {
-  display: none;
-}
-.composer .bar .to-btn > .lbl {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.composer .bar .to-btn.on {
-  border-color: var(--fg-dim);
-}
-.composer .bar .to-btn + button.primary {
-  margin-left: 0.2rem;
-}
-.to-menu {
-  width: max-content;
-  max-width: min(24rem, calc(100vw - 1rem));
-}
-.to-menu > button {
-  gap: 0.5rem;
-  border-color: transparent;
-}
-.to-menu > button > .ico {
-  flex: none;
-  visibility: hidden;
-}
-.to-menu > button[aria-checked='true'] > .ico {
-  visibility: visible;
-}
-.to-menu > button > .name {
-  flex: 1;
-  min-width: 0;
-  max-width: 14rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-align: start;
-  white-space: nowrap;
-}
 .only-mark {
   margin-inline-end: 0.25rem;
 }
-.direct-menu .armed {
+.direct-menu button.armed,
+.to-row button.armed,
+.peer button.private.armed,
+.peer button.connect.armed {
   color: var(--bg);
   background: var(--danger);
 }
@@ -670,24 +620,8 @@ label.row > span {
   background: var(--fg);
   border-radius: 1em;
 }
-.direct-row[aria-pressed='true'],
 .peer button.private[aria-pressed='true'] {
   border-color: var(--fg-dim);
-}
-.direct-row {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-  width: 100%;
-  text-align: start;
-  border-color: transparent;
-}
-.direct-row .name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 /* On a wide page it stands beside the people and the room and covers neither. */
 @media (min-width: 1200px) {
@@ -712,13 +646,6 @@ label.row > span {
     inset: auto 0 var(--kb-inset, 0px) 0;
     width: 100%;
     max-height: calc(100dvh - 3rem);
-  }
-  .composer .bar .to-btn > .lbl {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
   }
 }
 /* The question before a link opens: the site in plain sight, the whole address under it. */
@@ -1379,13 +1306,6 @@ details.card > .card-body {
   align-items: center;
   gap: 0.5rem;
 }
-/* A roster row's remove, armed by its first press: the second removes. The state is in the
-   accessible name and aria-pressed too, so colour is not the only signal. */
-button.icon.drop.armed {
-  color: var(--bg);
-  background: var(--danger);
-  border-color: var(--danger);
-}
 /* Find everyone again, while the rooms are being rejoined. */
 button.refresh-rooms.busy > .ico {
   animation: spin 1s linear infinite;
@@ -1533,6 +1453,16 @@ button.refresh-rooms.busy > .ico {
   padding: 0;
   border: 0;
   white-space: nowrap;
+}
+.peer .name > .only-mark {
+  margin-inline: 0.3rem 0;
+}
+.pgroup.cut .avatar,
+.pgroup.cut .name {
+  color: var(--fg-dim);
+}
+.peer .connect {
+  padding: 0.25rem 0.5rem;
 }
 .peer .ctl {
   display: flex;
@@ -1966,13 +1896,6 @@ button.icon.on {
   :root.stage-max .composer {
     width: auto;
     padding: 0.35rem 0.45rem;
-  }
-  :root.stage-max .composer .bar .to-btn > .lbl {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
   }
   /* Send, the microphone, a file and your live mic and camera toggles stay; the rest is a
      Shrink away. */
@@ -2523,6 +2446,26 @@ video.tile {
 }
 .start-field > input.caps:not(:placeholder-shown) {
   text-transform: uppercase;
+}
+/* In the side list, a line of it and no box: what stands under it is a list of people. */
+.own {
+  padding-inline: 0.95rem;
+}
+.own input[type='checkbox'] {
+  margin-inline-start: 0;
+}
+.own-name {
+  display: flex;
+  margin: 0 -0.4rem;
+  padding: 0 calc(0.4rem - 1px);
+  border-color: transparent;
+}
+.own-name > input {
+  flex: 1;
+  max-width: none;
+}
+.own-name:not(:hover, :focus-within) > .ico {
+  color: var(--fg-mute);
 }
 .start-field > button {
   display: none;

@@ -4642,8 +4642,9 @@ with sync_playwright() as p:
         # card and no error still occupies a slot against the sixteen-file ceiling, and
         # enough of them make every later file be refused.
         ctx_c, pg_c = join_room('C')
-        met = poll(lambda: 'Secure channel established' in feed_text(pg_c), 150)
-        check('a third device joins the same room', bool(met), feed_text(pg_c)[-120:])
+        # With both: a file goes to whoever is there as it is sent.
+        met = poll(lambda: feed_text(pg_c).count('Secure channel established') == 2, 150)
+        check('a third device joins the same room', bool(met), feed_text(pg_c)[-200:])
         if met:
             drop_name = os.path.basename(DROP_PNG)
             send_picture(pg_c, DROP_PNG)
@@ -6423,11 +6424,10 @@ with sync_playwright() as p:
     for _pg in cf_pages:
         _pg.context.close()
 
-    # --- who got it: a sent message, a live tile, and the two-press remove with its way back ---
+    # --- who got it: a sent message, a live tile, and Disconnect with its way back ---
     # People took a message or a pasted image for one everyone got; each now says which
-    # devices it reached, and an own tile which devices it goes to. Removing a device took
-    # one stray click and lasted until a reload; it now takes two presses, and Find everyone
-    # again, at the top of the people panel, rejoins every room and brings it back.
+    # devices it reached, and an own tile which devices it goes to. A disconnected device
+    # stays listed with a Connect button, also after Find everyone again rejoins every room.
     RV_CODE = 'x' + os.urandom(3).hex()
     rvctx_a, rvctx_b = browser.new_context(), browser.new_context()
     rv_a, rv_b = rvctx_a.new_page(), rvctx_b.new_page()
@@ -6458,29 +6458,29 @@ with sync_playwright() as p:
               bool(poll(lambda: rv_aud.count() == 1 and rv_aud.inner_text().strip() == '1'
                         and (rv_aud.get_attribute('title') or '').startswith(f'Goes to {rv_names["b"]}.'), 60)),
               f'{rv_aud.count()} badges; {rv_aud.first.get_attribute("title") if rv_aud.count() else ""!r}')
-        rv_drop = rv_row.locator('button.drop')
-        rv_drop.click()
-        check('remove: the first press only arms it, and says to press again',
-              rv_row.count() == 1 and rv_drop.get_attribute('aria-pressed') == 'true'
-              and (rv_drop.get_attribute('title') or '').startswith(f'Press again to remove {rv_names["a"]}'),
-              f'{rv_row.count()} rows; {rv_drop.get_attribute("title") if rv_drop.count() else ""!r}')
-        check('remove: left alone it disarms after a few seconds, the device still listed',
-              bool(poll(lambda: rv_drop.count() == 1 and rv_drop.get_attribute('aria-pressed') == 'false', 8)) and rv_row.count() == 1)
-        rv_drop.click()
-        rv_drop.click()
-        check('remove: two presses take the device off the list',
-              bool(poll(lambda: rv_row.count() == 0, 10)) and rv_b.locator('.toast', has_text='press the refresh button').count() >= 1,
-              str(rv_b.locator('.toast').all_inner_texts())[:200])
+        rv_tile = rv_b.locator('.stage-tile')
+        rv_cut = rv_b.locator('.pgroup.cut .peer', has_text=rv_names['a'])
+        bool(poll(lambda: rv_tile.count() == 1, 60))
+        rv_row.locator('button.cut').click()
+        check('disconnect: one press, and the device is listed among the disconnected',
+              bool(poll(lambda: rv_cut.count() == 1 and rv_row.count() == 1, 10)) and rv_tile.count() == 0, rv_b.locator('.sidebar').inner_text()[:300])
+        check('disconnect: the other device knows, and its camera goes to nobody',
+              bool(poll(lambda: rv_a.locator('.pgroup.cut .peer', has_text=rv_names['b']).count() == 1 and rv_aud.inner_text().strip() == '0', 20)),
+              rv_a.locator('.sidebar').inner_text()[:300])
         rv_refresh = rv_b.locator('.sidebar button.refresh-rooms')
-        check('remove: the people panel has a Find everyone again button',
+        check('disconnect: the people panel has a Find everyone again button',
               rv_refresh.count() == 1 and (rv_refresh.get_attribute('title') or '').startswith('Find everyone again'))
         rv_refresh.click()
-        check('remove: Find everyone again brings the removed device back',
-              bool(poll(lambda: rv_row.count() == 1, 150)), rv_b.locator('.sidebar').inner_text()[:200])
+        poll(lambda: rv_row.count() == 0, 10)
+        check('disconnect: finding everyone again finds it, still disconnected',
+              bool(poll(lambda: rv_cut.count() == 1, 150)) and rv_tile.count() == 0, rv_b.locator('.sidebar').inner_text()[:300])
+        rv_cut.locator('button.connect').click()
+        check('disconnect: Connect brings the device and its camera back',
+              bool(poll(lambda: rv_cut.count() == 0 and rv_row.count() == 1 and rv_tile.count() == 1, 60)), rv_b.locator('.sidebar').inner_text()[:300])
         rv_msg2 = 'rv again ' + os.urandom(3).hex()
         rv_a.locator('.composer textarea').fill(rv_msg2)
         rv_a.locator('.composer textarea').press('Enter')
-        check('remove: and messages reach it again', bool(poll(lambda: rv_msg2 in feed_text(rv_b), 60)))
+        check('disconnect: and messages reach it again', bool(poll(lambda: rv_msg2 in feed_text(rv_b), 60)))
     rvctx_a.close()
     rvctx_b.close()
 
@@ -7803,6 +7803,33 @@ with sync_playwright() as p:
     check('room log: a reader opening later does not see the deleted message',
           bool(poll_page(pe, lambda: lg_texts(pe) == LEFT, 15)), str(lg_texts(pe)))
 
+    # Whoever is disconnected reads the log too, also after leaving, so nothing goes there until
+    # they are connected again.
+    lg_pb = pa.locator('.sidebar .pgroup', has_text='Persistent room').locator('.peer', has=pa.locator('button.cut'))
+    if poll_page(pa, lambda: lg_pb.count() == 1, 60):
+        if not pa.locator('.sidebar').is_visible():
+            pa.locator('.topbar button.roster-toggle').click()
+        lg_pb.locator('button.cut').click()
+        lg_say(pa, 'about bob')
+        lg_url = pb.url
+        pb.goto(f'{BASE}/llms.txt')
+        lg_back = pa.locator('.sidebar .pgroup.cut .peer', has_text='not here now').locator('button.connect')
+        lg_gone = poll_page(pa, lambda: lg_back.count() == 1, 60)
+        lg_say(pa, 'about bob, gone')
+        lg_told = [lg_saved(pa, t) for t in ('about bob', 'about bob, gone')]
+        pb.goto(lg_url)
+        pb.wait_for_selector('.composer', timeout=30000)
+        poll_page(pb, lambda: 'bob 2' in lg_texts(pb), 15)
+        check('room log: with somebody disconnected nothing is saved, nor once they left',
+              lg_gone and lg_told == ['not saved: you disconnected somebody here'] * 2 and not any('about bob' in t for t in lg_texts(pb)), f'{lg_told} {lg_texts(pb)}')
+        pa.locator('.sidebar .pgroup.cut button.connect').first.click()
+        for t in ('about bob', 'about bob, gone'):
+            lg_msg(pa, t).hover()
+            for _ in range(2):
+                lg_msg(pa, t).locator('xpath=..').locator('button.del').click()
+    else:
+        check('room log: the two devices meet over the room too', False, pa.locator('.sidebar').inner_text()[-300:])
+
     # Two relays refuse a write; the next open republishes it to them.
     lg.refuse = set(LOG_URLS[3:])
     lg_say(pa, 'two relays refuse')
@@ -9100,7 +9127,7 @@ with sync_playwright() as p:
             const host = new URL(u).host
             if (!hosts.includes(host) || window.__hung.includes(host)) return void super(u, p)
             window.__hung.push(host)
-            return { url: `${u}/`, readyState: 0, send() {}, close() { this.readyState = 3; this.onclose?.(new CloseEvent('close')) } }
+            return Object.assign(new EventTarget(), { url: `${u}/`, readyState: 0, send() {}, close() { this.readyState = 3; this.onclose?.(new CloseEvent('close')) } })
           }
         }
       })(%s)
@@ -9865,7 +9892,7 @@ with sync_playwright() as p:
     check('start screen: a phone is offered joining first and no Share my screen',
           [x.strip() for x in sstart] == ['Join with a code', 'See the tools']
           and spg.locator('.empty-start button.primary').inner_text().strip() == 'Join with a code', str(sstart))
-    swho = spg.locator('.start-field').evaluate_all('l => l.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.right] })')
+    swho = spg.locator('.start-who .start-field').evaluate_all('l => l.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.right] })')
     check('start screen: the name and the room fit a phone', len(swho) == 2 and all(l >= 0 and r <= 390 for l, r in swho), str(swho))
     for _i in range(26):
         spg.locator('.composer textarea').fill(f'scroll filler line {_i}')
@@ -9986,7 +10013,7 @@ with sync_playwright() as p:
           hpg.locator('.empty-start button.primary').inner_text().strip() == 'Share my screen')
     gctx = browser.new_context()
     gpg = gctx.new_page()
-    gpg.goto(f"{BASE}/#/join/{hpg.locator('.start-field input').nth(1).input_value()}")
+    gpg.goto(f"{BASE}/#/join/{hpg.locator('.start-who input').nth(1).input_value()}")
     hcame = poll_page(hpg, lambda: hpg.locator('.feed .sys', has_text='Secure channel').count() == 1, 150)
     hst = hpg.evaluate(HOME)
     htime = hpg.locator('.feed .sys', has_text='Secure channel').locator('time')
@@ -10012,7 +10039,7 @@ with sync_playwright() as p:
     werrs = []
     wpg.on('pageerror', lambda e: werrs.append(str(e)))
     wpg.goto(BASE)
-    wname, wroom = wpg.locator('.start-field input').first, wpg.locator('.start-field input').nth(1)
+    wname, wroom = wpg.locator('.start-who input').first, wpg.locator('.start-who input').nth(1)
     wroom.wait_for(timeout=30000)
     wchip = lambda: wpg.locator('.code-chip').first.inner_text().strip().upper()
     poll_page(wpg, lambda: wroom.input_value() and wchip() == wroom.input_value(), 20)
@@ -10029,7 +10056,7 @@ with sync_playwright() as p:
     wpg.evaluate("document.activeElement.blur()")
     wpg.wait_for_timeout(1500)
     check('start screen: half a code left there is joined by nobody', wchip() == was and wroom.input_value().lower() == 'zhalf', f'{wchip()} {wroom.input_value()}')
-    wjoin = wpg.locator('.start-field button')
+    wjoin = wpg.locator('.start-who .start-field button')
     check('start screen: and Join stands beside it', wjoin.is_visible() and wjoin.inner_text() == 'Join')
     wroom.fill('')
     wroom.press('Tab')

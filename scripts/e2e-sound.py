@@ -17,7 +17,7 @@ the sound starts; and the end of the share ends the capture.
 import json
 import re
 from playwright.sync_api import sync_playwright
-from e2e_agent import CONNECT, MONITOR, Computer, check, page_of, poll, report, share
+from e2e_agent import CONNECT, MONITOR, STANDS, Computer, check, page_of, poll, report, share
 
 # Decibels of each tone at each ear of what a viewer gets, over the second that follows, or null
 # where the share has no sound.
@@ -177,7 +177,7 @@ try:
         dana = page_of(browser, desk.code, LEAD_SLOW + MONITOR)
         dana.evaluate("window.dispatchEvent(new CustomEvent('wt:nearby', { detail: false }))")
         share(dana)
-        check('a page just opened shares its screen', poll(lambda: tile(ana).count() == 1, CONNECT, ana), str([(x.locator('.feed').inner_text()[-300:], x.refusals) for x in (dana, ana)]))
+        check('a page just opened shares its screen', poll(lambda: tile(ana).count() == 1, CONNECT, ana), str([(x.locator('.feed').inner_text()[-300:], x.refusals, x.evaluate(STANDS)) for x in (dana, ana, cleo, sharer)]))
         dana.wait_for_timeout(3000)
         dana.evaluate("window.__lead = false; document.querySelector('.refresh-rooms').click()")
         check('its rooms refreshed: the share goes', poll(lambda: tile(ana).count() == 0, 20, ana))
@@ -191,12 +191,21 @@ try:
         share(sharer)
         check('without the box ticked nothing starts', poll(lambda: tile(ana).count() == 1, 30, ana) and poll(lambda: offers("Share this computer's sound"), 30, sharer) and hears(ana) == 'no sound')
         check('viewer: and there is nothing to mute', not tile(ana).locator('.tile-mute').is_visible())
+        eve = page_of(browser, desk.code)
+        poll(lambda: tile(eve).count() == 1, CONNECT, eve)
+        name = eve.locator('.sidebar input[aria-label="This device name"]').input_value()
+        their = f'''[...document.querySelectorAll('.peer')].find((r) => r.querySelector('.name')?.textContent === {json.dumps(name)})?.querySelector'''
+        sharer.evaluate(f"() => {their}('button.cut').click()")
+        check('viewer: disconnected, the share is gone', poll(lambda: tile(eve).count() == 0, 15, eve))
         press("Share this computer's sound")
         waits = poll(lambda: re.search(r'Allow device (\w{8})', says()), CONNECT, sharer)
         check('asking: it waits, and names this device', waits, says())
         desk.cli('allow', waits.group(1).lower() if waits else '')
         check('viewer: allowed, a share without sound gets it', poll(lambda: hears(ana) == 'program', 30, ana), str(getattr(ana, 'levels', None)))
         check('viewer: with its mute button', 'sound' in tile(ana).locator('.tile-name').inner_text() and tile(ana).locator('.tile-mute').evaluate("b => !b.classList.contains('hidden')"))
+        for _ in range(2):  # something is live, so it asks once more
+            sharer.evaluate(f"() => {their}('button.connect').click()")
+        check('viewer: connected again, it is back with the sound it got meanwhile', poll(lambda: tile(eve).count() == 1, 20, eve) and poll(lambda: hears(eve) == 'program', 20, eve), str(getattr(eve, 'levels', None)))
         late = page_of(browser, desk.code)
         check('a viewer who comes later hears it too', poll(lambda: tile(late).count() == 1, CONNECT, late) and poll(lambda: hears(late) == 'program', 20, late), str(getattr(late, 'levels', None)))
         check('status: it says so', 'the sound of this computer since' in desk.cli('status').stdout)
@@ -205,7 +214,7 @@ try:
         n = len(desk.lines())
         sharer.evaluate("window.__surface = 'browser'")
         check('a tab in place of the screen ends it', poll(lambda: desk.lines(n)[-1:] == ['sound end'], 15, sharer), str(desk.lines(n)))
-        errors = [pg.errors for pg in (sharer, ana, cleo, late)]
+        errors = [pg.errors for pg in (sharer, ana, cleo, eve, late)]
         check('no page error', not any(errors), str(errors)[:600])
         check('audit: each capture and its end are there', {'sound', 'sound-end'} <= {json.loads(line)['ev'] for line in desk.audit()})
         browser.close()

@@ -304,7 +304,7 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
       b.setAttribute('aria-label', text)
       b.setAttribute('aria-pressed', String(on))
     }
-    const read = button(t('Write to them'), () => write(c.key), 'ghost small')
+    const read = button(t('Talk only with them'), () => write(c.key), 'ghost small', t('Everyone else is disconnected until you connect them again'))
     syncCall = () => {
       const more = c.mic.more
       label(mic, icon(c.mic.off ? MicOff : Mic), c.mic.off ? t('Unmute your microphone') : t('Mute your microphone'), !c.mic.off)

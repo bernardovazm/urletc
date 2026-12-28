@@ -32,8 +32,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   own devices; the online presence list is opt-in.
 - End-to-end encryption: text and files use a per-session ratchet (forward secrecy);
   audio, video and screen use the browser's DTLS-SRTP.
-- Private: choose who gets what you write, attach, say or show, one person or several; the rest of
-  the room gets nothing of it. One person can be called.
+- Private: talk only with the people you choose, or disconnect one. Nothing passes between you and
+  the others, either way, until you connect them again. One person can be called.
 - Watch together: a YouTube video plays in step for everyone who joins in, Twitch and Kick channels
   open for each, and a video file goes out as a shared screen. Each person loads a site by pressing
   for it.

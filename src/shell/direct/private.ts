@@ -1,9 +1,9 @@
 // Private messages, files and calls (ARCHITECTURE 5.10), on the page's one message box and in its one
-// feed. The box is for everybody or for chosen people, and says so over it whenever it is not for
-// everybody; only a press makes it for more people than it was. What is private is in the feed on
-// cards marked `data-private`, which nothing that keeps, shares or reads a room takes along.
+// feed. The device is connected to everybody or to chosen people alone, which stands over the box, and
+// only a press connects more people than there were. What is private is in the feed on cards marked
+// `data-private`, which nothing that keeps, shares or reads a room takes along.
 
-import { Ban, Check, Ellipsis, Lock, Mic, Phone, Reply, Trash, X } from 'lucide'
+import { Ban, Ellipsis, Lock, MessageSquareLock, Phone, Trash, Users, X } from 'lucide'
 import { locale, t, tp } from '../../core/i18n'
 import { noteUse } from '../../core/report'
 import type { DirectSignal, FileOffer, ReceivedFile } from '../../p2p/session'
@@ -12,16 +12,17 @@ import { linked } from '../links'
 import { button, el, setLabel, toast, waitingText } from '../ui'
 import type { Line } from './call'
 import { lasted, mountCalling } from './calling'
-import { keepTo, TWIN, type DirectHost, type Others, type People, type Person, type Who } from './host'
+import { keep, TWIN, type DirectHost, type Others, type People, type Person, type Who } from './host'
 import { add, block, blockedPeople, edit, forget, heads, notes, onOtherTab, setRead, type Blocked, type Head, type Note } from './threads'
 
 export interface Direct {
-  /** What stands over the message box while it is not for everybody. */
+  /** What stands over the message box while not everybody is connected. */
   bar: HTMLElement
-  /** Whom the box is for, none for everybody. */
+  /** Whom alone this device is connected to, none for everybody. */
   to(): readonly Who[]
   pick(keys: readonly string[]): void
-  openPicker(at: HTMLElement): void
+  /** What is sent now goes in private: always while only some are connected. */
+  only(): boolean
   /** What the box holds changed. */
   typed(holds: boolean): void
   /** Asks first where the box holds what was meant for fewer people than would get it now. */
@@ -30,7 +31,7 @@ export interface Direct {
   send(text: string, files: File[]): boolean
   /** The room said something, so what was said in private is not the last word any more. */
   roomSpoke(): void
-  /** What the bar shows of the microphone, or who sees this screen, changed. */
+  /** What is live here, or who sees this screen, changed. */
   redraw(): void
   signal(from: Line, m: DirectSignal): void
   file(key: string, f: ReceivedFile): void
@@ -79,18 +80,19 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
   let blocks: Blocked[] = await blockedPeople().catch(() => [])
   let to: Who[] = before
   const theirs = (key: string) => host.people().filter((p) => p.key === key)
+  const apart = (key: string) => host.apart().find((w) => w.key === key)
   const nameOf = (key: string): string =>
-    theirs(key)[0]?.name || list.find((h) => h.key === key)?.name || to.find((w) => w.key === key)?.name || blocks.find((b) => b.key === key)?.name || t('peer')
+    theirs(key)[0]?.name || apart(key)?.name || list.find((h) => h.key === key)?.name || to.find((w) => w.key === key)?.name || blocks.find((b) => b.key === key)?.name || t('peer')
   const who: People = {
     able: (key) => theirs(key).filter((p) => p.can),
     isBlocked: (key) => blocks.some((b) => b.key === key),
     known: (key) => theirs(key).some((p) => p.own || p.verified) || !!list.find((h) => h.key === key)?.wrote,
     nameOf,
     nameSeen: (key) => (host.screenShared() ? HIDDEN : nameOf(key)),
-    deviceOf: (key) => theirs(key)[0]?.deviceId || list.find((h) => h.key === key)?.deviceId || to.find((w) => w.key === key)?.deviceId || '',
+    deviceOf: (key) => theirs(key)[0]?.deviceId || apart(key)?.deviceId || list.find((h) => h.key === key)?.deviceId || to.find((w) => w.key === key)?.deviceId || '',
     twin(key) {
       const name = nameOf(key).trim().toLowerCase()
-      return !theirs(key).some((p) => p.verified || p.own) && [...list, ...host.people()].some((p) => p.key !== key && p.name.trim().toLowerCase() === name)
+      return !theirs(key).some((p) => p.verified || p.own) && [...list, ...host.people(), ...host.apart()].some((p) => p.key !== key && p.name.trim().toLowerCase() === name)
     },
   }
   const { able, isBlocked, known, nameSeen, deviceOf } = who
@@ -139,6 +141,11 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
   /** Names of who else got it, and how many more did. */
   const restOf = (n: Note): string[] => [...(n.with ?? []).map((w) => (theirs(w.key).length ? nameOf(w.key) : w.name)), ...(n.more ? [tp(n.more, '{n} other', '{n} others')] : [])]
 
+  /** Whom an answer to it goes to: nobody for what is one's own, and for a call. */
+  const answers = (of: Map<string, Note>): string[] => {
+    const [key, n] = [...of][0] ?? []
+    return !key || !n || n.mine || n.call ? [] : [key, ...(n.with ?? []).map((w) => w.key).filter((k) => theirs(k).length)]
+  }
   /** How far something of this device got, for each of those it is for. */
   function stateOf(of: Map<string, Note>): (Node | string)[] {
     const all = [...of]
@@ -217,9 +224,23 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     }
     const state = n.mine ? stateOf(of) : []
     if (!n.mine && !timed) {
-      const all = [key, ...(n.with ?? []).map((w) => w.key).filter((k) => theirs(k).length)]
-      if (keysOf(to).join() !== all.join())
-        state.push(button([icon(Reply, 'xs'), t('Answer in private')], () => pick(all), 'ghost small', t('Write only to {names}', { names: namesOf(all) })))
+      const all = answers(of)
+      // Under the latest of those with the same answer alone.
+      const latest = [...cards.values()].filter((c) => answers(c.of).join() === all.join()).pop()
+      if (latest?.of === of && keysOf(to).join() !== all.join())
+        state.push(
+          twice(
+            t('Talk only with {names}', { names: namesOf(all) }),
+            () => {
+              const what = host.gives(all)
+              return what && t('Press again: {names} will get {what}', { names: namesOf(all), what })
+            },
+            () => pick(all),
+            icon(MessageSquareLock, 'xs'),
+            '',
+            t('Everyone else is disconnected until you connect them again'),
+          ),
+        )
     }
     if (state.length) out.push(el('div', { class: 'direct-at row muted small' }, state))
     return out
@@ -246,6 +267,10 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     })
     // Looks again once it had its time to be confirmed.
     if ([...c.of.values()].some((x) => x.mine && x.state === 'sent' && Date.now() - x.ts < UNSURE_MS)) setTimeout(() => cards.get(c.id) === c && draw(c), UNSURE_MS + 200)
+  }
+  /** What came, for the answer button that one card of each conversation has. */
+  const drawCame = () => {
+    for (const c of cards.values()) if (answers(c.of).length) draw(c)
   }
   /** What is selected and copied by hand makes no card of the clipboard's either. */
   const keepsCopies = (node: HTMLElement) =>
@@ -316,10 +341,12 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     const all = await notes(key).catch((): Note[] => [])
     if (turns.get(key) !== turn) return
     const kept = new Set(all.map((n) => idOf(key, n)))
+    let more = false
     for (const n of all) {
       const id = idOf(key, n)
       let c = cards.get(id)
       if (!c && ((n.at ?? 0) < began || away.has(id))) continue
+      if (!c && !n.mine) more = true
       c ??= place(id, n)
       const was = c.of.get(key)
       c.of.set(key, n)
@@ -332,8 +359,10 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
       else {
         cards.delete(c.id)
         c.item.remove()
+        more = true
       }
     }
+    if (more) drawCame()
     drawFold(key, all)
   }
   /** What is on this page while somebody looks at it was read. */
@@ -356,22 +385,24 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     for (const key of [...folds.keys()]) void notes(key).then((all) => drawFold(key, all))
   }
 
-  // ---------- whom the box is for ----------
+  // ---------- whom alone this device is connected to ----------
   const bar = el('div', { class: 'to-bar hidden' })
   let menuOpen = false
   let asking: { says: string; keys: string[] } | null = null
   let sure = false
+  let once: Who[] = [] // whom alone what is sent now goes to, with nobody disconnected for it
   let wrote: string[][] = [] // whom the box was for while what it holds was put there
   let last: { key: string; all: string[]; at: number } | null = null // the last word here was private
 
+  const whoOf = (key: string): Who => ({ key, name: nameOf(key), deviceId: deviceOf(key) })
   function pick(keys: readonly string[]): void {
     const own = [...new Set(keys)]
-    to = own.map((key) => ({ key, name: nameOf(key), deviceId: deviceOf(key) }))
-    keepTo(to)
+    to = own.map(whoOf)
+    keep('to', to)
     menuOpen = false
     asking = null
     drawBar()
-    for (const c of cards.values()) if ([...c.of.values()].some((n) => !n.mine)) draw(c) // whether it has an answer button
+    drawCame()
     host.toChanged()
     if (own.length) noteUse('direct')
     if (own.length === 1) void unfold(own[0])
@@ -392,35 +423,38 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     const narrow = wrote.find((x) => !covers(x))
     if (narrow) asking = { says: t('This was written for {names} alone.', { names: namesOf(narrow, nameSeen) }), keys: narrow }
     else if (!now.length && last && Date.now() - last.at < ANSWER_MS && !isBlocked(last.key))
-      asking = { says: t('The last message was private, from {name}.', { name: nameSeen(last.key) }), keys: last.all }
+      asking = { says: t('The last message was private, with {names}.', { names: namesOf(last.all, nameSeen) }), keys: last.all }
     else return false
     drawBar()
     bar.querySelector<HTMLElement>('.to-less')?.focus()
     return true
   }
-  const resend = () => {
+  /** What was asked is forgotten once it went: refused, it is still in the box, and asked again. */
+  const resend = (only: readonly string[] = []) => {
     asking = null
-    wrote = []
-    last = null
     sure = true
+    once = only.map(whoOf)
     drawBar()
     host.focusBox()
     host.resend()
     sure = false
+    once = []
   }
 
-  /** A button that does it at the second press, as the ones that delete do elsewhere. */
-  const twice = (label: string, ask: string, then: () => void, node: Node) => {
+  /** A button that does it at the second press, as the ones that delete do elsewhere. `ask` is what it
+   *  says at the first one, '' where one is enough. */
+  const twice = (label: string, ask: () => string, then: () => void, node: Node, cls = '', title = '') => {
     let armed = 0
     const b = button(
       [node, label],
       () => {
-        if (armed) {
+        const says = armed ? '' : ask()
+        if (!says) {
           clearTimeout(armed)
           armed = 0
           return then()
         }
-        setLabel(b, [node, ask])
+        setLabel(b, [node, says])
         b.classList.add('armed')
         armed = window.setTimeout(() => {
           armed = 0
@@ -428,19 +462,18 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
           b.classList.remove('armed')
         }, ARM_MS)
       },
-      'ghost small',
+      `ghost small ${cls}`,
+      title || undefined,
     )
     return b
   }
   const everyone = () => {
+    host.noneApart()
     pick([])
     host.focusBox()
   }
-  /** Of those the box is for, who can hear this device: not somebody who is only nearby. */
-  const hearers = () => to.filter(({ key }) => !theirs(key).length || theirs(key).some((p) => p.calls))
   let drawn = ''
   function drawBar(): void {
-    const by = host.heardBy()
     const one = to.length === 1 ? to[0].key : ''
     const here = one ? theirs(one) : []
     const warn: string[] = []
@@ -448,41 +481,25 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
       const name = nameOf(key)
       if (who.twin(key)) warn.push(TWIN())
       if (isBlocked(key)) warn.push(t('You blocked {name}: nothing they send gets here.', { name }))
+      else if (apart(key)?.theirs) warn.push(t('{name} disconnected from you. What you write waits here and goes when they connect again.', { name }))
       else if (!theirs(key).length) warn.push(t('{name} is in no room with you now. What you write waits here and goes when you meet again.', { name }))
       else if (!able(key).length) warn.push(t('The page {name} has open is from before private messages. They have to reload it.', { name }))
     }
     if (to.length && host.screenShared()) warn.push(t('You are sharing your screen, so the room may see whom this is for.'))
     const canCall = !!one && !calling.calls.now && !isBlocked(one) && able(one).some((p) => p.calls)
-    const canVoice = to.length > 0 && host.micOpen() && keysOf(by).join() !== keysOf(hearers()).join() && to.some(({ key }) => theirs(key).some((p) => p.calls))
     // Drawn anew only when it says something else, so that no press or focus is lost to a roster event.
-    const state = JSON.stringify([
-      to.map(({ key }) => [key, nameOf(key)]),
-      by.map(({ key }) => [key, nameOf(key)]),
-      warn,
-      canCall,
-      canVoice,
-      menuOpen,
-      asking,
-      here.some((p) => p.verified),
-    ])
+    const state = JSON.stringify([to.map(({ key }) => [key, nameOf(key)]), warn, canCall, menuOpen, asking, here.some((p) => p.verified)])
     if (state === drawn) return
     drawn = state
-    bar.classList.toggle('hidden', !to.length && !by.length && !asking)
+    bar.classList.toggle('hidden', !to.length && !asking)
     bar.classList.toggle('only', to.length > 0)
     const rows: HTMLElement[] = []
     if (asking) {
       const { says, keys } = asking
       const row = el('div', { class: 'row to-ask', role: 'alert' }, [
         el('span', { text: says }),
-        button(
-          t('Send only to {names}', { names: namesOf(keys, nameSeen) }),
-          () => {
-            pick(keys)
-            resend()
-          },
-          'primary small to-less',
-        ),
-        button(to.length ? t('Send to {names}', { names: namesOf(keysOf(to)) }) : t('Send to everyone'), resend, 'ghost small to-more'),
+        button(t('Send only to {names}', { names: namesOf(keys, nameSeen) }), () => resend(keys), 'primary small to-less'),
+        button(to.length ? t('Send to {names}', { names: namesOf(keysOf(to)) }) : t('Send to everyone'), () => resend(), 'ghost small to-more'),
       ])
       row.addEventListener('keydown', (e) => {
         if (e.repeat) e.preventDefault() // the Enter that asked, still held
@@ -495,34 +512,21 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
       rows.push(row)
     }
     if (to.length) {
-      const chips = to.map(({ key }) => {
-        const name = el('strong', {
-          text: nameOf(key),
-          title: here.some((p) => p.verified) ? t('verified, device {id}', { id: deviceOf(key).slice(0, 6) }) : t('device {id}', { id: deviceOf(key).slice(0, 6) }),
-        })
-        return el('span', { class: 'to-chip' }, [
-          name,
-          ...(to.length > 1 ? [button(icon(X), () => pick(keysOf(to).filter((k) => k !== key)), 'icon sm', t('Leave out {name}', { name: nameOf(key) }))] : []),
-        ])
-      })
+      const names = namesOf(keysOf(to))
+      const about = one
+        ? here.some((p) => p.verified)
+          ? t('verified, device {id}', { id: deviceOf(one).slice(0, 6) })
+          : t('device {id}', { id: deviceOf(one).slice(0, 6) })
+        : names
       rows.push(
         el('div', { class: 'row to-row' }, [
           icon(Lock),
-          el('span', { class: 'to-names', role: 'group', 'aria-label': t('Only to') }, chips),
+          el('span', { class: 'to-names', title: about, text: t('Talking only with {names}', { names }) }),
           el('span', { class: 'spacer' }),
-          ...(canVoice
-            ? [
-                button(
-                  [icon(Mic), t('My voice too')],
-                  () => host.hearMe(hearers()),
-                  'ghost small to-voice',
-                  t('Let only {names} hear you in the room', { names: namesOf(keysOf(hearers())) }),
-                ),
-              ]
-            : []),
           ...(canCall
             ? [button([icon(Phone), t('Call')], () => void calling.start(one), 'ghost small to-call', t('Call {name}: they answer or decline', { name: nameOf(one) }))]
             : []),
+          twice(t('Connect everyone'), () => host.live(), everyone, icon(Users), 'to-all'),
           ...(one
             ? [
                 button(
@@ -536,7 +540,6 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
                 ),
               ]
             : []),
-          button(icon(X), everyone, 'icon sm to-all', t('Write to everyone again')),
         ]),
       )
     }
@@ -548,15 +551,6 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
           { class: 'to-warn small' },
           [...new Set(warn)].map((text) => el('div', { text })),
         ),
-      )
-    if (by.length)
-      rows.push(
-        el('div', { class: 'row to-row to-heard' }, [
-          icon(Mic),
-          el('span', { text: t('Your voice goes only to {names}', { names: namesOf(keysOf(by)) }) }),
-          el('span', { class: 'spacer' }),
-          button(t('Let everyone hear you'), () => host.hearMe([]), 'ghost small'),
-        ]),
       )
     bar.replaceChildren(...rows)
   }
@@ -571,7 +565,7 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
         ? button([icon(Ban), t('Unblock')], () => void block({ key, name }, false).then(done), 'ghost small')
         : twice(
             t('Block'),
-            t('Press again to block'),
+            () => t('Press again to block'),
             () => {
               direct.hangUp(key)
               void block({ key, name }, true).then(done)
@@ -580,87 +574,14 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
           ),
       twice(
         t('Delete this conversation here'),
-        t('Press again: {name} keeps their copy', { name }),
+        () => t('Press again: {name} keeps their copy', { name }),
         () => {
           for (const c of cards.values()) if (c.of.has(key)) drop(c.of.get(key)!.id)
-          void forget(key).then(() => {
-            pick([])
-            done()
-          })
+          void forget(key).then(done)
         },
         icon(Trash),
       ),
     ])
-  }
-
-  let closePicker = () => {}
-  function openPicker(at: HTMLElement): void {
-    if (at.getAttribute('aria-expanded') === 'true') return closePicker()
-    const menu = el('div', { class: 'menu to-menu', role: 'menu', 'aria-label': t('Who gets what you write') })
-    const people = new Map<string, Person | null>()
-    for (const p of host.people()) if (!isBlocked(p.key) && (!people.has(p.key) || (p.can && !people.get(p.key)?.can))) people.set(p.key, p)
-    for (const { key } of to) if (!people.has(key)) people.set(key, null)
-    const listed = [...people].sort((a, b) => nameOf(a[0]).localeCompare(nameOf(b[0]), locale()))
-    const row = (on: boolean, name: string, more: string, press: () => void) =>
-      el('button', { class: `ghost to-pick${on ? ' on' : ''}`, role: 'menuitemcheckbox', 'aria-checked': String(on), onClick: press }, [
-        icon(Check),
-        el('span', { class: 'name', text: name }),
-        ...(more ? [el('span', { class: 'muted small', text: more })] : []),
-      ])
-    const paint = () => {
-      const at = [...menu.children].indexOf(document.activeElement as Element)
-      const has = keysOf(to)
-      menu.replaceChildren(
-        row(!to.length, t('Everyone here'), '', () => {
-          closePicker()
-          everyone()
-        }),
-        ...listed.map(([key, p]) => {
-          const about = !p
-            ? t('not here now')
-            : !p.can
-              ? t('has to reload the page')
-              : p.own
-                ? t('your device')
-                : p.calls
-                  ? t('device {id}', { id: p.deviceId.slice(0, 6) })
-                  : t('nearby')
-          const b = row(has.includes(key), nameOf(key), about, () => {
-            pick(has.includes(key) ? has.filter((k) => k !== key) : [...has, key])
-            paint()
-          })
-          if (p && !p.can && !has.includes(key)) (b as HTMLButtonElement).disabled = true
-          return b
-        }),
-      )
-      ;(menu.children[at] as HTMLElement | undefined)?.focus()
-    }
-    const outside = (e: Event) => {
-      if (!menu.contains(e.target as Node) && !at.contains(e.target as Node)) closePicker()
-    }
-    closePicker = () => {
-      closePicker = () => {}
-      menu.remove()
-      at.setAttribute('aria-expanded', 'false')
-      document.removeEventListener('pointerdown', outside, true)
-    }
-    menu.addEventListener('keydown', (e) => {
-      const all = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
-      const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
-      if (step) all[(all.indexOf(document.activeElement as HTMLButtonElement) + step + all.length) % all.length]?.focus()
-      else if (e.key === 'Escape' || e.key === 'Tab') {
-        closePicker()
-        host.focusBox()
-      } else return
-      e.preventDefault()
-      e.stopPropagation()
-    })
-    paint()
-    document.body.append(menu)
-    host.place(menu, at)
-    at.setAttribute('aria-expanded', 'true')
-    document.addEventListener('pointerdown', outside, true)
-    menu.querySelector<HTMLElement>('.on')?.focus()
   }
 
   // ---------- sending ----------
@@ -696,13 +617,13 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     await sync(key)
   }
   function send(text: string, files: File[]): boolean {
-    const all = to
+    const all = once.length ? once : to
     const stopped = all.filter(({ key }) => isBlocked(key))
     if (stopped.length) return (toast(t('You blocked {name}, so nothing goes to them', { name: namesOf(keysOf(stopped)) })), false)
     const off = files.length ? all.filter(({ key }) => !able(key).length) : []
     if (off.length) return (toast(t('Files go only while {name} is here', { name: namesOf(keysOf(off)) })), false)
     wrote = []
-    last = null
+    last = once.length ? { key: once[0].key, all: keysOf(once), at: Date.now() } : null
     const rest = (key: string) => (all.length > 1 ? { with: all.filter((w) => w.key !== key).map(({ key, name }) => ({ key, name })) } : {})
     if (text || files.length) noteUse('direct/message')
     void (async () => {
@@ -802,7 +723,7 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     bar,
     to: () => to,
     pick,
-    openPicker,
+    only: () => to.length + once.length > 0,
     typed,
     unsure,
     send,

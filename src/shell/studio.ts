@@ -36,8 +36,6 @@ export interface PublishOptions {
   width?: number // camera capture width (height derived 16:9)
   /** What a tool plays, sent as a shared screen. */
   stream?: MediaStream
-  /** What plays it: played again, it goes to nobody it was not for the first time. */
-  of?: object
 }
 
 export interface StudioController {

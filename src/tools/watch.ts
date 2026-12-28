@@ -287,7 +287,7 @@ const tool: ToolModule = {
           return stop()
         }
         out = video.captureStream?.() ?? video.mozCaptureStream?.() ?? null
-        if (out?.getTracks().length) void getStudio()?.publish({ kind: 'screen', stream: out, of: video })
+        if (out?.getTracks().length) void getStudio()?.publish({ kind: 'screen', stream: out })
       })
       video.addEventListener('ended', () => (out = null))
       video.addEventListener('error', () => {

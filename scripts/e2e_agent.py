@@ -100,6 +100,16 @@ MONITOR = """
 COVER_OFF = "setInterval(() => window.dispatchEvent(new CustomEvent('wt:cover-video', { detail: false })), 500)"
 
 
+# What a page shows and has open, for a check on a picture that never came: `was` keeps the connections.
+KEEP_PCS = """(() => { const R = window.RTCPeerConnection; const was = (window.__was = [])
+  window.RTCPeerConnection = class extends R { constructor(...a) { super(...a); was.push(this) } } })();"""
+STANDS = """() => ({
+  tiles: [...document.querySelectorAll('.stage-tile')].map((e) => [e.className, e.querySelector('.tile-name')?.textContent, e.querySelector('video')?.readyState].join(' ')),
+  open: window.__was.filter((p) => p.connectionState !== 'closed' && p.remoteDescription).map((p) => [p.connectionState, p.signalingState,
+    ...p.getTransceivers().map((t) => [t.mid, t.receiver.track.kind, t.sender.track ? 'sends' : '', t.direction, t.currentDirection, t.receiver.track.muted ? 'muted' : ''].join('/'))].join(' ')),
+})"""
+
+
 def count_refusals(pg):
     """How often each relay refused what the page sent, for a check that failed to say."""
     pg.refusals = {}
@@ -113,7 +123,7 @@ def count_refusals(pg):
 
 def page_of(browser, code, init=COVER_OFF):
     ctx = browser.new_context(viewport={'width': 1280, 'height': 860}, locale='en-US')
-    ctx.add_init_script(init)
+    ctx.add_init_script(KEEP_PCS + init)
     pg = ctx.new_page()
     pg.errors = []
     pg.on('pageerror', lambda e: pg.errors.append(str(e)))

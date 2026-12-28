@@ -2044,22 +2044,52 @@ heard at once on the stream that is out, with nothing published again.
 - `scripts/e2e-mic.py` plays speech over a fan and a keyboard into Chromium's fake microphone and
   measures what the other side plays.
 
-### 5.10 Private messages and calls
+### 5.10 Who is connected, private messages and calls
 
-There is one message box and one feed, and the box is for everybody or for chosen people of the room.
-Writing, files, the microphone, the camera and a shared screen follow that choice, and one person can
-be called. The others neither get nor learn any of it (`src/shell/direct/`).
+Being in a room and being connected are apart. A device is connected to everybody it meets until it
+disconnects from somebody, or talks only with chosen people, which disconnects everybody else. Between
+two that are not connected nothing passes, in either direction: no message, file, voice, picture,
+tool, game or history. There is one message box and one feed, for whoever is connected
+(`src/shell/console.ts`, `src/shell/direct/`).
 
-- **Whom the box is for** (`host.ts`, `private.ts`). The button beside Send says "Everyone" or shows a
-  lock, and opens the list; a person's row in the people panel does the same at one press. Chosen
-  people stand by name in a strip over the box, and in its placeholder. The choice is kept per tab
-  over a reload, and is read before anything else is, so that what was for one is not everybody's
-  for the moment the rest takes to load. Nothing but a press makes the box for more people than it
-  was: no message that arrives, nobody who joins or leaves.
-- **Against a slip.** What the box holds was put there for somebody: sent for more people than that,
-  it asks first, with the narrower answer in focus and Escape leaving it unsent. It asks too where
-  the last word on the page was private, came less than 10 minutes ago and the box is for everybody,
-  since that is how an answer meant for one reaches the room.
+- **The list.** Whoever is disconnected, by either side, moves to the group "Disconnected" of the people
+  panel, where one press connects them again. Whoever left while disconnected stays there, and so does
+  whoever has a private conversation here and is in no room with this device. It says who was
+  disconnected "by them": that has no button to undo it, since the choice is theirs, but a message can
+  wait for it. The online list connects nobody; there the same button ignores a person's invitations,
+  which changes nothing of who is connected.
+- **Only with some.** "Talk only with" on a row, or under a message that came in private, connects that
+  person alone, and Connect on another row adds one more. A strip over the box names them and has the
+  way back, "Connect everyone". What is said is then a private message, kept and delivered as below.
+  With one person disconnected from an open room, the rest is the room's as before, so whoever was
+  there can still pass it on, the room history (5.7) included. A persistent room's log is not written
+  meanwhile, since whoever was disconnected reads it too, also after they left: until they are
+  connected again. An answer of the AI chat that comes once only some are connected stays on the page.
+- **Kept per tab** (`host.ts`), over a reload, and read before anything else is, so that what was for
+  one is not everybody's for the moment the rest takes to load. Nothing but a press connects more
+  people than there were: with only some connected, who joins is not, and once the last of those is
+  disconnected, whoever was here before and is away is not either. A key and not a name is
+  disconnected, so a new name does not get around it; a new browser profile does.
+- **How.** The connection between the two pages stays, since a room is joined and not dialled.
+  `linkTo` tells a session who is cut, `isCut` in `src/p2p/session.ts` is asked by everything that
+  sends and everything that receives, and the other side learns it with `link`, sealed, so that its
+  page stops too instead of saying "Sent". The first word after the handshake (`can`) has it
+  already, and a queued message waits for that word, or 2 s for a page from before it: sent at the
+  handshake, it would be dropped there and read as sent here. Only the end of a call still passes,
+  or the other page would show it as going on. To a tool, whoever is not connected is not in the
+  room. The mouse and keyboard of a shared screen go over a connection to the program and not to the
+  page (5.8), which knows no one of the room, so disconnecting anybody takes them back. A sender's
+  track becomes null, which sends no packet and comes back with nothing negotiated; a stream, or a
+  sound of one, that started meanwhile is offered on reconnecting. A page from before this one goes
+  on sending, and what it sends is dropped here. The stage view, which goes by the key of the person
+  broadcasting it, gets nothing while only some are connected.
+- **Against a slip.** Connecting anybody while the microphone, the camera or a screen is on takes a
+  second press, which says what they would get. A held Enter disconnects one person, and the focus goes
+  along with them. What the box holds was put there for somebody: sent for
+  more people than that, it asks first, with the narrower answer in focus and Escape leaving it unsent.
+  It asks too where the last word on the page was private, came less than 10 minutes ago and everybody
+  is connected, since that is how an answer meant for one reaches the room. The narrower answer
+  disconnects nobody.
 - **Who.** A conversation belongs to an identity key, never to a name; another key under a name
   already here says so over the box and on the card of a call. People nearby can be written to and sent
   files, as they can in the room's box, but not called, heard or shown anything; the online list
@@ -2076,19 +2106,13 @@ be called. The others neither get nor learn any of it (`src/shell/direct/`).
 - **In the feed** private cards are marked `data-private` with a lock and the names, and nothing
   that replays, saves, copies, links or reads a room takes them along: not the history, the page
   links, the AI chat or the clipboard card. What was written before the page was opened is on one
-  card for the person the box is for, folded unless something in it was not read yet. What came is
+  card for the one person connected, folded unless something in it was not read yet. What came is
   told apart by whom it came from and not by its id alone, which everybody who got the same message
   knows.
-- **Voice and pictures for some.** `addMedia(stream, meta, only)` ties a stream to one peer of a
-  call or to a set of identity keys, and `mayGet` in `src/p2p/session.ts` is asked by every function
-  that hands a stream or a sound to a connection, also for whoever joins later. The microphone
-  changes hands with nothing negotiated: for whom it is not, the sender's track is null (`hearMe`),
-  which sends no packet at all, and comes back the same way. Its audience is apart from the box's
-  and changes only at its own button, so that writing to everybody again does not open it. Those who
-  get something meant for a few are told with `only`, and so is somebody left out later. Only a page
-  that said `can` gets it: a stage view goes by the key of the person broadcasting it. A file or a
-  camera that is played or opened again goes to those it went to. A peer id is the peer's own word,
-  so messages and files ask for the key too.
+- **A stream for one.** `addMedia(stream, meta, only)` ties a stream to the one peer of a call, and
+  `mayGet` in `src/p2p/session.ts` is asked by every function that hands a stream or a sound to a
+  connection, also for whoever joins later. A peer id is the peer's own word, so messages and files
+  ask for the key too.
 - **A call's streams.** The name of a stream (`with`) goes ahead of it over the sealed channel, because
   the label Trystero sends beside one is paired with it only by the order of arrival. A stream that
   names no live call is never played, and none of a call reaches the stage, the studio, the captions, a

@@ -1,6 +1,6 @@
 // What the private half of the chat (ARCHITECTURE 5.10) and the console know of each other, and whom
-// the message box is for. The last is here, in the page's first bundle, since it holds before the
-// rest is loaded: a box that was for one person must not be everybody's after a reload.
+// this tab is connected to. The last is here, in the page's first bundle, since it holds before the
+// rest is loaded: what was for one person must not be everybody's after a reload.
 
 import { t } from '../../core/i18n'
 import type { PrivateKind } from '../../core/call-ops'
@@ -34,7 +34,10 @@ export interface Others {
   more?: number
 }
 export interface DirectHost {
+  /** Those connected to this device. */
   people(): Person[]
+  /** Those in a room with this device and not connected to it, `theirs` when they chose so. */
+  apart(): (Who & { theirs: boolean })[]
   send(to: Line, m: DirectSignal): Promise<boolean>
   sendFile(to: Line, file: File, id: string, others: Others): Promise<boolean>
   publish(to: One & { via: string }, stream: MediaStream, meta: PrivateMeta): void
@@ -69,18 +72,17 @@ export interface DirectHost {
   attention(): void
   /** Copies what the clipboard card of the feed is not to show. */
   copy(text: string): Promise<void>
-  /** Whom the box is for changed. */
+  /** Whom alone this device is connected to changed. */
   toChanged(): void
+  /** Those disconnected one by one are no longer. */
+  noneApart(): void
+  /** What those of them who are disconnected would get at once were they connected, '' for nothing. */
+  gives(keys: readonly string[]): string
+  /** What everybody else would get at once were they connected again, '' for nothing. */
+  live(): string
   /** Sends what is in the box, asked once already. */
   resend(): void
   focusBox(): void
-  /** Opens `menu` at a control, as the page's other menus. */
-  place(menu: HTMLElement, at: HTMLElement): void
-  /** The microphone is on for the room and may be kept for some of it. */
-  micOpen(): boolean
-  /** Who alone hears it, none for everybody. */
-  heardBy(): readonly Who[]
-  hearMe(by: readonly Who[]): void
 }
 /** What is known of somebody by their key, in a room now or from before. */
 export interface People {
@@ -99,25 +101,26 @@ export interface People {
 
 export const TWIN = (): string => t('Another device goes by this name too, so make sure this is the one you mean.')
 
-const KEPT = 'urletc-to'
 const isWho = (x: unknown): x is Who => {
   const w = x as Partial<Who> | null
   return !!w && /^[0-9a-f]{64}$/.test(String(w.key)) && typeof w.name === 'string' && typeof w.deviceId === 'string'
 }
-/** Whom the box of this tab was for before it was loaded again. */
-export function keptTo(): Who[] {
+/** `to`, those alone this tab is connected to, none for everybody, and `cut`, those it is not. */
+type Kept = 'to' | 'cut'
+/** What this tab had of them before it was loaded again. */
+export function kept(what: Kept): Who[] {
   try {
-    const all: unknown = JSON.parse(sessionStorage.getItem(KEPT) ?? '[]')
+    const all: unknown = JSON.parse(sessionStorage.getItem(`urletc-${what}`) ?? '[]')
     return Array.isArray(all) ? all.filter(isWho) : []
   } catch {
     return []
   }
 }
-export function keepTo(to: readonly Who[]): void {
+export function keep(what: Kept, who: readonly Who[]): void {
   try {
-    if (to.length) sessionStorage.setItem(KEPT, JSON.stringify(to))
-    else sessionStorage.removeItem(KEPT)
+    if (who.length) sessionStorage.setItem(`urletc-${what}`, JSON.stringify(who))
+    else sessionStorage.removeItem(`urletc-${what}`)
   } catch {
-    // no storage: a reload starts with everybody, and the box says so
+    // no storage: a reload starts with everybody, and the page says so
   }
 }

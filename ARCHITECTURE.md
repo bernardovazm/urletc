@@ -1701,6 +1701,13 @@ the shell room derivation, the password key, the handshake transcripts and the f
     control helper and the persistence snapshot run above the normal priority (`ahead` in
     `term-win.mjs`), and what a device starts at the normal one. Control then started 13 s after
     the press for the first device, 3 s into the share, and after 2 to 3 s for the next ones.
+  - *A computer that stops answering.* One short of memory can stand still for minutes. After 20 s
+    the bar says that it is not answering, and for 5 more minutes the control comes back by itself
+    with the program's next hello, to whatever has the focus by then: what is being written in the
+    chat stays there.
+  - *The bar.* It folds to a strip over the picture, which is where the browser tabs of that screen
+    are, so it can be dragged, or moved with the arrow keys on its grip, to a corner or the middle
+    of the top or bottom edge (`src/term/dock.ts`), and stays there on this device.
   - *Not covered.* Wayland and X11 have no portable equivalent without a prompt per session or a
     package, so a Linux agent refuses the request; `URLETC_TERM_CONTROL_FILE` makes one take it and
     write to a file, for `scripts/e2e-control.py`, and send two tones as its sound, for

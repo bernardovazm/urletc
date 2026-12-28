@@ -10,11 +10,14 @@ themselves; a press takes the pointer to the pixel it is over, also zoomed; butt
 keys go there and do nothing in the page, apart from a drag that began elsewhere and text on its way
 to the chat; a second device is told the computer is taken; the sharing
 page names who has the mouse and keyboard and takes them back, which holds for a minute; with asking
-on the request waits for `allow`; leaving frees the computer for the next request on the same
+on the request waits for `allow`; the bar is dragged to a corner; a computer that stands still for half
+a minute is controlled again once it goes on; leaving frees the computer for the next request on the same
 connection; and turning terminal access off ends it.
 """
 import json
+import os
 import re
+import signal
 import time
 from playwright.sync_api import sync_playwright
 from e2e_agent import CONNECT, MONITOR, Computer, check, page_of, poll, report, share
@@ -107,6 +110,45 @@ try:
         ana.wait_for_timeout(1300)
         check('pointer: a button held still keeps saying so', '' in lines(n), str(lines(n)))
         ana.mouse.up()
+
+        # --- the bar, out of the way ---
+        def corner(pg):
+            pg.wait_for_timeout(300)  # it slides
+            b, w = bar(pg).bounding_box(), tile(pg).bounding_box()
+            return (round(b['x'] - w['x']), round(w['x'] + w['width'] - b['x'] - b['width']), round(w['y'] + w['height'] - b['y'] - b['height']))
+        n = len(lines())
+        w = tile(ana).bounding_box()
+        ana.mouse.move(w['x'] + w['width'] / 2, w['y'] + 4)  # the strip that stays of it
+        ana.wait_for_timeout(400)
+        grip = bar(ana).locator('.dock-grip').bounding_box()
+        ana.mouse.move(grip['x'] + 5, grip['y'] + 8)
+        sent = len(lines())
+        ana.mouse.down()
+        ana.mouse.move(w['x'] + w['width'] * 0.75, w['y'] + w['height'] * 0.6, steps=6)
+        ana.mouse.move(w['x'] + w['width'] - 180, w['y'] + w['height'] - 30, steps=4)
+        ana.mouse.up()
+        there = corner(ana)
+        check('bar: dragged to a corner, it stays in it', there[1] <= 2 and there[2] <= 2 and there[0] > 100, str(there))
+        check('bar: and the drag does nothing on that computer', not any(r[1] for r in records(sent) if r[0] == 1), str(records(sent)))
+        bar(ana).locator('.dock-grip').focus()
+        ana.keyboard.press('ArrowUp')
+        ana.keyboard.press('ArrowLeft')
+        ana.keyboard.press('ArrowLeft')
+        there = corner(ana)
+        check('bar: the arrow keys on its grip move it too', there[0] <= 2 and there[2] > 100, str(there))
+        check('bar: and it is kept', ana.evaluate("localStorage.getItem('urletc-control-bar')") == 'top left' and not any(r[0] == 3 for r in records(n)), str(records(n)))
+        ana.mouse.click(*aim(ana, 0.5, 0.5))
+
+        # --- a computer that stands still, as one short of memory does, and goes on ---
+        os.killpg(desk.agent.pid, signal.SIGSTOP)
+        quiet = poll(lambda: said(ana) == 'desk is not answering. Control comes back when it does.', 45, ana)
+        os.killpg(desk.agent.pid, signal.SIGCONT)
+        t0 = time.time()
+        check('a computer that stands still is waited for', quiet, said(ana))
+        back = poll(lambda: said(ana) == 'You control desk', CONNECT, ana)
+        n = len(lines())
+        ana.mouse.move(*aim(ana, 0.3, 0.6))
+        check('and controlled again once it goes on, with nobody pressing anything', back and poll(lambda: moves(n) and near(moves(n)[-1], 0.3, 0.6), 5, ana), f'{time.time() - t0:.1f} s {said(ana)}')
 
         # --- the computer has one pair of hands ---
         hands = lambda: sharer.locator('.share-hands').inner_text()

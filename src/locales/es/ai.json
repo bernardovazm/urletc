@@ -268,5 +268,8 @@
   "A new chat starts with these, whichever AI answers. The AI adds what the next chats need and corrects what changed. They stay in this browser.": "Un chat nuevo empieza con esto, sea cual sea la IA que responda. La IA agrega lo que los próximos chats necesitan y corrige lo que cambió. Se queda en este navegador.",
   "Let the AI use and add to it": "Dejar que la IA la use y agregue notas",
   "To keep in mind, from earlier chats:": "Para tener en cuenta, de chats anteriores:",
-  "What earlier chats in this room kept for the next ones. Off, nothing is added either.": "Lo que chats anteriores de esta sala guardaron para los próximos. Apagado, tampoco se agrega nada."
+  "What earlier chats in this room kept for the next ones. Off, nothing is added either.": "Lo que chats anteriores de esta sala guardaron para los próximos. Apagado, tampoco se agrega nada.",
+  "{name} is not answering. Control comes back when it does.": "{name} no responde. El control vuelve cuando responda.",
+  "{name} stopped answering.": "{name} dejó de responder.",
+  "Move this bar: drag it, or press an arrow key": "Mover esta barra: arrástrala, o pulsa una flecha del teclado"
 }

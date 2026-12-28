@@ -2591,18 +2591,45 @@ video.tile {
   align-items: center;
   justify-content: center;
   gap: 0.35rem;
-  padding: 0.3rem 0.4rem 0.3rem 0.7rem;
+  padding: 0.3rem 0.4rem;
   background: var(--elev);
   border: 1px solid var(--border-strong);
   border-top: 0;
   border-radius: 0 0 var(--radius-sm) var(--radius-sm);
   font-size: 0.8rem;
-  touch-action: auto;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
   transition: transform 0.15s;
 }
+/* Where it was moved to (term/dock.ts). */
+.control-bar[data-dock^='bottom'] {
+  top: auto;
+  bottom: 0;
+  border-block: 1px solid var(--border-strong);
+  border-bottom: 0;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+.control-bar[data-dock$='left'] {
+  margin-inline: 0 auto;
+}
+.control-bar[data-dock$='right'] {
+  margin-inline: auto 0;
+}
+.control-bar.dragged {
+  cursor: grabbing;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+.dock-grip {
+  cursor: inherit;
+}
 /* A strip of it stays, to point at. */
-.control-bar.folded:not(:hover, :focus-within) {
+.control-bar.folded:not(:hover, :focus-within, .dragged) {
   transform: translateY(calc(-100% + 8px));
+}
+.control-bar[data-dock^='bottom'].folded:not(:hover, :focus-within, .dragged) {
+  transform: translateY(calc(100% - 8px));
 }
 .control-extra {
   display: contents;

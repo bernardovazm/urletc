@@ -11,6 +11,7 @@ import type { InputRecord, Monitor } from '../p2p/term-core.mjs'
 import { icon } from '../shell/icons'
 import { button, el, waitingText } from '../shell/ui'
 import { byeReason, dial, type Dial } from './dial'
+import { dock } from './dock'
 import { SCAN, videoPoint } from './input'
 import { watchShells, type ShellAgent } from './shells'
 
@@ -36,7 +37,8 @@ export interface Control {
 }
 
 const FIND_MS = 60_000
-const AGAIN_MS = 20_000 // how long a dropped connection is looked for again
+const AGAIN_MS = 20_000 // how long a dropped connection is looked for before it says so
+const BACK_MS = 300_000 // and after that: a computer short of memory can stand still for minutes
 const LOOK_MS = 12_000 // as the Shells list
 const ASK_WAIT = 125_000 // the agent waits ASK_MS (120 s) for an answer there
 const FOLD_MS = 2_500
@@ -133,8 +135,14 @@ export function startControl(o: ControlOptions): Control {
 
   function connect(id: string): void {
     const looking = () => say(again ? t('Reconnecting…') : t('Connecting to that computer…'))
+    const give = () => ended(mine.wrong ? t('Wrong password.') : again ? t('{name} stopped answering.', { name }) : notThere())
     looking()
-    wait(again ? AGAIN_MS : FIND_MS, () => ended(mine.wrong ? t('Wrong password.') : notThere()))
+    if (again)
+      wait(AGAIN_MS, () => {
+        if (!mine.wrong) say(t('{name} is not answering. Control comes back when it does.', { name }))
+        wait(BACK_MS, give)
+      })
+    else wait(FIND_MS, give)
     const mine = dial({
       code: o.code,
       agentId: id,
@@ -145,12 +153,12 @@ export function startControl(o: ControlOptions): Control {
         if (what === 'queue') say(t('Waiting for what this page already runs on that computer…'))
         else if (what === 'computer') {
           looking()
-          wait(FIND_MS, () => ended(mine.wrong ? t('Wrong password.') : notThere()))
+          wait(FIND_MS, give)
         }
       },
       async onOpen() {
         name = mine.name
-        wait(FIND_MS, () => ended(notThere()))
+        wait(FIND_MS, give)
         await mine.send(core.F.CONTROL, core.encodeJson({ op: 'start', name: o.as, screen: screen.mon, w: video.videoWidth, h: video.videoHeight }))
       },
       onFrame(type, payload) {
@@ -159,7 +167,7 @@ export function startControl(o: ControlOptions): Control {
           wait(ASK_WAIT, () => ended(t('Nobody at the computer allowed this device.')))
         } else if (type === core.F.STATE) {
           looking()
-          wait(FIND_MS, () => ended(notThere()))
+          wait(FIND_MS, give)
         } else if (type === core.F.BYE) ended(byeReason(payload) || t('The other side ended the session.'))
         else if (type === core.F.CONTROL) heard(core.decodeJson(payload))
       },
@@ -532,6 +540,7 @@ export function startControl(o: ControlOptions): Control {
   bar.addEventListener('focusin', unfold)
   // Not for the tile's own keys, or a double click on the bar.
   bar.addEventListener('dblclick', (e) => e.stopPropagation())
+  dock(bar, wrap, 'urletc-control-bar')
   wrap.append(bar)
   syncFs()
   begin()

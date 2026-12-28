@@ -1091,7 +1091,8 @@ tiers that all derive the room name client-side (implemented in `src/p2p/discove
    receives clipboard auto-share, and with code rooms, local media. Anyone can send a
    `#/pair` link, so one that would replace a secret the device already holds asks first;
    a fresh install takes it without a question.
-4. **Presence list ("Online now"), which shows who is online and nothing else.** One fixed
+4. **Presence list ("Public list"), which shows who joined it and nothing else.** Named for what it
+   is: as "Online now" it read as everybody there is, and whoever was missing as offline. One fixed
    room, `H("global|v1")`, that every opted-in device joins (`presenceRoom()`). It answers
    "who else is using this right now" without a shared secret, a shared IP or a code.
    - *Presence-only, enforced at the session layer:* the session is created with
@@ -2073,7 +2074,7 @@ tool, game or history. There is one message box and one feed, for whoever is con
   panel, where one press connects them again. Whoever left while disconnected stays there, and so does
   whoever has a private conversation here and is in no room with this device. It says who was
   disconnected "by them": that has no button to undo it, since the choice is theirs, but a message can
-  wait for it. The online list connects nobody; there the same button ignores a person's invitations,
+  wait for it. The public list connects nobody; there the same button ignores a person's invitations,
   which changes nothing of who is connected.
 - **Only with some.** "Talk only with" on a row, or under a message that came in private, connects that
   person alone, and Connect on another row adds one more. A strip over the box names them and has the
@@ -2109,7 +2110,7 @@ tool, game or history. There is one message box and one feed, for whoever is con
   disconnects nobody.
 - **Who.** A conversation belongs to an identity key, never to a name; another key under a name
   already here says so over the box and on the card of a call. People nearby can be written to and sent
-  files, as they can in the room's box, but not called, heard or shown anything; the online list
+  files, as they can in the room's box, but not called, heard or shown anything; the public list
   neither. A stage view takes none: what rings there rings on somebody's broadcast.
 - **Wire.** Everything goes inside the sealed channel of each pair (5.3): `dm` and its receipt
   `dok`, `call` with one of the words in `src/core/call-ops.ts`, and `file` with `direct`. One to
@@ -2374,8 +2375,9 @@ tool, game or history. There is one message box and one feed, for whoever is con
   joined, the feed says why, and the requested code room is joined once a relay is saved.
   Off, which is the default, every peer receives this device's server-reflexive candidates.
 - **Go offline (Rooms off):** for using the tools alone, in every tab of the device. It is a
-  Tools entry that can be pinned to the top bar, a switch at the top of the roster that the
-  status chip opens (the chip reads "Offline" meanwhile), and the last checkbox in Connect
+  Tools entry that can be pinned to the top bar, a button at the head of the roster that the
+  status chip opens (the chip reads "Offline" meanwhile), and the last checkbox in Connect. The
+  button is an icon beside others, so it takes a second press while something is live or in a call
   (BroadcastChannel `wt-rooms`). No room is joined and no relay, STUN or presence server is
   contacted, at boot or after. Switched on a running page, it leaves every room, closes the
   rendezvous sockets with reconnection held and closes every peer connection, since Trystero

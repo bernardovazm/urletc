@@ -561,6 +561,9 @@ def calls(browser):
     write(me, 'psst again')
     covered = lambda pg: cards(pg, 'A private message').count() > 0 and 'psst again' not in pg.locator('.feed').first.inner_text()
     check('a screen shared in one tab covers what comes in all', poll(lambda: covered(ana) and covered(tab), 20, ana), notes(ana) + notes(tab))
+    ana.locator('.sidebar button.offline-toggle').click()
+    ana.wait_for_timeout(800)
+    check('going offline in the other tab asks before it ends the call', 'the call' in ana.locator('#toasts').inner_text() and live(tab).is_visible(), ana.locator('#toasts').inner_text())
     tab.close()
     check('the tab closed, the call is over', poll(lambda: not live(me).is_visible(), 30, me))
 
@@ -817,7 +820,7 @@ def slips(browser):
 
 
 def late(browser):
-    """Two people, one of whom comes back still disconnected, and a stranger of the online list."""
+    """Two people, one of whom comes back still disconnected, and a stranger of the public list."""
     global code
     code = 'e2' + ''.join(random.choice('23456789abcdefghjkmnpqrstuvwxyz') for _ in range(8))
     me, ana = person(browser, 'moss'), person(browser, 'ana')
@@ -865,7 +868,7 @@ def late(browser):
         x.locator('input.presence-chk').check()
     stranger = me.locator('.peer', has=me.locator('button.cut[title^="Ignore"]')).first
     listed = poll(lambda: stranger.count() == 1, CONNECT, me)
-    check('a stranger is on the online list', listed, me.locator('.sidebar').inner_text())
+    check('a stranger is on the public list', listed, me.locator('.sidebar').inner_text())
     if listed:
         only(me, 'cid')
         stranger.locator('button.cut').click()

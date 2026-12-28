@@ -348,7 +348,7 @@ const tool: ToolModule = {
         el('label', { class: 'row small' }, [
           prChk,
           el('span', {
-            text: t('Online list. See everyone else using the app right now, and let them see you. Presence only: no messages, files or media travel over it.'),
+            text: t('Public list. Be seen by anyone else who joined it, and see them. Presence only: no messages, files or media travel over it.'),
           }),
         ]),
         el('div', { class: 'group-label', text: t('Microphone') }),
@@ -455,7 +455,7 @@ const tool: ToolModule = {
     }
     await render()
     // Controls another surface also changes follow its event while both are open: auto-OCR
-    // (the Clipboard card's checkbox), the online list (Connect, an invitation's ?p=1) and
+    // (the Clipboard card's checkbox), the public list (Connect, an invitation's ?p=1) and
     // covering (Show on a covered tile). Each is looked up rather than captured, because
     // render() replaces it.
     const follow = <T extends Element>(event: string, sel: string, set: (node: T, v: unknown) => void) => {

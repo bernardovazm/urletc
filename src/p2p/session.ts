@@ -12,7 +12,7 @@
 //
 // A fourth stream, 'inv', exists only on presenceOnly sessions and carries only a join
 // code, sealed over the same per-peer ratchet. It is the upgrade path from a peer visible
-// in the online list to one you can message, by handing you a room to join. Receiving an
+// in the public list to one you can message, by handing you a room to join. Receiving an
 // invite never joins anything (see onInvite).
 //
 // A fifth stream, 'hist', exists only on sessions opened with allowHistory (never
@@ -711,7 +711,7 @@ export interface SessionEvents {
   /**
    * A peer on the presence tier signalled on the invite channel. An `offer` is a request,
    * never an instruction, so the handler must present it and wait for a click. Auto-joining
-   * would let anyone in the online list pull the user into a room they control, the same
+   * would let anyone in the public list pull the user into a room they control, the same
    * hole already closed on the chat-code path.
    */
   onInvite?: (sig: InviteSignal) => void
@@ -736,7 +736,7 @@ export interface SessionEvents {
 
 export interface RoomSession {
   selfId: string
-  /** The online list's session: roster only, carries no content (see joinRoomSession). */
+  /** The public list's session: roster only, carries no content (see joinRoomSession). */
   presenceOnly: boolean
   selfDeviceId: string
   peerCount(): number
@@ -1019,7 +1019,7 @@ export async function joinRoomSession(opts: {
       // single connection per (app id, peer) across all rooms of that app id and routes its
       // renegotiation through one of them, dropping the offer or answer when the peer is not
       // active in that room. Two devices in a code room that also met in another room
-      // (nearby on one network, or both on the online list) shared one connection, and a
+      // (nearby on one network, or both on the public list) shared one connection, and a
       // screen share could leave the sender waiting on an answer that never came: a tile
       // with no frames for that viewer while the rest of the room watched. The shared
       // connection also delivered one room's tracks to every room it served.
@@ -1340,7 +1340,7 @@ export async function joinRoomSession(opts: {
   const relayReadAt = new WeakMap<RTCPeerConnection, number>()
   /** Refresh one peer's relay marker, at most every RELAY_STATS_EVERY per connection. */
   function noteRelay(peerId: string, pc: RTCPeerConnection): void {
-    if (opts.presenceOnly) return // the online list carries nothing, so no marker
+    if (opts.presenceOnly) return // the public list carries nothing, so no marker
     const now = Date.now()
     if (now - (relayReadAt.get(pc) ?? 0) < RELAY_STATS_EVERY) return
     relayReadAt.set(pc, now)

@@ -29,7 +29,7 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
 - Dictation (`#/dictate`): a page of its own that keeps listening through pauses, takes
   spoken punctuation and autosaves notes; the browser's recognizer or Whisper on the device.
 - Discovery: same network, a join code for anyone anywhere, or permanent pairing of your
-  own devices; the online presence list is opt-in.
+  own devices; the public list is opt-in.
 - End-to-end encryption: text and files use a per-session ratchet (forward secrecy);
   audio, video and screen use the browser's DTLS-SRTP.
 - Private: talk only with the people you choose, or disconnect one. Nothing passes between you and

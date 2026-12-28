@@ -2828,6 +2828,7 @@ button.badge.off {
   gap: 0.4rem;
 }
 button.offline-toggle.on {
+  color: var(--warn);
   border-color: var(--border-strong);
   background: var(--surface-2);
 }

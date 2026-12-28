@@ -307,7 +307,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // syncCodeUrl runs from the deep-link router, which dispatches long before the presence
   // bootstrap further down would have initialised it.
   let presenceWanted = false
-  /** Switch the online list, from Connect or an invitation. Settings writes the same key and
+  /** Switch the public list, from Connect or an invitation. Settings writes the same key and
    *  sends the same event, and the handler below (wt:presence) does the joining. */
   const setPresence = (on: boolean) => {
     void setItem('presence-on', on)
@@ -351,7 +351,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const invitedToPresence = !!mountJoin && joinFlags(mountJoin[2]).presence
   // The code room a "private" link named. Video from that room's code tier then shows without
   // a cover (needsCover), the way a call shows its video to whoever was invited to it. Only
-  // that tier of that one room: nearby, the online list and any other room keep the cover.
+  // that tier of that one room: nearby, the public list and any other room keep the cover.
   // It lives in the address bar, written from this state like p=1, so a reload keeps it and
   // the room link copied here passes it on.
   let privateCode = mountJoin && joinFlags(mountJoin[2]).private ? normalizeJoinCode(mountJoin[1]) : ''
@@ -373,7 +373,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const boxFor = (): readonly Who[] => direct?.to() ?? boxWasFor
   // Those it was disconnected from one by one, by identity key, which nobody chooses. For this tab, over
   // a reload too. A room is joined and not peered, so the connection itself stays: nothing passes over it.
-  /** `ignored` on the online list alone; `rooms`, the code rooms they were met in. */
+  /** `ignored` on the public list alone; `rooms`, the code rooms they were met in. */
   type Apart = Who & { ignored?: boolean; rooms?: string[] }
   const apart = new Map<string, Apart>((stageView || logView ? [] : kept('cut')).map((w) => [w.key, w]))
   // Whoever else was here while it was connected to some alone. Disconnecting the last of those leaves
@@ -383,7 +383,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** By key, and with only some connected their page has to take what is private: a stage view goes by
    *  the same key as the page of whoever broadcasts it. */
   const linkTo = (p: RosterPeer): PeerLink => (cutKey(p.pubKeyHex) || (boxFor().length && !p.direct) ? 'cut' : boxFor().length ? 'few' : 'all')
-  /** By either side. The online list connects nobody, so there it is who was put apart by name. */
+  /** By either side. The public list connects nobody, so there it is who was put apart by name. */
   const isCut = (p: RosterPeer, tier: Tier) => (tier === 'presence' ? apart.has(p.pubKeyHex) : p.link === 'cut' || linkTo(p) === 'cut')
   /** In a room with this device and not connected to it, once each. */
   const cutPeers = () => {
@@ -426,7 +426,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     return out
   }
-  /** Peers a message can actually reach. The presence tier is left out: the online list
+  /** Peers a message can actually reach. The presence tier is left out: the public list
    *  carries no content, so composing while only presence peers are connected must still
    *  queue to the outbox. */
   const reachableCount = () => mergedPeers().filter((x) => x.peer.ready && BROADCAST_TIERS.includes(x.tier)).length
@@ -1425,24 +1425,39 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // checkbox inside Connect only. One press leaves every room and closes every connection
   // (setOffline); the same button brings them back.
   const OFFLINE_ENTRY = 'offline'
-  // "Reconnect" rather than "Go online" when offline: joining the online list (Connect or
+  // "Reconnect" rather than "Go online" when offline: joining the public list (Connect or
   // Settings) is a different thing.
   const offlineLabel = () => (offline ? tr('Reconnect') : tr('Go offline'))
   const offlineTitle = () =>
     offline
-      ? tr('Rejoin your rooms: paired devices, nearby, the online list if it is on, and your code room')
+      ? tr('Rejoin your rooms: paired devices, nearby, the public list if it is on, and your code room')
       : tr('Connect to no one: leave every room and close every connection. Tools keep working.')
-  const offlineBtn = button(tr('Go offline'), () => void setOffline(!offline), 'ghost tool-pin offline-toggle', '')
+  // An icon beside others is easily pressed by mistake: with something live, or a call on, it takes two.
+  let offlineArmed = 0
+  /** False when it asks for a second press. */
+  const pressOffline = (): boolean => {
+    // Rooms go off in every tab of this browser, so what another one has on ends too.
+    const what = offline ? '' : listOf([...liveKinds(), ...(screenElsewhere && !localScreens().length ? [tr('your screen')] : []), ...(inPrivate() ? [tr('the call')] : [])])
+    if (what && Date.now() - offlineArmed > 4000) {
+      offlineArmed = Date.now()
+      toast(tr('Press again to go offline: this ends {what}.', { what }), 4000)
+      return false
+    }
+    offlineArmed = 0
+    void setOffline(!offline)
+    return true
+  }
+  const offlineBtn = button(icon(Power), pressOffline, 'icon tool-pin offline-toggle', offlineTitle())
   offlineBtn.dataset.tool = OFFLINE_ENTRY
-  // In the roster, the same switch as a checkbox under the name.
-  const sideOffline = el('input', { type: 'checkbox', class: 'offline-toggle' }) as HTMLInputElement
-  sideOffline.addEventListener('change', () => void setOffline(sideOffline.checked))
+  // The same switch at the head of the roster.
+  const sideOffline = button(icon(Power), pressOffline, 'icon sm offline-toggle', offlineTitle())
+  for (const b of [offlineBtn, sideOffline]) b.addEventListener('keydown', (e) => e.repeat && e.key === 'Enter' && e.preventDefault())
   function syncOfflineControls(): void {
-    offlineBtn.textContent = offlineLabel()
-    offlineBtn.title = offlineTitle()
-    offlineBtn.setAttribute('aria-pressed', String(offline))
-    offlineBtn.classList.toggle('on', offline)
-    sideOffline.checked = offline
+    for (const b of [offlineBtn, sideOffline]) {
+      b.title = offlineTitle()
+      b.setAttribute('aria-label', offlineLabel())
+      b.classList.toggle('on', offline)
+    }
   }
 
   /** Longer form for the states one word does not explain. */
@@ -1496,7 +1511,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // Say something only when there is something to say. Searching/idle states
     // ("looking for devices...") add noise without information, so the chip hides.
     // Connected and visible are counted apart, because one number covering both reads as a
-    // count of connections when the online list carries no traffic. Failures come from
+    // count of connections when the public list carries no traffic. Failures come from
     // `failures` rather than from rows, because a connection that never came up has no row.
     const n = rowsSaying('connected')
     const seen = rowsSaying('visible')
@@ -1540,19 +1555,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     personal: () => tr('My devices'),
     nearby: () => tr('Nearby'),
     code: () => (memberRoom && codeLabel === memberRoom.code ? tr('Persistent room') : codeLabel ? tr('Code {code}', { code: codeLabel.toUpperCase() }) : tr('By code')),
-    presence: () => tr('Online now'),
+    presence: () => tr('Public list'),
   }
   const TIER_EMPTY: Record<Tier, string> = {
     personal: tr('None yet. Open Connect to pair a device.'),
     nearby: tr('No one else on this network.'),
     code: tr('Waiting for someone with the code...'),
-    presence: tr('No one else online right now.'),
+    presence: tr('No one else has joined it.'),
   }
   /** A line under a group summary saying what the group is, where the rows alone do not
    *  say it. Presence needs it: the rows look like connections while every one of them is a
    *  stranger you may ask to connect. */
   const TIER_NOTE: Partial<Record<Tier, () => (string | Node)[]>> = {
-    presence: () => [tr('Everyone running urletc now. Visible only: press '), namedIcon(LinkIcon, tr('Connect')), tr(' on a row to connect before you can message.')],
+    presence: () => [
+      tr('People who chose to be seen by anyone with urletc open. Others can be online too. Press '),
+      namedIcon(LinkIcon, tr('Connect')),
+      tr(' on a row to connect before you can message.'),
+    ],
   }
 
   /** How a peer is addressed in a control's accessible name. Every row renders the same
@@ -1573,9 +1592,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   /** What somebody connected now would get at once, '' for nothing. */
-  const liveNow = (): string => {
+  const liveKinds = (): string[] => {
     const on = (kind: 'audio' | 'video') => localTracksOf(kind).some((x) => x.enabled && x.readyState === 'live')
-    const what = [...(on('audio') ? [tr('your voice')] : []), ...(on('video') ? [tr('your camera')] : []), ...(localScreens().length ? [tr('your screen')] : [])]
+    return [...(on('audio') ? [tr('your voice')] : []), ...(on('video') ? [tr('your camera')] : []), ...(localScreens().length ? [tr('your screen')] : [])]
+  }
+  const liveNow = (): string => {
+    const what = liveKinds()
     return what.length ? listOf(what) : ''
   }
   // Connecting somebody while something is live takes two presses: a stray one would show it to them.
@@ -1622,7 +1644,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (only.length) withDirect((d) => d.pick([]))
     else relink()
   }
-  /** The online list connects nobody: there it is their invitations that stay out. */
+  /** The public list connects nobody: there it is their invitations that stay out. */
   const ignore = ({ pubKeyHex: key, name, deviceId }: RosterPeer) => {
     apart.set(key, { key, name, deviceId, ignored: true })
     cutOpen = true
@@ -1847,7 +1869,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (e.repeat && e.key === 'Enter' && (e.target as Element).matches('button')) e.preventDefault()
   })
   const roomsOnButton = (then?: () => unknown) =>
-    button(tr('Turn rooms on'), () => void setOffline(false).then(then), 'ghost small', tr('Join your own devices, nearby, the online list if it is on, and your code room again'))
+    button(tr('Turn rooms on'), () => void setOffline(false).then(then), 'ghost small', tr('Join your own devices, nearby, the public list if it is on, and your code room again'))
   const renderRosterRows = () => {
     peersBox.replaceChildren()
     soundSyncs.clear()
@@ -4649,8 +4671,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         const b = button(
           [icon(Power), offlineLabel()],
           () => {
-            closeLauncher()
-            void setOffline(!offline)
+            if (pressOffline()) closeLauncher()
           },
           'ghost tool-open',
           offlineTitle(),
@@ -5818,7 +5839,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  and the view-only #/stage/<code> route are left exactly as the visitor typed them,
    *  and since nothing in the app navigates by hash, "own" is decided per write.
    *
-   *  The flags ride along from our own state: `p=1` when this device is on the online list,
+   *  The flags ride along from our own state: `p=1` when this device is on the public list,
    *  so copying the address bar propagates that opt-in as a question, and `private` while
    *  the room open is the one a private link named. Declining an inbound p=1 sticks: the
    *  next write drops it. */
@@ -6119,7 +6140,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   /**
    * Render an inbound invite. It NEVER joins on its own. An invite is a request, and any
-   * peer who can see the online list can send one, so acting on it without a click would
+   * peer who can see the public list can send one, so acting on it without a click would
    * let a stranger move this device into a room they control (and `code` is a media tier).
    * The prompt names them by key fingerprint, which they cannot spoof, and demotes the
    * name they claim.
@@ -6134,7 +6155,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       () => {
         dismissInvite(sig.peerId)
         // joinTier republishes every live source into a code room. That suits a code you
-        // chose, but this room belongs to a stranger from the online list, so live sources
+        // chose, but this room belongs to a stranger from the public list, so live sources
         // stop before the switch instead of following it.
         if (stopMedia()) sys(tr('Stopped sharing before joining their room.'))
         void setCode(sig.code).then((ok) => {
@@ -6325,18 +6346,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     startWho.append(chip(tr('name'), name), room)
   }
 
-  /** The online list switch for Connect, beside the other ways to reach people. Connect
+  /** The public list switch for Connect, beside the other ways to reach people. Connect
    *  leaves it out while rooms are off, when the switch alone is shown. */
   const presenceBlock = (): HTMLElement[] => {
     const chk = el('input', { type: 'checkbox', class: 'presence-chk' }) as HTMLInputElement
     chk.checked = presenceWanted
     chk.addEventListener('change', () => setPresence(chk.checked))
     return [
-      el('div', { class: 'group-label', text: tr('Online list') }),
+      el('div', { class: 'group-label', text: tr('Public list') }),
       el('label', { class: 'row small' }, [
         chk,
         el('span', {
-          text: tr('Online list. See everyone else using the app right now, and let them see you. Presence only: no messages, files or media travel over it.'),
+          text: tr('Public list. Be seen by anyone else who joined it, and see them. Presence only: no messages, files or media travel over it.'),
         }),
       ]),
     ]
@@ -6392,7 +6413,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   // ---------- connect modal ----------
   async function openConnect(returnTo?: HTMLElement) {
-    // The online list switch here and the one in Settings write the same key and send the
+    // The public list switch here and the one in Settings write the same key and send the
     // same event; this one follows the event while the dialog is open.
     const { box: content, close } = openModal(tr('Connect'), {
       cls: 'modal stack',
@@ -6421,7 +6442,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           offChk,
           el('span', {
             text: tr(
-              'Go offline: stay unreachable and use the tools alone. Nothing connects to your devices, nearby, the online list or a code room, and no relay or discovery server is contacted, until you switch this back.',
+              'Go offline: stay unreachable and use the tools alone. Nothing connects to your devices, nearby, the public list or a code room, and no relay or discovery server is contacted, until you switch this back.',
             ),
           }),
         ])
@@ -6926,12 +6947,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     ),
   )
 
-  // Above the roster: the name it shows for you, and the one switch that empties it. The
-  // online list is opted into in Connect or Settings, or from an invitation; a second switch
-  // here read as the opposite of Go offline.
+  // Above the roster: the name it shows for you. The public list is opted into in Connect or
+  // Settings, or from an invitation; a switch here read as the opposite of Go offline.
   const sideTools = el('div', { class: 'stack pad-x own' }, [
     el('label', { class: 'start-field own-name', title: tr('Type over it to change it') }, [el('span', { text: tr('name') }), nameField(''), icon(Pencil, 'xs')]),
-    ...(p2pReady ? [el('label', { class: 'row small', title: tr('Connect to no one and use the tools alone') }, [sideOffline, el('span', { text: tr('Go offline') })])] : []),
   ])
 
   // ---------- AI chat (src/shell/ai, ARCHITECTURE 4.6) ----------
@@ -6948,7 +6967,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const askedHere = (msg: HTMLElement) => ['', ownDeviceId()].includes(msg.dataset.asked ?? '-')
   /** Who got a question asked on this page, by its id. */
   const reached = new Map<string, string[]>()
-  const AI_TIER: Record<Tier, string> = { personal: 'Your paired devices', code: 'In the code room', nearby: 'Nearby, on the same network', presence: 'On the online list' }
+  const AI_TIER: Record<Tier, string> = { personal: 'Your paired devices', code: 'In the code room', nearby: 'Nearby, on the same network', presence: 'On the public list' }
   const aiHost: AiHost = {
     feed: () => {
       const out: FeedItem[] = []
@@ -7177,7 +7196,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   // Sidebar is collapsible (and an overlay drawer on small screens). Auto-share stays in
   // the Connect modal because it only concerns paired devices; the sidebar carries the
-  // roster plus the two controls above it, collapsed by default everywhere (the people
+  // roster and the name above it, collapsed by default everywhere (the people
   // button opens it).
   void readSites()
   // The conversations of before show in the people panel, and what waits in them goes.
@@ -7189,15 +7208,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     void setItem('sidebar-open', v)
     applySidebar()
   }
+  // On the way back where rooms are off, and otherwise on no button that a second press would set off.
+  const sideTitle = el('h4', { text: tr('Devices & people'), tabindex: '-1' })
   statusChip.addEventListener('click', () => {
     setSidebarOpen(true)
-    sideOffline.focus()
+    ;(offline ? sideOffline : sideTitle).focus()
   })
   const refreshBtn = button(icon(RefreshCw), () => void refreshRooms(), 'icon sm refresh-rooms', tr('Find everyone again: rejoin every room'))
   const sidebar = el('aside', { class: 'sidebar', 'aria-label': tr('Devices & people') }, [
     el('div', { class: 'side-head' }, [
-      el('h4', { text: tr('Devices & people') }),
+      sideTitle,
       el('span', { class: 'spacer' }),
+      ...(p2pReady ? [sideOffline] : []),
       refreshBtn,
       button(icon(PanelRightClose), () => setSidebarOpen(false), 'icon sm', tr('Hide this panel')),
     ]),
@@ -7402,7 +7424,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     // #/join/<code> is the "Copy invite link" target: the recipient lands already
     // connected to the sender's code room, zero typing. A "p=1" flag says the sender is on
-    // the online list; it is captured at mount (invitedToPresence) and asked about, never
+    // the public list; it is captured at mount (invitedToPresence) and asked about, never
     // applied here. "private" is applied: it only decides how that room's video is shown.
     const j = JOIN_PATH.exec(path)
     if (j && p2pReady) {

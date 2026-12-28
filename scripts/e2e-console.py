@@ -1822,13 +1822,13 @@ with sync_playwright() as p:
         check('invite link auto-joins the room', False, chip3)
     pg3.close()
 
-    # --- 13i2. online-list invite (?p=1): a question that survives a reload ---
-    # A "?p=1" invite link says the sender is on the online list. Joining it makes a device
+    # --- 13i2. public-list invite (?p=1): a question that survives a reload ---
+    # A "?p=1" invite link says the sender is on the public list. Joining it makes a device
     # visible to every other user, so the link may only ask. The first syncCodeUrl() rewrites
     # the address bar from this device's own state and drops the flag, so the pending question
     # has to be stored: without that, a reload throws the invitation away in silence.
     def presence_box(pg):
-        # The online list is switched in Settings. Its card opens from Tools, which leaves the
+        # The public list is switched in Settings. Its card opens from Tools, which leaves the
         # address bar, and so the #/join link under test, as it is.
         box = pg.locator('details.card[data-tool="settings"] input.presence-chk')
         if box.count() == 0:
@@ -1848,17 +1848,17 @@ with sync_playwright() as p:
         ppg.wait_for_selector('.presence-offer', timeout=15000)
     except Exception:
         pass
-    check('?p=1 asks whether to join the online list', ppg.locator('.presence-offer').count() == 1)
-    check('?p=1 does not join the online list on its own', not presence_box(ppg).is_checked())
+    check('?p=1 asks whether to join the public list', ppg.locator('.presence-offer').count() == 1)
+    check('?p=1 does not join the public list on its own', not presence_box(ppg).is_checked())
     ppg.reload()
     ppg.wait_for_selector('.composer', timeout=20000)
     try:
         ppg.wait_for_selector('.presence-offer', timeout=15000)
     except Exception:
         pass
-    check('the online-list invite is re-offered after a reload',
+    check('the public-list invite is re-offered after a reload',
           ppg.locator('.presence-offer').count() == 1, ppg.evaluate('location.hash'))
-    check('the re-offered invite still has not joined the online list', not presence_box(ppg).is_checked())
+    check('the re-offered invite still has not joined the public list', not presence_box(ppg).is_checked())
     # The chromeless stage route returns before the presence bootstrap, so an OBS browser
     # source neither raises the question nor spends one of the offers behind it. Its own
     # page, because a goto that only changes the hash never remounts, and the chromeless
@@ -1870,7 +1870,7 @@ with sync_playwright() as p:
     spg.wait_for_timeout(1500)
     check('the stage route entered chromeless mode',
           spg.evaluate("document.documentElement.classList.contains('stage-view')"))
-    check('the stage route never offers the online list', spg.locator('.presence-offer').count() == 0)
+    check('the stage route never offers the public list', spg.locator('.presence-offer').count() == 0)
     spg.close()
     # A page opened at the plain #/join URL: nothing in this address bar says "?p=1", so an
     # offer here can only have come out of storage. syncCodeUrl strips the flag on its own
@@ -1887,16 +1887,16 @@ with sync_playwright() as p:
     check('the pending invite is offered on a URL that never carried ?p=1',
           ppg.locator('.presence-offer').count() == 1, ppg.evaluate('location.hash'))
     _accept = ppg.locator('.presence-offer button', has_text='Turn it on')
-    check('the online-list invite can be accepted', _accept.count() == 1)
+    check('the public-list invite can be accepted', _accept.count() == 1)
     if _accept.count():
         _accept.click()
         ppg.wait_for_timeout(500)
-        check('accepting the invite turns the online list on', presence_box(ppg).is_checked())
+        check('accepting the invite turns the public list on', presence_box(ppg).is_checked())
         ppg.reload()
         ppg.wait_for_selector('.composer', timeout=20000)
         ppg.wait_for_timeout(2500)
         check('an accepted invite is not offered again', ppg.locator('.presence-offer').count() == 0)
-        check('an accepted invite leaves the online list on', presence_box(ppg).is_checked())
+        check('an accepted invite leaves the public list on', presence_box(ppg).is_checked())
     pctx.close()
 
     # Declining is final too: the question is recorded as closed, so no reload re-asks.
@@ -1909,7 +1909,7 @@ with sync_playwright() as p:
     except Exception:
         pass
     _declined = dpg.locator('.presence-offer button', has_text='Not now')
-    check('the online-list invite can be declined', _declined.count() == 1)
+    check('the public-list invite can be declined', _declined.count() == 1)
     if _declined.count():
         _declined.click()
         dpg.wait_for_timeout(300)
@@ -1917,7 +1917,7 @@ with sync_playwright() as p:
         dpg.wait_for_selector('.composer', timeout=20000)
         dpg.wait_for_timeout(2500)
         check('a declined invite is not offered again', dpg.locator('.presence-offer').count() == 0)
-        check('declining leaves the online list off', not presence_box(dpg).is_checked())
+        check('declining leaves the public list off', not presence_box(dpg).is_checked())
     dctx.close()
 
     # Ignoring it is bounded: the invite is raised a fixed number of times and then drops, so
@@ -2142,15 +2142,15 @@ with sync_playwright() as p:
     check('settings: by default OCR reads and never copies',
           st.locator('select.ocr-select').input_value() == 'show', st.locator('select.ocr-select').input_value())
     check('settings: captions toggle present', st.locator('input[type=checkbox]').count() >= 1)
-    # The presence ("online list") tier announces you to everyone else, so unlike nearby
+    # The presence ("public list") tier announces you to everyone else, so unlike nearby
     # it must be opt-in, start off, and NEVER carry traffic.
-    pr = st.locator('label', has_text='Online list').locator('input[type=checkbox]')
-    check('settings: online-list toggle present', pr.count() == 1)
-    check('settings: online list is opt-in (off by default)', not pr.is_checked())
-    check('settings: online list is described as presence-only',
-          'no messages, files or media' in st.locator('label', has_text='Online list').inner_text().lower())
-    check('roster shows no online-list group while opted out',
-          page.locator('.pgroup summary', has_text='Online now').count() == 0)
+    pr = st.locator('label', has_text='Public list').locator('input[type=checkbox]')
+    check('settings: public-list toggle present', pr.count() == 1)
+    check('settings: public list is opt-in (off by default)', not pr.is_checked())
+    check('settings: public list is described as presence-only',
+          'no messages, files or media' in st.locator('label', has_text='Public list').inner_text().lower())
+    check('roster shows no public-list group while opted out',
+          page.locator('.pgroup summary', has_text='Public list').count() == 0)
     st.locator('select.ocr-select').select_option('off')
     page.wait_for_timeout(300)
     page.evaluate("location.hash = '#/t/base64'")
@@ -2171,7 +2171,7 @@ with sync_playwright() as p:
     st2.locator('select.ocr-select').select_option('show')  # restore the default for reruns
     page.wait_for_timeout(200)
 
-    # --- 13m2. Connect's online list, top-bar icons and the tile's bottom bar ---
+    # --- 13m2. Connect's public list, top-bar icons and the tile's bottom bar ---
     # A fresh context so the presence toggles below cannot seed peers into the driven page.
     ax_ctx = browser.new_context(permissions=['camera', 'microphone'])
     ax = ax_ctx.new_page()
@@ -2187,7 +2187,7 @@ with sync_playwright() as p:
     ax.wait_for_selector('.modal .group-label:has-text("Nearby")', timeout=5000)
     ax.wait_for_selector('.modal input.presence-chk', timeout=5000)
     conn_chk = ax.locator('.modal input.presence-chk').first
-    check('Connect carries the online list switch with the presence-only explanation',
+    check('Connect carries the public list switch with the presence-only explanation',
           conn_chk.count() == 1
           and 'no messages, files or media' in ax.locator('.modal label:has(input.presence-chk)').first.inner_text().lower())
     conn_chk.check()
@@ -5367,12 +5367,12 @@ with sync_playwright() as p:
     pctx_r.close()
 
     # Rejoin during a leave: Trystero returns the same room object for a roomId until its
-    # leave has finished (a leave frame, then 99 ms), so turning the online list off and on
+    # leave has finished (a leave frame, then 99 ms), so turning the public list off and on
     # in one go used to attach the new session to a room that then destroyed its peers and
     # stopped announcing. Both devices must see each other again afterwards. Nearby is off
-    # on both, since a device reachable there is listed under Nearby instead of Online now.
+    # on both, since a device reachable there is listed under Nearby instead of Public list.
     PRESENCE_ROW = ("n => { const g = [...document.querySelectorAll('details.pgroup')]"
-                    ".find(d => (d.querySelector('summary')?.textContent || '').startsWith('Online now'));"
+                    ".find(d => (d.querySelector('summary')?.textContent || '').startsWith('Public list'));"
                     " const r = g && [...g.querySelectorAll('.peer')].find(x => (x.querySelector('.claimed')?.textContent || '').trim() === n);"
                     " return r ? r.querySelector('.dot').getAttribute('aria-label') : null }")
     rctx_a = browser.new_context()
@@ -5390,12 +5390,12 @@ with sync_playwright() as p:
     name_b = rj_b.locator('input[aria-label="This device name"]').first.input_value()
     rj_met = poll(lambda: rj_a.evaluate(PRESENCE_ROW, name_b) == 'visible'
                   and rj_b.evaluate(PRESENCE_ROW, name_a) == 'visible', 150)
-    check('two devices on the online list see each other', bool(rj_met),
+    check('two devices on the public list see each other', bool(rj_met),
           f'A sees {rj_a.evaluate(PRESENCE_ROW, name_b)!r}, B sees {rj_b.evaluate(PRESENCE_ROW, name_a)!r}')
     if rj_met:
         # Off and on in one task: two real clicks on the switch, well inside the leave.
         presence_box(rj_a).evaluate('el => { el.click(); el.click() }')
-        check('the online-list switch is back on after the flip', presence_box(rj_a).is_checked())
+        check('the public-list switch is back on after the flip', presence_box(rj_a).is_checked())
         rj_back = poll(lambda: rj_a.evaluate(PRESENCE_ROW, name_b) == 'visible'
                        and rj_b.evaluate(PRESENCE_ROW, name_a) == 'visible', 60)
         check('after an off-and-on flip both devices list each other again, none stuck connecting', bool(rj_back),
@@ -5989,7 +5989,7 @@ with sync_playwright() as p:
           bool(poll(lambda: iv_b.locator('.tiles .stage-tile.kind-cam').count() == 1, 15)))
     iv_name_b = iv_b.locator('.sidebar input[aria-label="This device name"]').input_value()
     iv_row = iv_a.locator('.sidebar .peer', has_text=iv_name_b).locator('button[title^="Connect to "]')
-    check('the inviter finds the invitee in the online list', bool(poll(lambda: iv_row.count() == 1, 150)),
+    check('the inviter finds the invitee in the public list', bool(poll(lambda: iv_row.count() == 1, 150)),
           iv_a.locator('.sidebar').inner_text()[:240])
     if iv_row.count() == 1:
         iv_row.click()
@@ -8021,7 +8021,7 @@ with sync_playwright() as p:
           bool(lg_unsaved) and pu.locator('.sys', has_text='None of the 5 history relays answered').count() > 0,
           f"chip={pu.locator('.code-chip').inner_text()!r}")
 
-    # A persistent room never sends its live code to the online list. Control: a code room
+    # A persistent room never sends its live code to the public list. Control: a code room
     # offers the invite for the same peer.
     lgp, lgq = lg_ctx('p'), lg_ctx('q')
     pp = lg_page(lgp, f'{BASE}/#/r/{lg_S}')
@@ -8035,7 +8035,7 @@ with sync_playwright() as p:
     lg_name_q = pq.locator('.sidebar input[aria-label="This device name"]').input_value()
     lg_ctrl = poll(lambda: pq.locator('.sidebar .peer', has_text=lg_name_p).locator('button[title^="Connect to "]').count() == 1, 150)
     lg_seen = poll(lambda: pp.locator('.sidebar .peer', has_text=lg_name_q).count() >= 1, 30)
-    check('room log: the online list offers no room-code invite from a persistent room',
+    check('room log: the public list offers no room-code invite from a persistent room',
           lg_online and bool(lg_ctrl) and bool(lg_seen) and pp.locator('.sidebar .peer', has_text=lg_name_q).locator('button[title^="Connect to "]').count() == 0,
           f'control={bool(lg_ctrl)} seen={bool(lg_seen)}')
 
@@ -9633,24 +9633,35 @@ with sync_playwright() as p:
     _of_back = poll(of_chip, 30)
     check('rooms on: the same code room comes back on the running page', bool(_of_code) and _of_back == _of_code,
           f'{_of_back!r} vs {_of_code!r}')
-    # Going offline is one tick away, not only a checkbox inside Connect: the roster holds a
-    # Go offline switch under the name, the status chip opens it, and Tools lists an entry.
+    # Going offline is one press away, not only a checkbox inside Connect: the roster holds a
+    # Go offline button at its head, the status chip opens it, and Tools lists an entry.
     _of_status = ofpg.locator('.topbar button.status-chip')
-    if not ofpg.locator('.sidebar input.offline-toggle').is_visible():
+    if not ofpg.locator('.sidebar button.offline-toggle').is_visible():
         ofpg.locator('.topbar button.roster-toggle').click()
-    _of_side = ofpg.locator('.sidebar input.offline-toggle')
-    check('go offline: the roster has a Go offline switch, and no online-list switch beside it',
-          bool(poll(lambda: _of_side.is_visible(), 3)) and not _of_side.is_checked()
-          and ofpg.locator('.sidebar label', has=ofpg.locator('input.offline-toggle')).inner_text().strip() == 'Go offline'
-          and ofpg.locator('.sidebar .pad-x input[type=checkbox]').count() == 1)
-    _of_side.check()
-    check('go offline: one tick goes offline and the chip says so',
+    _of_side = ofpg.locator('.sidebar button.offline-toggle')
+    check('go offline: the roster has a Go offline switch, and no public-list switch beside it',
+          bool(poll(lambda: _of_side.is_visible(), 3)) and _of_side.get_attribute('aria-label') == 'Go offline'
+          and ofpg.locator('.sidebar input[type=checkbox]').count() == 0)
+    # The chip opens the roster at a press, and Enter held a moment longer presses nothing in it.
+    ofpg.locator('.topbar button.roster-toggle').click()
+    _of_status.focus()
+    for _ in range(3):
+        ofpg.keyboard.down('Enter')
+    ofpg.keyboard.up('Enter')
+    _of_side.focus()
+    ofpg.keyboard.down('Tab'), ofpg.keyboard.up('Tab')
+    ofpg.wait_for_timeout(300)
+    check('go offline: a held Enter on the chip opens the roster and goes no further',
+          _of_side.is_visible() and _of_side.get_attribute('aria-label') == 'Go offline', str(_of_side.get_attribute('aria-label')))
+    _of_side.click()
+    check('go offline: one press goes offline and the chip says so',
           bool(poll(lambda: _of_status.inner_text().strip() == 'Offline' and not ofpg.evaluate(_OF_LIVE_WS), 10)), _of_status.inner_text())
     _of_status.click()
     check('go offline: the Offline chip opens the roster on the switch',
           bool(poll(lambda: ofpg.evaluate("document.activeElement?.classList.contains('offline-toggle')"), 3)))
-    _of_side.uncheck()
-    check('go online: unticking it brings the code room back', poll(of_chip, 30) == _of_code, str(of_chip()))
+    check('go offline: the button is the way back', _of_side.get_attribute('aria-label') == 'Reconnect', str(_of_side.get_attribute('aria-label')))
+    _of_side.click()
+    check('go online: pressing it again brings the code room back', poll(of_chip, 30) == _of_code, str(of_chip()))
     ofpg.locator('.topbar button', has_text='Tools').first.click()
     _of_entry = ofpg.locator('.menu.tool-grid button.tool-open[data-tool="offline"]')
     check('go offline: Tools lists it as an entry that can be pinned to the bar',

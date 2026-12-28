@@ -1579,7 +1579,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   let peopleBtn: HTMLElement | null = null
   let callElsewhere = false // another tab of this browser is in a private call
   let screenElsewhere = false // another tab of it shares a screen
+  let listOffer: HTMLElement | null = null // the public list, offered to whoever waits alone (offerList)
   const updateStatus = () => {
+    // Somebody came, or the list is on by now.
+    if (listOffer && !refreshing && !isAlone()) {
+      takeOff(listOffer)
+      listOffer = null
+    }
     // Say something only when there is something to say. Searching/idle states
     // ("looking for devices...") add noise without information, so the chip hides.
     // Connected and visible are counted apart, because one number covering both reads as a
@@ -6351,11 +6357,57 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const withComputer = new Set<string>()
   let looking = 0
   function lookForOthers(code: string): void {
+    waitFor()
     window.clearTimeout(looking)
     looking = window.setTimeout(() => {
       if (codeLabel === code && !offline && !withComputer.has(code) && !(rosters.get('code') ?? []).length)
         sys(tr('Nobody is in room {code} yet. Check the code with whoever sent it, or leave this page open for them.', { code: code.toUpperCase() }))
     }, LOOK_MS)
+  }
+  // The public list, offered to whoever sits alone in a room somebody was to come to: after a while, or
+  // once they look for everyone again and again. No more by itself after an answer.
+  const ALONE_MS = 180_000
+  const AGAIN_MS = 5 * 60_000
+  const FOUND_MS = 8_000 // to connect after a press, before it is one that found nobody
+  let alonePresses: number[] = []
+  let aloneTimer = 0
+  let listOffered = false
+  const isAlone = () =>
+    !!codeLabel &&
+    !offline &&
+    !presenceWanted &&
+    !withComputer.has(codeLabel) &&
+    !(rosters.get('code') ?? []).some((p) => p.pubKeyHex !== ownKeyHex && !(rosters.get('personal') ?? []).some((x) => x.pubKeyHex === p.pubKeyHex))
+  const offerList = () => {
+    if (listOffered || !isAlone()) return
+    listOffered = true
+    const over = () => {
+      if (listOffer) takeOff(listOffer)
+      listOffer = null
+      void setItem('list-offered', true)
+    }
+    listOffer = el('div', { class: 'sys list-offer' }, [
+      el('span', { text: `${tr('Nobody has come yet. On the public list, others who use urletc see your name and can invite you, and you them.')} ` }),
+      button(tr('Go on the list'), () => (over(), setPresence(true)), 'ghost small', tr('Join the public list, so other users can see you and invite you to connect')),
+      button(tr('Not now'), over, 'ghost small', tr('Stay invisible to other users')),
+    ])
+    addCard(listOffer)
+  }
+  /** Somebody is to come to this room: its link was copied, or it is theirs. */
+  function waitFor(): void {
+    window.clearTimeout(aloneTimer)
+    const code = codeLabel
+    aloneTimer = window.setTimeout(async () => {
+      if (codeLabel !== code || (await getItem<boolean>('list-offered').catch(() => true))) return
+      if (!document.hidden) return offerList()
+      document.addEventListener('visibilitychange', () => codeLabel === code && offerList(), { once: true })
+    }, ALONE_MS)
+  }
+  const pressedAgain = () => {
+    alonePresses = [...alonePresses.filter((at) => Date.now() - at < AGAIN_MS), Date.now()]
+    if (alonePresses.length < 2) return
+    if (!listOffer) listOffered = false
+    window.setTimeout(offerList, FOUND_MS)
   }
   function setCode(code: string | null): Promise<boolean> {
     if (code) codeAsked = true
@@ -6946,8 +6998,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           mine,
           el('div', { class: 'muted small', id: 'code-edit-hint', text: tr('Type your own code over it and press Enter.') }),
           el('div', { class: 'row' }, [
-            button(tr('Copy code'), () => void copyText(codeLabel), 'ghost', tr('Send it over any channel, then they type it on their device')),
-            button(tr('Copy invite link'), () => void copyText(invite), 'primary', tr('Zero typing for them: the link opens urletc already joined to your room')),
+            button(tr('Copy code'), () => (waitFor(), void copyText(codeLabel)), 'ghost', tr('Send it over any channel, then they type it on their device')),
+            button(tr('Copy invite link'), () => (waitFor(), void copyText(invite)), 'primary', tr('Zero typing for them: the link opens urletc already joined to your room')),
             qrButton(invite, tr('Invite link as a QR code'), () => inviteQr),
             button(
               tr('New random code'),
@@ -7292,7 +7344,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const persistent = inPersistentRoom()
       void navigator.clipboard
         .writeText(persistent ? inviteLink(codeLabel) : codeLabel)
-        .then(() => toast(persistent ? tr('Member link copied. Anyone with it can read the whole history.') : tr('Code copied')))
+        .then(() => {
+          toast(persistent ? tr('Member link copied. Anyone with it can read the whole history.') : tr('Code copied'))
+          waitFor()
+        })
         .catch(() => toast(tr('Copy blocked')))
     },
     'code-chip hidden',
@@ -7370,6 +7425,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // whole history: said as the code chip says it.
     const persistent = inPersistentRoom()
     await copyText(inviteLink(code), undefined, persistent ? tr('Member link copied. Anyone with it can read the whole history.') : tr('Room link copied'))
+    waitFor()
     for (const text of openHere(code)) sys(text, TriangleExclamationPoint)
   }
   const shareBtn = button(icon(LinkIcon), () => void copyRoomLink(), 'icon room-link', tr('Copy the room link to share'))
@@ -7652,7 +7708,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     setSidebarOpen(true)
     ;(offline ? sideOffline : sideTitle).focus()
   })
-  const refreshBtn = button(icon(RefreshCw), () => void refreshRooms(), 'icon sm refresh-rooms', tr('Find everyone again: rejoin every room'))
+  const refreshBtn = button(icon(RefreshCw), () => (pressedAgain(), void refreshRooms()), 'icon sm refresh-rooms', tr('Find everyone again: rejoin every room'))
   const sidebar = el('aside', { class: 'sidebar', 'aria-label': tr('Devices & people') }, [
     el('div', { class: 'side-head' }, [
       sideTitle,

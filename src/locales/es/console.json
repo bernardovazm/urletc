@@ -736,6 +736,8 @@
   "Point at the top edge to see the bar again": "Señala el borde superior para ver la barra otra vez",
   "Video from other devices is no longer hidden. Settings, under What others share, hides it again.": "El video de otros dispositivos ya no está oculto. En Configuración, en \"Lo que comparten los demás\", puedes ocultarlo de nuevo.",
   "{name} is watching {what}": "{name} está viendo {what}",
+  "Nobody has come yet. On the public list, others who use urletc see your name and can invite you, and you them.": "Todavía no ha llegado nadie. En la lista pública, otras personas que usan urletc ven tu nombre y pueden invitarte, y tú a ellas.",
+  "Go on the list": "Entrar en la lista",
   "The code is off the page and out of the address bar. Copying it still works.": "El código ya no está en la página ni en la barra de direcciones. Copiarlo sigue funcionando.",
   "Show the room code": "Mostrar el código de la sala",
   "Hide the room code, for when others see this screen": "Ocultar el código de la sala, para cuando otros ven esta pantalla"

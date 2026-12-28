@@ -1137,6 +1137,10 @@ tiers that all derive the room name client-side (implemented in `src/p2p/discove
      the offers still owed, 0 meaning closed) because the address bar is rewritten from this
      device's own state and loses the flag. The count is never re-armed while it exists, so
      reloading or reopening the link cannot ask forever, and both answers close it.
+   - *Offered to whoever waits alone* in a code room (`offerList`): 3 minutes after its link or code
+     was copied or came from somebody, or 8 s after a second press of the reload button within 5
+     minutes. It says that others see the name, goes when somebody arrives, and once answered comes
+     back only for the button. Not in a room with a computer that runs urletc.
    - *Roster:* a stranger's row leads with the first 6 hex of their identity-key fingerprint,
      which they cannot choose, and demotes the self-asserted name, so a stranger cannot copy
      a paired device's display name and pass for it. Ordered last in `TIER_ORDER`, so

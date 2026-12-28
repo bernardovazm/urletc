@@ -10362,6 +10362,41 @@ with sync_playwright() as p:
     check('room code: nor does the page of a terminal show it', bool(poll_page(epg2, lambda: 'Computers in ••••' in epg2.evaluate('document.body.innerText'), 10)) and e_typed and not e_shows(epg2, ek2), epg2.evaluate('document.body.innerText')[:200].lower().replace(ek2, '<code>'))
     ectx.close()
 
+    # --- the public list is offered to whoever waits alone ---
+    lctx = browser.new_context(viewport={'width': 1280, 'height': 800})
+    lctx.add_init_script("{ const st = window.setTimeout; window.setTimeout = (f, ms, ...a) => st(f, ms === 180000 ? 2500 : ms, ...a) }")
+    lpg = lctx.new_page()
+    lk = 'w' + os.urandom(4).hex()
+    lpg.goto(f'{BASE}/#/join/{lk}')
+    lpg.wait_for_selector('.composer', timeout=30000)
+    l_offer = lambda pg: pg.locator('.list-offer')
+    check('waiting alone: whoever came by a link is offered the public list after a while', bool(poll_page(lpg, lambda: l_offer(lpg).count() == 1, 20)) and 'see your name' in l_offer(lpg).inner_text(), lpg.locator('.feed').first.inner_text()[-200:])
+    lctx2 = browser.new_context(viewport={'width': 1280, 'height': 800})
+    lpg2 = lctx2.new_page()
+    lpg2.goto(f'{BASE}/#/join/{lk}')
+    check('waiting alone: it goes once somebody comes', bool(poll_page(lpg, lambda: l_offer(lpg).count() == 0, 60)))
+    lctx2.close()
+    lpg3 = lctx.new_page()
+    lpg3.goto(f'{BASE}/#/join/y{os.urandom(4).hex()}')
+    lpg3.wait_for_selector('.composer', timeout=30000)
+    poll_page(lpg3, lambda: l_offer(lpg3).count() == 1, 20)
+    l_offer(lpg3).locator('button', has_text='Not now').click()
+    check('waiting alone: declined, it goes and the list stays off', l_offer(lpg3).count() == 0 and not lpg3.locator('.sys', has_text='Public list on').count())
+    lpg3.reload()
+    lpg3.wait_for_selector('.composer', timeout=30000)
+    if not lpg3.locator('.sidebar').is_visible():
+        lpg3.locator('.topbar button.roster-toggle').click()
+    lpg3.locator('button.room-link').first.click()
+    lpg3.wait_for_timeout(6000)
+    check('waiting alone: and is not offered by itself again', l_offer(lpg3).count() == 0)
+    for _ in range(2):
+        lpg3.locator('button.refresh-rooms').click()
+        poll_page(lpg3, lambda: lpg3.locator('button.refresh-rooms[aria-busy]').count() == 0, 20)
+    check('waiting alone: looking for everyone twice asks for it', bool(poll_page(lpg3, lambda: l_offer(lpg3).count() == 1, 20)))
+    l_offer(lpg3).locator('button', has_text='Go on the list').click()
+    check('waiting alone: one press turns it on', bool(poll_page(lpg3, lambda: lpg3.locator('.sys', has_text='Public list on').count() == 1 and l_offer(lpg3).count() == 0, 20)))
+    lctx.close()
+
     # --- clipboard: the app opens on the Clipboard tool, and keeps it current ---
     # Driven with real clipboard content through the real boot path rather than by mounting
     # a card, since the behaviour under test is what boot does with what was copied. The

@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -8989,16 +8990,17 @@ with sync_playwright() as p:
     # LOOKUPS counts the page's lookups of its public address (probeOnce in discovery.ts, the
     # one connection whose first server lists its URLs in an array) and notes what each found.
     # With `answers`, none asks a server: they get these one after the other, the last one from
-    # then on, and null is no answer.
+    # then on, and null is no answer. Without, they ask a server here in place of the public ones:
+    # on a CI runner eight lookups in a row, over 150 s, got no answer from those.
     LOOKUPS = '''
-      ((answers) => {
+      ((answers, server) => {
         const real = window.RTCPeerConnection
         window.__lookups = []
         window.RTCPeerConnection = class extends real {
           constructor(c) {
             const lookup = Array.isArray(c?.iceServers?.[0]?.urls)
             const given = lookup && answers.length > 0
-            super(given ? { iceServers: [] } : c)
+            super(given ? { iceServers: [] } : lookup ? { iceServers: [{ urls: [server] }] } : c)
             if (!lookup) return
             const address = given ? answers[Math.min(window.__lookups.length, answers.length - 1)] : null
             const found = given ? [address ? 'given' : 'lost'] : []
@@ -9007,12 +9009,38 @@ with sync_playwright() as p:
             if (address) queueMicrotask(() => this.onicecandidate?.({ candidate: { type: 'srflx', address, candidate: '' } }))
           }
         }
-      })(%s)
+      })(%s, %s)
     '''
+
+    def stun_server(address):
+        '''Answers every STUN binding request with this IPv4 address; returns its socket and URL.'''
+        cookie = b'\x21\x12\xa4\x42'
+        route = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        route.connect(('192.0.2.1', 9))  # sends nothing: it tells which address of this computer is in use
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind((route.getsockname()[0], 0))
+        route.close()
+        mapped = bytes(a ^ b for a, b in zip(socket.inet_aton(address), cookie))
+
+        def answer():
+            while True:
+                try:
+                    asked, sender = sock.recvfrom(2048)
+                except OSError:
+                    return
+                if asked[:2] != b'\x00\x01' or asked[4:8] != cookie:
+                    continue
+                port = (sender[1] ^ 0x2112).to_bytes(2, 'big')
+                sock.sendto(b'\x01\x01\x00\x0c' + asked[4:20] + b'\x00\x20\x00\x08\x00\x01' + port + mapped, sender)
+
+        threading.Thread(target=answer, daemon=True).start()
+        return sock, 'stun:%s:%d' % sock.getsockname()
+
+    _stun, _stun_url = stun_server('203.0.113.40')
 
     def nearby_page(*answers):
         ctx = browser.new_context()
-        ctx.add_init_script(LOOKUPS % json.dumps(answers))
+        ctx.add_init_script(LOOKUPS % (json.dumps(answers), json.dumps(_stun_url)))
         pg = ctx.new_page()
         pg.goto(f'{BASE}/#/join/n{os.urandom(3).hex()}')
         pg.wait_for_selector('.composer', timeout=30000)
@@ -9035,9 +9063,8 @@ with sync_playwright() as p:
 
     # --- nearby: a lookup of the public address that comes back empty is made again ---
     # On a busy network two in a row can lose their answers. The page then had no nearby room
-    # until a reload, or sat alone in the one named after its IPv6 address. The answers are given:
-    # on a CI runner four in a row, over 90 s, got none from the servers. `nw` is there for each of
-    # them to find.
+    # until a reload, or sat alone in the one named after its IPv6 address. The answers are given,
+    # and `nw` is there for each of them to find.
     _here, _v6, _elsewhere = '198.51.100.7', '2001:db8::5', '203.0.113.7'
     nw = nearby_page(_here)
     nl, ns, nn = nearby_page(None, None, _here), nearby_page(_v6, _v6, _here), nearby_page(_elsewhere, _here)
@@ -9058,6 +9085,7 @@ with sync_playwright() as p:
     check('nearby: switched off while it had no answer, it does not look again', bool(_no_looked) and len(lookups(no)) == 2, str(lookups(no)))
     for _pg in (na, nw, nl, ns, nn, no):
         _pg.context.close()
+    _stun.close()
 
     # --- a relay socket that never opens is given up ---
     # A handshake that loses its packets leaves the socket in CONNECTING for a minute and more,

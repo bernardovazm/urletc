@@ -876,7 +876,11 @@ fallback is not built, and no tracker origin is in `connect-src`. Implement esta
 retry and timeout, since relay latency can stall SDP. A relay socket still connecting after 15 s
 is closed so that Trystero makes another: a handshake that loses its packets hangs for over a
 minute, Chromium opens one socket per server at a time, so every other tab waits behind it, and
-two pages left with no working relay in common took 137 s to meet.
+two pages left with no working relay in common took 137 s to meet. Trystero sends an answer,
+and the addresses that follow it, over the one relay whose copy of the offer came first; they go
+over every open relay instead, since one refused for a rate limit cost the pair Trystero's 23 s
+wait. Three people entering a room over relays that each refuse 30% of messages met in 0.8 s
+(median of 27) instead of 29 s (of 6).
 
 Trystero 0.25 keeps one pool of offering connections per page and ICE-restarts a pooled
 offer older than 57 s as it hands it out, rolling back the unanswered offer first. Chromium

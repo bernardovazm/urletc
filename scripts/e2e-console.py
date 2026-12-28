@@ -9122,6 +9122,44 @@ with sync_playwright() as p:
     for _pg in hpages:
         _pg.context.close()
 
+    # --- an answer that a relay refuses goes over the others ---
+    # Trystero answers an offer over the one relay whose copy of it came first, and waits 23 s for a
+    # connection before it tries again. Here the first relay to be handed an answer refuses all of them.
+    REFUSES = '''
+      (() => {
+        const real = window.WebSocket
+        window.WebSocket = class extends real {
+          send(data) {
+            if (!/"content":"[^}]*"answer/.test(data)) return super.send(data)
+            window.__refusing ??= { by: this.url, at: performance.now() }
+            if (window.__refusing.by !== this.url) super.send(data)
+          }
+        }
+        window.__met = 0
+        const seen = setInterval(() => {
+          if (!document.querySelector('.feed')?.textContent.includes('Secure channel established')) return
+          window.__met = performance.now()
+          clearInterval(seen)
+        }, 50)
+      })()
+    '''
+    _rroom = 'w' + os.urandom(3).hex()
+    rpages = []
+    for _ in range(2):
+        _rc = browser.new_context()
+        _rc.add_init_script(REFUSES)
+        _pg = _rc.new_page()
+        _pg.goto(f'{BASE}/#/join/{_rroom}')
+        _pg.wait_for_selector('.composer', timeout=30000)
+        nearby_off(_pg)
+        rpages.append(_pg)
+    poll(lambda: all(_pg.evaluate('window.__met') for _pg in rpages), 90)
+    _rtook = [_pg.evaluate('window.__refusing ? (window.__met || Infinity) - window.__refusing.at : null') for _pg in rpages]
+    check('relays: a refused answer reaches the other device over another relay, with no wait for the next try',
+          any(x is not None for x in _rtook) and all(x is None or x < 15000 for x in _rtook), f'{_rtook} {bfeed(rpages[0])[-160:]!r}')
+    for _pg in rpages:
+        _pg.context.close()
+
     # --- stage view: a #/stage tab only watches ---
     # Often opened as an OBS browser source in the same profile. Joining its room used to
     # store it as the room this device rejoins and add it to the recent rooms.

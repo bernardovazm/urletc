@@ -181,7 +181,9 @@ try:
         dana.wait_for_timeout(3000)
         dana.evaluate("window.__lead = false; document.querySelector('.refresh-rooms').click()")
         check('its rooms refreshed: the share goes', poll(lambda: tile(ana).count() == 0, 20, ana))
-        check('and is back within seconds', poll(lambda: tile(ana).count() == 1, 20, ana))
+        # A pair whose offer or answer the relays refused is tried again after 23 s; the offers of closed
+        # connections, which this is about, lasted 57 s.
+        check('and is back before a minute is over', poll(lambda: tile(ana).count() == 1, 45, ana), str([(x.locator('.feed').inner_text()[-300:], x.refusals) for x in (dana, ana)]))
         dana.context.close()
         poll(lambda: tile(ana).count() == 0, 30, ana)
 

@@ -23,6 +23,7 @@ import random
 import signal
 import subprocess
 import sys
+import time
 import traceback
 from playwright.sync_api import sync_playwright
 from e2e_agent import BASE, CONNECT, COVER_OFF, MONITOR, check, count_refusals, poll, report, share
@@ -619,6 +620,7 @@ def calls(browser):
     recall.click()
     poll(lambda: ring(me).is_visible(), 20, me)
     ring(me).locator('button', has_text='Decline').click()
+    declined = time.time()
     check('declined, the caller knows', poll(lambda: 'moss declined the call' in notes(ana), 20, ana), notes(ana))
     look_away(ana, True)
     call.click()
@@ -672,6 +674,8 @@ def calls(browser):
     def over():
         live(ana).click()
         poll(lambda: not live(me).is_visible(), 20, me)
+    # A decline keeps the next rings of the same person quiet for 30 s (REST_MS in direct/call.ts).
+    me.wait_for_timeout(max(0, declined + 32 - time.time()) * 1000)
     on = talk()
     check('the camera of the room goes off with the call', on and own() == [False], str(own()))
     aside.click()

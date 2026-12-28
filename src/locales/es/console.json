@@ -728,5 +728,10 @@
   "The call is over. Your camera in the room is still off.": "La llamada terminó. Tu cámara en la sala sigue apagada.",
   "Your screen already shows in the private call": "Tu pantalla ya se ve en la llamada privada",
   "Stop sharing with the room": "Dejar de compartir con la sala",
-  "A message holds {max} characters and this one has {n}. Send it in parts, or as a file.": "Un mensaje admite {max} caracteres y este tiene {n}. Envíalo en partes o como archivo."
+  "A message holds {max} characters and this one has {n}. Send it in parts, or as a file.": "Un mensaje admite {max} caracteres y este tiene {n}. Envíalo en partes o como archivo.",
+  "Keep this bar in place": "Mantener esta barra en su sitio",
+  "Unpin this bar: it folds away and shows when you point at the top edge": "Soltar esta barra: se pliega y aparece al señalar el borde superior",
+  "Unpin this bar": "Soltar esta barra",
+  "Tap the top edge to see the bar again": "Toca el borde superior para ver la barra otra vez",
+  "Point at the top edge to see the bar again": "Señala el borde superior para ver la barra otra vez"
 }

@@ -40,7 +40,8 @@
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Inter, sans-serif;
   --maxw: 760px;
   --sidebar-w: 300px;
-  --topbar-h: 52px;
+  --bar-h: 52px;
+  --topbar-h: var(--bar-h);
   /* Height of the pinned-price rail under the top bar: 0 unless a phone-width layout is
      showing pins (Markets section below). The drawer is offset by it. */
   --rail-h: 0px;
@@ -753,7 +754,11 @@ label.row > span {
 .link-let span {
   overflow-wrap: anywhere;
 }
-.topbar button.armed {
+.center:not(:has(.feed-item)) .clear-feed {
+  display: none;
+}
+.clear-feed.armed,
+.clear-feed.armed:hover {
   color: var(--bg);
   background: var(--danger);
   border-color: var(--danger);
@@ -808,6 +813,70 @@ label.row > span {
   padding: 0 0.9rem;
   border-bottom: 1px solid var(--border);
   min-width: 0;
+}
+/* Unpinned: the bar lies over the page, folded up to a strip with a line to point at or tap. It shows
+   while it is pointed at, holds the keyboard's focus or has its menu open. A mouse that only crosses the
+   strip on its way to the browser's own tabs does not bring it down, and one that slips off for a moment
+   does not lose it. A tap leaves :hover behind, so for a finger it is .peek alone. */
+:root.bar-folds {
+  --topbar-h: 8px;
+}
+@media (hover: none) {
+  :root.bar-folds {
+    --topbar-h: 16px;
+  }
+}
+:root.bar-folds .topbar {
+  --up: 0;
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: calc(var(--z-drawer) + 1);
+  height: var(--bar-h);
+  background: var(--bg);
+  transform: translateY(calc(var(--up) * (var(--topbar-h) - 100%)));
+  transition: transform 0.15s calc(0.1s + var(--up) * 0.2s);
+}
+:root.bar-folds .topbar:not(:root:not(.touch-input) .topbar:hover, .peek, .keys, :has([aria-expanded='true']:not(.roster-toggle))) {
+  --up: 1;
+}
+:root.bar-folds .topbar > * {
+  opacity: calc(1 - var(--up));
+  transition: opacity 0.1s calc(0.1s + var(--up) * 0.2s);
+}
+:root.bar-folds .topbar:not(:root:not(.touch-input) .topbar:hover, .peek, .keys) > * {
+  pointer-events: none;
+}
+:root.bar-folds .topbar::after {
+  content: '';
+  position: absolute;
+  bottom: calc((var(--topbar-h) - 3px) / 2);
+  left: calc(50% - 1.25rem);
+  width: 2.5rem;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  opacity: var(--up);
+  transition: opacity 0.1s calc(0.1s + var(--up) * 0.2s);
+}
+/* What the bar would say: trouble, rooms off, or news of the people. */
+:root.bar-folds .topbar:has(.status-chip:is(.danger, .warn, .off), .roster-toggle.news)::after {
+  background: var(--warn);
+}
+:root.bar-folds .app-shell > .body {
+  grid-row: 2;
+}
+:root.bar-folds .app-shell:has(> .ticker-rail) > .body {
+  grid-row: 3;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.bar-folds .topbar,
+  :root.bar-folds .topbar > *,
+  :root.bar-folds .topbar::after {
+    transition-duration: 0s;
+  }
+}
+.topbar .bar-pin {
+  color: var(--fg-mute);
 }
 /* A squeezed control keeps its one line. Wrapping let "Share screen" fold onto two lines
    inside its 36px button between 561 and 620px, which hid the overflow from every

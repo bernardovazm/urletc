@@ -728,6 +728,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   let tapY = 0
   let tapScroll = 0
   const elOf = (t: EventTarget | null): HTMLElement | null => (t instanceof Element ? (t as HTMLElement) : null)
+  document.addEventListener(
+    'pointermove',
+    (e) => {
+      if (e.pointerType === 'mouse') document.documentElement.classList.remove('touch-input')
+    },
+    { passive: true },
+  )
   document.addEventListener('pointerdown', (e) => {
     // Which input is in use, for the CSS that keeps hidden controls untappable by touch. A
     // hybrid device with a mouse reports hover, so a media query alone missed its screen.
@@ -4874,7 +4881,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // The browser ends the pointer's events where a drag begins, which is no leaving.
     menu.addEventListener('pointerleave', (e) => e.pointerType === 'mouse' && !dragId && scheduleLauncherClose())
     document.body.append(menu)
-    placeMenu(menu, (beside ?? topbar).getBoundingClientRect())
+    // Under the bar as it is once unfolded: it may still be on its way.
+    const at = (beside ?? topbar).getBoundingClientRect()
+    if (beside && topbar.contains(beside)) at.y -= topbar.getBoundingClientRect().y
+    placeMenu(menu, at)
     launcher = menu
     launcherAnchor = anchor ?? null
     launcherAnchor?.setAttribute('aria-expanded', 'true')
@@ -5489,6 +5499,32 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   )
   aiBtn.setAttribute('aria-label', tr('AI chat'))
   aiBtn.setAttribute('aria-pressed', 'false')
+  // Two presses, like each card's delete: beside buttons pressed all the time, one stray tap emptied
+  // the feed with no undo. Not there while the feed is empty (tokens.css).
+  let clearArmed = 0
+  const clearBtn = button(
+    icon(Trash),
+    () => {
+      if (clearArmed) {
+        window.clearTimeout(clearArmed)
+        disarmClear()
+        clearFeed()
+        return
+      }
+      clearBtn.classList.add('armed')
+      clearBtn.title = tr('Press again to clear everything in the feed')
+      clearBtn.setAttribute('aria-label', clearBtn.title)
+      clearArmed = window.setTimeout(disarmClear, 3000)
+    },
+    'icon clear-feed',
+    tr('Clear everything in the feed'),
+  )
+  function disarmClear(): void {
+    clearArmed = 0
+    clearBtn.classList.remove('armed')
+    clearBtn.title = tr('Clear everything in the feed')
+    clearBtn.setAttribute('aria-label', clearBtn.title)
+  }
   const aiSlot = el('div', { class: 'ai-slot hidden' })
   const composer = el('div', { class: 'composer' }, [
     toSlot,
@@ -5511,6 +5547,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       stopAll,
       slashBtn,
       aiBtn,
+      clearBtn,
       el('span', { class: 'spacer' }),
       composerCollapseBtn,
       sendBtn,
@@ -6972,32 +7009,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   // ---------- topbar + sidebar ----------
-  // Two presses, like each card's delete: it sits beside the roster toggle on a phone bar
-  // and one stray tap emptied the feed with no undo.
-  let clearArmed = 0
-  const clearBtn = button(
-    icon(Trash),
-    () => {
-      if (clearArmed) {
-        window.clearTimeout(clearArmed)
-        disarmClear()
-        clearFeed()
-        return
-      }
-      clearBtn.classList.add('armed')
-      clearBtn.title = tr('Press again to clear everything in the feed')
-      clearBtn.setAttribute('aria-label', clearBtn.title)
-      clearArmed = window.setTimeout(disarmClear, 3000)
-    },
-    'icon',
-    tr('Clear everything in the feed'),
-  )
-  function disarmClear(): void {
-    clearArmed = 0
-    clearBtn.classList.remove('armed')
-    clearBtn.title = tr('Clear everything in the feed')
-    clearBtn.setAttribute('aria-label', clearBtn.title)
+  // Unpinned, the bar leaves a strip of itself at the top edge and comes back when pointed at, tapped
+  // or reached with the keyboard (tokens.css, .bar-folds).
+  let barFolds = (await getItem<boolean>('bar-folds')) ?? false
+  const barPin = button(icon(Pin), () => setBarFolds(!barFolds), 'icon bar-pin')
+  function setBarFolds(folds: boolean, byHand = true): void {
+    barFolds = folds
+    document.documentElement.classList.toggle('bar-folds', folds)
+    barPin.setAttribute('aria-pressed', String(!folds))
+    barPin.title = folds ? tr('Keep this bar in place') : tr('Unpin this bar: it folds away and shows when you point at the top edge')
+    barPin.setAttribute('aria-label', folds ? tr('Keep this bar in place') : tr('Unpin this bar'))
+    barPin.firstElementChild?.classList.toggle('filled', !folds)
+    if (!byHand) return
+    void setItem('bar-folds', folds)
+    // Said once it is gone, or a press by mistake would leave no way back to it.
+    if (folds) toast(matchMedia('(hover: none)').matches ? tr('Tap the top edge to see the bar again') : tr('Point at the top edge to see the bar again'), 5000)
   }
+  setBarFolds(barFolds && !stageView, false)
   const CODE_CHIP_TITLE = tr('Your join code. Anyone who types it under Connect reaches you. Click to copy.')
   const inPersistentRoom = () => !!memberRoom && codeLabel === memberRoom.code
   const codeChip = button(
@@ -7380,9 +7408,48 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // controls around Tools and Connect made two of them read as part of the text group.
     toolsBtn,
     shareBtn,
-    clearBtn,
+    barPin,
     peersBtn,
   ])
+
+  // A finger does not hover: a tap on the strip shows the bar until the next press elsewhere. A press that
+  // finds the bar folded is for nothing in it, whatever slides under it meanwhile.
+  let unfolding = false
+  let finger = false
+  let tabbed = false // the last thing done was to move the focus with Tab
+  let leftByKeys = false // for a dialog, which gives the focus back
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      const on = topbar.contains(e.target as Node)
+      finger = e.pointerType !== 'mouse'
+      unfolding = on && barFolds && topbar.getBoundingClientRect().top < -1
+      tabbed = leftByKeys = false
+      topbar.classList.remove('keys')
+      if (!on && !(e.target as Element).closest?.('.menu, .gen-flyout')) topbar.classList.remove('peek')
+    },
+    true,
+  )
+  topbar.addEventListener(
+    'click',
+    (e) => {
+      if (!e.detail) return // of the keyboard
+      if (finger && barFolds) topbar.classList.add('peek')
+      if (!unfolding) return
+      unfolding = false
+      e.preventDefault()
+      e.stopPropagation()
+    },
+    true,
+  )
+  // The keyboard's focus holds the bar, and one that a dialog closed by hand gives back does not.
+  document.addEventListener('keydown', (e) => void (tabbed = e.key === 'Tab'), true)
+  topbar.addEventListener('focusin', () => (tabbed || leftByKeys) && topbar.classList.add('keys'))
+  topbar.addEventListener('focusout', (e) => {
+    if (topbar.contains(e.relatedTarget as Node | null)) return
+    leftByKeys = topbar.classList.contains('keys')
+    topbar.classList.remove('keys')
+  })
 
   // Pinned prices and weather follow the code chip, or sit in a rail under the bar on a
   // phone. Never mounted in stage view, which must make no request of its own.

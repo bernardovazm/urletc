@@ -2398,6 +2398,10 @@ tool, game or history. There is one message box and one feed, for whoever is con
   this device's state (so a reload keeps it and the room link copied there passes it on), and
   is never stored. It is applied rather than asked, unlike `p=1`, because it only decides how
   video already sent to this device is drawn; whoever streams opens their own room without it.
+- **The top bar** can be unpinned (`bar-folds`): it slides away and comes back while the mouse is at
+  the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. The press
+  that finds it folded sets nothing in it off, since a button may have come under it meanwhile. The
+  strip that stays turns to the warning colour when a connection is in trouble or rooms are off.
 - **E2EE and forward secrecy:** WebRTC DTLS is transport-only and a relay sees metadata, so
   the app adds app-layer AES-256-GCM keyed by ephemeral-X25519 ECDH into HKDF per connection.
   Because the app does talk to public-room strangers over untrusted relays, the

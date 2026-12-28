@@ -318,6 +318,9 @@ input[type='range'] {
   padding: 0;
   accent-color: var(--fg);
 }
+input[type='range']:focus:not(:focus-visible) {
+  box-shadow: none;
+}
 /* A thin line with a small knob: the browser's own slider is the heaviest thing in any row it is
    in. The part before the knob is not told apart, which only one engine can do without script.
    A contrast theme keeps the browser's. */
@@ -414,26 +417,6 @@ label.row > span {
   padding-inline: 0;
   padding-top: 0.75rem;
 }
-/* A private call: a box of its own over the page's corner, with a stronger edge than a card, so it is
-   not taken for a part of the room. */
-.direct {
-  position: fixed;
-  inset: auto 1rem calc(1rem + var(--kb-inset, 0px)) auto;
-  z-index: calc(var(--z-modal) - 1);
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  width: min(23rem, calc(100vw - 2rem));
-  max-height: calc(100dvh - 5rem);
-}
-.direct .hidden {
-  display: none;
-}
-.direct > div {
-  padding: 0.7rem;
-  background: var(--surface);
-  border: 1px solid var(--field-border);
-}
 .direct-ring {
   position: fixed;
   inset: 4rem 1rem auto auto;
@@ -451,29 +434,53 @@ label.row > span {
 .direct-ring.on {
   display: flex;
 }
+/* A private call, at the head of the message box, whose microphone, camera and screen buttons are the
+   call's while it is on. */
 .direct-call {
   display: flex;
-  flex: none;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.35rem;
+  padding: 0.1rem 0.2rem 0.4rem;
 }
-.direct-ring .who,
-.direct .who {
+.direct-call.hidden {
+  display: none;
+}
+.direct-ring .who {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
 }
 .direct-ring .who > :first-child,
-.direct .who > * {
+.call-with {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.direct-call .row {
-  flex-wrap: nowrap;
+.call-row {
+  gap: 0.1rem 0.4rem;
 }
-.direct-call input[type='range'] {
+.call-row > .ico {
+  flex: none;
+  color: var(--ok);
+}
+.call-row > .who {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  min-width: 0;
+}
+.call-row .muted {
+  font-variant-numeric: tabular-nums;
+}
+.call-row > button {
+  flex: none;
+  padding: 0.25rem 0.5rem;
+}
+.call-row > .danger {
+  margin-inline-start: auto;
+}
+.call-volume input {
   flex: 1;
   max-width: 16rem;
   margin-inline-start: auto;
@@ -543,18 +550,22 @@ label.row > span {
 }
 .direct-media {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: 0.4rem;
+  min-width: 0;
 }
-.direct-media:empty,
 .direct-media:not(:has(video, button)) {
   display: none;
 }
 .direct-media video {
-  width: 100%;
-  max-height: 40dvh;
+  max-width: 100%;
+  max-height: 36dvh;
   background: #000;
   cursor: zoom-in;
+}
+/* The room's stage has the height then, and a press still fills the screen with this one. */
+.center:has(.stage-tile) .direct-media video {
+  max-height: 5.5rem;
 }
 .direct-own {
   width: 6rem;
@@ -609,7 +620,7 @@ label.row > span {
   max-height: 22rem;
   overflow: auto;
 }
-.composer:has(.to-bar.only) {
+.composer:has(.to-bar.only, .direct-call:not(.hidden)) {
   border-inline-start: 2px solid var(--fg);
 }
 .to-bar {
@@ -1910,8 +1921,8 @@ button.icon.on {
 @media not all and (min-width: 1000px) and (min-aspect-ratio: 5/4) {
   :root.stage-max .feed,
   :root.stage-max .composer :is(textarea, .tray, .to-slot, .ai-slot),
-  :root.stage-max .composer .bar > :not(.live-toggle),
-  :root.stage-max .composer-wrap:not(:has(.live-toggle:not(.hidden))) {
+  :root.stage-max .composer .bar > :not(.live-toggle, .call-toggle),
+  :root.stage-max .composer-wrap:not(:has(.live-toggle:not(.hidden), .direct-call:not(.hidden), .dictate-row:not(.hidden))) {
     display: none;
   }
   :root.stage-max .center {
@@ -1923,6 +1934,7 @@ button.icon.on {
   }
   :root.stage-max .composer {
     width: max-content;
+    max-width: 100%;
     padding: 0.2rem;
   }
 }
@@ -1970,8 +1982,8 @@ button.icon.on {
      live mic or camera. */
   :root.stage-max.chat-off .feed,
   :root.stage-max.chat-off .composer :is(textarea, .tray, .to-slot, .ai-slot),
-  :root.stage-max.chat-off .composer .bar > :not(.live-toggle),
-  :root.stage-max.chat-off .composer-wrap:not(:has(.live-toggle:not(.hidden))) {
+  :root.stage-max.chat-off .composer .bar > :not(.live-toggle, .call-toggle),
+  :root.stage-max.chat-off .composer-wrap:not(:has(.live-toggle:not(.hidden), .direct-call:not(.hidden), .dictate-row:not(.hidden))) {
     display: none;
   }
   :root.stage-max.chat-off .center {
@@ -1987,6 +1999,7 @@ button.icon.on {
   }
   :root.stage-max.chat-off .composer {
     width: max-content;
+    max-width: 100%;
     padding: 0.2rem;
   }
 }
@@ -5158,6 +5171,7 @@ a.button {
    tells them apart: green while the track runs, red while it is muted or blanked. The AI chat's
    is green while it is on. */
 .composer .bar .live-toggle[aria-pressed='false'],
+.composer .bar .call-toggle[aria-pressed='true'],
 .composer .bar .ai-toggle[aria-pressed='true'] {
   color: var(--ok);
   border-color: color-mix(in oklab, var(--ok) 55%, transparent);

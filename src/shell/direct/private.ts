@@ -11,15 +11,23 @@ import { icon } from '../icons'
 import { linked } from '../links'
 import { button, el, setLabel, toast, waitingText } from '../ui'
 import type { Line } from './call'
-import { lasted, mountCalling } from './calling'
+import { lasted, mountCalling, type Shown } from './calling'
 import { keep, TWIN, type DirectHost, type Others, type People, type Person, type Who } from './host'
+import { mountLetters } from './letters'
 import { add, block, blockedPeople, edit, forget, heads, notes, onOtherTab, setRead, type Blocked, type Head, type Note } from './threads'
 
 export interface Direct {
-  /** What stands over the message box while not everybody is connected. */
+  /** What stands over the message box while not everybody is connected, or during a call. */
   bar: HTMLElement
+  call: HTMLElement
   /** Whom alone this device is connected to, none for everybody. */
   to(): readonly Who[]
+  /** Whom alone what is written goes to: those, or whoever is in a call with it. */
+  boxFor(): readonly Who[]
+  /** What is sent goes to the one in the call and to nobody else. */
+  boxOfCall(): boolean
+  /** The AI chat, which answers in the room, takes the box of a call, and gives it back. */
+  aiTakes(on: boolean): void
   pick(keys: readonly string[]): void
   /** What is sent now goes in private: always while only some are connected. */
   only(): boolean
@@ -56,6 +64,9 @@ export interface Direct {
   /** The own microphone in the call. Null without one. */
   muted(): boolean | null
   mute(off: boolean): void
+  /** The own camera and screen in the call. Null without one. */
+  shows(): ReadonlySet<Shown> | null
+  show(kind: Shown): void
 }
 
 /** One message, file or call in the feed, with the note of it in the conversation of each person. */
@@ -69,10 +80,13 @@ interface Card {
 }
 
 const UNSURE_MS = 10_000 // a message their page did not confirm by then is said to be so
+const FRESH_MS = 3000 // a page says within 2 s of connecting whether it has private messages
 const ANSWER_MS = 10 * 60_000 // for this long what is typed next may be the answer to it
+const LATE_MS = 2 * 60_000 // what came this long after it was written says when that was
 const MAX_OFFERS = 10
 const MAX_ASKED = 100
 const ARM_MS = 3_000
+const FIRST_TS = Date.UTC(2020, 0) // a clock that says less is not set
 const HIDDEN = '•••' // i18n-ignore
 
 export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Direct> {
@@ -80,6 +94,7 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
   let blocks: Blocked[] = await blockedPeople().catch(() => [])
   let to: Who[] = before
   const theirs = (key: string) => host.people().filter((p) => p.key === key)
+  const fresh = (key: string) => theirs(key).some((p) => p.fresh)
   const apart = (key: string) => host.apart().find((w) => w.key === key)
   const nameOf = (key: string): string =>
     theirs(key)[0]?.name || apart(key)?.name || list.find((h) => h.key === key)?.name || to.find((w) => w.key === key)?.name || blocks.find((b) => b.key === key)?.name || t('peer')
@@ -168,18 +183,35 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
         t('Waits for their yes'),
       )
     if (at('sent', (n) => !old(n)).length) out.push(el('span', {}, waitingText(t('Sending...'))))
-    const waits = at('waits')
-    say(waits, t('Waiting'))
-    if (waits.length)
+    const [waits, left] = [at('waits'), at('left')]
+    say(waits, t('Waits here until you are connected'))
+    say(left, t('Left for them'))
+    const back = [...waits, ...left]
+    if (back.length)
       out.push(
-        button(
-          icon(X),
-          () => waits.forEach(([key, n]) => void edit(key, (x) => (x.id === n.id && x.state === 'waits' ? null : x)).then(() => refresh(key))),
-          'icon sm',
-          t('Do not send it'),
-        ),
+        button(icon(X), () => back.forEach(([key, n]) => void takeBack(key, n)), 'icon sm', left.length ? t('Take it back, unless they have it already') : t('Do not send it')),
       )
     return out
+  }
+
+  async function takeBack(key: string, n: Note): Promise<void> {
+    await edit(key, (x) => {
+      if (x.id !== n.id || !x.mine || (x.state !== 'waits' && x.state !== 'left')) return x
+      letters.drop(x)
+      return null
+    })
+    await refresh(key)
+  }
+  /** Their page has it. */
+  async function delivered(key: string, id: string): Promise<void> {
+    moved.delete(id)
+    await edit(key, (n) => {
+      if (n.id !== id || !n.mine || n.state === 'got') return n
+      letters.drop(n)
+      const { letter: _, ...rest } = n
+      return { ...rest, state: 'got' }
+    })
+    await sync(key)
   }
 
   /** What a card or a line of an earlier conversation shows. */
@@ -193,7 +225,7 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     const line = el('div', { class: 'who' }, [
       el('span', { class: 'said-by', text: from, title: n.mine ? null : t('device {id}', { id: deviceOf(key).slice(0, 6) }) }),
       el('span', { class: 'only' }, [icon(Lock, 'xs'), only]),
-      ...(timed ? [at] : []),
+      ...(timed || (n.at ?? n.ts) - n.ts > LATE_MS ? [at] : []),
     ])
     const out: (Node | string)[] = [line]
     if (!n.mine && who.twin(key)) out.push(el('div', { class: 'small direct-twin', text: TWIN() }))
@@ -292,7 +324,12 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
       // Off the page and out of the conversation: one that comes back under it was not deleted.
       for (const [key, x] of c.of) {
         drop(x.id)
-        void edit(key, (y) => (y.id === x.id && y.mine === x.mine ? null : y)).then(() => sync(key))
+        if (!x.mine) letters.forgot(key, x.id)
+        void edit(key, (y) => {
+          if (y.id !== x.id || y.mine !== x.mine) return y
+          if (y.state !== 'got') letters.drop(y) // not there yet, so it goes no more than one that waits
+          return null
+        }).then(() => sync(key))
       }
     })
     return c
@@ -395,6 +432,33 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
   let last: { key: string; all: string[]; at: number } | null = null // the last word here was private
 
   const whoOf = (key: string): Who => ({ key, name: nameOf(key), deviceId: deviceOf(key) })
+  // In a call the box is for the other one, or what was meant for them alone would be the room's. The
+  // call disconnects nobody, and does not take a box that holds something or is the AI chat's.
+  let roomBox = false
+  let byAi = false // and only since the AI chat is on
+  let inCall = ''
+  const boxFor = (): readonly Who[] => (to.length || !inCall || roomBox ? to : [whoOf(inCall)])
+  function callIs(key: string): void {
+    if (key === inCall) return
+    inCall = key
+    // What was written for them alone, in a call that dropped, is for them again.
+    const theirs = wrote.length > 0 && wrote.every((x) => x.join() === key)
+    byAi = !!key && !to.length && host.aiOn()
+    roomBox = byAi || (!!key && !to.length && host.boxHolds() && !theirs)
+    drawBar()
+    host.boxChanged()
+  }
+  const writeTo = (room: boolean) => {
+    roomBox = room
+    byAi = false
+    if (room)
+      last = null // said just now, so not asked again
+    // What the box holds is for them alone from now on, also once the call is over.
+    else typed(host.boxHolds())
+    drawBar()
+    host.boxChanged()
+    host.focusBox()
+  }
   function pick(keys: readonly string[]): void {
     const own = [...new Set(keys)]
     to = own.map(whoOf)
@@ -413,12 +477,12 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
       drawBar()
     }
     if (!holds) return void (wrote = [])
-    const now = keysOf(to)
+    const now = keysOf(boxFor())
     if (!wrote.some((x) => x.join() === now.join())) wrote.push(now)
   }
   function unsure(): boolean {
     if (sure) return (sure = false)
-    const now = keysOf(to)
+    const now = keysOf(boxFor())
     const covers = (x: string[]) => !x.length || (now.length > 0 && now.every((k) => x.includes(k)))
     const narrow = wrote.find((x) => !covers(x))
     if (narrow) asking = { says: t('This was written for {names} alone.', { names: namesOf(narrow, nameSeen) }), keys: narrow }
@@ -482,24 +546,42 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
       if (who.twin(key)) warn.push(TWIN())
       if (isBlocked(key)) warn.push(t('You blocked {name}: nothing they send gets here.', { name }))
       else if (apart(key)?.theirs) warn.push(t('{name} disconnected from you. What you write waits here and goes when they connect again.', { name }))
-      else if (!theirs(key).length) warn.push(t('{name} is in no room with you now. What you write waits here and goes when you meet again.', { name }))
-      else if (!able(key).length) warn.push(t('The page {name} has open is from before private messages. They have to reload it.', { name }))
+      else if (!theirs(key).length)
+        warn.push(
+          letters.can(key)
+            ? t('{name} is not here now. What you write is left for them on public relays, encrypted, for up to {n} days.', { name, n: 30 })
+            : t('{name} is in no room with you now. What you write waits here and goes when you meet again.', { name }),
+        )
+      else if (!able(key).length && !fresh(key)) warn.push(t('The page {name} has open is from before private messages. They have to reload it.', { name }))
     }
     if (to.length && host.screenShared()) warn.push(t('You are sharing your screen, so the room may see whom this is for.'))
     const canCall = !!one && !calling.calls.now && !isBlocked(one) && able(one).some((p) => p.calls)
+    const dest = boxFor()
+    // With nobody else to read it, all that is written is for the one in the call.
+    const aside = !!inCall && !to.length && (roomBox || host.roomKeeps() || host.people().some((p) => p.key !== inCall))
     // Drawn anew only when it says something else, so that no press or focus is lost to a roster event.
-    const state = JSON.stringify([to.map(({ key }) => [key, nameOf(key)]), warn, canCall, menuOpen, asking, here.some((p) => p.verified)])
+    const state = JSON.stringify([
+      to.map(({ key }) => [key, nameOf(key)]),
+      warn,
+      canCall,
+      menuOpen,
+      asking,
+      here.some((p) => p.verified),
+      inCall && nameSeen(inCall),
+      aside,
+      roomBox,
+    ])
     if (state === drawn) return
     drawn = state
-    bar.classList.toggle('hidden', !to.length && !asking)
-    bar.classList.toggle('only', to.length > 0)
+    bar.classList.toggle('hidden', !to.length && !asking && !aside)
+    bar.classList.toggle('only', dest.length > 0)
     const rows: HTMLElement[] = []
     if (asking) {
       const { says, keys } = asking
       const row = el('div', { class: 'row to-ask', role: 'alert' }, [
         el('span', { text: says }),
         button(t('Send only to {names}', { names: namesOf(keys, nameSeen) }), () => resend(keys), 'primary small to-less'),
-        button(to.length ? t('Send to {names}', { names: namesOf(keysOf(to)) }) : t('Send to everyone'), () => resend(), 'ghost small to-more'),
+        button(dest.length ? t('Send to {names}', { names: namesOf(keysOf(dest), nameSeen) }) : t('Send to everyone'), () => resend(), 'ghost small to-more'),
       ])
       row.addEventListener('keydown', (e) => {
         if (e.repeat) e.preventDefault() // the Enter that asked, still held
@@ -521,7 +603,7 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
       rows.push(
         el('div', { class: 'row to-row' }, [
           icon(Lock),
-          el('span', { class: 'to-names', title: about, text: t('Talking only with {names}', { names }) }),
+          el('span', { class: 'to-names', title: about, text: inCall && one === inCall ? t('Everyone else is disconnected') : t('Talking only with {names}', { names }) }),
           el('span', { class: 'spacer' }),
           ...(canCall
             ? [button([icon(Phone), t('Call')], () => void calling.start(one), 'ghost small to-call', t('Call {name}: they answer or decline', { name: nameOf(one) }))]
@@ -540,6 +622,16 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
                 ),
               ]
             : []),
+        ]),
+      )
+    }
+    if (aside) {
+      const name = nameSeen(inCall)
+      rows.push(
+        el('div', { class: 'row to-row small muted' }, [
+          el('span', { class: 'to-names', text: roomBox ? t('What you send is not only for {name}', { name }) : t('What you send goes only to {name}', { name }) }),
+          el('span', { class: 'spacer' }),
+          button(roomBox ? t('Switch to only {name}', { name }) : t('Switch to everyone'), () => writeTo(!roomBox), 'ghost small to-aside'),
         ]),
       )
     }
@@ -577,7 +669,10 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
         () => t('Press again: {name} keeps their copy', { name }),
         () => {
           for (const c of cards.values()) if (c.of.has(key)) drop(c.of.get(key)!.id)
-          void forget(key).then(done)
+          void notes(key)
+            .then((all) => all.forEach((n) => n.state !== 'got' && letters.drop(n)))
+            .then(() => forget(key))
+            .then(done)
         },
         icon(Trash),
       ),
@@ -605,25 +700,27 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     await sync(key)
   }
   async function sendFile(key: string, f: File, n: Pick<Note, 'with' | 'of'>, url: string): Promise<void> {
-    const line = able(key)[0]
     const id = crypto.randomUUID()
     opened.set(id, { url, type: f.type })
     sentTo.set(id, key)
     await add(headOf(key), { id, mine: true, ts: Date.now(), text: f.name, size: f.size, state: 'sent', ...n }, false)
     await sync(key)
+    for (const until = Date.now() + FRESH_MS; !able(key).length && fresh(key) && Date.now() < until;) await new Promise((r) => setTimeout(r, 100))
+    const line = able(key)[0]
     // Their page takes it at once from somebody it knows, and asks them otherwise.
     if (line && (await host.sendFile(line, f, id, othersFor(line, n)).catch(() => false))) return
     await edit(key, (x) => (x.id === id ? { ...x, state: 'lost' } : x))
     await sync(key)
   }
   function send(text: string, files: File[]): boolean {
-    const all = once.length ? once : to
+    const all = once.length ? once : boxFor()
     const stopped = all.filter(({ key }) => isBlocked(key))
     if (stopped.length) return (toast(t('You blocked {name}, so nothing goes to them', { name: namesOf(keysOf(stopped)) })), false)
-    const off = files.length ? all.filter(({ key }) => !able(key).length) : []
+    const off = files.length ? all.filter(({ key }) => !able(key).length && !fresh(key)) : []
     if (off.length) return (toast(t('Files go only while {name} is here', { name: namesOf(keysOf(off)) })), false)
     wrote = []
-    last = once.length ? { key: once[0].key, all: keysOf(once), at: Date.now() } : null
+    // Whom the box is chosen for changes at a press; the box of a call is the room's again without one.
+    last = to.length && !once.length ? null : { key: all[0].key, all: keysOf(all), at: Date.now() }
     const rest = (key: string) => (all.length > 1 ? { with: all.filter((w) => w.key !== key).map(({ key, name }) => ({ key, name })) } : {})
     if (text || files.length) noteUse('direct/message')
     void (async () => {
@@ -640,6 +737,8 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
         for (const { key } of all) await sendFile(key, f, { ...rest(key), ...of }, url)
       }
       await refresh()
+      for (const { key } of all) await letters.give(key)
+      letters.wrote()
     })()
     return true
   }
@@ -681,24 +780,32 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
         return refresh(key)
       })
     },
-    (key) => {
-      pick([key])
-      host.focusBox()
-    },
+    callIs,
   )
   const { calls } = calling
+
+  const letters = await mountLetters(host, who, {
+    keys: () => list.map((h) => h.key),
+    came: (key, m) =>
+      came(
+        key,
+        { id: m.id, mine: false, ts: m.ts >= FIRST_TS && m.ts <= Date.now() ? m.ts : Date.now(), text: m.text, ...(m.more ? { more: m.more } : {}) },
+        t('Private message from {name}', { name: nameOf(key) }),
+      ),
+    delivered,
+    drawn: sync,
+  })
 
   function signal(from: Line, m: DirectSignal): void {
     const { key } = from
     if (isBlocked(key)) return
     if (m.t === 'call') return m.op === 'with' ? calling.named(from, m) : calls.heard(from, m.id, m.op)
-    if (m.t === 'dok') {
-      moved.delete(m.id)
-      return void edit(key, (n) => (n.id === m.id && n.mine && n.state !== 'got' ? { ...n, state: 'got' } : n)).then(() => sync(key))
-    }
-    void came(key, { id: m.id, mine: false, ts: m.ts, text: m.text, ...othersOf(m) }, t('Private message from {name}', { name: nameOf(key) })).then(
-      () => void host.send(from, { t: 'dok', id: m.id }),
-    )
+    if (m.t === 'dok') return void delivered(key, m.id)
+    if (m.t === 'box') return void letters.got(key, m.k).then(drawBar)
+    void letters
+      .gone(key, m.id)
+      .then((gone) => (gone ? undefined : came(key, { id: m.id, mine: false, ts: m.ts, text: m.text, ...othersOf(m) }, t('Private message from {name}', { name: nameOf(key) }))))
+      .then(() => host.send(from, { t: 'dok', id: m.id }))
   }
 
   // One round for each connection: what waited for them, and what their page never confirmed.
@@ -712,18 +819,27 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     for (const key of fresh) {
       if (!list.some((h) => h.key === key) || isBlocked(key)) continue
       for (const n of await notes(key)) if (n.mine && !n.call && n.size === undefined && n.state !== 'got') await sendNote(key, n)
+      await letters.give(key)
     }
   }
 
-  onOtherTab((key) => void refresh(key))
+  onOtherTab((key) => void Promise.all([refresh(key), key ? null : letters.reread()]).then(drawBar))
   for (const kind of ['focus', 'visibilitychange'] as const) (kind === 'focus' ? window : document).addEventListener(kind, () => void seen())
 
   let shared = host.screenShared()
   const direct: Direct = {
     bar,
+    call: calling.box,
     to: () => to,
+    boxFor,
+    boxOfCall: () => !!inCall && keysOf(boxFor()).join() === inCall,
+    aiTakes(on) {
+      if (!inCall || (on ? roomBox : !byAi)) return
+      writeTo(on)
+      byAi = on
+    },
     pick,
-    only: () => to.length + once.length > 0,
+    only: () => boxFor().length + once.length > 0,
     typed,
     unsure,
     send,
@@ -795,6 +911,7 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     peopleChanged() {
       drawBar()
       if (calls.now) calling.draw()
+      letters.changed()
       void catchUp()
     },
     gone: (line) => calls.gone(line),
@@ -806,6 +923,8 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     inCall: () => calls.now?.at === 'live' || calls.now?.at === 'joining',
     muted: () => (calls.now?.at === 'live' ? calls.now.mic.off : null),
     mute: calling.mute,
+    shows: calling.shows,
+    show: (kind) => void calling.toggle(kind),
   }
   drawBar()
   direct.peopleChanged()

@@ -1,8 +1,8 @@
-// The page's side of a private call (ARCHITECTURE 5.10): the card of one that rings, the box of one
-// that is on, and what goes to and comes from the other person. None of it touches the room's stage,
-// so neither the studio, the captions nor a recording can hold what is private.
+// The page's side of a private call (ARCHITECTURE 5.10): the card of one that rings, what the message
+// box shows of one that is on, and what goes to and comes from the other person. None of it touches the
+// room's stage, so neither the studio, the captions nor a recording can hold what is private.
 
-import { Mic, MicOff, Monitor, MonitorOff, Phone, PhoneOff, Video, VideoOff } from 'lucide'
+import { Phone, PhoneOff, Volume2, VolumeX } from 'lucide'
 import { t } from '../../core/i18n'
 import type { PrivateKind } from '../../core/call-ops'
 import { noteUse } from '../../core/report'
@@ -17,6 +17,9 @@ import { ring } from './ring'
 import type { Note } from './threads'
 
 export interface Calling {
+  /** The call, at the head of the message box. The microphone, camera and screen buttons under it are
+   *  the call's while it is on. */
+  box: HTMLElement
   start(key: string): Promise<void>
   calls: Calls<Mine>
   stream(from: Line, stream: MediaStream, labelled: boolean): boolean
@@ -24,7 +27,12 @@ export interface Calling {
   named(from: Line, m: { id: string; stream?: string; kind?: PrivateKind }): void
   draw(): void
   mute(off: boolean): void
+  /** What of this device goes to them beside its voice, null without a call. */
+  shows(): ReadonlySet<Shown> | null
+  /** Starts or ends the own camera or screen in the call. */
+  toggle(kind: Shown): Promise<void>
 }
+export type Shown = 'cam' | 'screen'
 
 const HOLD_MS = 700 // a press meant for what was under the card a moment ago is not taken for Answer
 const EARLY_MS = 6_000 // a picture or voice that comes ahead of its name or the answer waits this long
@@ -36,18 +44,17 @@ export interface Mine {
   /** The stream that goes out: the first one, with the track of whichever microphone is open now. */
   out: MediaStream
   off: boolean
-  more: Map<'cam' | 'screen', MediaStream>
+  more: Map<Shown, MediaStream>
 }
 
 export const lasted = (secs: number): string => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
 
-/** `ended` keeps how a call went in its conversation, `write` makes the message box that person's. */
-export function mountCalling(host: DirectHost, who: People, ended: (key: string, n: Note) => void, write: (key: string) => void): Calling {
+/** `ended` keeps how a call went in its conversation, `talking` hears with whom one is on, '' for nobody. */
+export function mountCalling(host: DirectHost, who: People, ended: (key: string, n: Note) => void, talking: (key: string) => void): Calling {
   const callBox = el('div', { class: 'direct-call hidden' })
-  const root = el('div', { class: 'direct' }, [callBox])
   // Above everything, dialogs and a picture in full screen too, and away from where people type.
   const ringBox = el('div', { class: 'direct-ring', role: 'alertdialog', popover: 'manual' })
-  document.body.append(root, ringBox)
+  document.body.append(ringBox)
   const showRing = (on: boolean) => {
     ringBox.classList.toggle('on', on) // for a browser without popovers
     if (typeof ringBox.showPopover !== 'function' || on === ringBox.matches(':popover-open')) return
@@ -62,6 +69,7 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
   const media = el('div', { class: 'direct-media' })
   const clock = el('span', { class: 'muted small' })
   let ringing: (() => void) | null = null
+  let rings = ''
   let ticking = 0
   let was = '' // what the call box shows, so a redraw keeps the picture and the focus
   let loud = 1
@@ -167,7 +175,7 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
   }
 
   /** Starts or ends the own camera or screen in the call. It is only ever started here, by its button. */
-  async function toggle(kind: 'cam' | 'screen'): Promise<void> {
+  async function toggle(kind: Shown): Promise<void> {
     const c = calls.now
     if (c?.at !== 'live') return
     const has = c.mic.more.get(kind)
@@ -244,10 +252,10 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
   function draw(): void {
     const c = calls.now
     const sound = c?.at === 'calling' ? 'out' : c?.at === 'ringing' ? 'in' : ''
-    if (sound !== root.dataset.ringing) {
+    if (sound !== rings) {
       ringing?.()
       ringing = sound ? ring(sound === 'out') : null
-      root.dataset.ringing = sound
+      rings = sound
       if (sound === 'in') host.attention()
     }
     drawRing()
@@ -260,71 +268,61 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
     if (state !== was) {
       was = state
       clearInterval(ticking)
+      const inside = callBox.contains(document.activeElement)
       callBox.replaceChildren()
-      if (c && c.at !== 'ringing') buildCall()
+      if (c && c.at !== 'ringing') buildCall(inside)
+      else if (inside) host.focusBox()
     } else syncCall()
+    talking(c?.at === 'live' ? c.key : '')
     host.callChanged()
     host.changed()
   }
   let syncCall = () => {}
-  function buildCall(): void {
+  function buildCall(inside: boolean): void {
     const c = calls.now
     if (!c) return
     const name = who.nameSeen(c.key)
-    const end = button([icon(PhoneOff), c.at === 'live' ? t('Hang up') : t('Cancel')], () => void calls.hangUp(), 'danger')
+    const end = button([icon(PhoneOff), c.at === 'live' ? t('Hang up') : t('Cancel')], () => void calls.hangUp(), 'danger small')
+    const line = (says: Node | (Node | string)[], ...more: HTMLElement[]) =>
+      el('div', { class: 'row call-row' }, [icon(Phone), el('span', { class: 'who' }, says instanceof Node ? [says] : says), end, ...more])
     if (c.at !== 'live') {
       syncCall = () => {}
-      return callBox.replaceChildren(
-        el('div', { class: 'row' }, [
-          el('span', { class: 'who' }, waitingText(c.at === 'joining' ? t('Connecting to {name}...', { name }) : t('Calling {name}...', { name }))),
-          end,
-        ]),
-      )
+      callBox.replaceChildren(line(waitingText(c.at === 'joining' ? t('Connecting to {name}...', { name }) : t('Calling {name}...', { name }))))
+      if (inside) end.focus()
+      return
     }
-    const mic = button(icon(Mic), () => setMute(!c.mic.off), 'icon')
-    const cam = button(icon(Video), () => void toggle('cam'), 'icon')
-    const screen = button(icon(Monitor), () => void toggle('screen'), 'icon')
     const own = el('video', { class: 'direct-own hidden', autoplay: '', playsinline: '' }) as HTMLVideoElement
     own.muted = true
-    const volume = el('input', {
-      type: 'range',
-      min: '0',
-      max: '100',
-      value: String(loud * 100),
-      'aria-label': t('Volume of {name}', { name }),
-      title: t('Volume of {name}', { name }),
-    }) as HTMLInputElement
-    volume.addEventListener('input', () => {
-      loud = Number(volume.value) / 100
+    const slider = el('input', { type: 'range', min: '0', max: '100', value: String(loud * 100), 'aria-label': t('Volume of {name}', { name }) }) as HTMLInputElement
+    const volumeRow = el('div', { class: 'row call-volume hidden' }, [slider])
+    const volume = button(
+      icon(loud ? Volume2 : VolumeX),
+      () => {
+        const open = volumeRow.classList.toggle('hidden')
+        volume.setAttribute('aria-expanded', String(!open))
+        if (!open) slider.focus()
+      },
+      'icon sm',
+      t('Volume of {name}', { name }),
+    )
+    volume.setAttribute('aria-expanded', 'false')
+    slider.addEventListener('input', () => {
+      loud = Number(slider.value) / 100
+      setLabel(volume, icon(loud ? Volume2 : VolumeX))
       for (const m of media.querySelectorAll<HTMLMediaElement>('audio, video')) m.volume = loud
     })
-    const label = (b: HTMLElement, node: Node, text: string, on: boolean) => {
-      setLabel(b, node)
-      b.title = text
-      b.setAttribute('aria-label', text)
-      b.setAttribute('aria-pressed', String(on))
-    }
-    const read = button(t('Talk only with them'), () => write(c.key), 'ghost small', t('Everyone else is disconnected until you connect them again'))
     syncCall = () => {
-      const more = c.mic.more
-      label(mic, icon(c.mic.off ? MicOff : Mic), c.mic.off ? t('Unmute your microphone') : t('Mute your microphone'), !c.mic.off)
-      label(cam, icon(more.has('cam') ? Video : VideoOff), more.has('cam') ? t('Turn your camera off') : t('Turn your camera on'), more.has('cam'))
-      label(screen, icon(more.has('screen') ? Monitor : MonitorOff), more.has('screen') ? t('Stop sharing your screen') : t('Share your screen in this call'), more.has('screen'))
-      const seen = more.get('cam') ?? null
+      const seen = c.mic.more.get('cam') ?? null
       if (own.srcObject !== seen) own.srcObject = seen
       own.classList.toggle('hidden', !seen)
     }
     const tick = () => (clock.textContent = lasted(Math.round((Date.now() - c.since) / 1000)))
     tick()
     ticking = window.setInterval(tick, 1000)
-    callBox.replaceChildren(
-      media,
-      own,
-      el('div', { class: 'row' }, [el('span', { class: 'who' }, [el('strong', { text: name }), clock]), read]),
-      el('div', { class: 'row' }, [mic, cam, ...(host.captureScreen ? [screen] : []), volume, end]),
-      el('div', { class: 'muted small', text: t('Private: the room does not hear you.') }),
-    )
+    const says = el('span', { class: 'call-with', title: t('The room hears neither of you'), text: t('Private call with {name}', { name }) })
+    callBox.replaceChildren(el('div', { class: 'call-media' }, [media, own]), line([says, clock], volume), volumeRow)
     syncCall()
+    if (inside) end.focus()
   }
   let held = 0 // until when Answer is off
   function drawRing(): void {
@@ -385,8 +383,11 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
   window.addEventListener('pagehide', () => void (calls.now && calls.now.at !== 'ringing' && calls.hangUp()))
 
   return {
+    box: callBox,
     start,
     calls,
+    toggle,
+    shows: () => (calls.now?.at === 'live' ? new Set(calls.now.mic.more.keys()) : null),
     stream,
     named(from, m) {
       const c = calls.now

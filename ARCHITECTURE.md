@@ -1154,7 +1154,8 @@ ships today.
 ### 5.6 Persistent rooms: the room log
 A persistent room keeps its chat history as encrypted Nostr events on public storage relays,
 so a link holder can read it with nobody online and nobody asked: the link is the consent.
-Phase 1 carries chat records only.
+Phase 1 carries chat records only. The same relays hold the letters of 5.10, which take nothing else
+from a room.
 
 - **Capabilities.** A member link `#/r/<S>` carries S, 16 bytes from
   `crypto.getRandomValues` (22 base64url characters). HKDF-SHA256 with salt `urletc/log/v1`
@@ -2116,6 +2117,7 @@ tool, game or history. There is one message box and one feed, for whoever is con
   It asks too where the last word on the page was private, came less than 10 minutes ago and everybody
   is connected, since that is how an answer meant for one reaches the room. The narrower answer
   disconnects nobody.
+  A message over 4,000 characters, which the other page would cut without a word, stays in the box.
 - **Who.** A conversation belongs to an identity key, never to a name; another key under a name
   already here says so over the box and on the card of a call. People nearby can be written to and sent
   files, as they can in the room's box, but not called, heard or shown anything; the public list
@@ -2163,20 +2165,61 @@ tool, game or history. There is one message box and one feed, for whoever is con
   from the end of the last ring of one of them, since an identity key costs nothing. A private file
   always waits for a yes unless this device wrote to that person, verified them or is paired with
   them. Blocked people get no answer of any kind, not even a no, and are listed in Settings.
-- **The room during a call.** Its microphone goes silent and stays so afterwards until its owner
-  turns it on. The sound of this computer in
+- **The room during a call.** Its microphone goes silent and its camera dark, and both stay so
+  afterwards until their owner turns them on. The sound of this computer in
   a shared screen has the other person in it, so it goes silent too, whatever is pressed, unless the
   Windows program confirmed that it leaves the browser out (5.8) or the browser that it leaves this
   page out (`restrictOwnAudio`). A call in another tab of the browser does the same, over a Web Lock
   (`lock.ts`), which falls with its tab.
-- **Who watches this screen.** An arrival says only from whom, and while this screen is shared not
-  that either; the card of a call shows the name at a press, a call that is on names nobody, what
-  arrives in the feed shows at a press, and the strip over the box says that the room may see it. So
-  it is in every tab of the browser, over a Web Lock, since a shared monitor shows them all.
+- **Who watches this screen**, the room or the one in a call. An arrival says only from whom, and
+  while this screen is shared not that either; the card of a call shows the name at a press, a call
+  that is on names nobody, what arrives in the feed shows at a press, and the strip over the box says
+  that the room may see it. So it is in every tab of the browser, over a Web Lock, since a shared
+  monitor shows them all.
 - **Storage.** The last 500 messages and names of files for each of 50 people, and of 20 strangers,
   who push out each other and nobody known, in the encrypted store (`threads.ts`), apart from the
   room history. Deleting is local and says that the other keeps theirs.
-- **Not there yet.** The two have to be in a room at the same time for anything to arrive.
+- **Where a call is.** In the message box, on a row of its own: who it is with, how long, their sound,
+  the box's own buttons for the microphone, the camera and the screen, and Hang up at the far end. A
+  second row says who gets what is written meanwhile and changes it, unless nobody else is there and
+  the room keeps nothing. While the box is the call's, a screen shared from anywhere on the page goes
+  to the call; once it was given back to everybody, to the room. The box is the room's again when the
+  call ends, with no press, so what was written for the one in the call is asked about then, as is
+  the next message within 10 minutes. The AI chat, which answers in the room, takes the box of a call
+  and gives it back. Pictures show over the row, and small beside the room's stage. Only a ring is a card over
+  the page.
+- **Somebody who is away** (`letters.ts`, `src/p2p/letter-core.mjs`) gets what is written through the
+  relays of the room log (5.6), encrypted, whatever room their page is in when it is next open. Two
+  who are connected give each other a box, 32 random bytes over the sealed channel. HKDF makes of
+  them a name on the relays and an AES-GCM key, so whoever was not given a box can neither write to
+  it nor find it.
+  - A box is given only to somebody this device wrote to, verified or paired, and not blocked. The
+    first message between two still takes a room they are both in.
+  - Every letter is signed with a key of its own, derived from the box and its id, so its author shows
+    nowhere, and either side can have it deleted, which both do once it arrived or was taken back. A
+    relay sees the address, the time, the size and the name of the box, which two letters in the same
+    one share.
+  - It says "Left for them" only once 3 of the 5 relays took it. The event is kept with the message
+    before any relay has it, so that a second try adds no copy and one that two relays took can be
+    taken back too. Receipts and deletions are kept until the relays took them, over a closed page and
+    rooms turned off. The relays are asked to keep a letter for 30 days, and it is left again after 29
+    while nobody confirmed it.
+  - A message that is taken back, or deleted here with its card or the whole conversation, before it
+    arrived is deleted on the relays too. What of theirs was deleted here is known by its id, so that
+    neither a relay that kept it nor their page brings it back.
+  - A letter carries a box for the answer. Another one is given after 30 days, a box is written to for
+    60 days after it came and read for 120 after it was last given, which covers the way there and
+    back. A letter that took longer than what was said since brings no older box. There is no forward
+    secrecy within one: whoever copies the store of either side can read what waits in it, and a relay
+    may keep what it was asked to delete.
+  - The name of a box is public on the relays, so anybody can write junk under it. Where some is
+    found, each box is read by itself, page by page, and junk hides at most what is in its own box.
+  - A letter is a claim by whoever has the box and no proof of its author to anybody else, since both
+    sides have the key. It goes under the key the box was given to.
+  - Text only. A file waits on this page until the two meet, as does a text over the size of an event.
+  - Nothing is left for or taken from somebody disconnected or blocked, and with rooms off no relay is
+    asked anything. "Private messages" in Settings turns letters off: who is connected then learns that
+    their box is read no more, and who is away learns it when the two meet. A block tells nobody.
 - `scripts/e2e-direct.py` runs three people and a later joiner and measures who hears what.
 
 ---

@@ -532,6 +532,47 @@ export class Relay {
   }
 }
 
+/**
+ * Page one relay with one filter until it has nothing older, counting as progress only events
+ * new to this pass that `accept` takes. `until` is inclusive and a page can end inside a
+ * second, so the next page re-reads the oldest second once; a page that brings no new id
+ * steps past it. Junk (any number of events sharing one created_at, which once ended
+ * paging and hid the whole history) therefore costs pages, bounded by MAX_PAGES pages in
+ * a row with no progress and MAX_PAGES_HARD in all. The result is how much of it was junk.
+ * Throws on anything but a complete answer, with the count read so far on the error.
+ */
+export async function readPages(relay, filter, seen, accept) {
+  let until
+  let idle = 0
+  let junk = 0
+  for (let page = 0; page < MAX_PAGES_HARD && idle < MAX_PAGES; page++) {
+    const { events: evs, ended } = await relay.query(filter(until ? { until } : {}), PAGE_LIMIT + 50)
+    let fresh = 0
+    let progress = 0
+    for (const ev of evs) {
+      const isNew = typeof ev?.id === 'string' && !seen.has(ev.id)
+      if (isNew) {
+        seen.add(ev.id)
+        fresh++
+      }
+      const taken = await accept(ev)
+      if (isNew && taken) progress++
+      else if (isNew) junk++
+    }
+    if (ended !== 'eose') {
+      const e = new Error(ended === 'closed' ? 'relay closed the query' : ended === 'timeout' ? 'no end of stored events in time' : 'connection lost')
+      e.partial = seen.size
+      throw e
+    }
+    const times = evs.map((e) => e?.created_at).filter(Number.isSafeInteger)
+    if (evs.length < PAGE_LIMIT || !times.length) break
+    idle = progress ? 0 : idle + 1
+    const oldest = Math.min(...times)
+    until = fresh ? oldest : oldest - 1
+  }
+  return junk
+}
+
 // ---------- the log ----------
 
 /**
@@ -610,45 +651,14 @@ export class RoomLog {
     this.heads = [...this.heads.filter((h) => h.id !== rec.id), rec].sort(byOrder).slice(-3)
   }
 
-  /**
-   * Page one relay with one filter until it has nothing older, counting as progress only
-   * verified records new to this pass. `until` is inclusive and a page can end inside a
-   * second, so the next page re-reads the oldest second once; a page that brings no new id
-   * steps past it. Junk (any number of events sharing one created_at, which once ended
-   * paging and hid the whole history) therefore costs pages, bounded by MAX_PAGES pages in
-   * a row with no progress and MAX_PAGES_HARD in all. Throws on anything but a complete
-   * answer, with the count read so far on the error.
-   */
-  async page(relay, extra, seen) {
-    let until
-    let idle = 0
-    let junk = 0
-    for (let page = 0; page < MAX_PAGES_HARD && idle < MAX_PAGES; page++) {
-      const { events: evs, ended } = await relay.query(this.filter({ ...extra, ...(until ? { until } : {}) }), PAGE_LIMIT + 50)
-      let fresh = 0
-      let progress = 0
-      for (const ev of evs) {
-        const isNew = typeof ev?.id === 'string' && !seen.has(ev.id)
-        if (isNew) {
-          seen.add(ev.id)
-          fresh++
-        }
-        const rec = await this.accept(ev, relay.url)
-        if (isNew && rec) progress++
-        else if (isNew) junk++
-      }
-      if (ended !== 'eose') {
-        const e = new Error(ended === 'closed' ? 'relay closed the query' : ended === 'timeout' ? 'no end of stored events in time' : 'connection lost')
-        e.partial = seen.size
-        throw e
-      }
-      const times = evs.map((e) => e?.created_at).filter(Number.isSafeInteger)
-      if (evs.length < PAGE_LIMIT || !times.length) break
-      idle = progress ? 0 : idle + 1
-      const oldest = Math.min(...times)
-      until = fresh ? oldest : oldest - 1
-    }
-    return junk
+  /** Everything one relay has for one filter, verified; see readPages. */
+  page(relay, extra, seen) {
+    return readPages(
+      relay,
+      (more) => this.filter({ ...extra, ...more }),
+      seen,
+      (ev) => this.accept(ev, relay.url),
+    )
   }
 
   /**

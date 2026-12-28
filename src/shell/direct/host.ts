@@ -20,6 +20,8 @@ export interface Person extends Line, Who {
   own: boolean
   /** Their page has private messages too. */
   can: boolean
+  /** Just connected: their page has not said yet whether it has. */
+  fresh: boolean
   /** Calls, voices and screens reach them: not over the network nearby. */
   calls: boolean
 }
@@ -38,6 +40,10 @@ export interface DirectHost {
   people(): Person[]
   /** Those in a room with this device and not connected to it, `theirs` when they chose so. */
   apart(): (Who & { theirs: boolean })[]
+  /** Nothing passes between this tab and them, by the choice of either. */
+  cut(key: string): boolean
+  /** Rooms are off, and so is everything else that contacts anybody. */
+  offline(): boolean
   send(to: Line, m: DirectSignal): Promise<boolean>
   sendFile(to: Line, file: File, id: string, others: Others): Promise<boolean>
   publish(to: One & { via: string }, stream: MediaStream, meta: PrivateMeta): void
@@ -80,6 +86,13 @@ export interface DirectHost {
   gives(keys: readonly string[]): string
   /** What everybody else would get at once were they connected again, '' for nothing. */
   live(): string
+  /** There is something in the box that was not sent. */
+  boxHolds(): boolean
+  aiOn(): boolean
+  /** What is written for the room is kept for those who are not in it now. */
+  roomKeeps(): boolean
+  /** Whom the box is for changed with nobody connected or disconnected. */
+  boxChanged(): void
   /** Sends what is in the box, asked once already. */
   resend(): void
   focusBox(): void

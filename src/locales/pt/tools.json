@@ -765,5 +765,7 @@
   "You are on your own now.": "Agora você está por conta própria.",
   "It goes out as a shared screen, sound included. Pause and skip here.": "Vai como uma tela compartilhada, com som. Pause e avance aqui.",
   "Nobody is here with you yet. Whoever joins can watch along.": "Ninguém está aqui com você ainda. Quem entrar pode assistir junto.",
-  "There is no picture in that file to share": "Esse arquivo não tem imagem para compartilhar"
+  "There is no picture in that file to share": "Esse arquivo não tem imagem para compartilhar",
+  "Private messages": "Mensagens privadas",
+  "Leave messages for people who are away, and let those I wrote to leave some for me. They wait encrypted on public relays for up to 30 days. Off, a message waits on the device that wrote it until both are in a room together.": "Deixar mensagens para quem não está aqui, e permitir que as pessoas a quem escrevi deixem mensagens para mim. Elas esperam criptografadas em relays públicos por até 30 dias. Desligado, uma mensagem espera no dispositivo que a escreveu até os dois estarem juntos em uma sala."
 }

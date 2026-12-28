@@ -15,6 +15,8 @@ import {
   RATE_PER_MIN,
   Relay,
   RoomLog,
+  fromB64u,
+  hkdf,
   outerPub,
   transcriptMarkdown,
   deriveMember,
@@ -31,6 +33,8 @@ import {
   verifyBody,
   verifyEvent,
 } from '../src/p2p/log-core.mjs'
+import { Post, isBox, newBox, openBox, openLetter, sealLetter, unletter } from '../src/p2p/letter-core.mjs'
+import { nostrNow } from '../src/p2p/clock-core.mjs'
 import { fakeNet } from './fake-relays.mjs'
 import { main as cli } from './urletc-room.mjs'
 
@@ -647,6 +651,123 @@ for (const r of cnet.relays.values()) r.closed = false
   await SR.fetch({ onProgress: (done) => (done >= 3 && !firstAt ? (firstAt = Date.now() - t1) : 0) })
   check('review: a reader gets the history once 3 relays answered', firstAt > 0 && firstAt < 500, `${firstAt} ms`)
   for (const l of [SW, SR]) l.close()
+}
+
+// ---------- letters for somebody who is away (letter-core.mjs) ----------
+{
+  const lnet = fakeNet()
+  const opts = { WebSocket: lnet.WebSocket, timeoutMs: 1500 }
+  const stored = () => [...lnet.relays.values()].map((r) => r.events.filter((e) => e.kind !== 5).length)
+  const settle = () => new Promise((r) => setTimeout(r, 60))
+  const k = newBox()
+  const box = await openBox(k)
+  check('letters: a box is 32 random bytes, and nothing else passes for one', isBox(k) && !isBox(`${k}A`) && !isBox(k.slice(1)) && !isBox(null) && newBox() !== k)
+  const writer = new Post(opts)
+  const reader = new Post(opts)
+  const got = []
+  const on = (at, letter, ev) => got.push({ at, letter, ev })
+  const one = await sealLetter(box, { t: 'dm', id: 'letter-one', ts: 1_700_000_000_000, text: 'see you at nine' })
+  const two = await sealLetter(box, { t: 'dm', id: 'letter-two', ts: 1_700_000_060_000, text: 'at ten', more: 2, box: newBox() })
+  check('letters: enough relays take one', (await writer.put(one)) && stored().every((n) => n === 1), stored().join())
+  check('letters: a relay reads neither the text nor the box in it', !JSON.stringify(one).includes('nine') && !JSON.stringify(two).includes(k))
+  check(
+    'letters: two of one box are signed by different keys and are as long',
+    one.pubkey !== two.pubkey && one.content.length === two.content.length,
+    `${one.content.length} ${two.content.length}`,
+  )
+  await reader.read([newBox(), k], on)
+  await settle()
+  check('letters: what was left is found, once', got.length === 1 && got[0].at === k && got[0].letter.text === 'see you at nine', JSON.stringify(got))
+  await writer.put(two)
+  await settle()
+  check('letters: what is left meanwhile comes at once', got.length === 2 && got[1].letter.more === 2 && isBox(got[1].letter.box), JSON.stringify(got[1]))
+  await reader.put(await unletter(k, 'dm', 'letter-one', one.id))
+  check(
+    'letters: whoever reads one can have it deleted',
+    stored().every((n) => n === 1),
+    stored().join(),
+  )
+  await reader.read([newBox()], on)
+  await writer.put(await sealLetter(box, { t: 'dok', id: 'letter-six' }))
+  await settle()
+  check('letters: a box that is no longer read brings nothing', got.length === 2)
+
+  const strange = newOuterKey()
+  const wrapped = await signEvent(strange, { kind: 7421, tags: one.tags, content: one.content })
+  check('letters: one wrapped anew under another key is dropped', (await openLetter(box, one)) !== null && (await openLetter(box, wrapped)) === null)
+  check(
+    'letters: nor is one of another box or a changed one opened',
+    (await openLetter(await openBox(newBox()), one)) === null && (await openLetter(box, { ...one, content: two.content })) === null,
+  )
+  // Sealed by hand: this device makes none that the other side would drop.
+  const bad = async (body) => {
+    const key = toHex(await hkdf(fromB64u(k), `letter/sign|${body.t}|${body.id}`, 32))
+    return openLetter(box, await signEvent(key, { kind: 7421, tags: [['t', box.tag]], content: await seal(box, { v: 1, ...body }) }))
+  }
+  const odd = await Promise.all([
+    bad({ t: 'call', id: 'letter-bad' }),
+    bad({ t: 'dm', id: 'x', ts: 1, text: 'short id' }),
+    bad({ t: 'dm', id: 'letter-bad', ts: 1, text: '' }),
+    bad({ t: 'dm', id: 'letter-bad', ts: 'now', text: 'no time' }),
+    bad({ t: 'dm', id: 'letter-bad', ts: 1, text: 'x'.repeat(4001) }),
+  ])
+  check(
+    'letters: a word that is none of theirs is dropped',
+    odd.every((x) => x === null),
+    JSON.stringify(odd),
+  )
+  check(
+    'letters: nor does this device make one',
+    (await sealLetter(box, { t: 'dm', id: 'letter-bad', ts: 1, text: 'x'.repeat(4001) })) === null &&
+      (await sealLetter(box, { t: 'dm', id: 'letter-fit', ts: 1, text: 'x'.repeat(4000) })) !== null,
+  )
+  check('letters: a box that is none is left out of one that is fine', (await bad({ t: 'dok', id: 'letter-ok', box: 'nothing' }))?.box === undefined)
+  check('letters: one too long for the relays is not made', (await sealLetter(box, { t: 'dm', id: 'letter-long', ts: 1, text: '\u{1F600}'.repeat(4000) })) === null)
+
+  for (const u of LOG_RELAYS.slice(0, 3)) lnet.relays.get(u).refuse = true
+  check('letters: two relays are not enough', !(await writer.put(await sealLetter(box, { t: 'dok', id: 'letter-few' }))))
+  const many = Array.from({ length: 45 }, newBox)
+  const wide = new Post(opts)
+  const seen = []
+  await writer.put(await sealLetter(await openBox(many[44]), { t: 'dok', id: 'letter-last' }))
+  await wide.read(many, (at) => seen.push(at))
+  await settle()
+  check('letters: forty-five boxes are read, a few in each query', seen.join() === many[44], seen.length)
+
+  // More than one query brings, and a box somebody fills with junk.
+  const jnet = fakeNet()
+  for (const r of jnet.relays.values()) r.cap = 100
+  const jopts = { WebSocket: jnet.WebSocket, timeoutMs: 1500 }
+  const [fine, junky] = await Promise.all([newBox(), newBox()].map(openBox))
+  const at = nostrNow()
+  const put = (ev) => jnet.relays.forEach((r) => r.events.push(ev))
+  const dated = async (b, id, created_at) => {
+    const ev = await sealLetter(b, { t: 'dm', id, ts: 1_700_000_000_000, text: id })
+    const key = toHex(await hkdf(fromB64u(b.k), `letter/sign|dm|${id}`, 32))
+    return signEvent(key, { kind: ev.kind, tags: ev.tags, content: ev.content, created_at })
+  }
+  for (let i = 0; i < 130; i++) put(await dated(fine, `letter-${i}`, at - 5000 + i))
+  const read = async (keys) => {
+    const p = new Post(jopts)
+    const ids = new Set()
+    await p.read(keys, (_, letter) => ids.add(letter.id))
+    for (let i = 0; i < 100 && ids.size < 130; i++) await settle()
+    p.close()
+    return ids.size
+  }
+  const all = await read([fine.k])
+  check('letters: more than one query brings are all read', all === 130, all)
+  const strangerKey = newOuterKey()
+  for (let i = 0; i < 250; i++) put(await signEvent(strangerKey, { kind: 7421, tags: [['t', junky.tag]], content: 'x', created_at: at - 100 + (i % 90) }))
+  const past = await read([junky.k, fine.k])
+  check('letters: a box full of junk hides nothing in the others', past === 130, past)
+
+  const slow = fakeNet()
+  slow.relays.get(LOG_RELAYS[4]).silent = true
+  const quick = new Post({ WebSocket: slow.WebSocket, timeoutMs: 1500 })
+  const t0 = Date.now()
+  check('letters: a relay that does not answer holds up nothing', (await quick.put(one)) && Date.now() - t0 < 500, `${Date.now() - t0} ms`)
+  for (const p of [writer, reader, wide, quick]) p.close()
 }
 
 for (const l of [RA, RB, RC, RD, RE, RF, RG, RH, RI, RJ, RK, PW, PR, PS, CW]) l.close()

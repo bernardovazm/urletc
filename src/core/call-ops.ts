@@ -5,3 +5,6 @@ export const CALL_OPS = ['ring', 'pick', 'on', 'no', 'busy', 'end', 'took', 'wit
 export type CallOp = (typeof CALL_OPS)[number]
 export const PRIVATE_KINDS = ['mic', 'cam', 'screen'] as const
 export type PrivateKind = (typeof PRIVATE_KINDS)[number]
+
+/** What a page takes of one message, in characters: the rest is cut where it arrives. */
+export const MAX_CHAT_CHARS = 4000

@@ -8,7 +8,7 @@ import { checkRelay, deploymentRelay, describeRelay, parseIceServers, validateIc
 import { coffeeLink } from '../shell/coffee'
 import { icon } from '../shell/icons'
 import { micSettings } from '../shell/mic-settings'
-import { block, blockedPeople, type Blocked } from '../shell/direct/threads'
+import { block, blockedPeople, useLetters, usesLetters, type Blocked } from '../shell/direct/threads'
 import { letThrough, readSites } from '../shell/open-link'
 import type { ToolModule } from '../shell/registry'
 import { currentTheme, toggleTheme } from '../shell/theme'
@@ -302,6 +302,9 @@ const tool: ToolModule = {
           ),
         )
       listSites(await readSites())
+      const ltChk = el('input', { type: 'checkbox', class: 'letters-chk' }) as HTMLInputElement
+      ltChk.checked = await usesLetters()
+      ltChk.addEventListener('change', () => void useLetters(ltChk.checked))
       const blBox = el('div', { class: 'stack' })
       const listBlocked = (people: Blocked[]) =>
         blBox.replaceChildren(
@@ -363,6 +366,15 @@ const tool: ToolModule = {
           }),
         ]),
         lkBox,
+        el('div', { class: 'group-label', text: t('Private messages') }),
+        el('label', { class: 'row small' }, [
+          ltChk,
+          el('span', {
+            text: t(
+              'Leave messages for people who are away, and let those I wrote to leave some for me. They wait encrypted on public relays for up to 30 days. Off, a message waits on the device that wrote it until both are in a room together.',
+            ),
+          }),
+        ]),
         blBox,
         el('div', { class: 'group-label', text: t('Relay server (TURN)') }),
         turnStatus,

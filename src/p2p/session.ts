@@ -21,7 +21,7 @@
 
 import { createEvent, getRelaySockets, joinRoom, pauseRelayReconnection, resumeRelayReconnection, selfId, type Room } from 'trystero/nostr'
 import { aesKeyFromBytes, b64ToBytes, bytesToB64, deriveSharedSecret, randomBytes, safetyNumber, sha256, signEd25519, toHex, verifyEd25519 } from '../core/crypto'
-import { CALL_OPS, PRIVATE_KINDS, type CallOp, type PrivateKind } from '../core/call-ops'
+import { CALL_OPS, MAX_CHAT_CHARS, PRIVATE_KINDS, type CallOp, type PrivateKind } from '../core/call-ops'
 import { loadOrCreateIdentity } from '../core/identity'
 import { t } from '../core/i18n'
 import { noteSent } from '../core/report'
@@ -383,7 +383,6 @@ const MAX_FILE_CHUNKS = 32_768 // 64 KiB x 32768 is about a 2 GiB ceiling on a d
 const MAX_PENDING_FILES = 16 // distinct unresolved fileIds buffered at once
 const MAX_PENDING_CHUNKS = 4096 // chunks buffered for a not-yet-announced fileId
 const MAX_CLOSED_FILES = 256 // refused, finished or timed-out fileIds whose late chunks are dropped
-const MAX_CHAT_CHARS = 4000 // inbound chat text ceiling (see the 'chat' branch below)
 const MAX_NAME_CHARS = 32 // peer display name, inbound
 const MAX_MIME_CHARS = 100 // received file MIME type, inbound
 const MAX_INCOMING_FILES = 16 // concurrent in-flight receives
@@ -558,6 +557,8 @@ export type DirectSignal =
    *  others did: a key of another room is nobody's business here. */
   | { t: 'dm'; id: string; ts: number; text: string; to?: string[]; more?: number }
   | { t: 'dok'; id: string }
+  /** Where they can leave a letter for this device while it is away (letter-core.mjs). */
+  | { t: 'box'; k: string }
   | { t: 'call'; id: string; op: CallOp; stream?: string; kind?: PrivateKind }
 const MAX_DIRECT_TO = 32
 const linkOf = (x: unknown): RosterPeer['link'] => (x === 'cut' || x === 'few' ? x : undefined)
@@ -1948,6 +1949,9 @@ export async function joinRoomSession(opts: {
       st.info = { ...st.info, direct: true, fresh: undefined, link: linkOf(env.link) }
       relink(ctx.peerId)
       emitRoster()
+    } else if (env.t === 'box') {
+      const k = String(env.k ?? '')
+      if (directOk && /^([A-Za-z0-9_-]{43})?$/.test(k)) ev.onDirect?.(ctx.peerId, st.info.pubKeyHex, { t: 'box', k })
     } else if (env.t === 'dm' || env.t === 'dok' || env.t === 'call') {
       if (!directOk) return
       const id = String(env.id ?? '')

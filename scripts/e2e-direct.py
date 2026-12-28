@@ -13,7 +13,9 @@ room's microphone silent and staying so afterwards; the camera is covered until 
 shared with the room goes without this computer's sound during the call, and what is private names
 nobody on it; a third caller hears that the line is busy; decline, a ring taken back, and one answered
 in another tab; a blocked person gets nothing through; what is written to somebody away waits and
-goes when they are back; and somebody whose computer slept is back once it is awake.
+goes when they are back, or is left on the relays for them, where nobody else can read it or tell whose
+it is, and is gone from there once they have it; and somebody whose computer slept is back once it is
+awake. The relays the letters are left on are fakes.
 """
 import os
 import random
@@ -23,6 +25,7 @@ import sys
 import traceback
 from playwright.sync_api import sync_playwright
 from e2e_agent import BASE, CONNECT, COVER_OFF, MONITOR, check, count_refusals, poll, report, share
+from e2e_fake_relays import FakeLogRelays
 
 PCS = """
   window.__pcs = []
@@ -72,6 +75,17 @@ TAP = """() => {
     return connect.call(this, to, ...rest)
   }
 }"""
+KEY = """() => new Promise((done) => {
+  const open = indexedDB.open('wt-keys')
+  open.onsuccess = () => {
+    const all = open.result.transaction('kv').objectStore('kv').getAll()
+    all.onsuccess = async () => {
+      const own = all.result.find((x) => x?.publicKey?.algorithm.name === 'Ed25519')
+      const raw = own ? await crypto.subtle.exportKey('raw', own.publicKey) : []
+      done([...new Uint8Array(raw)].map((x) => x.toString(16).padStart(2, '0')).join(''))
+    }
+  }
+})"""
 TAPPED = """() => window.__tap.filter((an) => an.context.state === 'running').map((an) => {
   const f = new Float32Array(2048)
   an.getFloatTimeDomainData(f)
@@ -84,6 +98,7 @@ PASTE = """(el) => {
 }"""
 
 code = ''
+relays = FakeLogRelays()
 
 
 def enter(ctx, name=None, path=None, nearby=False):
@@ -113,12 +128,15 @@ def reload(pg):
 def person(browser, name, init='', path=None, nearby=False, **kind):
     ctx = browser.new_context(**{'viewport': {'width': 1280, 'height': 860}, 'locale': 'en-US', 'permissions': ['clipboard-read', 'clipboard-write'], **kind})
     ctx.add_init_script(f'(() => {{{PCS}{init}}})()')
+    relays.attach(ctx, name)
     return enter(ctx, name, path, nearby)
 
 
 errors = []
 row = lambda pg, name: pg.locator('.peer', has=pg.locator('.name', has_text=name)).first
 private = lambda pg, name: row(pg, name).locator('button.private')
+# Somebody with a conversation is listed while away too, as after a reload until they are found again.
+here = lambda pg, name: private(pg, name).count() and 'not here now' not in row(pg, name).inner_text()
 box = lambda pg: pg.locator('.composer textarea')
 bar = lambda pg: pg.locator('.to-bar')
 ONLY = lambda *names: f"Talking only with {' and '.join(names)}"
@@ -310,11 +328,11 @@ def messages(browser):
     me.add_init_script("document.hasFocus = () => !!window.__back")
     reload(me)
     check('what was not read is marked after a reload too', poll(lambda: me.locator('.roster-toggle.news').count() == 1 and not bar(me).is_visible(), 10, me))
-    poll(lambda: private(me, 'ana').count(), CONNECT, me)
+    poll(lambda: here(me, 'ana'), CONNECT, me)
     me.evaluate('window.__back = true')
     only(me, 'ana')
     check('and is open once that one is chosen', poll(lambda: fold.locator('.msg', has_text='while you were out').is_visible(), 10, me) and poll(lambda: me.locator('.roster-toggle.news').count() == 0, 5, me), notes(me))
-    poll(lambda: private(me, 'cid').count() and private(me, 'dan').count(), CONNECT, me)
+    poll(lambda: here(me, 'cid') and here(me, 'dan'), CONNECT, me)
     dan.context.close()
 
     box(me).evaluate(PASTE)
@@ -434,7 +452,7 @@ def apart_one(browser):
     check('who was disconnected is told that a message waits', poll(lambda: 'moss disconnected from you' in warned(cid), 5, cid), warned(cid))
     write(cid, 'when you are back')
     cid.wait_for_timeout(1500)
-    check('and it does', 'Waiting' in notes(cid) and 'when you are back' not in everything(me), notes(cid)[-200:])
+    check('and it does', 'Waits here until you are connected' in notes(cid) and 'when you are back' not in everything(me), notes(cid)[-200:])
     connect(me, 'cid').click()
     check('connected again, it goes', poll(lambda: cards(me, 'when you are back').count() == 1, 20, me) and apart(me) == [], notes(me))
     everyone(cid)
@@ -462,6 +480,7 @@ def calls(browser):
     only(me, 'ana')
     ana.evaluate(TAP)
     call.click()
+    me.locator('.direct-call button.danger').focus()
     check('it rings at the other side', poll(lambda: ring(ana).is_visible(), 20, ana) and 'moss is calling you' in ring(ana).inner_text(), everything(ana)[-200:])
     check('and at nobody else', not ring(cid).is_visible() and 'calling' not in everything(cid))
     check('nothing is sent while it rings', me.locator('.direct-media audio').count() == 0 and (loud(ana, '.direct-media audio', 300) is None))
@@ -473,6 +492,7 @@ def calls(browser):
     poll(answer.is_enabled, 5, ana)
     answer.click()
     check('answered, it is on at both', poll(lambda: live(me).is_visible() and live(ana).is_visible(), 20, me))
+    check('the focus on Cancel goes on to Hang up', poll(lambda: me.evaluate('document.activeElement.textContent') == 'Hang up', 5, me), me.evaluate('document.activeElement.outerHTML')[:200])
     check('and the ringtone is over', poll(lambda: not ana.evaluate(TAPPED), 3, ana), str(ana.evaluate(TAPPED)))
     check('both hear each other', hears(ana) and hears(me), str((loud(ana, '.direct-media audio'), loud(me, '.direct-media audio'))))
     everyone(me)
@@ -492,16 +512,60 @@ def calls(browser):
     roommic.click()
     check('and hears again after', hears(ana))
     ana.evaluate("() => { const t = window.__mics.at(-1); t.stop(); t.dispatchEvent(new Event('ended')) }")
-    off = ana.locator('.direct-call button[title="Unmute your microphone"]')
+    off = ana.locator('.composer .bar button.live-toggle[title="Unmute your microphone in the private call"]')
     check('an unplugged microphone shows as off and is said', poll(lambda: off.count() == 1, 10, ana) and 'Your microphone is gone' in ana.locator('#toasts').inner_text(), ana.locator('#toasts').inner_text())
     off.click()
     check('and another one takes its place at a press', hears(me) and me.locator('.direct-media audio').count() == 1)
-    ana.locator('.direct-call button[title="Turn your camera on"]').click()
+    ana.locator('.composer .bar button[title="Show your camera in the private call"]').click()
     cover = me.locator('.direct-cover')
     check('a camera is covered until asked for', poll(lambda: cover.count() == 1, 20, me) and me.locator('.direct-media video').count() == 0)
     cover.click()
     check('then it plays', poll(lambda: me.evaluate("(document.querySelector('.direct-media video')?.videoWidth ?? 0) > 0"), 20, me))
     check('and is on nobody else’s page', all(x.locator('video').count() == 0 for x in (cid, dan)))
+    aside = me.locator('.to-aside')
+    toward = lambda pg: pg.locator('.to-bar .to-row').inner_text().split('\n')[0]
+    check('the box is for the one in the call, with the others about', toward(me) == 'What you send goes only to ana' and box(me).get_attribute('placeholder') == 'Private message', toward(me))
+    write(me, 'between us')
+    check('so what is written reaches that one alone', poll(lambda: 'between us' in notes(ana), 20, ana) and not any('between us' in everything(x) for x in (cid, dan)))
+    me.locator('.topbar .screen-share').click()
+    check('and so does a screen, from the top bar too', poll(lambda: ana.locator('.direct-cover', has_text='shares a screen').count() == 1, 20, ana) and not any(x.locator('.stage-tile').count() for x in (ana, cid, dan)))
+    ana.locator('.direct-cover').click()
+    check('which plays in their box', poll(lambda: ana.evaluate("(document.querySelector('.direct-media video')?.videoWidth ?? 0) > 0"), 20, ana))
+    write(cid, 'only for you'), only(cid, 'moss')
+    write(cid, 'psst from cid')
+    check('while they watch it, a private message of somebody else is covered', poll(lambda: cards(me, 'A private message').count() > 0, 20, me) and 'psst from cid' not in me.locator('.feed').first.inner_text(), notes(me))
+    everyone(cid)
+    start = me.locator('.empty button', has_text='Share my screen')
+    if start.is_visible():
+        start.click()
+        check('the start button does not stop it', me.locator('.composer .bar button[title="Stop showing your screen in the private call"]').count() == 1)
+    me.locator('.composer .bar button[title="Stop showing your screen in the private call"]').click()
+    check('until it is stopped', poll(lambda: ana.locator('.direct-media video').count() == 0, 20, ana))
+    me.set_viewport_size({'width': 390, 'height': 780})
+    me.evaluate("document.documentElement.classList.add('stage-max')")
+    me.wait_for_timeout(300)
+    at = live(me).bounding_box()
+    check('Hang up stays on a phone beside an expanded stage', at and at['x'] >= 0 and at['x'] + at['width'] <= 390, str(at))
+    me.evaluate("document.documentElement.classList.remove('stage-max')")
+    me.set_viewport_size({'width': 1280, 'height': 860})
+    me.locator('.topbar .tools-btn').click()
+    if me.locator('.tool-more', has_text='Show more tools').count():
+        me.locator('.tool-more').click()
+    me.locator('.tool-item > button.tool-open', has_text='AI chat').click()
+    check('the AI chat takes the box', poll(lambda: toward(me) == 'What you send is not only for ana', 5, me), toward(me))
+    me.locator('.composer .ai-toggle').click()
+    check('and gives it back to the call', poll(lambda: toward(me) == 'What you send goes only to ana', 5, me), toward(me))
+    box(me).fill('typed for ana')
+    aside.click()
+    check('at a press it is for everybody, and the call goes on', toward(me) == 'What you send is not only for ana' and live(me).is_visible(), toward(me))
+    box(me).press('Enter')
+    check('what was typed for that one alone is asked about', me.locator('.to-ask').is_visible() and 'typed for ana' not in everything(cid), warned(me))
+    me.locator('.to-less').click()
+    check('and goes only there', poll(lambda: 'typed for ana' in notes(ana), 20, ana) and 'typed for ana' not in everything(cid))
+    write(me, 'for all of you')
+    check('the next one asks too, since the last was private', me.locator('.to-ask').is_visible() and 'for all of you' not in everything(cid), warned(me))
+    me.locator('.to-more').click()
+    check('and goes to everybody at a press', poll(lambda: 'for all of you' in room(cid) and 'for all of you' in room(dan), 20, cid))
     share(me)
     shown = lambda pg: pg.evaluate("[...document.querySelectorAll('video')].some((v) => v.videoWidth === 1280 && v.srcObject?.getAudioTracks().length)")
     check('a screen shared with the room meanwhile gets there', poll(lambda: shown(cid), CONNECT, cid))
@@ -545,17 +609,20 @@ def calls(browser):
     check('taken back, it is a missed call', poll(lambda: not ring(ana).is_visible() and 'Missed call from moss' in notes(ana) and row(ana, 'moss').locator('.unread').count() == 1, 20, ana), notes(ana))
     look_away(ana, False)
 
+    lines = lambda: me.evaluate("window.__pcs.filter((x) => x.connectionState === 'connected').length")
+    before = lines()
     tab = enter(ana.context)
-    poll(lambda: private(tab, 'moss').count(), CONNECT, tab)
+    met = poll(lambda: private(tab, 'moss').count() and lines() > before, CONNECT, tab)
     me.wait_for_timeout(1500)
     call.click()
-    check('every tab rings', poll(lambda: ring(ana).is_visible() and ring(tab).is_visible(), 30, ana))
+    check('every tab rings', poll(lambda: ring(ana).is_visible() and ring(tab).is_visible(), 30, ana), str((met, before, lines(), ring(ana).count(), ring(tab).count(), notes(me)[-200:])))
     poll(ring(tab).locator('.direct-answer').is_enabled, 5, tab)
     ring(tab).locator('.direct-answer').click()
     check('one answers and the other falls silent', poll(lambda: live(tab).is_visible() and not ring(ana).is_visible(), 20, tab) and not live(ana).is_visible())
     ana.locator(MIC).click()
     ana.wait_for_timeout(1000)
     check('whose microphone does not open for the room meanwhile', ana.locator('.composer .bar button.live-toggle').first.is_hidden(), ana.locator('#toasts').inner_text())
+    tab.locator('.to-aside').click()
     share(tab)
     poll(lambda: tab.locator('.composer .bar button[title^="Stop sharing"]').first.is_visible(), 10, tab)
     write(me, 'psst again')
@@ -566,6 +633,50 @@ def calls(browser):
     check('going offline in the other tab asks before it ends the call', 'the call' in ana.locator('#toasts').inner_text() and live(tab).is_visible(), ana.locator('#toasts').inner_text())
     tab.close()
     check('the tab closed, the call is over', poll(lambda: not live(me).is_visible(), 30, me))
+
+    # --- what was for the one in the call, once it is over ---
+    everyone(me), everyone(ana)
+    me.locator('.topbar .screen-share').click()
+    poll(lambda: not me.evaluate("document.documentElement.classList.contains('stage-max')"), 10, me)
+    stop_all(me)
+    me.locator('.composer .bar button[title^="Share your camera"]').click()
+    own = lambda: me.evaluate("[...document.querySelectorAll('.stage-tile video')].flatMap((v) => v.srcObject?.getVideoTracks() ?? []).map((t) => t.enabled)")
+    poll(lambda: own() == [True], 20, me)
+    box(me).fill('typed before it rang')
+    def talk():
+        only(ana, 'moss')
+        ana.locator('.to-call').click()
+        everyone(ana)
+        poll(lambda: ring(me).is_visible(), 20, me)
+        poll(ring(me).locator('.direct-answer').is_enabled, 5, me)
+        ring(me).locator('.direct-answer').click()
+        return poll(lambda: live(me).is_visible(), 20, me)
+    def over():
+        live(ana).click()
+        poll(lambda: not live(me).is_visible(), 20, me)
+    on = talk()
+    check('the camera of the room goes off with the call', on and own() == [False], str(own()))
+    aside.click()
+    check('a text from before it can be made theirs', toward(me) == 'What you send goes only to ana', toward(me))
+    over()
+    check('and the camera stays off after it', own() == [False] and 'camera in the room' in me.locator('#toasts').inner_text(), me.locator('#toasts').inner_text())
+    box(me).press('Enter')
+    check('the call over, that text is asked about', me.locator('.to-ask').is_visible() and 'before it rang' not in everything(cid), warned(me))
+    me.locator('.to-less').click()
+    poll(lambda: 'before it rang' in notes(ana), 20, ana)
+    talk()
+    write(me, 'first half')
+    poll(lambda: 'first half' in notes(ana), 20, ana)
+    box(me).fill('second ha')
+    over()
+    talk()
+    check('a text left from a call is theirs in the next one', toward(me) == 'What you send goes only to ana', toward(me))
+    box(me).fill('')
+    over()
+    write(me, 'second half')
+    check('and what is written right after a call is asked about', me.locator('.to-ask').is_visible() and 'second half' not in everything(cid), warned(me))
+    me.locator('.to-more').click()
+    check('and goes to the room at a press', poll(lambda: 'second half' in room(cid), 20, cid))
 
 def others(browser):
     """Somebody not wanted, a phone, somebody away, and somebody nearby."""
@@ -613,17 +724,18 @@ def others(browser):
     check('and none after the call', poll(lambda: eva.evaluate("window.__mics.filter((t) => t.readyState === 'live').length") == 0, 10, eva))
     eva.context.close()
 
+    letters_off(me)
     only(me, 'ana')
     where = ana.context
     ana.close()
     check('away: the box says so, and is for that one still', poll(lambda: 'in no room with you now' in warned(me), 60, me) and said_to(me) == ONLY('ana'), warned(me))
     write(me, 'for later')
     write(me, 'not after all')
-    waits = me.locator('[data-private]', has_text='Waiting')
+    waits = me.locator('[data-private]', has_text='Waits here until you are connected')
     check('what is written waits', poll(lambda: waits.count() == 2, 10, me), notes(me))
     cards(me, 'not after all').locator('button[title="Do not send it"]').click()
     names = me.locator('.sidebar .peer .name').all_inner_texts()
-    check('with the person in the list once, among the disconnected', names.count('ana') == 1 and 'ana' in apart(me) and 'not here now' in row(me, 'ana').inner_text(), str(names))
+    check('with the person in the list once, among the disconnected', names.count('ana') == 1 and 'ana' in apart(me) and 'not here now' in row(me, 'ana').inner_text(), str((names, apart(me), row(me, 'ana').inner_text())))
     # Asked again: a row read as the list is drawn anew has no style.
     check('drawn as the people who are here', poll(lambda: row(me, 'ana').evaluate('(r) => getComputedStyle(r).borderTopWidth') == '0px' and row(me, 'ana').locator('.avatar').inner_text() == 'A', 5, me))
     ana = enter(where)
@@ -665,6 +777,199 @@ def others(browser):
         check('but cannot be called', gus.locator('.to-call').count() == 0)
         gus.locator(MIC).click()
         check('nor hear or see this device', poll(lambda: 'nearby, can get messages and files' in gus.locator('#toasts').inner_text(), 5, gus) and gus.locator('.composer .bar button.live-toggle').first.is_hidden(), gus.locator('#toasts').inner_text())
+
+
+def letters_off(pg):
+    pg.evaluate("location.hash = '#/t/settings'")
+    chk = pg.locator('.letters-chk')
+    chk.wait_for(state='visible', timeout=15000)
+    chk.uncheck()
+    pg.locator('.feed-item', has=chk).locator('.del').first.evaluate('(b) => b.click()')
+
+
+def letters_on(pg):
+    pg.evaluate("location.hash = '#/t/settings'")
+    chk = pg.locator('.letters-chk')
+    chk.wait_for(state='visible', timeout=15000)
+    chk.check()
+    pg.locator('.feed-item', has=chk).locator('.del').first.evaluate('(b) => b.click()')
+
+
+def left():
+    """What waits on the first relay."""
+    return [e for e in relays.store[relays.urls[0]] if e['kind'] == 7421]
+
+
+def reads(name):
+    """How many of the relays that hold letters, and nothing of the rendezvous, this one has open."""
+    return sum(1 for u in relays.urls if 'purplerelay' not in u for c in relays.conns[u] if c['label'] == name)
+
+
+def letters(browser):
+    """What is left for somebody who is away, or in another room."""
+    global code
+    me, ana, cid = trio(browser)
+    acquaint(me, ana)
+    check('nothing is left while both are here', not left(), str(len(left())))
+    where = ana.context
+    ana.close()
+    only(me, 'ana')
+    check('away, the box says that it is left for them', poll(lambda: 'is left for them on public relays, encrypted' in warned(me), 60, me), warned(me))
+    write(me, 'see you at nine')
+    me.wait_for_timeout(300)
+    write(me, 'bring the blue one')
+    write(me, 'said too soon')
+    check('and what is written is', poll(lambda: notes(me).count('Left for them') == 3 and len(left()) == 3, 20, me), f'{len(left())} {notes(me)}')
+    cards(me, 'said too soon').locator('button[title^="Take it back"]').click()
+    check('until it is taken back', poll(lambda: len(left()) == 2 and cards(me, 'said too soon').count() == 0, 10, me), str(len(left())))
+    sent = ' '.join(t for (_, url, t) in relays.frames)
+    keys = [me.evaluate(KEY), cid.evaluate(KEY)]
+    check('no relay is told a word of it, who it is from or the room', all(keys) and not any(x in sent for x in ('at nine', 'blue one', 'moss', 'ana"', code, *keys)), str([x for x in ('at nine', 'blue one', 'moss', 'ana"', code, *keys) if x in sent]))
+    check('nor that two are of one person', len({e['pubkey'] for e in left()}) == 2)
+
+    was, code = code, 'e3' + code[2:]
+    ana = enter(where)
+    check('they have it in another room, in the order it was written', poll(lambda: cards(ana, 'bring the blue one').count() == 1, 40, ana)
+          and notes(ana).index('see you at nine') < notes(ana).index('bring the blue one') and cards(ana).count() == 2, notes(ana))
+    check('without what was taken back', 'too soon' not in everything(ana))
+    check('which says so on the page it came from', poll(lambda: notes(me).count('Delivered') >= 2 and 'Left for them' not in notes(me), 20, me), notes(me))
+    check('and nothing stays on the relays', poll(lambda: not left(), 15, me), str(len(left())))
+    check('and it is nowhere else', not any(x in everything(cid) for x in ('at nine', 'blue one')))
+    poll(lambda: row(ana, 'moss').count(), 10, ana)
+    only(ana, 'moss')
+    write(ana, 'the blue one it is')
+    check('an answer comes while both are in rooms of their own', poll(lambda: cards(me, 'the blue one it is').count() == 1, 20, me), notes(ana))
+    check('once each', poll(lambda: 'Delivered' in cards(ana, 'the blue one it is').inner_text(), 20, ana) and cards(me, 'the blue one it is').count() == 1, notes(ana))
+
+    # --- not while they are disconnected ---
+    dan = person(browser, 'dan')
+    poll(lambda: private(ana, 'dan').count(), CONNECT, ana)
+    only(ana, 'dan')
+    write(me, 'are you there')
+    poll(lambda: len(left()) == 1, 15, me)
+    ana.wait_for_timeout(3000)
+    check('what somebody disconnected left is not shown', 'are you there' not in everything(ana) and len(left()) == 1, notes(ana))
+    everyone(ana)
+    check('until they are connected again', poll(lambda: cards(ana, 'are you there').count() == 1, 15, ana), notes(ana))
+
+    # --- both in one room again ---
+    ana.close()
+    poll(lambda: 'is left for them' in warned(me), 40, me)
+    write(me, 'one more thing')
+    poll(lambda: len(left()) == 1, 15, me)
+    code = was
+    ana = enter(where)
+    check('met again, it comes once', poll(lambda: cards(ana, 'one more thing').count() == 1, CONNECT, ana) and poll(lambda: not left(), 20, ana), f'{len(left())} {notes(ana)}')
+    ana.wait_for_timeout(2500)
+    check('and only once', cards(ana, 'one more thing').count() == 1 and poll(lambda: 'Delivered' in cards(me, 'one more thing').inner_text(), 10, me), notes(ana))
+
+    # --- too few relays ---
+    ana.close()
+    poll(lambda: 'is left for them' in warned(me), 40, me)
+    relays.refuse = set(relays.urls[:3])
+    write(me, 'nobody took this')
+    me.wait_for_timeout(4000)
+    check('where too few relays take it, it waits here and says so', 'Waits here until you are connected' in cards(me, 'nobody took this').inner_text(), notes(me))
+    relays.refuse = set()
+    me.evaluate("window.dispatchEvent(new Event('online'))")
+    check('and is left once they do', poll(lambda: 'Left for them' in cards(me, 'nobody took this').inner_text(), 20, me), notes(me))
+    reload(me)
+    poll(lambda: row(me, 'cid').count(), CONNECT, me)
+
+    # --- taken back before it was left, or with rooms off ---
+    code = 'e4' + code[2:]
+    ana = enter(where)
+    poll(lambda: not left(), 30, ana)
+    ana.close()
+    relays.refuse = set(relays.urls[:3])
+    only(me, 'ana')
+    write(me, 'two of them took this')
+    last = lambda: [e['id'] for e in relays.store[relays.urls[4]] if e['kind'] == 7421]
+    poll(lambda: last(), 15, me)
+    had = last()
+    me.evaluate("window.dispatchEvent(new Event('online'))")
+    me.wait_for_timeout(3000)
+    check('another try adds no copy', len(had) == 1 and last() == had, f'{had} {last()}')
+    relays.refuse = set()
+    cards(me, 'two of them took this').locator('button[title="Do not send it"]').click()
+    check('taken back, the relays that had it delete it', poll(lambda: not last(), 15, me), str(last()))
+    write(me, 'hold that thought')
+    poll(lambda: len(left()) == 1, 15, me)
+    write(me, 'and this one')
+    poll(lambda: len(left()) == 2, 15, me)
+    cards(me, 'and this one').hover()
+    for _ in range(2):
+        item(me, 'and this one').locator('.del').first.click()
+    check('a card that is closed takes its letter along', poll(lambda: len(left()) == 1, 15, me), str(len(left())))
+    me.locator('.sidebar button.offline-toggle').click()
+    poll(lambda: reads('moss') == 0, 10, me)
+    cards(me, 'hold that thought').locator('button[title^="Take it back"]').click()
+    me.wait_for_timeout(2500)
+    kept = len(left())
+    me.locator('.sidebar button.offline-toggle').click()
+    check('what is taken back with rooms off goes once they are on', kept == 1 and poll(lambda: not left(), 30, me), f'{kept} {len(left())}')
+    poll(lambda: row(me, 'cid').count(), CONNECT, me)
+
+    # --- read and deleted before the receipt came ---
+    only(me, 'ana')
+    write(me, 'read and gone')
+    poll(lambda: len(left()) == 1, 15, me)
+    mine, me = me.context, me.close()
+    code = 'e5' + code[2:]
+    ana = enter(where)
+    poll(lambda: cards(ana, 'read and gone').count() == 1, 30, ana)
+    poll(lambda: len(left()) == 1 and 'dok' not in str(left()), 5, ana)
+    for _ in range(2):
+        item(ana, 'read and gone').locator('.del').first.click()
+    poll(lambda: cards(ana, 'read and gone').count() == 0, 5, ana)
+    ana.wait_for_timeout(1500)
+    relays.down = set(relays.urls)
+    me = enter(mine)
+    said = lambda: me.locator('.feed').first.inner_text()
+    check('what was read and deleted does not come back when the two meet', poll(lambda: private(ana, 'moss').count() and private(me, 'ana').count(), CONNECT, me)
+          and (ana.wait_for_timeout(4000) or cards(ana, 'read and gone').count() == 0), notes(ana))
+    relays.down = set()
+
+    # --- turned off and on, with both here ---
+    letters_off(ana)
+    ana.wait_for_timeout(1500)
+    only(me, 'ana')
+    letters_on(ana)
+    ana.wait_for_timeout(1500)
+    ana.evaluate("() => { setTimeout(() => { const t = performance.now(); while (performance.now() - t < 6000); }, 0) }")
+    write(me, 'as you left')
+    me.wait_for_timeout(1000)
+    ana.close()
+    check('a message sent as they closed the page is left once nobody confirmed it', poll(lambda: 'Left for them' in cards(me, 'as you left').inner_text(), 60, me), notes(me))
+    code = 'e6' + code[2:]
+    ana = enter(where)
+    check('and is found in the box given since', poll(lambda: cards(ana, 'as you left').count() == 1, 40, ana), f'{len(left())} {cards(me, "as you left").inner_text()} {everything(ana)[-600:]}')
+    letters_off(ana)
+    ana.close()
+    write(me, 'nobody reads this')
+
+    # --- somebody blocked, and rooms off ---
+    code = 'e4' + code[2:]
+    ana = enter(where)
+    poll(lambda: 'nobody took this' in everything(ana), 30, ana)
+    only(ana, 'moss')
+    ana.locator('.to-more-menu').click()
+    ana.locator('.direct-menu button', has_text='Block').click()
+    ana.locator('.direct-menu button', has_text='Press again to block').click()
+    poll(lambda: 'You blocked moss' in warned(ana), 10, ana)
+    only(me, 'ana')
+    write(me, 'why so quiet')
+    poll(lambda: left(), 15, me)
+    ana.wait_for_timeout(3000)
+    check('somebody blocked leaves nothing that is read', 'so quiet' not in everything(ana), notes(ana))
+    check('and is not told so', 'Left for them' in cards(me, 'so quiet').inner_text(), notes(me))
+    check('while a page has nobody to hear from, it has no relay open for it', poll(lambda: reads('ana') == 0, 25, ana), str(reads('ana')))
+    check('and one that has', reads('moss') > 0, str(reads('moss')))
+    for _ in range(2):
+        if me.locator('.sidebar button.offline-toggle[aria-label="Go offline"]').count():
+            me.locator('.sidebar button.offline-toggle').click()
+            me.wait_for_timeout(500)
+    check('has none with rooms off', poll(lambda: reads('moss') == 0, 10, me), str(reads('moss')))
 
 
 def slips(browser):
@@ -912,7 +1217,7 @@ def asleep(browser):
         other.close()
 
 
-PARTS = {'messages': messages, 'apart': apart_one, 'slips': slips, 'late': late, 'asleep': asleep, 'heard': heard, 'calls': calls, 'others': others}
+PARTS = {'messages': messages, 'apart': apart_one, 'slips': slips, 'late': late, 'asleep': asleep, 'heard': heard, 'calls': calls, 'others': others, 'letters': letters}
 with sync_playwright() as p:
     for part in sys.argv[1:] or PARTS:
         # Each has a browser of its own, so that any of them can run alone.

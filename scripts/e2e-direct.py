@@ -840,6 +840,23 @@ def late(browser):
     check('until they connect', poll(lambda: 'Sent to ana' in line.inner_text() and 'are you there' in room(ana), 20, me), line.inner_text())
     where.close()
 
+    # A name changed between the two halves of the handshake: one side takes its time to sign.
+    was, code = code, 'e7' + code[2:]
+    slow = person(browser, 'gil', '''
+      const sign = crypto.subtle.sign.bind(crypto.subtle)
+      crypto.subtle.sign = async (...a) => { await new Promise((r) => setTimeout(r, 5000)); return sign(...a) }''')
+    fay = person(browser, 'fay')
+    open_ = "window.__pcs.some((x) => x.connectionState === 'connected')"
+    met = poll(lambda: fay.evaluate(open_), CONNECT, fay)
+    fay.wait_for_timeout(800)
+    early = not private(fay, 'gil').count()
+    field = fay.locator('.sidebar input[aria-label="This device name"]')
+    field.fill('faye')
+    field.press('Enter')
+    check('a name changed while two pages meet is the one that shows', met and early and poll(lambda: private(slow, 'faye').count() == 1, 20, slow), str((met, early, slow.locator('.sidebar').inner_text())))
+    slow.context.close(), fay.context.close()
+    code = was
+
     cid, eli = person(browser, 'cid'), person(browser, 'eli', path='#/')
     poll(lambda: private(me, 'cid').count(), CONNECT, me)
     for x in (me, eli):

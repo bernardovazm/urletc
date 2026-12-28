@@ -5731,9 +5731,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     try {
       const mod = await loadEngine()
       if (offline || relayMissing(mod)) return null
+      const joinedAs = displayName
       const s = await mod.joinRoomSession({
         ...room,
-        displayName,
+        displayName: joinedAs,
         relayOnly,
         primary: tier === 'personal',
         presenceOnly: tier === 'presence',
@@ -5759,6 +5760,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         return null
       }
       sessions.set(tier, s)
+      if (displayName !== joinedAs) void s.setName(displayName) // renamed on the way
       rosters.set(tier, [])
       if (MEDIA_TIERS.includes(tier) && !stageView && !logView) addGameHandler(s, hearOffer)
       applyHistory() // before any handshake completes, so the first peer is already governed

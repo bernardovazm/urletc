@@ -882,6 +882,8 @@ interface PeerState {
   // Frames from this peer that failed to open. Each one costs a ratchet search, so a peer
   // that keeps sending them is dropped instead of being decrypted forever.
   openFailures: number
+  // The name of this device it was told last.
+  toldName?: string
   info: RosterPeer
 }
 
@@ -1405,7 +1407,16 @@ export async function joinRoomSession(opts: {
     if (!fps) throw new Error('the connection has no negotiated certificates')
     const ephRaw = b64ToBytes(st.ephPubB64)
     const sig = await signEd25519(id.sign.privateKey, hsTranscript(ephRaw, fps[0], fps[1]))
+    st.toldName = displayName
     await hs.send({ v: HS_VERSION, eph: st.ephPubB64, idPub: bytesToB64(idPubRaw), sig: bytesToB64(sig), name: displayName }, { target: peerId })
+  }
+  /** Tells a peer the name of this device where it was given another one. A rename that falls between the
+   *  handshake sent and the one received waits for the channel. Not in the public list, whose peers read
+   *  a name from the handshake alone. */
+  async function tellName(peerId: string, st: PeerState): Promise<void> {
+    if (opts.presenceOnly || !st.channel || st.toldName === displayName) return
+    st.toldName = displayName
+    await sendTo(peerId, { t: 'name', name: displayName })
   }
 
   // Reserve a peer synchronously so onPeerJoin and the first inbound hs cannot each create a
@@ -1542,6 +1553,7 @@ export async function joinRoomSession(opts: {
       ...(directOk ? { fresh: true } : {}),
     }
     st.markReady()
+    void tellName(peerId, st)
     emitRoster()
     ev.onSystem?.(
       opts.ownDevices ? t('Connected to {name}, one of your paired devices.', { name: st.info.name }) : t('Secure channel established with {name}.', { name: st.info.name }),
@@ -2763,14 +2775,7 @@ export async function joinRoomSession(opts: {
       // A presence peer drops {t:'name'} (msg.onMessage returns early there), so
       // announcing a rename to them is traffic nobody reads. Skipping it also leaves the
       // presence ratchet to the invite stream alone. Presence names refresh on handshake.
-      if (opts.presenceOnly) return
-      await Promise.all(
-        [...peers.entries()]
-          .filter(([, st]) => st.channel)
-          .map(async ([peerId, st]) =>
-            msg.send(await st.channel!.seal(enc.encode(JSON.stringify({ t: 'name', name: displayName } satisfies Envelope))), { target: peerId }).catch(() => {}),
-          ),
-      )
+      await Promise.all([...peers].map(([peerId, st]) => tellName(peerId, st)))
     },
 
     sendDirect(to, m) {

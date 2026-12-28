@@ -659,7 +659,7 @@ try {
   bar = await panel()
   service = await notices()
   s = await begin(['start', '--hidden'], { ...PROGRAM, DISPLAY: ':94' }, copy).done
-  check('session: the next login puts the icon back', s.exit === 0 && bar.items.length === 1, [s, bar.items])
+  check('session: the next login puts the icon back', s.exit === 0 && !!(await until(() => bar.items.length === 1)), [s, bar.items])
   const again = await hand()
   await again.press(bar.items[0], 'Rename…')
   w = await called()
@@ -676,8 +676,11 @@ try {
   w?.answer(1)
   check('root: No starts nothing and says no more', (({ exit, out }) => exit === 4 && !out)(await s.done) && !running() && (await called(0.5)) === null)
   cli(['access', 'off'])
+  const shown = bar.items.length
   s = await begin(['start', '--hidden'], PROGRAM, copy).done
   await me.close()
+  // The program answers before its icon is there.
+  await until(() => bar.items.length > shown)
   await again.press(bar.items.at(-1), 'Terminal access')
   w = await called()
   check('root: with access off it starts, and turning access on asks', s.exit === 0 && w?.args[0] === '--question' && w.text.includes('Turn terminal access on anyway?'), [s, w])

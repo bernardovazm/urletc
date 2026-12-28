@@ -105,7 +105,30 @@ import type { CaptionsHandle } from './captions'
 import { streamed, worked } from './coffee'
 import { createContext } from './context'
 import { addGameHandler } from '../tools/room-handlers'
-import { dropOffer, hearOffer, onOffer, SITES, sweepOffers, want } from '../tools/watch-core'
+import {
+  cardOpen,
+  dropOffers,
+  endMine,
+  framesPlay,
+  hearOffer,
+  keyOf,
+  MAX_PLAYERS,
+  noteClosed,
+  offersNow,
+  onOffer,
+  onPlaying,
+  playing,
+  refusedLately,
+  sameVideo,
+  SITES,
+  sweepOffers,
+  takeWanted,
+  want,
+  wantedNow,
+  wasClosed,
+  whatOf,
+  type Offer,
+} from '../tools/watch-core'
 import { currentId, registry, type RoomCaps, type ToolManifest, type ToolModule } from './registry'
 import { dueRoutines } from './ai/routines-core'
 import type { AiChat, AiHost, FeedItem } from './ai/types'
@@ -3942,11 +3965,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   let offer: HTMLElement | null = null
   const offOffer = () => {
-    const item = offer?.closest('.feed-item')
+    const node = offer
     offer = null
-    if (!item) return
-    removers.get(item)?.()
-    item.remove()
+    if (node) takeOff(node)
   }
   /** A microphone that goes on can write as well. Asked once for each page, and each time while the box
    *  is the AI chat's, where what is said is likely a question to type. */
@@ -4599,6 +4620,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     endCaptions() // sharing ended, so also free the caption worker
     return any
   }
+  /** What is watched together goes to everybody in the room too, whichever room that is by now. */
+  const stopAllMine = (): boolean => [stopMedia(), endMine()].some(Boolean)
 
   // ---------- tool launcher (anchored panel: hover to open, drag to reorder) ----------
   const storedOrder = await getItem<string[]>('tool-order')
@@ -5018,7 +5041,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // Each live tool card's module and container, for the AI chat to call its context hook.
   const toolCards = new WeakMap<HTMLElement, { mod: ToolModule; container: HTMLElement }>()
   /** `byItself` when nobody asked for the card: one the page opened over a paste. */
-  async function launchTool(m: ToolManifest, focus = false, byItself = false) {
+  async function launchTool(m: ToolManifest, focus = false, byItself = false): Promise<HTMLElement | void> {
     // Built-in tools only: a Workshop tool's id is whatever its author typed.
     if (m.source === 'builtin' && !byItself) countView(m.id)
     if (!byItself) showFeed()
@@ -5034,6 +5057,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         if (focus) open.querySelector('summary')?.focus()
         return
       }
+    }
+    // One card holds all that is watched.
+    const watchCard = m.id === 'watch' && m.source === 'builtin' && feedInner.querySelector<HTMLDetailsElement>('details.card[data-tool="watch"]')
+    if (watchCard) {
+      watchCard.open = true
+      bringIntoView(watchCard)
+      watchCard.dispatchEvent(new Event('wt:again'))
+      if (focus && !watchCard.contains(document.activeElement)) watchCard.querySelector('summary')?.focus()
+      return watchCard
     }
     let mod: ToolModule | null = null
     const container = el('div')
@@ -5069,13 +5101,27 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         toolCards.set(card, { mod: tool, container })
         // addCard scrolled to the card while it held only its title; the body filled in after,
         // which left a new card below the fold with its title alone showing.
-        if (focus && card.isConnected) card.scrollIntoView({ block: card.offsetHeight > feed.clientHeight ? 'start' : 'nearest' })
+        if (focus && card.isConnected) bringIntoView(card)
       }
     } catch (e) {
       // A chunk gone after a deploy reloads into the tool (null) or says why in the card.
       const stale = isStaleChunk(e) ? staleToolNotice(m) : undefined
+      if (m.id === 'watch') delete card.dataset.tool // the next press tries anew
       if (stale !== null) container.append(stale ?? el('pre', { text: tr('Failed: {error}', { error: (e as Error).message }) }))
     }
+    return card
+  }
+  const bringIntoView = (card: HTMLElement) => card.scrollIntoView({ block: card.offsetHeight > feed.clientHeight ? 'start' : 'nearest' })
+  /** Takes the feed item that holds `node` off the feed. */
+  function takeOff(node: HTMLElement): void {
+    const item = node.closest('.feed-item')
+    if (!item) return
+    // Of the keyboard: a finger's would bring up the one on the screen.
+    const held = item.contains(document.activeElement) && document.activeElement?.matches(':focus-visible')
+    const beside = item.nextElementSibling ?? item.previousElementSibling
+    removers.get(item)?.()
+    item.remove()
+    if (held) (beside?.querySelector<HTMLElement>('button, a[href], summary, input, textarea') ?? ta).focus()
   }
 
   /** Rebuild the pinned tool buttons in the topbar, ahead of Tools so they stay in the
@@ -5680,33 +5726,123 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   // ---------- watching together (ARCHITECTURE 4.7) ----------
-  // The line of what somebody plays for the room, whose button opens the tool with it. Without a press
-  // nothing of the site is loaded.
-  const watchLines = new Map<string, HTMLElement>()
-  onOffer((o, what) => {
-    if (what === 'same') return
-    watchLines.get(o.from)?.remove()
-    watchLines.delete(o.from)
+  // What somebody plays for the room opens here too. It gets a line with a button instead, and nothing of
+  // the site is loaded before that is pressed, where opening it would be a surprise.
+  let watchOpens = (await getItem<boolean>('watch-opens')) ?? true
+  window.addEventListener('wt:watch-opens', (e) => (watchOpens = !!(e as CustomEvent).detail))
+  const watchWaits = new Map<string, Offer>() // for a press, by their key
+  const lateWatch = new Set<string>() // of those, what came while nobody looked at the page
+  const watchLines = new Map<string, HTMLElement>() // one for each person
+  let openedWatch: number[] = []
+  const MAX_OPENED = 8 // by themselves within a minute, or a page could start one after another here
+  const opensItself = (o: Offer): boolean => {
+    const hit = mergedPeers().find((x) => x.peer.peerId === o.from)
+    if (!watchOpens || !hit || !framesPlay()) return false
+    // Another device of this person, or another tab here, plays it already.
+    const key = hit.peer.pubKeyHex
+    if (key === ownKeyHex || (rosters.get('personal') ?? []).some((p) => p.pubKeyHex === key)) return false
+    if (wasClosed(o.id) || refusedLately(o.from) || inPrivate()) return false
+    const here = [...playing.values(), ...wantedNow()]
+    if (here.length >= MAX_PLAYERS || here.some((v) => v && sameVideo(v, o))) return false
+    // Another tab of this browser plays it.
+    if ([...watchTabs.values()].some((keys) => keys.includes(keyOf(o)))) return false
+    openedWatch = openedWatch.filter((at) => Date.now() - at < 60_000)
+    if (openedWatch.length >= MAX_OPENED) return false
+    // Nowhere to be seen, or a new card below what is being read.
+    if (!feed.offsetHeight || (!here.length && !atBottom && follows())) return false
+    return !(navigator as { connection?: { saveData?: boolean } }).connection?.saveData
+  }
+  let watchLoading = false
+  const openWatch = async (os: Offer[], byItself = false) => {
     const man = registry.get('watch')
-    if (what === 'over' || !man) return
-    const open = () => {
-      if (!want(o)) void launchTool(man)
+    // Several started at once go to the one card that is being opened.
+    if (!man || os.map((o) => want(o, byItself)).every(Boolean) || watchLoading) return
+    watchLoading = true
+    tellTabs([...playing.keys(), ...os.map(keyOf)]) // at once: another window here heard of it as well
+    const card = await launchTool(man, false, byItself).finally(() => (watchLoading = false))
+    tellTabs()
+    if (!card) return takeWanted().offers.forEach((o) => noteClosed(o.id)) // taken off before it was ready
+    // Over by then, and nobody asked for the empty card.
+    if (byItself && cardOpen() && !playing.size) return takeOff(card)
+    bringIntoView(card) // the feed followed it while it held its title alone
+  }
+  /** Draws the line of one person, a new one where there is `news`. */
+  const drawWatch = (from: string, news: boolean) => {
+    const os = [...watchWaits.values()].filter((o) => o.from === from)
+    const was = watchLines.get(from)
+    if (!os.length || news) {
+      if (was) takeOff(was)
+      watchLines.delete(from)
     }
-    const name = mergedPeers().find((x) => x.peer.peerId === o.from)?.peer.name ?? tr('peer')
-    const said = tr('{name} is watching something on {site}', { name, site: SITES[o.site].name })
-    watchLines.set(
-      o.from,
-      addCard(
-        el('div', { class: 'sys' }, [
-          el('span', { text: `${said} ` }),
-          button(tr('Watch along'), open, 'ghost small', tr('Loads it from {site}, which sees your address as on its own site', { site: SITES[o.site].name })),
-        ]),
-        undefined,
-        'quiet',
-      ),
-    )
+    if (!os.length || (!news && !was?.isConnected)) return
+    const name = mergedPeers().find((x) => x.peer.peerId === from)?.peer.name ?? tr('peer')
+    const said = tr('{name} is watching {what}', { name, what: listOf([...new Set(os.map(whatOf))]) })
+    const site = listOf([...new Set(os.map((o) => SITES[o.site].name))])
+    const parts = [
+      el('span', { text: `${said} ` }),
+      button(tr('Watch along'), () => void openWatch(os), 'ghost small', tr('Loads it from {site}, which sees your address as on its own site', { site })),
+    ]
+    if (!news) return was?.replaceChildren(...parts)
+    const line = el('div', { class: 'sys' }, parts)
+    watchLines.set(from, line)
+    addCard(line, undefined, 'quiet')
     announce(said)
     arrived()
+  }
+  const watchNews = new Map<string, boolean>() // whose line to draw, once all of a message was heard
+  const watchDraws = (from: string, news = false) => {
+    if (!watchNews.size)
+      queueMicrotask(() => {
+        const all = [...watchNews]
+        watchNews.clear()
+        for (const [who, is] of all) drawWatch(who, is)
+      })
+    watchNews.set(from, news || !!watchNews.get(from))
+  }
+  onOffer((o, what) => {
+    const key = keyOf(o)
+    if (what === 'same' || !registry.get('watch')) return
+    if (what !== 'new') return void (watchWaits.delete(key) && watchDraws(o.from))
+    if (playing.has(key)) return // back after its page was not heard for a while
+    if (!document.hidden && opensItself(o)) {
+      openedWatch.push(Date.now())
+      announce(tr('{name} is watching {what}', { name: mergedPeers().find((x) => x.peer.peerId === o.from)?.peer.name ?? tr('peer'), what: whatOf(o) }))
+      return void openWatch([o], true)
+    }
+    watchWaits.set(key, o)
+    if (document.hidden) lateWatch.add(key)
+    watchDraws(o.from, true)
+  })
+  const watchTabs = new Map<string, string[]>() // what the other tabs of this browser play
+  const watchChannel = stageView || logView || typeof BroadcastChannel !== 'function' ? null : new BroadcastChannel('wt-watch')
+  const thisTab = crypto.randomUUID()
+  const tellTabs = (keys = [...playing.keys()]) => watchChannel?.postMessage({ tab: thisTab, keys })
+  watchChannel?.addEventListener('message', (e: MessageEvent<{ tab: string; keys?: string[] }>) => {
+    if (e.data.keys) watchTabs.set(e.data.tab, e.data.keys)
+    else tellTabs()
+  })
+  watchChannel?.postMessage({ tab: thisTab })
+  window.addEventListener('pagehide', () => tellTabs([]))
+  window.addEventListener('pageshow', () => tellTabs())
+  onPlaying(() => {
+    tellTabs()
+    for (const [key, o] of watchWaits) if (playing.has(key) && watchWaits.delete(key)) watchDraws(o.from)
+    // With the card gone, what goes on in the room has no way back here but a line.
+    if (!cardOpen())
+      for (const o of offersNow())
+        if (!watchWaits.has(keyOf(o)) && !playing.has(keyOf(o))) {
+          watchWaits.set(keyOf(o), o)
+          watchDraws(o.from, true)
+        }
+  })
+  // A tab in the background would start to talk; what came meanwhile opens once it is looked at.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return
+    for (const [key, o] of [...watchWaits]) {
+      if (!lateWatch.delete(key) || !opensItself(o)) continue
+      openedWatch.push(Date.now())
+      void openWatch([o], true)
+    }
   })
   if (!stageView && !logView) window.setInterval(() => sweepOffers(), 5_000)
   /** What somebody chose about this device, in place of the last line about them. Once, over however
@@ -5761,7 +5897,17 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // own, like a code: switching rooms is the user's decision.
       const roomLink = m.mine || m.by || logView ? null : /#\/r\/([A-Za-z0-9_-]{22})(?![A-Za-z0-9_-])/.exec(m.text)
       if (roomLink && roomLink[1] !== memberRoom?.secret)
-        node.append(button(tr('Join persistent room'), () => void openMemberRoom(roomLink[1]), 'ghost small', tr('Open this persistent room and its history')))
+        node.append(
+          button(
+            tr('Join persistent room'),
+            () => {
+              if (tier !== 'personal' && stopAllMine()) sys(tr('Stopped sharing before joining their room.'))
+              void openMemberRoom(roomLink[1])
+            },
+            'ghost small',
+            tr('Open this persistent room and its history'),
+          ),
+        )
       // A code that arrives in a peer's message always requires an explicit click,
       // never the auto-join branch the composer uses for text you typed yourself.
       // Auto-joining on inbound text let any peer who can chat you (including an
@@ -5775,7 +5921,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // sources stop instead of following the switch into it, as with an invite.
         const stranger = tier !== 'personal'
         const join = () => {
-          if (stranger && stopMedia()) sys(tr('Stopped sharing before joining their room.'))
+          if (stranger && stopAllMine()) sys(tr('Stopped sharing before joining their room.'))
           void setCode(c.code).then((ok) => {
             if (ok) toast(tr('Joined code {code}', { code: c.code.toUpperCase() }))
           })
@@ -5898,7 +6044,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       transports.delete(transportKey(tier, peerId)) // the session reports a broken transport ahead of this
       dropHistoryPrompt(peerId)
       direct?.gone({ peerId, via: tier })
-      if (!onMediaTier(peerId)) dropOffer(peerId)
+      if (!onMediaTier(peerId)) dropOffers(peerId)
       if (!isPresent(peerId)) dropPeerMedia(peerId)
       renderRoster()
       updateStatus()
@@ -6380,7 +6526,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // joinTier republishes every live source into a code room. That suits a code you
         // chose, but this room belongs to a stranger from the public list, so live sources
         // stop before the switch instead of following it.
-        if (stopMedia()) sys(tr('Stopped sharing before joining their room.'))
+        if (stopAllMine()) sys(tr('Stopped sharing before joining their room.'))
         void setCode(sig.code).then((ok) => {
           if (ok) sys(tr('Joined {code}. You and {who} can message each other now.', { code: sig.code.toUpperCase(), who }))
         })

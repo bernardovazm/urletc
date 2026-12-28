@@ -23,6 +23,7 @@
   --fg: #ffffff;
   --fg-dim: #c4c4c4;
   --fg-mute: #808589;
+  --name-light: 0.8;
   --primary: #ffffff;
   --primary-fg: #060707;
   --danger: #e5534b;
@@ -77,6 +78,7 @@
   /* 5.0:1 on --surface-2, the ground of a message bubble and a hovered row; #6b6f73 was
      4.4:1 there */
   --fg-mute: #63676b;
+  --name-light: 0.48;
   --primary: #060707;
   --primary-fg: #ffffff;
   /* status colours need their own light values because the dark ones fail AA on white
@@ -940,6 +942,16 @@ label.row > span {
 .center > .tiles-region {
   grid-row: 1;
 }
+/* A card with more in it than the column shows well takes the page's width, unless a width was chosen
+   (src/shell/width.ts). The rest of the feed stays as wide as it was. */
+:root:not(.own-width) .feed-inner:has(> .spread) {
+  max-width: 2400px;
+}
+:root:not(.own-width) .feed-inner:has(> .spread) > :not(.spread) {
+  align-self: center;
+  width: 100%;
+  max-width: var(--maxw);
+}
 .center > .feed {
   grid-row: 2;
 }
@@ -1388,12 +1400,87 @@ details.card > .card-body {
   align-items: center;
   margin-top: 0.5rem;
 }
-/* Watch together: the player of the video's site, or of a file. */
-.watch-stage.hidden {
-  display: none;
+/* Watch together: the players of the videos' sites, or of a file, each with its line under it. A frame
+   that is moved in the page loads anew, so where a tile stands is for the grid alone. */
+.watch {
+  container-type: inline-size;
 }
-.watch-says:not(:empty) {
-  margin: 8px 0;
+.watch-main {
+  display: grid;
+  gap: 12px;
+}
+.watch-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
+  gap: 12px;
+  align-items: start;
+  min-width: 0;
+}
+.watch-tile {
+  min-width: 0;
+}
+.watch-tile.big {
+  grid-column: 1 / -1;
+  order: -1;
+}
+/* One column, where none is larger than another. */
+@container (max-width: 50.7rem) {
+  .watch-larger {
+    display: none;
+  }
+}
+.watch-foot {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding-top: 4px;
+}
+.watch-about {
+  flex: 1;
+  min-width: 0;
+}
+.watch-name {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-height: 28px;
+  line-height: 28px;
+}
+.watch-name > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.watch-name > .muted {
+  flex: none;
+}
+.watch-about > button {
+  margin-top: 8px;
+}
+.watch-foot button[aria-pressed='true'] {
+  color: var(--fg);
+  background: var(--surface-2);
+}
+.watch-talks {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--fg-dim);
+}
+.watch-talks:hover {
+  color: var(--fg);
+}
+.watch-line:not(:empty) {
+  margin-top: 8px;
+}
+.watch-more {
+  margin-top: 8px;
+}
+.watch-more + .stack {
+  margin-top: 8px;
 }
 .watch-link input {
   flex: 1 1 14rem;
@@ -1405,6 +1492,101 @@ details.card > .card-body {
   aspect-ratio: 16 / 9;
   background: #000;
   border: 0;
+}
+/* Twitch plays by itself only in 400 by 300 or more (dev.twitch.tv/docs/embed/video-and-clips), and a
+   tile is that wide wherever the page is. */
+@container (min-width: 25rem) {
+  .watch-frame[src^='https://player.twitch.tv/'] {
+    min-height: 300px;
+  }
+}
+.watch-none {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  margin: 0;
+  padding: 16px;
+  background: var(--surface-2);
+  text-align: center;
+}
+.watch-chat-name {
+  padding-bottom: 4px;
+}
+.watch-chat {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.watch-chat-lines {
+  /* What the player, the bars and the message box leave, so that the newest line is in sight. */
+  height: clamp(10rem, 100dvh - min(26rem, 56.25vw) - 18rem, 24rem);
+  padding: 8px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.watch-chat-lines p {
+  margin: 0 0 4px;
+}
+/* Beside the players it is as tall as they are, and stays in sight along them. */
+@container (min-width: 60rem) {
+  .watch-main:has(> .watch-side:not(.hidden)) {
+    grid-template-columns: minmax(0, 1fr) 20rem;
+  }
+  .watch-side:not(.hidden) {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 16rem;
+    max-height: calc(100dvh - 14rem);
+    contain: size;
+  }
+  .watch-chat {
+    flex: 1;
+    min-height: 0;
+  }
+  .watch-chat-lines {
+    height: 100%;
+  }
+}
+/* People choose the colour of their name there; how light it is follows the theme, or some could not
+   be read. */
+.watch-chat-lines b {
+  font-weight: 600;
+}
+.watch-chat-lines b[style] {
+  color: oklch(from var(--name) var(--name-light) min(c, 0.17) h);
+}
+.watch-chat-lines img {
+  height: 28px;
+  margin: -4px 0;
+  vertical-align: middle;
+}
+.watch-chat-state {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--surface);
+}
+.watch-chat-state:empty {
+  display: none;
+}
+.watch-chat > button {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  translate: -50%;
+  background: var(--elev);
+  border-color: var(--border-strong);
+}
+.watch-chat > button:hover {
+  background: var(--surface-2);
 }
 /* A picture from somebody new, until it is asked for. */
 .pic-cover {

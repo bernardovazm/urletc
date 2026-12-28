@@ -31,7 +31,7 @@ const bundle = await rolldown({
         id === '\0address'
           ? "export const url = '', calls = {}; export default ''"
           : id === '\0entry'
-          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/ai/memory-core.ts', 'shell/mic.ts', 'workers/voice-core.ts', 'shell/direct/call.ts', 'tools/watch-core.ts']
+          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/ai/memory-core.ts', 'shell/mic.ts', 'workers/voice-core.ts', 'shell/direct/call.ts', 'tools/watch-core.ts', 'tools/twitch-chat-core.ts']
               .map((f) => `export * from ${JSON.stringify(new URL(`../src/${f}`, import.meta.url).pathname)}`)
               .join('\n')
           : null,
@@ -40,14 +40,19 @@ const bundle = await rolldown({
 })
 const { output } = await bundle.generate({ format: 'esm', codeSplitting: false })
 const {
+  heardOf,
+  emotesOf,
+  partsOf,
+  chatPageOf,
   videoOf,
   frameOf,
   saidOf,
   hearOffer,
+  videosOf,
   offersNow,
   onOffer,
   sweepOffers,
-  dropOffer,
+  dropOffers,
   placeNow,
   SITES,
   redact,
@@ -1408,7 +1413,11 @@ check(
   is('https://kick.com/some-channel', 'kick,some-channel,true,0')
   for (const no of ['', 'some words', 'https://www.twitch.tv/directory', 'https://youtube.com/@someone', 'https://youtube.com.example.org/watch?v=dQw4w9WgXcQ', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ%22%3E', 'javascript:alert(1)', 'https://kick.com/a/../../b?x'])
     is(no, null)
+  const several = (text) => videosOf(text).videos.map((v) => v.ref).join()
+  check('watch: several links at once, each once', several('https://www.twitch.tv/one https://www.twitch.tv/two\nkick.com/three, words https://www.twitch.tv/one') === 'one,two,three' && several('https://www.twitch.tv/onehttps://kick.com/two') === 'one,two' && several('') === '')
+  check('watch: and those that are none of the three are given back', videosOf('https://www.twitch.tv/one see https://example.com/x').rest.join() === 'https://example.com/x')
   const page = { origin: 'https://urletc.example', hostname: 'urletc.example' }
+  check('watch: the ones after the first are asked to start without sound', ['youtu.be/dQw4w9WgXcQ', 'twitch.tv/abc', 'kick.com/abc'].every((x) => /[?&]muted?=(?:1|true)/.test(frameOf(videoOf(x), page, 0, true)) && !/mute/.test(frameOf(videoOf(x), page))))
   check('watch: every frame is of the player of its site', ['youtu.be/dQw4w9WgXcQ', 'twitch.tv/abc', 'twitch.tv/videos/12345', 'kick.com/abc'].every((x) => {
     const v = videoOf(x)
     return new URL(frameOf(v, page, 5)).origin === SITES[v.site].origin
@@ -1424,19 +1433,52 @@ check(
   check('watch: it goes on from what was last said', placeNow(offersNow()[0], 7000) === 16 && placeNow({ ...offersNow()[0], on: false }, 7000) === 14)
   hearOffer({ ...said, pos: 20, rate: 2 }, 'one', 5000)
   check('watch: at its own speed', placeNow(offersNow()[0], 7000) === 24)
+  hearOffer({ t: 'watch-end', id: 'aaaa-bbbb' }, 'two', 5000)
   hearOffer({ ...said, id: 'eeee-ffff' }, 'one', 6000)
   sweepOffers(20_000)
   const still = offersNow().length
   sweepOffers(22_000)
-  check('watch: a new one takes the place of the last, and one no longer heard of ends', told.join() === 'one new,one same,one same,one over,one new,one over' && still === 1 && !offersNow().length, told.join())
+  check('watch: a new one takes the place of the last, and one no longer heard of ends', told.join() === 'one new,one same,one same,one over,one new,one gone' && still === 1 && !offersNow().length, told.join())
   told.length = 0
   hearOffer(said, 'one', 0)
   hearOffer({ ...said, site: 'kick', ref: 'some-channel', live: true }, 'one', 1)
   check('watch: another video under the same id is another offer', told.join() === 'one new,one over,one new', told.join())
-  dropOffer('one')
+  dropOffers('one')
+  told.length = 0
+  const more = [2, 3, 4, 5, 6, 7, 8].map((i) => ({ ...said, t: undefined, id: `aaaa-000${i}`, site: 'twitch', ref: `channel_${i}`, live: true }))
+  check('watch: with the rest of what a page plays, up to six and nothing else', saidOf({ ...said, more }).more.length === 5 && saidOf({ ...said, more: [null, 1, { ...more[0], ref: '<b>' }, { ...more[0], more }] }).more.length === 1 && !saidOf({ ...said, more: 'x' }).more)
+  hearOffer({ ...said, more: more.slice(0, 3) }, 'one', 0)
+  hearOffer({ ...said, more: [more[0], more[2]] }, 'one', 1)
+  hearOffer({ ...more[2], t: 'watch' }, 'one', 2)
+  check('watch: several of one page, and what it names no more is over', told.map((x) => x.slice(4)).join() === 'new,new,new,new,over,same,same,same,over,over,same' && offersNow().map((o) => o.ref).join() === 'channel_4', told.join())
+  dropOffers('one')
+  check('watch: all of whoever left are gone', !offersNow().length && told.at(-1) === 'one gone')
   for (let i = 0; i < 40; i++) hearOffer({ ...said, id: `aaaa-${1000 + i}` }, `p${i}`, 0)
   check('watch: so many at most', offersNow().length === 16, offersNow().length)
   off()
+}
+
+{
+  // The chat of a Twitch channel, as its server writes it.
+  const line = (tags, text, who = 'ana') => `@${tags} :${who}!${who}@${who}.tmi.twitch.tv PRIVMSG #some_channel :${text}`
+  const x = heardOf(line('badges=;color=#1E90FF;display-name=Ana;emotes=25:3-7;id=m-1;user-id=5', 'hi Kappa: see https://example.com'))
+  check('twitch chat: a message', x.t === 'says' && x.id === 'm-1' && x.user === 'ana' && x.name === 'Ana' && x.color === '#1E90FF' && x.text === 'hi Kappa: see https://example.com' && !x.action, JSON.stringify(x))
+  check('twitch chat: its emotes by place', JSON.stringify(partsOf(x.text, x.emotes)) === JSON.stringify(['hi ', { id: '25', name: 'Kappa' }, ': see https://example.com']), JSON.stringify(partsOf(x.text, x.emotes)))
+  const wave = heardOf(line('color=;display-name=;emotes=1:2-3;id=m-2', '\u0001ACTION \u{1f600} :) there\u0001'))
+  check('twitch chat: what somebody does, with places counted in characters', wave.action && wave.name === 'ana' && !wave.color && JSON.stringify(partsOf(wave.text, wave.emotes)) === JSON.stringify(['\u{1f600} ', { id: '1', name: ':)' }, ' there']), JSON.stringify(wave))
+  check('twitch chat: a name written with marks', heardOf(line('display-name=a\\sb\\:c\\\\', 'x')).name === 'a b;c\\')
+  check('twitch chat: a colour is a colour', heardOf(line('color=red;id=1', 'x')).color === '' && heardOf(line('color=#12345g;id=1', 'x')).color === '')
+  check('twitch chat: an emote only by an id that is one, none over another', JSON.stringify(emotesOf('a.b:0-1/ok_1:4-6,5-9/emotesv2_ab:0-2/7:9-8')) === JSON.stringify([{ id: 'emotesv2_ab', from: 0, to: 2 }, { id: 'ok_1', from: 4, to: 6 }]), JSON.stringify(emotesOf('a.b:0-1/ok_1:4-6,5-9/emotesv2_ab:0-2/7:9-8')))
+  check('twitch chat: an emote past the end is text', JSON.stringify(partsOf('abc', [{ id: '1', from: 1, to: 9 }])) === '["abc"]')
+  check('twitch chat: a long one is cut', heardOf(line('id=1', 'a'.repeat(5000))).text.length === 1000)
+  const same = (l, want) => JSON.stringify(heardOf(l)) === JSON.stringify(want)
+  check('twitch chat: a message taken out', same('@login=ana;target-msg-id=m-1 :tmi.twitch.tv CLEARMSG #some_channel :hi', { t: 'gone', id: 'm-1' }))
+  check('twitch chat: a person, or everybody', same('@ban-duration=5 :tmi.twitch.tv CLEARCHAT #some_channel :Ana', { t: 'gone', user: 'ana' }) && same(':tmi.twitch.tv CLEARCHAT #some_channel', { t: 'gone' }))
+  check('twitch chat: the server asks for a sign of life', same('PING :tmi.twitch.tv', { t: 'ping', said: 'tmi.twitch.tv' }))
+  check('twitch chat: joined, and told to come back', same('@room-id=1 :tmi.twitch.tv ROOMSTATE #some_channel', { t: 'in' }) && same(':tmi.twitch.tv RECONNECT', { t: 'leave' }))
+  check('twitch chat: nothing else', [':tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!', '', 'garbage', '@a=b', line('id=1', '')].every((l) => heardOf(l) === null))
+  const on = (site, live = true) => chatPageOf({ site, ref: 'some', live })
+  check('watch: only the chat of Kick is a page of its own', on('kick') === 'https://kick.com/popout/some/chat' && !on('twitch') && !on('kick', false))
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

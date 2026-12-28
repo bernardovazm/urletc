@@ -835,19 +835,32 @@ is read.
 
 ### 4.7 Watch together
 
-`src/tools/watch.ts` plays a video or a live channel of YouTube, Twitch or Kick for the room, or a
+`src/tools/watch.ts` plays videos and live channels of YouTube, Twitch or Kick for the room, or a
 file of the device. `watch-core.ts` has the links, the messages and the offers, with no page in it.
 
-- **A site is contacted at a press, by each person for themselves.** It learns their address then.
-  The room gets a line with the name of the site and a button, and nothing of the site is loaded
-  before it: neither the frame nor a picture or a title.
+- **It opens for everyone in the room** (`opensItself` in `src/shell/console.ts`), each in players of
+  their own, so the site learns the address of each. A line with a button comes instead, and nothing
+  of the site is loaded before the press, where it was turned off (`watch-opens` in Settings); from
+  another device of the same person; in a private call; with the messages hidden, or read further up
+  when there is no card yet; with the browser saving data; in a browser that cannot show the player;
+  when the same video or channel plays here already, or the same one in another tab of this browser;
+  past six in the card or eight within a minute;
+  and when this one was closed in this tab, which `sessionStorage` keeps over a reload. Whoever
+  closes one is not shown the next of the same person by itself for a minute. A tab in the
+  background opens it once it is looked at, so nothing starts to talk there.
+- **One card holds up to six players.** With more than one it takes the width of the page, unless a
+  width was chosen (6), and each is at least 400 by 300: Twitch does not start by itself in less.
+  The first alone starts with sound. A tile is made larger by the grid it stands in, since a frame
+  that is moved in the page loads anew. One chat shows at a time, beside the players from 60rem on.
 - **Messages**, over the room's `game` envelopes of the code and paired tiers: `watch` with the
-  site, the id, the place and the speed, from the page that started it, every 4 s and at each pause
-  or skip; `watch-do` from another page where all may steer, of which the last of several quick ones
-  counts; `watch-end`. Nothing heard for 15 s ends it, so a page that crashed leaves no line behind,
-  and one that comes back takes its followers along again. A page plays one video for the room at a
-  time: the others keep one offer for each page. What a peer names is a site of three and an id of
-  that site's shape, never an address: the frame's address is built here.
+  site, the id, the place and the speed of all a page plays, every 4 s and at each pause or skip, of
+  which an older page reads the first; `watch-do` from another page where all may steer, of which the
+  last of several quick ones counts; `watch-end`. What a page stops, or names no more, closes for the
+  others too, except for whoever went on alone. Nothing heard for 15 s is a page that left: theirs
+  goes on, and one that comes back takes its followers along again. What a page plays for the others
+  ends, as its screen and camera do, before it joins a room a stranger named. Offers are kept by page
+  and id, 16 at most. What a peer names is a site of three and an id of that site's shape, never an
+  address: the frame's address is built here.
 - **In step.** The others follow the place last heard plus the time since. A player is told to skip
   only when it is more than 1.5 s apart, since a skip costs a moment of nothing. Whoever may not
   steer and pauses is left alone until a press brings them back. What a player does by itself is
@@ -856,7 +869,14 @@ file of the device. `watch-core.ts` has the links, the messages and the offers, 
 - **YouTube** is driven with the messages its own script sends to the frame (`listening`, then
   `command`), so none of its script runs in the page. What changes within 2.5 s of a command is not
   taken for a press. Twitch and Kick answer no such messages without their script, so there each
-  person presses play, and the card says so.
+  person pauses alone, and the card says so of a recording.
+- **The chat of a Twitch channel** (`twitch-chat.ts`) is read from Twitch's chat server
+  (`wss://irc-ws.chat.twitch.tv`) under the name it gives readers without an account, and drawn here
+  as text, with emotes from its picture server. Twitch's own chat page can be framed, but loaded 667
+  things from 81 sites in 9 s, most of them for advertising (measured 2026-12-28); the player alone
+  loads from 9. Messages that moderators take out go here too. The last 150 are kept, on the page
+  only, and while somebody reads further up the new ones wait. Links in them ask before they open (6).
+  Kick's chat server wants an id that only its site gives out, so its chat opens in a tab.
 - **The frames** need `credentialless` in a page isolated as this one is (10), which also gives them
   no cookies of the site: no account, no history. Firefox has no such frames and shows a link to the
   video in their place. `Referrer-Policy: no-referrer` holds for the page, while the frame sends
@@ -2979,7 +2999,9 @@ copy in this document drifts out of date, which is what happened to the previous
   minutes on failure, and never mounted in stage view. e2e checks that `vite.config.ts` and
   `vercel.json` carry the same policy and that every manifest `net` origin is in it.
 - `frame-src` has the players of Watch together (4.7) and nothing else besides this origin. They run
-  in `credentialless` frames, apart from the page and from the cookies of their sites.
+  in `credentialless` frames, apart from the page and from the cookies of their sites. For the chat
+  of a Twitch channel `connect-src` has its chat server and `img-src` the folder of its emotes, the
+  only pictures the page takes from another site.
 - No `Permissions-Policy` header is sent, so geolocation keeps its default allowlist of
   `self`: the app may ask, and does so only from Weather's "Use my location" click, while
   the null-origin Workshop frames cannot, because a cross-origin frame needs an `allow`

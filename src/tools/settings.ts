@@ -193,6 +193,12 @@ const tool: ToolModule = {
         void setItem('cover-pictures', cpChk.checked)
         window.dispatchEvent(new CustomEvent('wt:cover-pictures', { detail: cpChk.checked }))
       })
+      const woChk = el('input', { type: 'checkbox', class: 'watch-opens-chk' }) as HTMLInputElement
+      woChk.checked = (await getItem<boolean>('watch-opens')) ?? true
+      woChk.addEventListener('change', () => {
+        void setItem('watch-opens', woChk.checked)
+        window.dispatchEvent(new CustomEvent('wt:watch-opens', { detail: woChk.checked }))
+      })
       // TURN relay. The parsed, normalized list is what gets stored; the raw paste is never
       // kept, and nothing here is sent to peers. The console applies a change live
       // (wt:turn), so rooms already joined use it for the connections they build next.
@@ -374,6 +380,10 @@ const tool: ToolModule = {
               'Hide video from people outside my own devices until I press Show, so a stranger who joins from a room link seen on a stream stays off my stage. Add ?private to a room link to skip this in that room.',
             ),
           }),
+        ]),
+        el('label', { class: 'row small' }, [
+          woChk,
+          el('span', { text: t('Open what others start in Watch together by itself. Each browser loads it from YouTube, Twitch or Kick.') }),
         ]),
         el('label', { class: 'row small' }, [cpChk, el('span', { text: t('Hide the first picture of anyone new until I press Show.') })]),
         lkBox,

@@ -1,32 +1,48 @@
-// Watch together (ARCHITECTURE 4.7): a video of YouTube, Twitch or Kick in the room, each person's own
-// player kept in step with that of whoever started it, or a file of this device, which goes to the room
-// as a shared screen does.
+// Watch together (ARCHITECTURE 4.7): videos and live channels of YouTube, Twitch or Kick in the room, each
+// person's own players kept in step with those of whoever started them, or a file of this device, which
+// goes to the room as a shared screen does.
 //
 // YouTube's player is driven by the messages its own script sends, without loading that script into the
 // page. The other two offer nothing a page may use that way, so there everybody presses play alone.
 
+import { Maximize2, MessageSquare, Plus, X } from 'lucide'
 import { t } from '../core/i18n'
 import { noteUse } from '../core/report'
+import { getItem, setItem } from '../core/store'
 import { getAllSessions, type RoomSession } from '../p2p/session'
+import { icon } from '../shell/icons'
 import { getStudio } from '../shell/studio'
 import type { ToolContext, ToolModule } from '../shell/registry'
 import { button, el } from '../shell/ui'
 import { addGameHandler } from './room-handlers'
+import { twitchChat } from './twitch-chat'
 import {
   APART_S,
+  chatPageOf,
   EVERY_MS,
   frameOf,
+  framesPlay,
   isSame,
+  keyOf,
+  MAX_PLAYERS,
+  noteClosed,
+  noteRefused,
   offersNow,
+  onEndMine,
   onOffer,
   onWant,
   pageOf,
   placeNow,
+  playing,
+  sameVideo,
   saidOf,
   SITES,
   takeWanted,
-  videoOf,
+  tellPlaying,
+  videosOf,
+  whatOf,
   type Offer,
+  type One,
   type Place,
   type Said,
   type Video,
@@ -38,19 +54,18 @@ const REST_MS = 700 // and for this long once it did it
 const STILL_MS = 1_500 // a player that said nothing for this long stood still with its page
 const DO_MS = 400 // between two presses taken from one person
 const ECHO_MS = 1_000 // what was said before a press got there does not undo it here
-
-/** Ends what a card of this page plays for the room. There is one at a time, as the others keep one
- *  offer of each page. */
-let playing: (() => void) | null = null
+const MAX_TITLE = 200
 
 const sessions = () => getAllSessions().filter((s) => s.historyCapable())
 const say = (m: Said, only?: string) => {
   for (const s of sessions()) s.sendGame(m, only)
 }
+/** Written only where it changes, since what holds it is read out when it does. */
+const write = (node: HTMLElement, text: string) => void (node.textContent === text || (node.textContent = text))
 const nameOf = (peerId: string) =>
   sessions()
     .flatMap((s) => s.roster())
-    .find((p) => p.peerId === peerId)?.name || t('peer')
+    .find((p) => p.peerId === peerId)?.name
 
 interface Player {
   node: HTMLElement
@@ -62,20 +77,16 @@ interface Player {
   close(): void
 }
 
-/** Chromium keeps a frame out of a page isolated as this one is, unless it is marked so; Firefox has no
- *  such mark, and shows a warning in its place. */
-const framesPlay = () => !crossOriginIsolated || 'credentialless' in HTMLIFrameElement.prototype
-
-function playerOf(v: Video, at: Place, moved: (byHand: boolean) => void): Player {
+function playerOf(v: Video, at: Place, muted: boolean, moved: (byHand: boolean) => void, titled: (title: string) => void): Player {
   const frame = el('iframe', {
     class: 'watch-frame',
     credentialless: '',
-    // The site refuses to play where it is told of no page at all.
-    referrerpolicy: 'strict-origin-when-cross-origin',
     allow: 'autoplay; fullscreen; encrypted-media; picture-in-picture',
     allowfullscreen: '',
+    // The site refuses to play where it is told of no page at all.
+    referrerpolicy: 'strict-origin-when-cross-origin',
     title: t('Video from {site}', { site: SITES[v.site].name }),
-    src: frameOf(v, location, at.pos),
+    src: frameOf(v, location, at.pos, muted),
   }) as HTMLIFrameElement
   if (v.site !== 'youtube') return { node: frame, now: () => null, go: () => {}, follow: () => {}, close: () => frame.remove() }
 
@@ -113,7 +124,7 @@ function playerOf(v: Video, at: Place, moved: (byHand: boolean) => void): Player
   }
   const onMessage = (e: MessageEvent) => {
     if (e.source !== frame.contentWindow || e.origin !== SITES.youtube.origin || typeof e.data !== 'string') return
-    let m: { event?: string; info?: { currentTime?: unknown; playerState?: unknown; playbackRate?: unknown } | null }
+    let m: { event?: string; info?: { currentTime?: unknown; playerState?: unknown; playbackRate?: unknown; videoData?: { title?: unknown } | null } | null }
     try {
       m = JSON.parse(e.data)
     } catch {
@@ -125,6 +136,7 @@ function playerOf(v: Video, at: Place, moved: (byHand: boolean) => void): Player
       next = null
     }
     if ((m.event !== 'infoDelivery' && m.event !== 'initialDelivery') || !m.info) return
+    if (typeof m.info.videoData?.title === 'string' && m.info.videoData.title) titled(m.info.videoData.title.slice(0, MAX_TITLE))
     const before = here()
     const was = state
     const still = state === 1 && Date.now() - read > STILL_MS
@@ -162,139 +174,298 @@ function playerOf(v: Video, at: Place, moved: (byHand: boolean) => void): Player
   }
 }
 
+/** One player and what is under it. */
+interface Tile {
+  /** Its id if it was started here, or the key of the offer. */
+  key: string
+  /** Null for a file. */
+  v: Video | null
+  node: HTMLElement
+  /** Started here. `at` goes on by the clock where the player says nothing: in a browser with no frame, a
+   *  site that tells a page nothing, or before it plays. */
+  mine?: { id: string; all: boolean; at: Place & { heard: number } }
+  theirs?: Offer
+  /** Whoever started it, as they were last called. */
+  who: string
+  /** Why it is followed no more. A page that left may be back. */
+  ended?: 'left' | 'stopped'
+  /** Stopped following by hand. */
+  alone: boolean
+  steered: number
+  player: Player | null
+  stop: HTMLElement
+  draw(): void
+  end?(): void
+}
+
 const tool: ToolModule = {
-  activate(container: HTMLElement, ctx: ToolContext) {
+  async activate(container: HTMLElement, ctx: ToolContext) {
+    let withChat = (await getItem<boolean>('watch-chat').catch(() => undefined)) ?? true
     const local: Array<() => void> = []
     cleanups.set(container, local)
-    const stage = el('div', { class: 'watch-stage hidden' })
-    const line = el('div', { class: 'muted small watch-says', role: 'status' })
-    const acts = el('div', { class: 'row' })
+    const grid = el('div', { class: 'watch-tiles' })
+    const chatName = el('div', { class: 'muted small watch-chat-name' })
+    const side = el('div', { class: 'watch-side hidden' }, [chatName])
+    const line = el('div', { class: 'muted small watch-line', role: 'status' })
     const offered = el('div', { class: 'stack' })
     const box = el('input', {
-      type: 'url',
-      placeholder: 'https://www.youtube.com/watch?v=...', // i18n-ignore an address
+      type: 'text',
+      inputmode: 'url',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      placeholder: 'https://www.twitch.tv/...', // i18n-ignore an address
       'aria-label': t('Link of the video or the live channel'),
     }) as HTMLInputElement
     const all = el('input', { type: 'checkbox' }) as HTMLInputElement
     const pick = el('input', { type: 'file', accept: 'video/*,.mkv', class: 'hidden' }) as HTMLInputElement
 
-    let player: Player | null = null
-    // `at` goes on by the clock where the player says nothing: in a browser with no frame, a site that
-    // tells a page nothing, or before it plays.
-    let mine: { id: string; v: Video; all: boolean; at: Place & { heard: number } } | null = null
-    let theirs: Offer | null = null
-    let left: Offer | null = null // the one followed until its page went away, which may be back
-    let steered = 0
-    let alone = false // stopped following by hand
-    let over: (() => void) | null = null // ends what is on
-    const heardFrom = new Map<string, number>()
-    const waiting = new Map<string, number>() // the timer of a press that came too soon after another
+    const tiles: Tile[] = []
+    let big: Tile | null = null
+    let chat: { of: Tile; ui: ReturnType<typeof twitchChat> } | null = null
+    let adding = false // the form shows beside what plays
+    let stopped = '' // what somebody just stopped, while nothing else is here
 
-    const stop = () => {
-      const end = over
-      over = null
-      end?.()
-      if (playing === stop) playing = null
-      player?.close()
-      player = null
-      mine = theirs = left = null
-      for (const x of waiting.values()) clearTimeout(x)
-      waiting.clear()
-      alone = false
-      stage.replaceChildren()
-      stage.classList.add('hidden')
-      line.textContent = ''
-      acts.replaceChildren()
-      form.classList.remove('hidden')
+    // ---------- the tiles ----------
+    const drawAll = () => {
+      for (const x of tiles) x.draw()
+      const some = tiles.length > 0
+      main.classList.toggle('hidden', !some)
+      container.closest('.feed-item')?.classList.toggle('spread', tiles.length > 1)
+      form.classList.toggle('hidden', (some && !adding) || tiles.length >= MAX_PLAYERS)
+      more.classList.toggle('hidden', !some || tiles.length >= MAX_PLAYERS)
+      more.setAttribute('aria-expanded', String(adding))
+      side.classList.toggle('hidden', !chat)
+      chatName.textContent = chat?.of.v?.ref ?? ''
+      chatName.classList.toggle('hidden', tiles.filter(chats).length < 2)
+      const nobody = tiles.some((x) => x.mine) && !sessions().some((s) => s.roster().some((p) => p.ready))
+      const says = [
+        nobody ? t('Nobody is here with you yet. Whoever joins gets it too.') : '',
+        tiles.filter((x) => x.player).length > 1 ? t('Only the first one starts with sound. Each player has its own volume.') : '',
+        some ? '' : stopped,
+      ]
+        .filter(Boolean)
+        .join(' ')
+      write(line, says)
       drawOffers()
     }
-    const show = (node: HTMLElement) => {
-      stage.replaceChildren(node)
-      stage.classList.remove('hidden')
-      form.classList.add('hidden')
-      offered.replaceChildren()
+    const enlarge = (x: Tile | null) => {
+      big = x
+      for (const y of tiles) y.node.classList.toggle('big', y === x)
+      drawAll()
     }
-    const link = (v: Video) =>
-      el('a', { href: pageOf(v), target: '_blank', rel: 'noopener noreferrer', class: 'small', text: t('Open it on {site}', { site: SITES[v.site].name }) })
+    const close = (x: Tile, byHand = true) => {
+      const at = tiles.indexOf(x)
+      if (at < 0) return
+      const held = x.node.contains(document.activeElement) && !!document.activeElement?.matches(':focus-visible')
+      tiles.splice(at, 1)
+      playing.delete(x.key)
+      x.player?.close()
+      x.end?.()
+      x.node.remove()
+      if (x.mine) {
+        say({ t: 'watch-end', id: x.mine.id })
+        tellAll()
+      }
+      if (x.theirs && byHand) {
+        noteClosed(x.theirs.id)
+        if (!x.ended) noteRefused(x.theirs.from)
+      }
+      if (big === x) enlarge(null)
+      if (!tiles.length) adding = false
+      if (chat?.of === x) setChat(tiles.find(chats) ?? null)
+      drawAll()
+      tellPlaying()
+      if (held) ((tiles[at] ?? tiles[at - 1])?.stop ?? box).focus()
+    }
+    const link = (href: string, text: string, title: string) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', text, title })
+    /** Puts one in the card. `fill` gives what is shown of it, once the tile is there to be asked. */
+    const put = (from: Pick<Tile, 'key' | 'v' | 'mine' | 'theirs' | 'who'>, name: string, fill: (x: Tile) => HTMLElement): Tile => {
+      const { v } = from
+      const site = v ? SITES[v.site].name : ''
+      const called = v ? link(pageOf(v), name, t('Open it on {site}', { site })) : el('span', { text: name })
+      const says = el('div', { class: 'muted small watch-says', role: 'status' })
+      const back = button(
+        '',
+        () => {
+          x.alone = false
+          follow(x, true)
+          drawAll()
+        },
+        'primary small',
+      )
+      const larger = button(icon(Maximize2), () => enlarge(big === x ? null : x), 'icon sm quiet watch-larger', t('Show it larger'))
+      const talk = button(
+        icon(MessageSquare),
+        () => {
+          withChat = chat?.of !== x
+          void setItem('watch-chat', withChat)
+          setChat(withChat ? x : null)
+        },
+        'icon sm quiet watch-talk',
+        t('Chat from {site}', { site }),
+      )
+      const page = v && chatPageOf(v)
+      const talks = page ? link(page, '', t('Open its chat')) : null
+      if (talks) {
+        talks.classList.add('watch-talks')
+        talks.setAttribute('aria-label', t('Open its chat'))
+        talks.append(icon(MessageSquare))
+      }
+      const stop = button(icon(X), () => close(x), 'icon sm quiet', from.theirs ? t('Stop watching') : t('Stop it for everyone'))
+      const x: Tile = {
+        ...from,
+        node: el('div', { class: 'watch-tile' }),
+        alone: false,
+        steered: 0,
+        player: null,
+        stop,
+        draw() {
+          if (x.theirs) x.who = nameOf(x.theirs.from) ?? x.who
+          write(says, saysOf(x))
+          write(back, t('Back in step with {name}', { name: x.who }))
+          back.classList.toggle('hidden', !x.alone || !!x.ended)
+          larger.classList.toggle('hidden', tiles.length < 2)
+          larger.setAttribute('aria-pressed', String(big === x))
+          talk.classList.toggle('hidden', !chats(x))
+          talk.setAttribute('aria-pressed', String(chat?.of === x))
+        },
+      }
+      tiles.push(x)
+      playing.set(x.key, v)
+      stopped = ''
+      x.node.append(
+        fill(x),
+        el('div', { class: 'watch-foot' }, [
+          el('div', { class: 'watch-about' }, [
+            el('div', { class: 'watch-name' }, [called, ...(v && name !== site ? [el('span', { class: 'muted small', text: site })] : [])]),
+            says,
+            back,
+          ]),
+          el('div', { class: 'row tight' }, [larger, talk, ...(talks ? [talks] : []), stop]),
+        ]),
+      )
+      grid.append(x.node)
+      if (withChat && !chat && chats(x)) setChat(x)
+      drawAll()
+      tellPlaying()
+      return x
+    }
+    const saysOf = (x: Tile): string => {
+      const name = x.who
+      if (!x.v) return t('It goes out as a shared screen, sound included. Pause and skip here.')
+      const site = SITES[x.v.site].name
+      if (x.ended) return x.ended === 'left' ? t('{name} left. It goes on here for you alone.', { name }) : t('{name} stopped. It goes on here for you alone.', { name })
+      if (x.v.site !== 'youtube')
+        return [x.theirs && t('Started by {name}', { name }), !x.v.live && t('{site} has no way to keep everyone in step.', { site })].filter(Boolean).join('. ')
+      if (x.mine) return x.mine.all ? t('Everyone can pause and skip.') : t('You pause and skip for everyone.')
+      if (x.alone) return t('You are on your own now.')
+      return x.theirs?.all
+        ? t('In step with {name}. Pausing or skipping here does it for everyone.', { name })
+        : t('In step with {name}, who pauses and skips for everyone.', { name })
+    }
+    /** The frame of its site, or why there is none. The first one alone starts with sound. */
+    const play = (x: Tile, at: Place, moved: (byHand: boolean) => void): HTMLElement => {
+      const name = x.node
+      if (!x.v || !framesPlay())
+        return el('p', { class: 'muted watch-none', text: t('This browser does not let a page show players of other sites. Open it on its own site instead.') })
+      x.player = playerOf(
+        x.v,
+        at,
+        tiles.some((y) => y !== x && (y.player || !y.v)),
+        moved,
+        (title) => {
+          const a = name.querySelector<HTMLElement>('.watch-name > a')
+          if (a && a.textContent !== title) a.textContent = title
+        },
+      )
+      return x.player.node
+    }
+    const titleOf = (v: Video) => (v.live ? v.ref : SITES[v.site].name)
+
+    // ---------- the chat of one of them ----------
+    const chats = (x: Tile) => !!x.v?.live && x.v.site === 'twitch'
+    const setChat = (x: Tile | null) => {
+      chat?.ui.close()
+      chat = x?.v ? { of: x, ui: twitchChat(x.v.ref) } : null
+      if (chat) side.append(chat.ui.node)
+      drawAll()
+    }
+
     // ---------- started here ----------
-    const drawMine = () => {
-      if (!mine) return
-      const { v, all } = mine
-      const site = SITES[v.site].name
-      line.textContent = !sessions().some((s) => s.roster().some((p) => p.ready))
-        ? t('Nobody is here with you yet. Whoever joins can watch along.')
-        : v.site !== 'youtube'
-          ? t('The room was told. {site} has no way to keep everyone in step, so each person presses play.', { site })
-          : all
-            ? t('The room was told. Everyone who joins is kept in step, and can pause and skip.')
-            : t('The room was told. Everyone who joins is kept in step with you.')
+    const oneOf = (x: Tile): One[] => {
+      if (!x.mine || !x.v) return []
+      const now = x.player?.now()
+      x.mine.at = { ...(now ?? { ...x.mine.at, pos: x.v.live ? 0 : placeNow(x.mine.at) }), heard: Date.now() }
+      const { on, pos, rate } = x.mine.at
+      return [{ id: x.mine.id, site: x.v.site, ref: x.v.ref, live: x.v.live, all: x.mine.all, on, pos: Math.max(0, pos), rate }]
     }
     const tellAll = () => {
-      if (!mine) return
-      drawMine()
-      const { v, id, all } = mine
-      const now = player?.now()
-      mine.at = { ...(now ?? { ...mine.at, pos: placeNow(mine.at) }), heard: Date.now() }
-      const { on, pos, rate } = mine.at
-      say({ t: 'watch', id, site: v.site, ref: v.ref, live: v.live, all, on, pos: Math.max(0, pos), rate })
+      const [first, ...rest] = tiles.flatMap(oneOf)
+      if (first) say({ t: 'watch', ...first, ...(rest.length ? { more: rest } : {}) })
     }
-    const start = (v: Video) => {
-      stop()
-      playing?.()
-      playing = stop
+    const telling = window.setInterval(() => {
+      if (!tiles.some((x) => x.mine)) return
+      tellAll()
+      drawAll()
+    }, EVERY_MS)
+    /** Whether there is room for it. */
+    const start = (v: Video): boolean => {
+      const had = tiles.filter((x) => x.v && sameVideo(x.v, v))
+      if (had.some((x) => !x.alone && !x.ended)) {
+        ctx.toast(t('That one is already here'))
+        return true
+      }
+      had.forEach((x) => close(x))
+      if (tiles.length >= MAX_PLAYERS) return false
       noteUse('watch/start')
       const from: Place = { on: true, pos: v.at ?? 0, rate: 1 }
-      mine = { id: crypto.randomUUID(), v, all: all.checked, at: { ...from, heard: Date.now() } }
-      const { id } = mine
-      if (framesPlay()) {
-        player = playerOf(v, from, tellAll)
-        show(player.node)
-      } else show(el('p', { class: 'muted', text: t('This browser does not let a page show players of other sites. The others can still watch from here.') }))
-      acts.replaceChildren(button(t('Stop it for everyone'), stop, 'ghost small'), link(v))
+      const id = crypto.randomUUID()
+      put({ key: id, v, who: '', mine: { id, all: all.checked, at: { ...from, heard: Date.now() } } }, titleOf(v), (x) => play(x, from, tellAll))
+      return true
+    }
+    const FULL = () => ctx.toast(t('{n} at once is the most. Close one first.', { n: MAX_PLAYERS }))
+    const add = () => {
+      const { videos: found, rest } = videosOf(box.value)
+      if (!found.length) return ctx.toast(box.value.trim() ? t('That is no link to a video or a live channel of YouTube, Twitch or Kick') : t('Paste the link first'))
+      if (!found.every(start)) FULL()
       tellAll()
-      const timer = window.setInterval(tellAll, EVERY_MS)
-      over = () => {
-        clearInterval(timer)
-        say({ t: 'watch-end', id })
+      box.value = rest.join(' ')
+      if (rest.length) {
+        ctx.toast(t('That is no link to a video or a live channel of YouTube, Twitch or Kick'))
+        return ask()
       }
+      if (adding) box.focus()
     }
-    const play = () => {
-      const v = videoOf(box.value)
-      if (!v) return ctx.toast(box.value.trim() ? t('That is no link to a video or a live channel of YouTube, Twitch or Kick') : t('Paste the link first'))
-      start(v)
-    }
-    box.addEventListener('keydown', (e) => e.key === 'Enter' && play())
+    box.addEventListener('keydown', (e) => e.key === 'Enter' && add())
 
     // ---------- a file ----------
     type Capture = HTMLVideoElement & { captureStream?: () => MediaStream; mozCaptureStream?: () => MediaStream }
     const captures = 'captureStream' in HTMLVideoElement.prototype || 'mozCaptureStream' in HTMLVideoElement.prototype
     const playFile = (file: File) => {
-      stop()
-      playing?.()
-      playing = stop
+      tiles.filter((x) => !x.v).forEach((x) => close(x))
+      if (tiles.length >= MAX_PLAYERS) return FULL()
       noteUse('watch/file')
       const url = URL.createObjectURL(file)
       const video = el('video', { class: 'watch-frame', controls: '', playsinline: '', src: url }) as Capture
       let out: MediaStream | null = null
-      show(video)
-      line.textContent = t('It goes out as a shared screen, sound included. Pause and skip here.')
-      acts.replaceChildren(button(t('Stop it for everyone'), stop, 'ghost small'))
+      const x = put({ key: 'file', v: null, who: '' }, file.name, () => video)
+      const here = () => tiles.includes(x)
       // There is nothing to send before it plays, and what is sent ends where the file does.
       video.addEventListener('playing', () => {
-        if (!over || out) return
+        if (!here() || out) return
         if (!video.videoWidth) {
           ctx.toast(t('There is no picture in that file to share'))
-          return stop()
+          return close(x)
         }
         out = video.captureStream?.() ?? video.mozCaptureStream?.() ?? null
         if (out?.getTracks().length) void getStudio()?.publish({ kind: 'screen', stream: out })
       })
       video.addEventListener('ended', () => (out = null))
       video.addEventListener('error', () => {
-        if (over) ctx.toast(t('This browser cannot play that file'))
-        stop()
+        if (here()) ctx.toast(t('This browser cannot play that file'))
+        close(x)
       })
-      over = () => {
+      x.end = () => {
         if (out) getStudio()?.unpublish(out)
         video.pause()
         video.removeAttribute('src')
@@ -309,112 +480,118 @@ const tool: ToolModule = {
     })
 
     // ---------- started by somebody else ----------
-    const drawTheirs = () => {
-      if (!theirs) return
-      const o = theirs
-      const name = nameOf(o.from)
-      line.textContent =
-        o.site !== 'youtube'
-          ? t('{name} watches this too. {site} has no way to keep you in step.', { name, site: SITES[o.site].name })
-          : alone
-            ? t('You are on your own now.')
-            : o.all
-              ? t('In step with {name}. Pausing or skipping here does it for everyone.', { name })
-              : t('In step with {name}, who pauses and skips for everyone.', { name })
-      acts.replaceChildren(
-        ...(alone
-          ? [
-              button(
-                t('Back in step with {name}', { name }),
-                () => {
-                  alone = false
-                  follow(true)
-                  drawTheirs()
-                },
-                'primary small',
-              ),
-            ]
-          : []),
-        button(t('Stop watching'), stop, 'ghost small'),
-        link(o),
-      )
+    const follow = (x: Tile, now = false) => {
+      const o = x.theirs
+      if (!o || !x.player || x.alone || x.ended || o.site !== 'youtube' || Date.now() - x.steered < ECHO_MS) return
+      const to: Place = { on: o.on, pos: placeNow(o), rate: o.rate }
+      if (now) x.player.go(to)
+      else x.player.follow(to)
     }
-    const follow = (now = false) => {
-      if (!theirs || !player || alone || theirs.site !== 'youtube' || Date.now() - steered < ECHO_MS) return
-      const to: Place = { on: theirs.on, pos: placeNow(theirs), rate: theirs.rate }
-      if (now) player.go(to)
-      else player.follow(to)
-    }
-    const join = (o: Offer) => {
-      stop()
+    const join = (o: Offer, byItself = false) => {
+      const key = keyOf(o)
+      const had = tiles.find((x) => x.key === key)
+      if (had) {
+        if (!byItself) had.node.scrollIntoView({ block: 'nearest' })
+        return
+      }
+      const same = tiles.filter((x) => x.v && sameVideo(x.v, o))
+      if (same.some((x) => !x.alone && !x.ended)) return byItself ? undefined : ctx.toast(t('That one is already here'))
+      // Whoever started it is back with it, or this one went its own way.
+      same.forEach((x) => close(x, false))
+      if (tiles.length >= MAX_PLAYERS) return byItself ? undefined : FULL()
       noteUse('watch/join')
-      theirs = o
-      if (framesPlay()) {
-        player = playerOf(o, { on: o.on, pos: placeNow(o), rate: o.rate }, (byHand) => {
-          if (!byHand || !theirs || alone) return
-          const is = player?.now()
+      noteClosed(o.id, false)
+      const x = put({ key, v: o, who: nameOf(o.from) ?? t('peer'), theirs: o }, titleOf(o), (x) =>
+        play(x, { on: o.on, pos: placeNow(o), rate: o.rate }, (byHand) => {
+          if (!byHand || !x.theirs || x.alone || x.ended) return
+          const is = x.player?.now()
           // A phone pauses what it does not show, which is no wish for the others.
-          if (theirs.all && is && !document.hidden) {
-            steered = Date.now()
-            return say({ t: 'watch-do', id: theirs.id, on: is.on, pos: Math.max(0, is.pos), rate: is.rate }, theirs.from)
+          if (x.theirs.all && is && !document.hidden) {
+            x.steered = Date.now()
+            return say({ t: 'watch-do', id: x.theirs.id, on: is.on, pos: Math.max(0, is.pos), rate: is.rate }, x.theirs.from)
           }
-          alone = true
-          drawTheirs()
-        })
-        show(player.node)
-      } else show(el('p', { class: 'muted', text: t('This browser does not let a page show players of other sites. Open it on its own site instead.') }))
-      drawTheirs()
+          x.alone = true
+          drawAll()
+        }),
+      )
+      if (!byItself) x.node.scrollIntoView({ block: 'nearest' })
     }
+    let drawn = ''
     const drawOffers = () => {
-      if (mine || theirs || over) return
+      const rest = offersNow()
+        .filter((o) => !playing.has(keyOf(o)))
+        .map((o) => ({ o, name: nameOf(o.from) ?? t('peer') }))
+      // Drawn anew under a press, a button would miss it.
+      const now = rest.map(({ o, name }) => `${keyOf(o)} ${name}`).join('\n')
+      if (now === drawn) return
+      drawn = now
       offered.replaceChildren(
-        ...offersNow().map((o) =>
+        ...rest.map(({ o, name }) =>
           el('div', { class: 'row' }, [
-            el('span', { text: t('{name} is watching something on {site}', { name: nameOf(o.from), site: SITES[o.site].name }) }),
-            button(t('Watch along'), () => join(o), 'primary small', t('Loads it from {site}, which sees your address as on its own site', { site: SITES[o.site].name })),
+            el('span', { text: t('{name} is watching {what}', { name, what: whatOf(o) }) }),
+            button(t('Watch along'), () => join(o), 'small', t('Loads it from {site}, which sees your address as on its own site', { site: SITES[o.site].name })),
           ]),
         ),
       )
     }
     local.push(
       onOffer((o, what) => {
-        const at = theirs ?? left
-        if (at?.from === o.from && what !== 'over' && isSame(at, o)) {
-          const back = !theirs
-          theirs = o
-          left = null
-          if (back) drawTheirs()
-          return follow()
+        const x = tiles.find((y) => y.key === keyOf(o))
+        if (!x) return what === 'same' ? undefined : drawAll()
+        if (what === 'new' || what === 'same') {
+          if (!x.theirs || !isSame(x.theirs, o)) return
+          const back = !!x.ended
+          x.theirs = o
+          x.ended = undefined
+          if (back) {
+            playing.set(x.key, x.v)
+            drawAll()
+          }
+          return follow(x)
         }
-        if (theirs?.from !== o.from || what !== 'over') return drawOffers()
-        line.textContent = t('{name} stopped. It goes on here for you alone.', { name: nameOf(o.from) })
-        acts.replaceChildren(button(t('Stop watching'), stop, 'ghost small'), link(o))
-        left = theirs
-        theirs = null
+        // Stopped for everyone, whoever watches on their own keeps it.
+        if (what === 'over' && !x.alone) {
+          stopped = t('{name} stopped {what}.', { name: x.who, what: titleOf(o) })
+          return close(x, false)
+        }
+        x.ended = what === 'over' ? 'stopped' : 'left'
+        // Started anew by whoever comes back it may take the place of this one, where no place is lost by it.
+        if (x.v?.live) playing.set(x.key, null)
+        drawAll()
       }),
     )
     local.push(
-      onWant((o) => {
-        if (over) return false // what this card plays for the room stays
-        if (!theirs || theirs.from !== o.from || !isSame(theirs, o)) join(o)
-        container.scrollIntoView({ block: 'nearest' })
-        return true
+      onWant((o, byItself) => {
+        join(o, byItself)
+        const card = container.closest('details')
+        if (card) card.open = true
       }),
     )
+    onEndMine(() => {
+      const own = tiles.filter((x) => !x.theirs)
+      own.forEach((x) => close(x))
+      return own.length > 0
+    })
+    local.push(() => onEndMine(undefined))
+    const heardFrom = new Map<string, number>()
+    const waiting = new Map<string, number>() // the timer of a press that came too soon after another
     const onGame = (payload: unknown, from: string) => {
       const m = saidOf(payload)
-      if (m?.t !== 'watch-do' || !mine?.all || m.id !== mine.id) return
-      clearTimeout(waiting.get(from))
-      waiting.delete(from)
-      const wait = (heardFrom.get(from) ?? 0) + DO_MS - Date.now()
+      if (m?.t !== 'watch-do') return
+      const x = tiles.find((y) => y.mine?.id === m.id)
+      if (!x?.mine?.all) return
+      const key = `${from} ${m.id}`
+      clearTimeout(waiting.get(key))
+      waiting.delete(key)
+      const wait = (heardFrom.get(key) ?? 0) + DO_MS - Date.now()
       if (wait > 0)
         return void waiting.set(
-          from,
+          key,
           window.setTimeout(() => onGame(m, from), wait),
         )
-      heardFrom.set(from, Date.now())
-      mine.at = { on: m.on, pos: m.pos, rate: m.rate, heard: Date.now() }
-      player?.go(m)
+      heardFrom.set(key, Date.now())
+      x.mine.at = { on: m.on, pos: m.pos, rate: m.rate, heard: Date.now() }
+      x.player?.go(m)
       tellAll()
     }
     const subs = new Map<RoomSession, () => void>()
@@ -431,12 +608,16 @@ const tool: ToolModule = {
     const listening = window.setInterval(listen, 1500)
     local.push(() => {
       clearInterval(listening)
+      clearInterval(telling)
       for (const off of subs.values()) off()
-      stop()
+      for (const x of waiting.values()) clearTimeout(x)
+      chat?.ui.close()
+      chat = null
+      for (const x of [...tiles]) close(x)
     })
 
     const form = el('div', { class: 'stack' }, [
-      el('div', { class: 'row watch-link' }, [box, button(t('Watch together'), play, 'primary')]),
+      el('div', { class: 'row watch-link' }, [box, button(t('Watch together'), add, 'primary')]),
       el('label', { class: 'row small' }, [all, el('span', { text: t('Everyone can pause and skip, not only me') })]),
       ...(captures && getStudio()
         ? [
@@ -446,20 +627,45 @@ const tool: ToolModule = {
             ]),
           ]
         : []),
-      el('p', { class: 'muted small', text: t('A link from YouTube, Twitch or Kick. Each person loads it from that site.') }),
+      el('p', {
+        class: 'muted small',
+        text: t('Links from YouTube, Twitch or Kick, {n} at once at most. They open for the others in the room too, and each browser loads them from that site.', {
+          n: MAX_PLAYERS,
+        }),
+      }),
     ])
-    container.append(offered, form, stage, line, acts)
-    const asked = takeWanted()
-    if (asked) join(asked)
-    else {
-      drawOffers()
-      if (!matchMedia('(pointer: coarse)').matches) box.focus()
+    const ask = () => {
+      adding = true
+      drawAll()
+      box.focus()
     }
+    const more = button(
+      [icon(Plus), t('Add another')],
+      () => {
+        if (!adding) return ask()
+        adding = false
+        drawAll()
+      },
+      'ghost small watch-more',
+    )
+    const main = el('div', { class: 'watch-main hidden' }, [grid, side])
+    container.classList.add('watch')
+    container.append(offered, main, line, more, form)
+    // Asked for again under Tools, with the card open already.
+    const card = container.closest('details')
+    const again = () => tiles.length > 0 && tiles.length < MAX_PLAYERS && ask()
+    card?.addEventListener('wt:again', again)
+    local.push(() => card?.removeEventListener('wt:again', again))
+    const { asked, offers } = takeWanted()
+    for (const o of offers) join(o, true)
+    drawAll()
+    if (!asked && !matchMedia('(pointer: coarse)').matches) box.focus()
   },
 
   deactivate(container: HTMLElement) {
     for (const fn of cleanups.get(container) ?? []) fn()
     cleanups.delete(container)
+    tellPlaying()
   },
 }
 

@@ -38,9 +38,9 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
 - Private: talk only with the people you choose, or disconnect one. Nothing passes between you and
   the others, either way, until you connect them again. One person can be called. A message to
   somebody you met before and who is away waits for them on public relays, encrypted, for 30 days.
-- Watch together: a YouTube video plays in step for everyone who joins in, Twitch and Kick channels
-  open for each, and a video file goes out as a shared screen. Each person loads a site by pressing
-  for it.
+- Watch together: YouTube videos and Twitch or Kick channels, up to six at once, open for everyone in
+  the room, and a video file goes out as a shared screen. YouTube stays in step; a Twitch channel has
+  its live chat beside it.
 - Persistent rooms: chat saved encrypted on public Nostr relays; member link (`#/r/…`)
   reads and posts, read link (`#/v/…`) only reads; either reads all history: treat
   them like passwords. History expires after 90 days; a code room (`#/join/…`) saves

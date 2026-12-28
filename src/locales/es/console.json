@@ -680,7 +680,6 @@
   "Share your screen only with {names}": "Compartir tu pantalla solo con {names}",
   "Show your camera only to {names}": "Mostrar tu cámara solo a {names}",
   "Speak only to {names}": "Hablar solo a {names}",
-  "{name} is watching something on {site}": "{name} está viendo algo en {site}",
   "Watch along": "Ver también",
   "Loads it from {site}, which sees your address as on its own site": "Lo carga desde {site}, que ve tu dirección como en su propio sitio",
   "For text, code, links, files and live video": "Para texto, código, enlaces, archivos y video en vivo",
@@ -735,5 +734,6 @@
   "Unpin this bar": "Soltar esta barra",
   "Tap the top edge to see the bar again": "Toca el borde superior para ver la barra otra vez",
   "Point at the top edge to see the bar again": "Señala el borde superior para ver la barra otra vez",
-  "Video from other devices is no longer hidden. Settings, under What others share, hides it again.": "El video de otros dispositivos ya no está oculto. En Configuración, en \"Lo que comparten los demás\", puedes ocultarlo de nuevo."
+  "Video from other devices is no longer hidden. Settings, under What others share, hides it again.": "El video de otros dispositivos ya no está oculto. En Configuración, en \"Lo que comparten los demás\", puedes ocultarlo de nuevo.",
+  "{name} is watching {what}": "{name} está viendo {what}"
 }

@@ -3,8 +3,8 @@
 // anybody opened the tool.
 //
 // The page that started a video says every few seconds what plays and where it is; the others follow it.
-// Nothing here loads anything: a site is contacted once somebody presses for it, as it learns their
-// address then.
+// Nothing here loads anything. The shell opens the card for what people of the room play, which contacts
+// the site (console.ts).
 
 export type Site = 'youtube' | 'twitch' | 'kick'
 export interface Video {
@@ -96,29 +96,49 @@ export function videoOf(text: string): Video | null {
   return null
 }
 
+/** The videos of a text with one link or several, each once, and the links that are none of them. A field
+ *  of one line glues together what was copied from several. */
+export function videosOf(text: string): { videos: Video[]; rest: string[] } {
+  const all = text.split(/[\s,]+|(?=https?:\/\/)/i)
+  const videos = all.map(videoOf).filter((v) => v !== null)
+  return { videos: videos.filter((v, i) => videos.findIndex((x) => sameVideo(x, v)) === i), rest: all.filter((x) => x.includes('://') && !videoOf(x)) }
+}
+/** What a line about it calls it, where nothing of the site was loaded. */
+export const whatOf = (v: Video): string => (v.live ? `${v.ref} (${SITES[v.site].name})` : SITES[v.site].name)
+export const sameVideo = (a: Video, b: Video): boolean => a.site === b.site && a.ref === b.ref && a.live === b.live
+
+/** Chromium keeps a frame out of a page isolated as this one is, unless it is marked so; Firefox has no
+ *  such mark, and shows a warning in its place. */
+export const framesPlay = (): boolean => !crossOriginIsolated || 'credentialless' in HTMLIFrameElement.prototype
 /** What the frame loads. Every part of it was checked against the shapes above. */
-export function frameOf(v: Video, page: { origin: string; hostname: string }, pos = 0): string {
+export function frameOf(v: Video, page: { origin: string; hostname: string }, pos = 0, muted = false): string {
   const from = Math.max(0, Math.floor(pos))
   switch (v.site) {
     case 'youtube':
-      return `${SITES.youtube.origin}/embed/${v.ref}?${new URLSearchParams({ enablejsapi: '1', playsinline: '1', rel: '0', origin: page.origin, ...(from ? { start: String(from) } : {}) })}`
+      return `${SITES.youtube.origin}/embed/${v.ref}?${new URLSearchParams({ enablejsapi: '1', playsinline: '1', rel: '0', origin: page.origin, ...(from ? { start: String(from) } : {}), ...(muted ? { mute: '1' } : {}) })}`
     case 'twitch':
-      return `${SITES.twitch.origin}/?${new URLSearchParams({ ...(v.live ? { channel: v.ref } : { video: `v${v.ref}`, time: `${from}s` }), parent: page.hostname, autoplay: 'true' })}`
+      return `${SITES.twitch.origin}/?${new URLSearchParams({ ...(v.live ? { channel: v.ref } : { video: `v${v.ref}`, time: `${from}s` }), parent: page.hostname, autoplay: 'true', ...(muted ? { muted: 'true' } : {}) })}`
     case 'kick':
-      return `${SITES.kick.origin}/${v.ref}?autoplay=true`
+      return `${SITES.kick.origin}/${v.ref}?autoplay=true${muted ? '&muted=true' : ''}`
   }
 }
 /** The page of it on its own site. */
 export const pageOf = (v: Video): string =>
   v.site === 'youtube' ? `https://www.youtube.com/watch?v=${v.ref}` : v.site === 'twitch' ? `https://www.twitch.tv/${v.live ? '' : 'videos/'}${v.ref}` : `https://kick.com/${v.ref}`
+/** The chat of a live channel where only its own site can show it. */
+export const chatPageOf = (v: Video): string | null => (v.live && v.site === 'kick' ? `https://kick.com/popout/${v.ref}/chat` : null)
 
 // ---------- over the room ----------
 export const EVERY_MS = 4_000
 const GONE_MS = 15_000 // nothing heard for this long: whoever started it left
 const MAX_OFFERS = 16
+/** Players in a card, and what one page may offer. */
+export const MAX_PLAYERS = 6
 
+export type One = { id: string; all: boolean } & Pick<Video, 'site' | 'ref' | 'live'> & Place
 export type Said =
-  | ({ t: 'watch'; id: string; all: boolean } & Pick<Video, 'site' | 'ref' | 'live'> & Place)
+  /** All a page plays, the rest of it in `more`: a page of an older version reads the first one alone. */
+  | ({ t: 'watch'; more?: One[] } & One)
   /** Pressed by somebody else, where all may. */
   | ({ t: 'watch-do'; id: string } & Place)
   | { t: 'watch-end'; id: string }
@@ -135,65 +155,118 @@ export function saidOf(payload: unknown): Said | null {
   if (m.t === 'watch-do') return { t: 'watch-do', ...place }
   if (m.t !== 'watch' || typeof m.ref !== 'string' || typeof m.site !== 'string' || !Object.hasOwn(SITES, m.site)) return null
   const live = m.live === true
-  return known(m.site as Site, m.ref, live) ? { t: 'watch', ...place, site: m.site as Site, ref: m.ref, live, all: m.all === true } : null
+  if (!known(m.site as Site, m.ref, live)) return null
+  const more = Array.isArray(m.more) ? m.more.slice(0, MAX_PLAYERS - 1).flatMap(oneOf) : []
+  return { t: 'watch', ...place, site: m.site as Site, ref: m.ref, live, all: m.all === true, ...(more.length ? { more } : {}) }
+}
+const oneOf = (x: unknown): One[] => {
+  const m = x && typeof x === 'object' ? saidOf({ ...x, t: 'watch', more: undefined }) : null
+  if (m?.t !== 'watch') return []
+  const { t: _, more: __, ...one } = m
+  return [one]
 }
 
-const offers = new Map<string, Offer>() // by who made it: one each
-const hearing = new Set<(o: Offer, what: 'new' | 'same' | 'over') => void>()
+/** `over`: whoever started it stopped it. `gone`: their page is not heard any more. */
+export type What = 'new' | 'same' | 'over' | 'gone'
+const offers = new Map<string, Offer>()
+/** By who made it too, or a copied id would speak for somebody else's. */
+export const keyOf = (o: Pick<Offer, 'from' | 'id'>): string => `${o.from} ${o.id}`
+const hearing = new Set<(o: Offer, what: What) => void>()
 export const offersNow = (): Offer[] => [...offers.values()]
-export function onOffer(then: (o: Offer, what: 'new' | 'same' | 'over') => void): () => void {
+export function onOffer(then: (o: Offer, what: What) => void): () => void {
   hearing.add(then)
   return () => void hearing.delete(then)
 }
-const tell = (o: Offer, what: 'new' | 'same' | 'over') => [...hearing].forEach((then) => then(o, what))
-export function dropOffer(from: string): void {
-  const o = offers.get(from)
-  if (!o) return
-  offers.delete(from)
-  tell(o, 'over')
-}
+const tell = (o: Offer, what: What) => [...hearing].forEach((then) => then(o, what))
+const drop = (o: Offer, what: 'over' | 'gone') => offers.delete(keyOf(o)) && tell(o, what)
+/** Somebody left the room. */
+export const dropOffers = (from: string): void => offersNow().forEach((o) => o.from === from && drop(o, 'gone'))
 /** Takes a message of the room. */
 export function hearOffer(payload: unknown, from: string, now = Date.now()): void {
   const m = saidOf(payload)
-  if (!m) return
-  const had = offers.get(from)
-  if (m.t === 'watch-end') return had?.id === m.id ? dropOffer(from) : undefined
-  if (m.t !== 'watch') return
-  // The line of an offer names its site, so another video is another offer whatever its id says.
-  const same = !!had && isSame(had, m)
-  if (had && !same) dropOffer(from)
-  if (!offers.has(from) && offers.size >= MAX_OFFERS) return
-  const { t: _, ...rest } = m
-  const o: Offer = { ...rest, from, heard: now }
-  offers.set(from, o)
-  tell(o, same ? 'same' : 'new')
+  if (!m || m.t === 'watch-do') return
+  if (m.t === 'watch-end') {
+    const o = offers.get(keyOf({ from, id: m.id }))
+    return void (o && drop(o, 'over'))
+  }
+  const { t: _, more = [], ...first } = m
+  const all = [first, ...more].filter((x, i, list) => list.findIndex((y) => y.id === x.id) === i)
+  // The line of an offer names what it is, so another video is another offer whatever its id says.
+  for (const had of offersNow()) if (had.from === from && !all.some((x) => isSame(had, x))) drop(had, 'over')
+  for (const x of all) {
+    const o: Offer = { ...x, from, heard: now }
+    const same = offers.has(keyOf(o))
+    if (!same && offers.size >= MAX_OFFERS) continue
+    offers.set(keyOf(o), o)
+    tell(o, same ? 'same' : 'new')
+  }
 }
-export const isSame = (a: Pick<Offer, 'id' | 'site' | 'ref' | 'live'>, b: Pick<Offer, 'id' | 'site' | 'ref' | 'live'>): boolean =>
-  a.id === b.id && a.site === b.site && a.ref === b.ref && a.live === b.live
+export const isSame = (a: Pick<Offer, 'id' | 'site' | 'ref' | 'live'>, b: Pick<Offer, 'id' | 'site' | 'ref' | 'live'>): boolean => a.id === b.id && sameVideo(a, b)
 /** Ends what was not heard of any more. */
 export function sweepOffers(now = Date.now()): void {
-  for (const o of offersNow()) if (now - o.heard > GONE_MS) dropOffer(o.from)
+  for (const o of offersNow()) if (now - o.heard > GONE_MS) drop(o, 'gone')
 }
 
-/** What a press on its line in the feed asks for: an open card takes it, or the next one opens with it. */
-let wanted: Offer | undefined
-const takers = new Set<(o: Offer) => boolean>()
-export function onWant(take: (o: Offer) => boolean): () => void {
-  takers.add(take)
-  return () => void takers.delete(take)
+/** What the card of this page plays: those of others by their key, its own by their id, a file as null. */
+export const playing = new Map<string, Video | null>()
+const minding = new Set<() => void>()
+/** Told when a video starts or ends in the card, and when the card goes. */
+export const onPlaying = (then: () => void): void => void minding.add(then)
+export const tellPlaying = (): void => minding.forEach((then) => then())
+export const cardOpen = (): boolean => !!taker
+/** Ends what was started here, and says whether there was anything. */
+let ends: (() => boolean) | undefined
+export const onEndMine = (then: typeof ends): void => void (ends = then)
+export const endMine = (): boolean => !!ends?.()
+/** What is to play here: an open card takes it, or the next one opens with it. */
+let wanted: Offer[] = []
+export const wantedNow = (): readonly Offer[] => wanted
+type Take = (o: Offer, byItself: boolean) => void
+let taker: Take | undefined
+export function onWant(take: Take): () => void {
+  taker = take
+  return () => void (taker === take && (taker = undefined))
 }
 /** Whether an open card took it. */
-export function want(o: Offer): boolean {
-  if ([...takers].some((take) => take(offers.get(o.from) ?? o))) return true
-  wanted = o
+export function want(o: Offer, byItself = false): boolean {
+  if (taker) {
+    taker(offers.get(keyOf(o)) ?? o, byItself)
+    return true
+  }
+  wanted = [...wanted.filter((x) => keyOf(x) !== keyOf(o)), o]
   return false
 }
-export const takeWanted = (): Offer | undefined => {
-  const o = wanted
-  wanted = undefined
-  const now = o && offers.get(o.from)
-  return now && isSame(now, o) ? now : undefined
+/** `asked`: the card was opened for some, which may be over by now. */
+export const takeWanted = (): { asked: boolean; offers: Offer[] } => {
+  const all = wanted
+  wanted = []
+  return { asked: !!all.length, offers: all.flatMap((o) => offers.get(keyOf(o)) ?? []) }
 }
+
+/** Those somebody closed in this tab, which do not open by themselves again, nor after a reload. */
+const CLOSED = 'urletc-watch-closed'
+const MAX_CLOSED = 50
+let closed: string[] = []
+try {
+  const had: unknown = JSON.parse(sessionStorage.getItem(CLOSED) ?? '[]')
+  if (Array.isArray(had)) closed = had.filter((x) => typeof x === 'string')
+} catch {
+  // no storage: until the page goes
+}
+export const wasClosed = (id: string): boolean => closed.includes(id)
+export function noteClosed(id: string, is = true): void {
+  closed = [...closed.filter((x) => x !== id), ...(is ? [id] : [])].slice(-MAX_CLOSED)
+  try {
+    sessionStorage.setItem(CLOSED, JSON.stringify(closed))
+  } catch {
+    // as above
+  }
+}
+/** Whoever closes one is not shown another of the same person at once, or closing them would be a chase. */
+const refused = new Map<string, number>()
+const REFUSED_MS = 60_000
+export const noteRefused = (from: string): void => void refused.set(from, Date.now())
+export const refusedLately = (from: string): boolean => Date.now() - (refused.get(from) ?? -Infinity) < REFUSED_MS
 
 // ---------- in step ----------
 /** Where it is by now, from what was said of it. */

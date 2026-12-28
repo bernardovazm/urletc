@@ -2,14 +2,19 @@
 build's namespace. YouTube's player is a stand-in that speaks the messages of the real one, since the
 check is of the page and not of the site; it runs in the same kind of frame.
 
-Asserted: a page loads nothing of the site before its person presses for it; the players keep in step
-through a pause, a skip and a late arrival; whoever is not allowed to steer goes on alone and can come
-back; where everybody may, one press moves all; the end is told, and so is a page that just left; a
-site with no way to be kept in step says so; a file goes to the room as a shared screen and ends with
-it; and a browser that keeps other sites' frames out gets a link.
+Asserted: what one starts opens for the others by itself, once, from somebody new too, and not on
+another device of the same person, in a tab nobody looks at, after it was closed, or with that turned
+off in Settings: there nothing of the site is loaded before a press; the players keep in step through
+a pause, a skip and a late arrival; whoever is not allowed to steer goes on alone and can come back;
+where everybody may, one press moves all; the end is told and closes it for the others, while a page
+that just left leaves theirs going; several play at once, the first alone with sound, six at most; a
+file goes to the room as a shared screen and ends with it; a browser that keeps other sites' frames
+out gets a link; and the chat of a Twitch channel shows beside its player as text, without what its
+moderators took out.
 """
 import base64
 import random
+import re
 import sys
 from playwright.sync_api import sync_playwright
 from e2e_agent import BASE, CONNECT, COVER_OFF, check, poll, report
@@ -39,6 +44,7 @@ PLAYER = """<!doctype html><title>player</title><script>
   setInterval(() => { if (on && now() >= END) { on = false; pos = END; state = 0 } tell() }, 265)
 </script>"""
 # A second and a half of a moving picture with a tone, as a file.
+DOT = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')
 CLIP = """async () => {
   const c = document.createElement('canvas'); c.width = 320; c.height = 180
   const g = c.getContext('2d'), s = c.captureStream(15)
@@ -59,16 +65,36 @@ code = ''
 errors = []
 
 
-def person(browser, name, init=''):
-    ctx = browser.new_context(viewport={'width': 1280, 'height': 860}, locale='en-US')
-    ctx.add_init_script(f'(() => {{{COVER_OFF};{init}}})()')
+def person(browser, name, init='', new=False, **kind):
+    """`new`: somebody to whom the others are strangers, whose shared screen would arrive covered."""
+    ctx = browser.new_context(viewport={'width': 1280, 'height': 860}, locale='en-US', **kind)
+    ctx.add_init_script(f"(() => {{{'' if new else COVER_OFF};{init}}})()")
+    ctx.route(re.compile(r'^https://static-cdn\.jtvnw\.net/'), lambda r: r.fulfill(status=200, content_type='image/png', headers={'access-control-allow-origin': '*'}, body=DOT))
+    chats = []
+
+    def chat(ws):
+        chats.append(ws)
+        ws.said = []
+
+        def hear(text):
+            ws.said.append(text)
+            if text.startswith('JOIN '):
+                ws.send(f':tmi.twitch.tv 001 x :Welcome\r\n@room-id=1 :tmi.twitch.tv ROOMSTATE {text[5:]}\r\n')
+        ws.on_message(hear)
+    ctx.route_web_socket(re.compile(r'^wss://irc-ws\.chat\.twitch\.tv'), chat)
+    pg = page(ctx, name)
+    pg.chats = chats
+    return pg
+
+
+def page(ctx, name):
     pg = ctx.new_page()
     pg.loads = []
 
     def serve(r):
         pg.loads.append(r.request.url)
         r.fulfill(status=200, content_type='text/html', body=PLAYER)
-    ctx.route(SITE, serve)
+    pg.route(SITE, serve)
     pg.on('pageerror', lambda e: errors.append(f'{name}: {e}'))
     pg.goto(f'{BASE}/#/join/{code}')
     pg.wait_for_selector('.composer', timeout=30000)
@@ -84,9 +110,11 @@ def person(browser, name, init=''):
 sees = lambda pg, name: poll(lambda: pg.locator('.peer .name', has_text=name).count(), CONNECT, pg)
 frame = lambda pg: next((f for f in pg.frames if 'youtube-nocookie' in f.url), None)
 at = lambda pg: frame(pg).evaluate('[on, now()]') if frame(pg) else [None, -99]
-offer = lambda pg: pg.locator('.feed-item .sys', has_text='is watching something on')
-status = lambda pg: pg.locator('.watch-says').inner_text()
-act = lambda pg, name: pg.locator('button', has_text=name).first
+offer = lambda pg: pg.locator('.feed-item .sys', has_text='is watching')
+status = lambda pg: ' | '.join(pg.locator('.watch-says, .watch-line').all_inner_texts())
+act = lambda pg, name: pg.locator(f'button:has-text("{name}"), button[title^="{name}"]').first
+tiles = lambda pg: pg.locator('iframe.watch-frame')
+refs = lambda pg: [re.search(r'(?:channel=|embed/|video=v|kick\.com/)([\w-]+)', u).group(1) for u in tiles(pg).evaluate_all('(all) => all.map((f) => f.src)')]
 by_hand = lambda pg, o, p: frame(pg).evaluate('([o, p]) => set(o, p ?? now())', [o, p])
 
 
@@ -98,9 +126,13 @@ def together(a, b, on=None, near=None, secs=8):
 
 
 def open_tool(pg):
-    if not pg.locator('.watch-stage').count():
+    box = pg.locator('input[aria-label^="Link of the video"]')
+    if not pg.locator('.watch').count():
         pg.evaluate("location.hash = '#/t/watch'")
-    pg.locator('input[aria-label^="Link of the video"]').wait_for(timeout=15000)
+        box.wait_for(state='attached', timeout=15000)
+    if not box.is_visible():
+        act(pg, 'Add another').click()
+    box.wait_for(timeout=5000)
 
 
 def start(pg, link, everyone=False):
@@ -125,14 +157,9 @@ def step(browser):
     start(me, VIDEO)
     check('the player opens where the link says, and plays', poll(lambda: at(me)[0] and at(me)[1] >= 100, 15, me), str((me.loads, at(me))))
     check('in a frame with no cookies of the site', me.locator('iframe.watch-frame').evaluate('(f) => f.credentialless') is True)
-    check('the others get a line about it', poll(lambda: offer(ana).count() == 1 and 'moss is watching something on YouTube' in offer(ana).inner_text(), 15, ana), ana.locator('.feed').first.inner_text()[-300:])
+    check('it opens for the others by itself, in step', together(me, ana, True, secs=20) and at(ana)[1] >= 100, str((at(me), at(ana))))
     ana.wait_for_timeout(1000)
-    check('and load nothing before they press', not ana.loads, str(ana.loads))
-    act(offer(ana), 'Watch along').click()
-    check('pressed, it plays there in step', together(me, ana, True, secs=20) and at(ana)[1] >= 100, str((at(me), at(ana))))
-    act(offer(ana), 'Watch along').click()
-    ana.wait_for_timeout(1000)
-    check('pressed again, it is not played twice', ana.locator('iframe.watch-frame').count() == 1 and len(ana.loads) == 1, str(ana.loads))
+    check('once, and with no line to press', ana.locator('iframe.watch-frame').count() == 1 and len(ana.loads) == 1 and offer(ana).count() == 0, str((ana.loads, offer(ana).count())))
     check('and says who steers', 'who pauses and skips for everyone' in status(ana), status(ana))
     by_hand(me, False, None)
     check('a pause is one for both', together(me, ana, False), str((at(me), at(ana))))
@@ -144,9 +171,7 @@ def step(browser):
     check('in step, the player is left alone', len(frame(ana).evaluate('asked')) == before, str(frame(ana).evaluate('asked')))
 
     cid = person(browser, 'cid')
-    check('who comes later gets the line too', poll(lambda: offer(cid).count() == 1, CONNECT, cid))
-    act(offer(cid), 'Watch along').click()
-    check('and starts where the others are', together(me, cid, True, secs=20) and at(cid)[1] > 400, str((at(me), at(cid))))
+    check('for who comes later too, where the others are', together(me, cid, True, secs=CONNECT) and at(cid)[1] > 400, str((at(me), at(cid))))
 
     by_hand(ana, False, None)
     check('one who may not steer goes on alone', poll(lambda: 'on your own now' in status(ana), 5, ana) and at(me)[0] and at(cid)[0], str((status(ana), at(me))))
@@ -169,28 +194,80 @@ def step(browser):
     by_hand(me, True, 10)
     check('and it can be played again', together(me, ana, True, 10), str((at(me), at(ana), status(ana))))
 
-    me.evaluate("location.hash = '#/t/board'"), me.evaluate("location.hash = '#/t/watch'")
-    link = me.locator('input[aria-label^="Link of the video"]:visible')
-    link.wait_for(timeout=15000)
-    link.fill('https://youtu.be/kjihgfedcba')
-    link.press('Enter')
-    check('another one started in another card takes the place of the first', poll(lambda: me.locator('iframe.watch-frame').count() == 1 and 'moss stopped' in status(ana), 10, ana), status(ana))
-    ana.wait_for_timeout(9000)
-    check('with one line about it, which stays', offer(ana).count() == 1 and offer(cid).count() == 1, str((offer(ana).count(), offer(cid).count())))
-    act(offer(ana), 'Watch along').click()
-    check('and one press to go along', poll(lambda: 'kjihgfedcba' in frame(ana).url if frame(ana) else False, 10, ana) and together(me, ana, True, secs=20), str((at(me), at(ana))))
-
     act(me, 'Stop it for everyone').click()
-    check('stopped, nothing is left of it here', poll(lambda: me.locator('iframe.watch-frame').count() == 0, 5, me))
-    check('the others are told, and theirs goes on', poll(lambda: 'moss stopped' in status(ana), 8, ana) and at(ana)[0] is True, status(ana))
-    check('with no line to press any more', poll(lambda: offer(ana).count() == 0 and offer(cid).count() == 0, 8, ana))
+    check('stopped, nothing is left of it here', poll(lambda: tiles(me).count() == 0, 5, me) and me.locator('input[aria-label^="Link of the video"]').is_visible())
+    check('the others are told, and theirs closes', all(poll(lambda: tiles(x).count() == 0 and 'moss stopped YouTube' in status(x), 8, x) for x in (ana, cid)), str((status(ana), status(cid))))
+    check('with no line to press any more', offer(ana).count() == 0 and offer(cid).count() == 0)
+    start(me, 'https://youtu.be/kjihgfedcba')
+    check('and the next one opens for both with no press', all(together(me, x, True, secs=20) and refs(x) == ['kjihgfedcba'] and offer(x).count() == 0 for x in (ana, cid)), str((at(me), at(ana), at(cid))))
+    me.wait_for_timeout(3000)
+    by_hand(ana, False, None)
+    poll(lambda: 'on your own now' in status(ana), 5, ana)
+    act(me, 'Stop it for everyone').click()
+    check('whoever is on their own keeps it', poll(lambda: 'moss stopped' in status(ana) and tiles(cid).count() == 0, 8, ana) and tiles(ana).count() == 1, status(ana))
+
+
+def several(browser):
+    """More than one at a time."""
+    me, ana = two(browser)
+    channels = [f'channel_{x}' for x in 'abcde']
+    start(me, ' '.join(f'https://www.twitch.tv/{x}' for x in channels))
+    check('five links at once are five players', poll(lambda: refs(me) == channels, 15, me), str(refs(me)))
+    check('and so for the others, with no press', poll(lambda: refs(ana) == channels and len(ana.loads) == 5, 20, ana) and offer(ana).count() == 0, str((ana.loads, offer(ana).count())))
+    check('the first alone starts with sound', all(['muted=true' in u for u in x.loads] == [False, True, True, True, True] for x in (me, ana)) and 'Only the first one starts with sound' in status(ana), str(ana.loads))
+    size = lambda pg: tiles(pg).evaluate_all('(all) => all.map((f) => [f.clientWidth, f.clientHeight])')
+    room = lambda pg, sel: pg.locator(sel).bounding_box()['width']
+    check('each as large as Twitch wants it to start by itself, over the width of the page', all(w >= 400 and h >= 300 for w, h in size(ana)) and size(ana)[0][0] < 600 and room(ana, '.feed-item.spread') > room(ana, '.composer') + 100 and room(ana, '.composer') <= 760, str((size(ana), room(ana, '.feed-item.spread'), room(ana, '.composer'))))
+    check('one card holds them', ana.locator('details.card[data-tool="watch"]').count() == 1 and me.locator('details.card[data-tool="watch"]').count() == 1)
+    check('with the chat of one of them', ana.locator('.watch-chat').count() == 1 and len(ana.chats) == 1 and 'JOIN #channel_a' in ana.chats[0].said and ana.locator('.watch-chat-name').inner_text() == 'channel_a')
+    tile = lambda pg, i: pg.locator('.watch-tile').nth(i)
+    tile(ana, 2).locator('.watch-talk').click()
+    check('another one with a press', poll(lambda: len(ana.chats) == 2 and 'JOIN #channel_c' in ana.chats[1].said, 5, ana) and ana.locator('.watch-chat').count() == 1 and ana.locator('.watch-chat-name').inner_text() == 'channel_c')
+    wide = lambda i: tile(ana, i).evaluate('(n) => n.getBoundingClientRect().width / n.parentElement.getBoundingClientRect().width')
+    act(tile(ana, 1), 'Show it larger').click()
+    check('one is shown larger, with no frame loaded anew', wide(1) > 0.95 and wide(0) < 0.6 and tile(ana, 1).bounding_box()['y'] < tile(ana, 0).bounding_box()['y'] and len(ana.loads) == 5, str((wide(1), wide(0), len(ana.loads))))
+    act(tile(ana, 1), 'Show it larger').click()
+    check('and like the rest again', wide(1) < 0.6)
+    act(tile(ana, 3), 'Stop watching').click()
+    ana.wait_for_timeout(9000)
+    check('one closed by hand stays closed, with a button to come back', refs(ana) == ['channel_a', 'channel_b', 'channel_c', 'channel_e'] and 'channel_d (Twitch)' in ana.locator('.watch').inner_text() and len(refs(me)) == 5, str(refs(ana)))
+    start(me, 'https://kick.com/some-channel')
+    check('the next from whose one was closed waits for a press', poll(lambda: offer(ana).count() == 1 and 'some-channel (Kick)' in offer(ana).inner_text(), 10, ana) and len(ana.loads) == 5, str(ana.loads))
+    check('six are the most, where the form goes', len(refs(me)) == 6 and not act(me, 'Add another').is_visible() and not me.locator('input[aria-label^="Link of the video"]').is_visible())
+    act(tile(me, 0), 'Stop it for everyone').click()
+    check('the one stopped closes for the others, and the rest go on', poll(lambda: refs(ana) == ['channel_b', 'channel_c', 'channel_e'], 8, ana) and refs(me) == channels[1:] + ['some-channel'] and len(ana.loads) == 5, str((refs(ana), refs(me))))
+    start(me, 'https://www.twitch.tv/channel_b https://example.com/other')
+    box = me.locator('input[aria-label^="Link of the video"]')
+    check('a link that is none of the three stays in the field', poll(lambda: box.is_visible() and box.input_value() == 'https://example.com/other' and 'no link to a video' in me.locator('#toasts').inner_text(), 5, me), box.input_value())
+    check('one that is there already is not started twice', poll(lambda: 'already here' in me.locator('#toasts').inner_text(), 5, me) and len(refs(me)) == 5)
+    start(ana, VIDEO)
+    check('each can start one beside those of another', poll(lambda: 'abcdefghijk' in refs(me) and at(me)[0], 15, me) and len(refs(ana)) == 4 and act(me, 'Stop watching').is_visible(), str((refs(me), refs(ana))))
+    me.evaluate("location.hash = '#/t/board'"), me.evaluate("location.hash = '#/t/watch'")
+    me.wait_for_timeout(1500)
+    check('opened again under Tools it is the same card', me.locator('details.card[data-tool="watch"]').count() == 1 and len(me.loads) == 7, str(len(me.loads)))
+    card = me.locator('.feed-item', has=me.locator('details.card[data-tool="watch"]'))
+    card.hover()
+    card.locator(':scope > .del').click(), card.locator(':scope > .del').click()
+    check('its card taken away, all of it ends for the others', poll(lambda: refs(ana) == ['abcdefghijk'], 8, ana), str(refs(ana)))
+    check('and what they play has a line to come back by', poll(lambda: offer(me).count() == 1 and 'ana is watching YouTube' in offer(me).inner_text(), 5, me))
+    act(offer(me), 'Watch along').click()
+    check('which opens it again', poll(lambda: refs(me) == ['abcdefghijk'] and offer(me).count() == 0, 15, me), str(refs(me)))
+    act(me, 'Stop watching').focus()
+    me.keyboard.press('Enter')
+    check('closed from the keyboard, the focus stays in the card', tiles(me).count() == 0 and me.evaluate("document.activeElement?.closest('.watch') !== null"), me.evaluate('document.activeElement?.outerHTML.slice(0, 120)'))
+    # What is watched together goes to whoever is in the room, so it stops before a room somebody else named.
+    other = 'e2' + ''.join(random.choice('23456789') for _ in range(8))
+    me.fill('.composer textarea', other)
+    me.press('.composer textarea', 'Enter')
+    if me.locator('.composer textarea').input_value():
+        me.press('.composer textarea', 'Enter')
+    ana.locator('button', has_text=f'Join code {other.upper()}').click(timeout=15000)
+    check('what somebody started ends before they join a room of another', poll(lambda: not refs(ana) and 'Stopped sharing before joining' in ana.locator('.feed').first.inner_text(), 5, ana), str(refs(ana)))
 
 
 def steer(browser):
     me, ana = two(browser)
     start(me, VIDEO, everyone=True)
-    poll(lambda: offer(ana).count() == 1, 15, ana)
-    act(offer(ana), 'Watch along').click()
     check('where everyone may steer, it says so', together(me, ana, True, secs=20) and 'Pausing or skipping here does it for everyone' in status(ana), status(ana))
     me.wait_for_timeout(3000)
     by_hand(ana, False, None)
@@ -209,29 +286,29 @@ def steer(browser):
     me.wait_for_timeout(1500)
     check('somebody disconnected steers no more', at(me)[0] is True, str(at(me)))
     me.context.close()
-    check('a page that just goes away ends it', poll(lambda: 'moss stopped' in status(ana) or 'peer stopped' in status(ana), 60, ana), status(ana))
+    check('a page that just goes away leaves theirs going, and says so', poll(lambda: 'moss left' in status(ana), 60, ana) and tiles(ana).count() == 1, status(ana))
 
 
 def rest(browser):
     me, ana = two(browser, 'delete HTMLIFrameElement.prototype.credentialless')
     start(me, 'twitch.tv/some_channel')
     check('a live channel plays from its own site', poll(lambda: any('player.twitch.tv' in u and 'channel=some_channel' in u and 'parent=localhost' in u for u in me.loads), 10, me), str(me.loads))
-    check('with a word that each presses play', 'each person presses play' in status(me), status(me))
     poll(lambda: offer(ana).count() == 1, 15, ana)
     act(offer(ana), 'Watch along').click()
-    poll(lambda: ana.locator('.watch-stage p').count() == 1, 10, ana)
-    check('a browser that keeps such frames out gets a link and loads nothing', 'Open it on its own site instead' in ana.locator('.watch-stage').inner_text() and not ana.loads
+    poll(lambda: ana.locator('.watch-none').count() == 1, 10, ana)
+    check('a browser that keeps such frames out gets a link and loads nothing', 'Open it on its own site instead' in ana.locator('.watch-none').inner_text() and not ana.loads
           and ana.locator('a[href="https://www.twitch.tv/some_channel"]').count() == 1, str(ana.loads))
     act(me, 'Stop it for everyone').click()
-    act(ana, 'Stop watching').click()
+    check('which goes when it is stopped', poll(lambda: ana.locator('.watch-none').count() == 0, 8, ana))
+    start(me, 'https://www.twitch.tv/videos/123456789')
+    check('of a recording there it says that nobody is kept in step', 'has no way to keep everyone in step' in status(me), status(me))
+    act(me, 'Stop it for everyone').click()
     start(ana, VIDEO)
-    check('there one can be started for the others', poll(lambda: offer(me).count() == 1, 15, me) and not ana.loads)
-    act(offer(me), 'Watch along').click()
-    poll(lambda: at(me)[0], 20, me)
+    check('there one can be started for the others', poll(lambda: at(me)[0], 20, me) and not ana.loads)
     me.wait_for_timeout(12000)
     check('and goes on for them', at(me)[0] is True and 110 < at(me)[1] < 125 and frame(me).evaluate("asked.filter((x) => x === 'seekTo').length") < 2, str((at(me), frame(me).evaluate('asked'))))
     act(ana, 'Stop it for everyone').click()
-    act(me, 'Stop watching').click()
+    poll(lambda: tiles(me).count() == 0, 8, me)
 
     clip = {'name': 'clip.webm', 'mimeType': 'video/webm', 'buffer': base64.b64decode(me.evaluate(CLIP))}
     open_tool(me)
@@ -260,7 +337,125 @@ def rest(browser):
     check('one the browser cannot play says so', poll(lambda: 'cannot play that file' in me.locator('#toasts').inner_text(), 10, me) and ana.locator('.stage-tile').count() == 0)
 
 
-PARTS = {'step': step, 'steer': steer, 'rest': rest}
+def offers(browser):
+    """Who gets it at once, and who a line."""
+    me, ana = two(browser)
+    dan = person(browser, 'dan', new=True)
+    eve = person(browser, 'eve', "let away = true; Object.defineProperty(Document.prototype, 'hidden', { get: () => away }); window.__look = () => { away = false; document.dispatchEvent(new Event('visibilitychange')) }")
+    tab = page(me.context, 'moss')
+    check('two more meet them, and a second tab', all(sees(x, 'moss') for x in (dan, eve)) and sees(tab, 'dan'))
+    dan.evaluate("location.hash = '#/t/settings'")
+    dan.locator('.watch-opens-chk').uncheck()
+    start(me, VIDEO)
+    check('it opens by itself for one', poll(lambda: at(ana)[0], 20, ana), str(ana.loads))
+    check('whoever turned that off gets a line with a button', poll(lambda: offer(dan).count() == 1 and 'moss is watching YouTube' in offer(dan).inner_text(), 15, dan), dan.locator('.feed').first.inner_text()[-300:])
+    check('and so do a tab nobody looks at, and another of the same person', poll(lambda: offer(eve).count() == 1, 15, eve) and poll(lambda: offer(tab).count() == 1, 15, tab), str((offer(eve).count(), offer(tab).count())))
+    dan.wait_for_timeout(5000)
+    check('where nothing is loaded before a press', not dan.loads and not eve.loads and not tab.loads, str((dan.loads, eve.loads, tab.loads)))
+    eve.evaluate('__look()')
+    check('looked at, the tab opens it', poll(lambda: at(eve)[0], 20, eve) and offer(eve).count() == 0, str((eve.loads, offer(eve).count())))
+    for i in range(40):  # a feed longer than the window
+        dan.fill('.composer textarea', f'line {i}')
+        dan.press('.composer textarea', 'Enter')
+    act(offer(dan), 'Watch along').click()
+    check('pressed, it plays in step, and the line goes', together(me, dan, True, secs=20) and offer(dan).count() == 0, str((at(me), at(dan))))
+    seen = lambda pg: tiles(pg).evaluate("(f) => { const a = f.getBoundingClientRect(), b = f.closest('.feed').getBoundingClientRect(); return a.top >= b.top - 1 && a.bottom <= b.bottom + 1 }")
+    check('in view, however long the feed is', poll(lambda: seen(dan), 5, dan))
+    act(ana, 'Stop watching').click()
+    ana.wait_for_timeout(9000)
+    check('closed by hand it stays closed, with a button to come back', tiles(ana).count() == 0 and len(ana.loads) == 1 and act(ana, 'Watch along').is_visible(), str(ana.loads))
+    dan.locator('.watch-opens-chk').check()
+    act(dan, 'Stop watching').click()
+    dan.reload()
+    dan.wait_for_selector('.composer', timeout=30000)
+    check('and over a reload too', poll(lambda: offer(dan).count() == 1, CONNECT, dan) and (dan.wait_for_timeout(3000) or len(dan.loads) == 1), str(dan.loads))
+    act(me, 'Stop it for everyone').click()
+    check('stopped, the line goes', poll(lambda: offer(dan).count() == 0 and offer(tab).count() == 0, 8, dan))
+    start(me, 'https://youtu.be/kjihgfedcba')
+    check('the next opens for somebody new to them too', poll(lambda: len(dan.loads) == 2 and at(dan)[0] and refs(dan) == ['kjihgfedcba'], 20, dan), str(dan.loads))
+    check('all of it in the frames it is allowed', not tab.loads and all('youtube-nocookie' in u for x in (ana, dan, eve) for u in x.loads))
+    act(me, 'Stop it for everyone').click()
+    for x in (dan, eve):
+        x.context.close()
+    # One that is over before the card of it is ready.
+    fay = person(browser, 'fay', service_workers='block')
+    late, ready = [], []
+    fay.context.route(re.compile(r'/assets/watch-[^/]*\.js$'), lambda r: r.continue_() if ready else late.append(r))
+    sees(fay, 'moss')
+    fay.wait_for_timeout(2000)
+    fay.locator('.composer textarea').focus()
+    start(me, VIDEO)
+    opening = poll(lambda: late, 15, fay)
+    act(me, 'Stop it for everyone').click()
+    fay.wait_for_timeout(2000)
+    ready.append(1)
+    for r in late:
+        r.continue_()
+    fay.wait_for_timeout(3000)
+    check('one that ended before its card was ready leaves no card, and the cursor where it was', bool(opening) and fay.locator('details.card[data-tool="watch"]').count() == 0 and fay.evaluate("document.activeElement?.matches('.composer textarea')"), str((bool(opening), fay.locator('details.card[data-tool="watch"]').count())))
+
+
+def chat(browser):
+    """The chat of a live channel on Twitch, whose server is a stand-in."""
+    me, ana = two(browser, 'delete HTMLIFrameElement.prototype.credentialless')
+    lines = lambda pg: pg.locator('.watch-chat-lines p')
+    text = lambda pg: pg.locator('.watch-chat-lines').inner_text()
+    msg = lambda n, said, who='zoe', tags='': f'@id=m{n};display-name={who.title()};{tags} :{who}!{who}@{who}.tmi.twitch.tv PRIVMSG #some_channel :{said}\r\n'
+    start(me, 'https://www.twitch.tv/some_channel')
+    check('the chat of the channel is read without an account', poll(lambda: len(me.chats) == 1 and any(x.startswith('NICK justinfan') for x in me.chats[0].said) and 'JOIN #some_channel' in me.chats[0].said and not any('PASS' in x for x in me.chats[0].said), 15, me), str([c.said for c in me.chats]))
+    say = lambda *all_: me.chats[-1].send(''.join(all_))
+    say(msg(1, 'hello Kappa see https://example.com/a', tags='color=#0000FF;emotes=25:6-10'), msg(2, '<img src=x onerror=alert(1)>', 'yan'), msg(3, 'rude', 'xis'))
+    check('what people write shows under the player', poll(lambda: lines(me).count() == 3, 10, me) and 'Zoe: hello  see https://example.com/a' in text(me), text(me))
+    pic = lines(me).first.locator('img')
+    check('an emote as its picture, by its name', pic.get_attribute('alt') == 'Kappa' and pic.get_attribute('src').startswith('https://static-cdn.jtvnw.net/emoticons/v2/25/') and poll(lambda: pic.evaluate('(i) => i.naturalWidth === 1'), 10, me))
+    check('markup as text', '<img src=x onerror=alert(1)>' in text(me) and lines(me).nth(1).locator('img').count() == 0)
+    lines(me).first.locator('a').click()
+    check('a link in it asks before it opens', poll(lambda: me.locator('.modal, dialog[open]').count() == 1, 5, me) and 'example.com' in me.locator('.modal, dialog[open]').first.inner_text())
+    me.keyboard.press('Escape')
+    say('@target-msg-id=m2 :tmi.twitch.tv CLEARMSG #some_channel :x\r\n', ':tmi.twitch.tv CLEARCHAT #some_channel :xis\r\n', 'PING :tmi.twitch.tv\r\n')
+    check('what a moderator takes out goes here too', poll(lambda: lines(me).count() == 1, 5, me), text(me))
+    check('and the server gets its sign of life', poll(lambda: 'PONG :tmi.twitch.tv' in me.chats[0].said, 5, me), str(me.chats[0].said))
+    say(*(msg(100 + i, f'line {i}') for i in range(400)))
+    box = me.locator('.watch-chat-lines')
+    left = lambda: box.evaluate('(l) => l.scrollHeight - l.scrollTop - l.clientHeight')
+    check('a busy channel keeps its last lines, the newest in sight', poll(lambda: 'line 399' in text(me), 10, me) and lines(me).count() == 150 and left() < 2, str((lines(me).count(), left())))
+    box.evaluate('(l) => { l.scrollTop = 100 }')
+    me.wait_for_timeout(300)
+    say(msg(900, 'while reading'))
+    more = me.locator('.watch-chat button', has_text='Newest messages')
+    check('while somebody reads further up it stands still', poll(lambda: more.is_visible(), 5, me) and box.evaluate('(l) => l.scrollTop') == 100 and 'while reading' not in text(me))
+    more.click()
+    check('until they go back to the end', poll(lambda: 'while reading' in text(me) and left() < 2 and not more.is_visible(), 5, me), str(left()))
+    me.chats[0].close()
+    check('a lost connection is told and made again', poll(lambda: 'cannot be reached' in me.locator('.watch-chat-state').inner_text(), 5, me) and poll(lambda: len(me.chats) == 2, 10, me) and poll(lambda: me.locator('.watch-chat-state').inner_text() == '', 5, me), me.locator('.watch-chat-state').inner_text())
+    me.locator('.watch-talk').click()
+    check('hidden, it is gone and the player stays', me.locator('.watch-chat').count() == 0 and me.locator('iframe.watch-frame').count() == 1 and len(me.loads) == 1, str(me.loads))
+    act(me, 'Stop it for everyone').click()
+    start(me, 'https://www.twitch.tv/other_channel')
+    me.wait_for_timeout(2000)
+    check('and stays off for the next one', len(me.chats) == 2 and me.locator('.watch-talk[aria-pressed="false"]').is_visible(), str(len(me.chats)))
+    poll(lambda: offer(ana).count() == 1, 15, ana)
+    act(offer(ana), 'Watch along').click()
+    check('where the player cannot be shown the chat can', poll(lambda: len(ana.chats) == 1 and ana.locator('.watch-chat').count() == 1, 15, ana) and not ana.loads)
+    act(ana, 'Stop watching').click()
+    check('and it ends with its tile', poll(lambda: ana.locator('.watch-chat').count() == 0, 5, ana))
+    act(me, 'Stop it for everyone').click()
+    start(me, 'https://kick.com/some-channel')
+    check('the chat of Kick is a link', poll(lambda: me.locator('a[href="https://kick.com/popout/some-channel/chat"]').count() == 1, 10, me) and me.locator('.watch-chat').count() == 0 and len(me.chats) == 2)
+    act(me, 'Stop it for everyone').click()
+    # A streamer who loads the page again and starts their channel anew.
+    n = len(me.loads)
+    start(ana, 'https://www.twitch.tv/third_channel')
+    poll(lambda: len(me.loads) == n + 1, 20, me)
+    ana.reload()
+    ana.wait_for_selector('.composer', timeout=30000)
+    check('whoever left leaves it going', poll(lambda: 'left. It goes on here' in status(me), 60, me) and refs(me) == ['third_channel'], status(me))
+    sees(ana, 'moss')
+    start(ana, 'https://www.twitch.tv/third_channel')
+    check('started again by them, it takes the place of the old one by itself', poll(lambda: len(me.loads) == n + 2 and 'Started by ana' in status(me), 20, me) and refs(me) == ['third_channel'] and offer(me).count() == 0, str((me.loads, status(me))))
+
+
+PARTS = {'step': step, 'several': several, 'steer': steer, 'rest': rest, 'offers': offers, 'chat': chat}
 with sync_playwright() as p:
     for part in sys.argv[1:] or PARTS:
         # Each has a browser of its own, so that any of them can run alone.

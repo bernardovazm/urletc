@@ -973,8 +973,7 @@ with sync_playwright() as p:
         cli('ask', 'off')
         check('computer: with terminal access off it answers all the same', poll(lambda: 'on desk' in where(page), 60, page), where(page))
         page.locator('.ai-error button', has_text='Ask again').click()
-        page.wait_for_timeout(200)
-        poll(lambda: not busy(page), 60, page)
+        poll(lambda: page.locator('.ai-assistant', has_text='Answer 1.').count() == 1 and not busy(page), 60, page)
         first = page.locator('.ai-assistant').last.inner_text() if page.locator('.ai-assistant').count() else ''
         check('computer: ChatGPT answers through it, into the feed', 'Answer 1.' in first and 'ChatGPT through desk' in first, str((first, page.locator('.ai-error').all_inner_texts())))
         with_pictures('What does it say?', 1, 2)

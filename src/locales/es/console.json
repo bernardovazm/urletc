@@ -740,5 +740,7 @@
   "Go on the list": "Entrar en la lista",
   "The code is off the page and out of the address bar. Copying it still works.": "El código ya no está en la página ni en la barra de direcciones. Copiarlo sigue funcionando.",
   "Show the room code": "Mostrar el código de la sala",
-  "Hide the room code, for when others see this screen": "Ocultar el código de la sala, para cuando otros ven esta pantalla"
+  "Hide the room code, for when others see this screen": "Ocultar el código de la sala, para cuando otros ven esta pantalla",
+  "Drag to change the width. A double click sets it back": "Arrastra para cambiar el ancho. Un doble clic lo devuelve al normal",
+  "Width of the messages": "Ancho de los mensajes"
 }

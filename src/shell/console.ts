@@ -146,6 +146,7 @@ import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
 import { trackKeyboardInset } from './kb-inset'
 import { linked } from './links'
+import { widthEdges } from './width'
 import { addCode, chooseHidden, codesHidden, followChoice, textOf } from './codes'
 import { readSites } from './open-link'
 import type { BoxDictation } from '../dictate/box'
@@ -7722,7 +7723,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   ])
   // Landmarks: the bar is the banner, the stage, feed and composer the main region, the
   // roster a complementary one, so a screen reader can jump between them.
-  const bodyEl = el('div', { class: 'body' }, [el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap]), sidebar])
+  const center = el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap])
+  if (!stageView) center.append(...(await widthEdges(feed)))
+  const bodyEl = el('div', { class: 'body' }, [center, sidebar])
   const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen), 'icon roster-toggle', tr('Show / hide devices & people'))
   peopleBtn = peersBtn
   updateStatus()

@@ -952,6 +952,60 @@ label.row > span {
   width: 100%;
   max-width: var(--maxw);
 }
+/* What is dragged to make the column wider or narrower (src/shell/width.ts): beside it, or at the edge
+   of the page when the column takes all there is, clear of the scrollbar. */
+.center {
+  position: relative;
+}
+.width-edge {
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  left: max(0px, 50% - var(--maxw) / 2 - 1.1rem - 16px);
+  width: 16px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.width-edge.end {
+  right: max(var(--bar, 16px), 50% - var(--maxw) / 2 - 1.1rem - 16px);
+  left: auto;
+}
+:root:not(.own-width) .center:has(.spread) .width-edge {
+  left: 0;
+}
+:root:not(.own-width) .center:has(.spread) .width-edge.end {
+  right: var(--bar, 16px);
+  left: auto;
+}
+.width-edge::after {
+  content: '';
+  position: absolute;
+  inset: 0 7px;
+  border-radius: 1px;
+  background: var(--border-strong);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.width-edge:hover::after,
+.width-edge:focus-visible::after,
+.widening .width-edge::after {
+  opacity: 1;
+}
+.widening,
+.widening iframe {
+  user-select: none;
+}
+.widening iframe {
+  pointer-events: none;
+}
+@media (max-width: 720px), (hover: none) {
+  .width-edge {
+    display: none;
+  }
+}
+:root.stage-max .width-edge {
+  display: none;
+}
 .center > .feed {
   grid-row: 2;
 }

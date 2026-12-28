@@ -10397,6 +10397,48 @@ with sync_playwright() as p:
     check('waiting alone: one press turns it on', bool(poll_page(lpg3, lambda: lpg3.locator('.sys', has_text='Public list on').count() == 1 and l_offer(lpg3).count() == 0, 20)))
     lctx.close()
 
+    # --- the messages are as wide as they are dragged ---
+    wctx = browser.new_context(viewport={'width': 1600, 'height': 800})
+    wpg = wctx.new_page()
+    wpg.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
+    wpg.wait_for_selector('.composer', timeout=30000)
+    wd = lambda sel='.feed-inner': wpg.locator(sel).evaluate('(n) => { const r = n.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.width)] }')
+    w_first = wd()
+    def w_drag(sel, by):
+        b = wpg.locator(sel).bounding_box()
+        x = b['x'] + b['width'] / 2
+        wpg.mouse.move(x, 400), wpg.mouse.down(), wpg.mouse.move(x + by / 2, 400), wpg.mouse.move(x + by, 400), wpg.mouse.up()
+    w_drag('.width-edge.end', 100)
+    w_now = wd()
+    check('width: an edge that is dragged takes both with it', w_now == [w_first[0] - 100, w_first[1] + 200] and wd('.composer') == w_now, str((w_first, w_now, wd('.composer'))))
+    wpg.reload()
+    wpg.wait_for_selector('.composer', timeout=30000)
+    check('width: and it stays so', wd() == w_now, str(wd()))
+    w_drag('.width-edge:not(.end)', 60)
+    check('width: the other edge makes it narrower', wd()[1] == w_now[1] - 120, str(wd()))
+    w_drag('.width-edge.end', 1000)
+    w_all, w_box = wd(), wpg.locator('.center').bounding_box()
+    check('width: no wider than the page has room for, the edges still in reach', w_all[0] >= w_box['x'] and w_all[0] + w_all[1] <= w_box['x'] + w_box['width'] and all(wpg.locator(x).bounding_box()['x'] >= w_box['x'] for x in ('.width-edge:not(.end)', '.width-edge.end')), str((w_all, w_box)))
+    w_card = wpg.locator('.feed-inner').bounding_box()
+    w_strips = [wpg.locator(x).bounding_box() for x in ('.width-edge:not(.end)', '.width-edge.end')]
+    check('width: nor over the messages, then', w_strips[0]['x'] + w_strips[0]['width'] <= w_card['x'] and w_strips[1]['x'] >= w_card['x'] + w_card['width'], str((w_strips, w_card)))
+    for i in range(30):
+        wpg.fill('.composer textarea', f'line {i}')
+        wpg.press('.composer textarea', 'Enter')
+    w_top = lambda: wpg.locator('.feed').first.evaluate('(f) => f.scrollTop')
+    w_was = w_top()
+    wpg.mouse.move(w_strips[1]['x'] + 8, 400)
+    wpg.mouse.wheel(0, -300)
+    check('width: over an edge the wheel scrolls the messages', bool(poll_page(wpg, lambda: w_top() < w_was, 3)), str((w_was, w_top())))
+    wpg.locator('.width-edge.end').focus()
+    wpg.keyboard.press('ArrowLeft')
+    check('width: the arrow keys do it too', wd()[1] < w_all[1], str((wd(), w_all)))
+    wpg.locator('.width-edge.end').dblclick()
+    check('width: a double click sets it back', wd() == w_first, str((wd(), w_first)))
+    wpg.set_viewport_size({'width': 390, 'height': 800})
+    check('width: none of it on a narrow page', not wpg.locator('.width-edge.end').is_visible())
+    wctx.close()
+
     # --- clipboard: the app opens on the Clipboard tool, and keeps it current ---
     # Driven with real clipboard content through the real boot path rather than by mounting
     # a card, since the behaviour under test is what boot does with what was copied. The

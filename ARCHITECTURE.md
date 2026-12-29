@@ -2389,7 +2389,10 @@ tool, game or history. There is one message box and one feed, for whoever is con
   receive, and the text of the description is the only way to set them, so the connection class in
   `session.ts` edits both: its own ask for stereo, without which the browser decodes to one
   channel, and the other side's are read per track, `stereo=1` without `useinbandfec` for the sound
-  of a share and as before for a microphone. The bitrate is 160 kbit/s, 256 at Maximum quality, 96
+  of a share and as before for a microphone. A share started while the other side's offer is on
+  its way can go out in a section of that offer, which shows only once the offer is set; where one
+  answer then settled everything, its sound stayed speech in mono for as long as it lasted, so this
+  side now makes an offer of its own after that answer. The bitrate is 160 kbit/s, 256 at Maximum quality, 96
   through a relay and 64 on a link under 800 kbit/s (`soundBits`). A viewer on an earlier version
   gets the better sound in mono. Where `restrictOwnAudio` does nothing (Windows 10), sharing the
   whole system's sound also carries the room's voices, which the echo canceller used to take out.

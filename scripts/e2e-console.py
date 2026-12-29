@@ -8820,6 +8820,30 @@ with sync_playwright() as p:
     check('at once: two offers asked for in one moment leave both devices hearing each other',
           all(ao_kept) and not any('Lost the connection' in q.locator('.feed').first.inner_text() for q in ao), str(ao_kept))
 
+    # --- a share started while the other side's offer of a microphone is on its way ---
+    # Its sound then goes out in the section made for that microphone, and where the picture has a
+    # section too, one answer settles all of it: nothing after it says that this is no microphone.
+    # What one side sends is held back until its answer to one offer and its own next one arrive together.
+    HELD = """() => {
+      const send = RTCDataChannel.prototype.send, held = []
+      RTCDataChannel.prototype.send = function (d) { held.push(() => { try { send.call(this, d) } catch {} }) }
+      window.__free = () => { RTCDataChannel.prototype.send = send; held.forEach((f) => f()) }
+    }"""
+    AO_SCREEN, AO_MIC, AO_STOP = '.topbar button.screen-share', '.composer .bar button[title^="Share your microphone"]', '.composer .bar button[title*="Stop sharing"]'
+    for q in ao:
+        q.reload()
+        q.wait_for_selector('.composer', timeout=30000)
+    poll(lambda: all('connected' in (q.locator('.topbar .badge').inner_text() or '') for q in ao), 150)
+    for q, press in ((ao[0], AO_SCREEN), (ao[1], AO_MIC), (ao[0], AO_STOP), (None, None), (ao[1], AO_STOP), (ao[0], AO_MIC), (ao[1], AO_SCREEN)):
+        if q:
+            q.locator(press).click()
+        else:
+            ao[0].evaluate(HELD)
+        ao[0].wait_for_timeout(1500)
+    ao[0].evaluate('window.__free()')
+    ao_out = poll(lambda: (lambda s: s if any('stereo=1' in (x[0] or '') for x in s) else None)(ao[1].evaluate(SOUNDS_OUT)), 10) or ao[1].evaluate(SOUNDS_OUT)
+    check("share sound: stereo too where it goes out in the section of the other side's microphone",
+          len(ao_out) == 1 and 'stereo=1' in (ao_out[0][0] or '') and 'useinbandfec' not in ao_out[0][0], str(ao_out))
     for _c in ao_ctx:
         _c.close()
 

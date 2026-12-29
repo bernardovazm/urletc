@@ -264,8 +264,23 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
       else if (description.type === 'rollback') return super.setRemoteDescription(description)
       let sdp = description.sdp ?? ''
       if (description.type === 'offer') sdp = sdp.replace(EXTMAP, (line, id: string, uri: string) => ((this.extensions.get(id) ?? uri) === uri ? line : ''))
-      const sounds = new Set(this.getTransceivers().flatMap((t) => (isSound(t.sender.track) ? [t.mid] : [])))
-      return this.whole(super.setRemoteDescription({ type: description.type, sdp: opusLines(sdp, (params, mid) => sendAs(params, sounds.has(mid))) }))
+      const known = this.sounds()
+      await this.whole(super.setRemoteDescription({ type: description.type, sdp: opusLines(sdp, (params, mid) => sendAs(params, known.includes(mid))) }))
+      // A sound this side has not offered yet goes out in a section of the other side's offer, and
+      // which one shows only once that is set. One answer can then settle everything, and leave the
+      // sound of a share going out as speech: an offer of this side's own puts it right.
+      if (description.type === 'offer' && this.sounds().some((mid) => !known.includes(mid))) void this.offerOnceSettled()
+    }
+    private async offerOnceSettled(): Promise<void> {
+      while (this.signalingState !== 'stable') {
+        if (this.signalingState === 'closed') return
+        await new Promise((then) => this.addEventListener('signalingstatechange', then, { once: true }))
+      }
+      this.dispatchEvent(new Event('negotiationneeded'))
+    }
+    /** The sections that carry the sound of a share from here. */
+    private sounds(): string[] {
+      return this.getTransceivers().flatMap((t) => (t.mid !== null && isSound(t.sender.track) ? [t.mid] : []))
     }
     /** What each header extension number stands for in the descriptions this side has set. */
     private readonly extensions = new Map<string, string>()

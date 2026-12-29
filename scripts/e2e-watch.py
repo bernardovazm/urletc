@@ -16,6 +16,7 @@ import base64
 import random
 import re
 import sys
+import traceback
 from playwright.sync_api import sync_playwright
 from e2e_agent import BASE, CONNECT, COVER_OFF, check, poll, report
 
@@ -109,7 +110,8 @@ def page(ctx, name):
 
 sees = lambda pg, name: poll(lambda: pg.locator('.peer .name', has_text=name).count(), CONNECT, pg)
 frame = lambda pg: next((f for f in pg.frames if 'youtube-nocookie' in f.url), None)
-at = lambda pg: frame(pg).evaluate('[on, now()]') if frame(pg) else [None, -99]
+# A frame is there before its page has run.
+at = lambda pg: frame(pg).evaluate("typeof on === 'undefined' ? [null, -99] : [on, now()]") if frame(pg) else [None, -99]
 offer = lambda pg: pg.locator('.feed-item .sys', has_text='is watching')
 status = lambda pg: ' | '.join(pg.locator('.watch-says, .watch-line').all_inner_texts())
 act = lambda pg, name: pg.locator(f'button:has-text("{name}"), button[title^="{name}"]').first
@@ -460,7 +462,11 @@ with sync_playwright() as p:
     for part in sys.argv[1:] or PARTS:
         # Each has a browser of its own, so that any of them can run alone.
         browser = p.chromium.launch(args=['--autoplay-policy=no-user-gesture-required'])
-        PARTS[part](browser)
+        try:
+            PARTS[part](browser)
+        except Exception:
+            # Only what is reported can be read of a CI run, and the other parts go on.
+            check(f'{part}: runs to its end', False, traceback.format_exc()[-1500:])
         browser.close()
     check('no script error on any page', not errors, str(errors)[:300])
 report('watch')

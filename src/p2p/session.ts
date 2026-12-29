@@ -176,8 +176,17 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
     // pair by Trystero's per-page ids. In have-local-offer a new offer can replace the
     // pending one, which keeps the data channel and gathers again (Trystero 0.26 does the
     // same).
-    override setLocalDescription(description?: RTCLocalSessionDescriptionInit): Promise<void> {
-      const set = this.hasAudio() ? this.described.then(() => this.describe(description)) : this.describe(description)
+    override async setLocalDescription(description?: RTCLocalSessionDescriptionInit): Promise<void> {
+      while (!(await this.whole(this.inTurn(description)))) await this.answered()
+    }
+    /** False where it has to wait for the answer to an offer that is out. */
+    private inTurn(description?: RTCLocalSessionDescriptionInit): Promise<boolean> {
+      const go = async () => {
+        if (this.isAsked(description)) return false
+        await this.describe(description)
+        return true
+      }
+      const set = this.hasAudio() ? this.described.then(go) : go()
       this.described = set.then(
         () => {
           for (const [, id, uri] of (this.localDescription?.sdp ?? '').matchAll(EXTMAP)) this.extensions.set(id, uri)
@@ -187,8 +196,29 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
       return set
     }
 
+    // The browser asks for a new offer only while none is out, but it does not know of the ones that
+    // wait here for their turn. Two offers get two answers, the first of them settles both, and the
+    // second is refused.
+    private isAsked(description?: RTCLocalSessionDescriptionInit): boolean {
+      return !description && !!this.remoteDescription && this.signalingState === 'have-local-offer'
+    }
+    private async answered(): Promise<void> {
+      if (this.isAsked()) await new Promise((then) => this.addEventListener('signalingstatechange', then, { once: true }))
+    }
+
+    /** Trystero drops a peer at any description that is refused, and leaves the connection open: the
+     *  other side goes on listing this device, which hears nothing from it. Closed, the two meet anew. */
+    private async whole<T>(set: Promise<T>): Promise<T> {
+      try {
+        return await set
+      } catch (e) {
+        if (this.connectionState === 'connected') this.close()
+        throw e
+      }
+    }
+
     private describe(description?: RTCLocalSessionDescriptionInit): Promise<void> {
-      if (description?.type === 'rollback' && this.signalingState === 'have-local-offer' && !this.remoteDescription) return Promise.resolve()
+      if (description?.type === 'rollback') return this.takeBack(description)
       if (!description && this.hasAudio()) return this.describeSound()
       if (description || this.localDescription) return super.setLocalDescription(description)
       if (this.signalingState !== 'stable') return super.createAnswer().then((d) => super.setLocalDescription(d))
@@ -197,6 +227,14 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
         .then((d) => super.setLocalDescription(d))
         .finally(() => (this.offering = null))
       return this.offering
+    }
+
+    /** The answer may be applied by the time an offer is taken back: there is nothing out then. */
+    private async takeBack(rollback: RTCLocalSessionDescriptionInit): Promise<void> {
+      if (this.signalingState === 'have-local-offer' && !this.remoteDescription) return
+      await super.setLocalDescription(rollback).catch((e: unknown) => {
+        if (this.signalingState !== 'stable') throw e
+      })
     }
 
     // The one way to ask for stereo is the text of the description, which takes two steps where the
@@ -227,7 +265,7 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
       let sdp = description.sdp ?? ''
       if (description.type === 'offer') sdp = sdp.replace(EXTMAP, (line, id: string, uri: string) => ((this.extensions.get(id) ?? uri) === uri ? line : ''))
       const sounds = new Set(this.getTransceivers().flatMap((t) => (isSound(t.sender.track) ? [t.mid] : [])))
-      return super.setRemoteDescription({ type: description.type, sdp: opusLines(sdp, (params, mid) => sendAs(params, sounds.has(mid))) })
+      return this.whole(super.setRemoteDescription({ type: description.type, sdp: opusLines(sdp, (params, mid) => sendAs(params, sounds.has(mid))) }))
     }
     /** What each header extension number stands for in the descriptions this side has set. */
     private readonly extensions = new Map<string, string>()

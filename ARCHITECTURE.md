@@ -959,6 +959,20 @@ refused for giving a number a second meaning, as is every offer after it: until 
 again, neither gets a source the other starts. The lines that clash are left out of the offer
 before the browser sees it, so those extensions go unused on that connection. For a screen
 that includes transport-wide congestion control, which falls back to receiver estimates.
+Chromium 159 does two more things when an offer is taken back while sound goes both ways, and the
+app works around neither: the other side hears silence for about 2 s, and on this side the sound
+that arrives plays on in its element but reaches nothing else, neither Web Audio nor a recording,
+until its sender publishes it anew.
+
+It lets one offer out at a time. The browser asks for a new offer only while none is out, but it
+does not see the ones that wait in this class for an earlier description to be set. Two of them
+went out before the first was answered, the other device answered both, the first answer settled
+the two, and the second was refused. Trystero drops a peer at any description that is refused and
+leaves the connection open, so one device stopped hearing the other, which went on listing it:
+messages, sources and private calls between the two were lost until one of them reloaded. In 12
+rounds of random starts and stops on both sides it took place in 4, against none in 54 since. An
+offer now waits for the answer to the one before it, and a description refused for any other
+reason closes the connection, on which both sides connect again.
 
 Trystero stamps each Nostr event with the device's clock and subscribes with `since` set to
 the device's "now", so a device with a skewed clock is late to meet its room. Its relays drop

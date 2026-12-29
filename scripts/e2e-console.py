@@ -8727,6 +8727,8 @@ with sync_playwright() as p:
       RTCDataChannel.prototype.send = function (d) { window.__lag ? setTimeout(() => { try { send.call(this, d) } catch {} }, window.__lag) : send.call(this, d) }
       window.__pcs = []
       window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); window.__pcs.push(this) } }
+      const make = RTCPeerConnection.prototype.createOffer
+      RTCPeerConnection.prototype.createOffer = async function (...a) { const d = await make.apply(this, a); if (window.__slow) await new Promise((r) => setTimeout(r, window.__slow)); return d }
     """
     GOT = """async (kind) => {
       let n = 0
@@ -8800,6 +8802,24 @@ with sync_playwright() as p:
     ao_mic_out = poll(lambda: (lambda s: s if s and all(x[1] == 64000 for x in s) else None)(ao[0].evaluate(SOUNDS_OUT)), 15) or ao[0].evaluate(SOUNDS_OUT)
     check('a microphone still goes out as speech, at 64 kbit/s',
           bool(ao_mic_out) and all('useinbandfec=1' in (x[0] or '') and 'stereo' not in x[0] and x[1] == 64000 for x in ao_mic_out), str(ao_mic_out))
+
+    # --- a browser that asks for another offer while one is still being made ---
+    # Sent both, the other device answers both, the first answer settles the two, and the refusal of
+    # the second made this side drop a device that went on listing it.
+    AGAIN = "() => { for (const c of window.__pcs) if (c.connectionState === 'connected') for (let n = 0; n < 2; n++) c.dispatchEvent(new Event('negotiationneeded')) }"
+    for q in ao:
+        q.evaluate('window.__slow = 200')
+    ao_kept = []
+    for n, (q, other) in enumerate((ao, ao[::-1])):
+        q.evaluate(AGAIN)
+        q.wait_for_timeout(4000)
+        for k, (says, hears) in enumerate(((q, other), (other, q))):
+            says.locator('.composer textarea').fill(f'asked twice {n}{k}')
+            says.locator('.composer textarea').press('Enter')
+            ao_kept.append(bool(poll(lambda: f'asked twice {n}{k}' in hears.locator('.feed').first.inner_text(), 10)))
+    check('at once: two offers asked for in one moment leave both devices hearing each other',
+          all(ao_kept) and not any('Lost the connection' in q.locator('.feed').first.inner_text() for q in ao), str(ao_kept))
+
     for _c in ao_ctx:
         _c.close()
 

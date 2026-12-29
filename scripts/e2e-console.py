@@ -10382,13 +10382,17 @@ with sync_playwright() as p:
     poll_page(lpg3, lambda: l_offer(lpg3).count() == 1, 20)
     l_offer(lpg3).locator('button', has_text='Not now').click()
     check('waiting alone: declined, it goes and the list stays off', l_offer(lpg3).count() == 0 and not lpg3.locator('.sys', has_text='Public list on').count())
+    l_kept = lambda: lpg3.evaluate("""() => new Promise((r) => { const o = indexedDB.open('wt-data'); o.onsuccess = () => {
+      const q = o.result.transaction('kv').objectStore('kv').getAllKeys(); q.onsuccess = () => { o.result.close(); r(q.result.includes('list-offered')) } } })""")
+    l_first = l_kept()
+    check('waiting alone: the answer is kept', bool(poll_page(lpg3, l_kept, 10)))
     lpg3.reload()
     lpg3.wait_for_selector('.composer', timeout=30000)
     if not lpg3.locator('.sidebar').is_visible():
         lpg3.locator('.topbar button.roster-toggle').click()
     lpg3.locator('button.room-link').first.click()
     lpg3.wait_for_timeout(6000)
-    check('waiting alone: and is not offered by itself again', l_offer(lpg3).count() == 0)
+    check('waiting alone: and is not offered by itself again', l_offer(lpg3).count() == 0, str((l_first, l_kept(), lpg3.locator('.feed').first.inner_text()[-200:])))
     for _ in range(2):
         lpg3.locator('button.refresh-rooms').click()
         poll_page(lpg3, lambda: lpg3.locator('button.refresh-rooms[aria-busy]').count() == 0, 20)

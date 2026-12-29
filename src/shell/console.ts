@@ -6398,11 +6398,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   function waitFor(): void {
     window.clearTimeout(aloneTimer)
     const code = codeLabel
-    aloneTimer = window.setTimeout(async () => {
+    const due = async () => {
       if (codeLabel !== code || (await getItem<boolean>('list-offered').catch(() => true))) return
       if (!document.hidden) return offerList()
-      document.addEventListener('visibilitychange', () => codeLabel === code && offerList(), { once: true })
-    }, ALONE_MS)
+      // Asked again then: another tab may have had the answer meanwhile.
+      document.addEventListener('visibilitychange', () => void due(), { once: true })
+    }
+    aloneTimer = window.setTimeout(() => void due(), ALONE_MS)
   }
   const pressedAgain = () => {
     alonePresses = [...alonePresses.filter((at) => Date.now() - at < AGAIN_MS), Date.now()]

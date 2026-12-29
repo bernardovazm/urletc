@@ -161,7 +161,7 @@ ONLY = lambda *names: f"Talking only with {' and '.join(names)}"
 said_to = lambda pg: ' '.join(pg.locator('.to-names').inner_text().split()) if pg.locator('.to-names').count() else ''
 warned = lambda pg: ' '.join(pg.locator('.to-warn').all_inner_texts())
 cards = lambda pg, text='': pg.locator('.feed-item > [data-private]', has_text=text)
-apart = lambda pg: [x.split('\n')[0] for x in pg.locator('.pgroup.cut .peer .who').all_inner_texts()]
+apart = lambda pg: pg.locator('.pgroup.cut .peer .name').all_inner_texts()
 connect = lambda pg, name: row(pg, name).locator('button.connect')
 item = lambda pg, text: pg.locator('.feed-item', has=pg.locator('[data-private]', has_text=text))
 notes = lambda pg: '\n'.join(pg.locator('.feed-item > [data-private]').all_inner_texts())
@@ -817,9 +817,9 @@ def others(browser):
     waits = me.locator('[data-private]', has_text='Waits here until you are connected')
     check('what is written waits', poll(lambda: waits.count() == 2, 10, me), notes(me))
     cards(me, 'not after all').locator('button[title="Do not send it"]').click()
-    names = me.locator('.sidebar .peer .name').all_inner_texts()
-    check('with the person in the list once, among the disconnected', names.count('ana') == 1 and 'ana' in apart(me) and 'not here now' in row(me, 'ana').inner_text(), str((names, apart(me), row(me, 'ana').inner_text())))
-    # Asked again: a row read as the list is drawn anew has no style.
+    names = lambda: me.locator('.sidebar .peer .name').all_inner_texts()
+    # Asked again, both: a row read as the list is drawn anew has no lines and no style.
+    check('with the person in the list once, among the disconnected', poll(lambda: names().count('ana') == 1 and 'ana' in apart(me) and 'not here now' in row(me, 'ana').inner_text(), 5, me), str((names(), apart(me), row(me, 'ana').inner_text())))
     check('drawn as the people who are here', poll(lambda: row(me, 'ana').evaluate('(r) => getComputedStyle(r).borderTopWidth') == '0px' and row(me, 'ana').locator('.avatar').inner_text() == 'A', 5, me))
     ana = enter(where)
     poll(lambda: private(ana, 'moss').count(), CONNECT, ana)

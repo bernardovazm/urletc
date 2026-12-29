@@ -178,8 +178,9 @@ try:
         b.wait_for_timeout(500)
         b.on('dialog', lambda d: d.accept())
         b.evaluate("location.hash = '#/t/settings'; window.__before = 1")
-        b.get_by_role('button', name='Delete everything on this device').click()
-        gone = poll(lambda: b.evaluate('!window.__before'), 30, b)
+        with b.expect_event('load', timeout=30000):  # a page on its way out answers no question
+            b.get_by_role('button', name='Delete everything on this device').click()
+        gone = b.evaluate('!window.__before')
         b.wait_for_selector('.composer', timeout=30000)
         check('deleting everything here deletes that too', gone and kept(b) == [], str(kept(b)))
         n = len(ben.posts)  # one with the picture can be due while the button is pressed

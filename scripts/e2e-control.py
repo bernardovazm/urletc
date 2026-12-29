@@ -63,10 +63,14 @@ try:
 
         def aim(pg, fx, fy):
             """The window point over (fx, fy) of the picture, from what the browser says of the video."""
-            return pg.evaluate("""([fx, fy]) => { const v = document.querySelector('.stage-tile.kind-screen video'), r = v.getBoundingClientRect()
+            # A picture whose first frame is still on its way has no size.
+            at = poll(lambda: pg.evaluate("""([fx, fy]) => { const v = document.querySelector('.stage-tile.kind-screen video'), r = v.getBoundingClientRect()
               const k = Math.min(v.clientWidth / v.videoWidth, v.clientHeight / v.videoHeight), z = r.width / v.offsetWidth
               const w = v.videoWidth * k * z, h = v.videoHeight * k * z
-              return [r.left + r.width / 2 + (fx - 0.5) * w, r.top + r.height / 2 + (fy - 0.5) * h] }""", [fx, fy])
+              return w > 0 && [r.left + r.width / 2 + (fx - 0.5) * w, r.top + r.height / 2 + (fy - 0.5) * h] }""", [fx, fy]), 10, pg)
+            if not at:
+                raise RuntimeError('no size: ' + str(pg.evaluate("[...document.querySelectorAll('.stage-tile video')].map((v) => [v.videoWidth, v.offsetWidth, v.readyState, v.paused, v.currentTime])")))
+            return at
         near = lambda rec, fx, fy: abs(rec[2] / 65536 - fx) < 0.004 and abs(rec[3] / 65536 - fy) < 0.006
         moves = lambda start: [r for r in records(start) if r[0] == 1]
         for fx, fy in ((0.25, 0.3), (0.8, 0.9)):

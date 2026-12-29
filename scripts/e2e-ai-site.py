@@ -30,7 +30,7 @@ import threading
 import time
 import urllib.request
 import zipfile
-from playwright.sync_api import Error, sync_playwright
+from playwright.sync_api import Error, TimeoutError, sync_playwright
 
 BASE = os.environ.get('E2E_BASE', 'http://localhost:5199')
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -356,7 +356,14 @@ BAR = '.composer .ai-bar'
 
 
 def busy(pg):
-    return pg.locator('.composer .bar button.primary').inner_text().strip() == 'Stop'
+    send = pg.locator('.composer .bar button.primary')
+    try:
+        return send.inner_text().strip() == 'Stop'
+    except TimeoutError:  # the button is always there: say whether the page stood still or lost it
+        since = time.time()
+        pg.locator(BOX).wait_for(state='attached', timeout=60000)
+        print(f'the page answered {time.time() - since:.1f} s later, with {send.count()} such buttons, {pg.evaluate("Math.round(performance.now() / 1000)")} s after it loaded')
+        raise
 
 
 def where(pg):

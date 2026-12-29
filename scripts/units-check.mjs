@@ -775,11 +775,12 @@ for (const [host, site] of [
   check('link: an address typed without https leads there', addresses('globo.com')[0]?.href === 'https://globo.com/')
   const [only, ...more] = addresses(' a  www.Example.com/Á,')
   check('link: what is shown is what was written, where it was', only?.at === 4 && only.shown === 'www.Example.com/Á' && !more.length)
-  const from = performance.now()
+  const from = process.cpuUsage() // on a busy computer the clock counts what others do
   for (const long of ['a', 'a.', ')', '(', '[](', 'https://', 'https://a.com,', 'a.com,', 'a-', 'www.', 'a.com)', 'a:', '\u200b', 'https://\u4e00', ',', '\u00e9https://._;', '?https://_;', ';/https://a', 'a.com/https://b.com,', 'b.com@x/,', 'x.com/#/pair/https://a.com,', 'https://a.com/x](', 'x.com/,)', 'a: '])
     addresses(long.repeat(100_000))
   addresses(`https://${Array.from({ length: 4000 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('')}.com`)
-  check('link: a very long message is read at once', performance.now() - from < 5000, `${Math.round(performance.now() - from)} ms`)
+  const took = process.cpuUsage(from).user / 1000
+  check('link: a very long message is read at once', took < 5000, `${Math.round(took)} ms`)
 }
 
 // ---------- when a routine is asked ----------

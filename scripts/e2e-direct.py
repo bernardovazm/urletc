@@ -64,6 +64,22 @@ LOUD = """async ([where, ms]) => {
   for (const s of from) s.disconnect()
   return Math.round(20 * Math.log10(top + 1e-6))
 }"""
+# How loud what a call plays is, in dBFS, by what its connection decodes. LOUD reads nothing any more
+# once this side took an offer back, which happens when both start a source at the same moment:
+# Chromium 159 goes on playing the sound in its element and gives it to nothing else.
+PLAYED = """async () => {
+  const on = [...document.querySelectorAll('.direct-media audio')].filter((x) => !x.paused && x.volume > 0 && !x.muted)
+  const ids = on.flatMap((x) => x.srcObject?.getAudioTracks() ?? []).filter((t) => t.enabled && t.readyState === 'live').map((t) => t.id)
+  const read = async () => {
+    let energy = 0
+    for (const c of window.__pcs) if (c.connectionState === 'connected') for (const r of (await c.getStats()).values()) if (r.type === 'inbound-rtp' && ids.includes(r.trackIdentifier)) energy += r.totalAudioEnergy ?? 0
+    return [energy, performance.now()]
+  }
+  const [was, from] = await read()
+  await new Promise((r) => setTimeout(r, 1500))
+  const [is, to] = await read()
+  return Math.round(10 * Math.log10(Math.max(0, is - was) / ((to - from) / 1000) + 1e-12))
+}"""
 # What the page plays itself from now on, through no element: its contexts, and how loud they are.
 TAP = """() => {
   const connect = AudioNode.prototype.connect
@@ -163,6 +179,17 @@ def arrives(pg):
     return pg.evaluate(BYTES) - was > 1500
 
 
+# What each page says of a call, for a check of one that failed.
+how = lambda *pages: str([(
+    pg.locator('.direct-call').inner_text(), ring(pg).count(), pg.locator('#toasts').inner_text(), notes(pg)[-200:],
+    pg.evaluate("window.__pcs.map((c) => c.connectionState).filter((s) => s !== 'new' && s !== 'closed')"), pg.refusals,
+) for pg in pages])
+# The connections of a page close as they do where the other side is not heard any more (closeWhenLost).
+BREAK = """() => window.__pcs.filter((c) => c.connectionState === 'connected').map((c) => {
+  c.close()
+  c.onconnectionstatechange?.(new Event('connectionstatechange'))
+}).length"""
+plays = lambda pg: poll(lambda: pg.evaluate(PLAYED) > -45, 40, pg)
 hears = lambda pg: poll(lambda: sounds(pg, '.direct-media audio'), 40, pg)
 silent = lambda pg, where='audio': (lambda x: x is None or x < -80)(loud(pg, where))
 MIC = '.composer .bar button[title^="Share your microphone"], .composer .bar button[title^="Speak only"]'
@@ -667,17 +694,17 @@ def calls(browser):
         only(ana, 'moss')
         ana.locator('.to-call').click()
         everyone(ana)
-        poll(lambda: ring(me).is_visible(), 20, me)
+        poll(lambda: ring(me).is_visible(), CONNECT, me)
         poll(ring(me).locator('.direct-answer').is_enabled, 5, me)
         ring(me).locator('.direct-answer').click()
-        return poll(lambda: live(me).is_visible(), 20, me)
+        return poll(lambda: live(me).is_visible(), CONNECT, me)
     def over():
         live(ana).click()
         poll(lambda: not live(me).is_visible(), 20, me)
     # A decline keeps the next rings of the same person quiet for 30 s (REST_MS in direct/call.ts).
     me.wait_for_timeout(max(0, declined + 32 - time.time()) * 1000)
     on = talk()
-    check('the camera of the room goes off with the call', on and own() == [False], str(own()))
+    check('the camera of the room goes off with the call', on and own() == [False], str(own()) + how(me, ana))
     aside.click()
     check('a text from before it can be made theirs', toward(me) == 'What you send goes only to ana', toward(me))
     over()
@@ -699,6 +726,40 @@ def calls(browser):
     check('and what is written right after a call is asked about', me.locator('.to-ask').is_visible() and 'second half' not in everything(cid), warned(me))
     me.locator('.to-more').click()
     check('and goes to the room at a press', poll(lambda: 'second half' in room(cid), 20, cid))
+
+def breaks(browser):
+    """The connection between two people breaks at each step of a call, and is back by itself."""
+    global code
+    code = 'e2' + ''.join(random.choice('23456789abcdefghjkmnpqrstuvwxyz') for _ in range(8))
+    me, ana = person(browser, 'moss', MONITOR), person(browser, 'ana', MONITOR)
+    met = poll(lambda: private(me, 'ana').count() and private(ana, 'moss').count(), CONNECT, me)
+    acquaint(me, ana)
+    only(ana, 'moss')
+    ana.locator('.to-call').click()
+    poll(lambda: ring(me).is_visible(), 20, me)
+    broke = ana.evaluate(BREAK)
+    me.wait_for_timeout(1000)
+    check('a connection that breaks while it rings: it rings on', met and broke == 1 and ring(me).is_visible() and 'Calling' in ana.locator('.direct-call').inner_text(), f'{broke} {how(me, ana)}')
+    poll(ring(me).locator('.direct-answer').is_enabled, 5, me)
+    broke = me.evaluate(BREAK)
+    ring(me).locator('.direct-answer').click()
+    both = lambda: live(me).is_visible() and live(ana).is_visible() and all('Private call with' in pg.locator('.direct-call').inner_text() for pg in (me, ana))
+    check('an answer that finds no connection gets there once there is one', poll(both, CONNECT, me), f'{broke} {how(me, ana)}')
+    check('and both hear each other', plays(ana) and plays(me), how(me, ana))
+    me.locator('.composer .bar button[title="Show your camera in the private call"]').click()
+    poll(lambda: ana.locator('.direct-cover').count() == 1, 20, ana)
+    ana.locator('.direct-cover').click()
+    seen = lambda: ana.evaluate("(document.querySelector('.direct-media video')?.videoWidth ?? 0) > 0")
+    shown = poll(seen, 20, ana)
+    waits = lambda pg: 'again' in pg.locator('.direct-call').inner_text()
+    broke = me.evaluate(BREAK)
+    check('one that breaks in the call is said on both sides', broke == 1 and poll(lambda: waits(me), 5, me) and poll(lambda: waits(ana) or both(), 5, ana), f'{broke} {how(me, ana)}')
+    check('and the call goes on when it is back', poll(both, CONNECT, me), how(me, ana))
+    check('with the sound of both and the camera', plays(ana) and plays(me) and shown and poll(seen, 20, ana) and ana.locator('.direct-media audio').count() == 1, how(me, ana))
+    live(me).click()
+    kept = lambda: not live(ana).is_visible() and notes(ana).count('Call with moss, ') == 1 and notes(me).count('Call with ana, ') == 1
+    check('hung up, it is one call on both sides', poll(kept, 20, ana) and 'Missed' not in notes(me), how(me, ana))
+
 
 def others(browser):
     """Somebody not wanted, a phone, somebody away, and somebody nearby."""
@@ -1239,7 +1300,7 @@ def asleep(browser):
         other.close()
 
 
-PARTS = {'messages': messages, 'apart': apart_one, 'slips': slips, 'late': late, 'asleep': asleep, 'heard': heard, 'calls': calls, 'others': others, 'letters': letters}
+PARTS = {'messages': messages, 'apart': apart_one, 'slips': slips, 'late': late, 'asleep': asleep, 'heard': heard, 'calls': calls, 'breaks': breaks, 'others': others, 'letters': letters}
 with sync_playwright() as p:
     for part in sys.argv[1:] or PARTS:
         # Each has a browser of its own, so that any of them can run alone.

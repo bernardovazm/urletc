@@ -3875,8 +3875,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
           dismissInvite(peerId)
           continue
         }
-        if (!here.has(key)) direct?.hangUp(key)
-        direct?.gone({ peerId, via: tier })
+        // One that has only just met this page has not said yet what it takes: a call that waits for it
+        // goes on.
+        if (!here.has(key) && !peer.fresh) direct?.hangUp(key)
+        if (!peer.fresh) direct?.gone({ peerId, via: tier })
         if (isPresent(peerId)) continue
         const asked = historyPrompts.get(peerId)
         if (asked) promptsHeld.set(peerId, asked.tier)

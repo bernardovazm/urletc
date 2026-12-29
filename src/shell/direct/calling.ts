@@ -95,8 +95,14 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
     },
     finish(to, mine) {
       for (const s of [mine.out, ...mine.more.values()]) host.unpublish(to, s)
-      for (const m of media.querySelectorAll<HTMLMediaElement>('audio, video')) m.srcObject = null
-      media.replaceChildren()
+      silence()
+    },
+    broke: silence,
+    // What was out is offered to the new connection by the session. What began meanwhile is not, and
+    // the names of all of it went with the old one.
+    again(to, id, mine) {
+      publish(to, id, mine.out, 'mic')
+      for (const [kind, s] of mine.more) publish(to, id, s, kind)
     },
     claim: claimCall,
     elsewhere: callElsewhere,
@@ -115,6 +121,10 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
   })
   onHush((c) => calls.calm(c))
   holdUpdateWhile(() => !!calls.now)
+  function silence(): void {
+    for (const m of media.querySelectorAll<HTMLMediaElement>('audio, video')) m.srcObject = null
+    media.replaceChildren()
+  }
   /** The name goes first, over the sealed channel, and only to them. */
   const publish = (to: Line, id: string, s: MediaStream, kind: PrivateKind) =>
     void host.send(to, { t: 'call', id, op: 'with', stream: s.id, kind }).then(() => {
@@ -315,11 +325,15 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
       const seen = c.mic.more.get('cam') ?? null
       if (own.srcObject !== seen) own.srcObject = seen
       own.classList.toggle('hidden', !seen)
+      if (lost === !!c.lost) return
+      lost = !!c.lost
+      says.replaceChildren(...(lost ? waitingText(t('Connecting to {name} again...', { name })) : [t('Private call with {name}', { name })]))
+      tick()
     }
-    const tick = () => (clock.textContent = lasted(Math.round((Date.now() - c.since) / 1000)))
-    tick()
+    const tick = () => (clock.textContent = c.lost ? '' : lasted(Math.round((Date.now() - c.since) / 1000)))
     ticking = window.setInterval(tick, 1000)
-    const says = el('span', { class: 'call-with', title: t('The room hears neither of you'), text: t('Private call with {name}', { name }) })
+    const says = el('span', { class: 'call-with', title: t('The room hears neither of you') })
+    let lost: boolean | null = null
     callBox.replaceChildren(el('div', { class: 'call-media' }, [media, own]), line([says, clock], volume), volumeRow)
     syncCall()
     if (inside) end.focus()

@@ -874,6 +874,8 @@ for (const [host, site] of [
     let ids = 0
     const queue = []
     const tabs = []
+    const broken = new Set() // connections, each by its two tabs
+    const wire = (x, y) => [x, y].map((t) => t.line.peerId).sort().join()
     const after = (ms, then) => {
       const job = { at: at + ms, then }
       queue.push(job)
@@ -881,6 +883,13 @@ for (const [host, site] of [
     }
     const w = {
       after,
+      /** Both hear that the other is gone, and what is on its way is lost with the connection. */
+      cut(x, y) {
+        broken.add(wire(x, y))
+        x.calls.gone(y.line)
+        y.calls.gone(x.line)
+      },
+      mend: (x, y) => broken.delete(wire(x, y)),
       async run(ms) {
         const until = at + ms
         for (;;) {
@@ -898,18 +907,19 @@ for (const [host, site] of [
         const mine = []
         for (let i = 0; i < count; i++) {
           const line = { key, peerId: `${key}${i}`, via: 'code' }
-          const tab = { line, log: [], heard: [], open: 0, sent: null, late: 0 }
+          const tab = { line, log: [], heard: [], open: 0, sent: null, late: 0, again: 0 }
           tab.calls = new Calls({
             send: async (to, id, op) => {
               const there = tabs.find((x) => x.line.peerId === to.peerId)
+              if (there && broken.has(wire(tab, there))) return false
               after(50 + tab.late, () => {
-                if (!there || there.away) return
+                if (!there || there.away || broken.has(wire(tab, there))) return
                 there.heard.push(op)
                 there.calls.heard(line, id, op)
               })
               return true
             },
-            lines: (k) => tabs.filter((x) => x.line.key === k && !x.away).map((x) => x.line),
+            lines: (k) => tabs.filter((x) => x.line.key === k && !x.away && !broken.has(wire(tab, x))).map((x) => x.line),
             known: () => known,
             openMic: async () => {
               if (tab.wait) await new Promise((r) => after(tab.wait, r))
@@ -920,6 +930,8 @@ for (const [host, site] of [
             closeMic: () => tab.open--,
             begin: (to) => (tab.sent = to.peerId),
             finish: () => (tab.sent = null),
+            broke: () => (tab.sent = null),
+            again: (to) => ((tab.sent = to.peerId), tab.again++),
             claim: async () => {
               if (locked.by) return null
               locked.by = tab
@@ -1067,16 +1079,121 @@ for (const [host, site] of [
     await w.run(300)
     return `${state(c)} | ${b.calls.now?.at} | ${state(b2).replace('in missed,in missed', 'twice')}`
   })
-  await call('the connection goes: over for both, with the time it had', '-/0/-/out talked 5 | -/0/-/in talked 5', async (w) => {
+  await call('the connection goes and does not come back: over for both, with the time it had', 'live/1/-/ | live/1/-/ | -/0/-/out talked 5 | -/0/-/in talked 5', async (w) => {
     const [a] = w.person('a')
     const [b] = w.person('b')
     void a.calls.start('b')
     await w.run(100)
     void b.calls.answer()
     await w.run(5_050)
-    a.calls.gone(b.line)
-    b.calls.gone(a.line)
+    w.cut(a, b)
+    await w.run(29_000)
+    const before = state(a, b)
+    await w.run(2_000)
+    return `${before} | ${state(a, b)}`
+  })
+  await call('it comes back: the call goes on, without the time between', 'live/1/b0/ 1 | live/1/a0/ 1 | -/0/-/out talked 11 | -/0/-/in talked 11', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(100)
+    void b.calls.answer()
+    await w.run(5_050)
+    w.cut(a, b)
+    await w.run(8_000)
+    w.mend(a, b)
+    await w.run(3_000)
+    const again = `${state(a)} ${a.again} | ${state(b)} ${b.again}`
+    await w.run(4_000)
+    void a.calls.hangUp()
+    await w.run(200)
+    return `${again} | ${state(a, b)}`
+  })
+  await call('hung up by one while it was away: over for the other once it is back', '-/0/-/out talked 5 | live | -/0/-/in talked 5', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(100)
+    void b.calls.answer()
+    await w.run(5_050)
+    w.cut(a, b)
+    await w.run(2_000)
+    void a.calls.hangUp()
+    const before = `${state(a)} | ${b.calls.now?.at}`
+    w.mend(a, b)
+    await w.run(3_000)
+    return `${before} | ${state(b)}`
+  })
+  await call('it breaks before the ring gets there, and while it rings: it is one ring all the same', '- | ringing calling | ringing calling | live/1/b0/ | live/1/a0/', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(10)
+    w.cut(a, b)
+    await w.run(4_000)
+    const first = b.calls.now?.at ?? '-'
+    w.mend(a, b)
+    await w.run(3_000)
+    const second = `${b.calls.now?.at} ${a.calls.now?.at}`
+    w.cut(a, b)
+    await w.run(10_000)
+    w.mend(a, b)
+    await w.run(15_000)
+    const third = `${b.calls.now?.at} ${a.calls.now?.at}`
+    void b.calls.answer()
+    await w.run(200)
+    return `${first} | ${second} | ${third} | ${state(a, b)}`
+  })
+  await call('it breaks with the answer, or the yes to it, on its way: the call comes on', 'joining calling live live | joining live live live', async (w) => {
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((k) => w.person(k)[0])
+    const lose = async (x, y, ms) => {
+      void x.calls.start(y.line.key)
+      await w.run(200)
+      void y.calls.answer()
+      await w.run(ms)
+      w.cut(x, y)
+      await w.run(5_000)
+      const before = `${y.calls.now?.at} ${x.calls.now?.at}`
+      w.mend(x, y)
+      await w.run(3_000)
+      return `${before} ${x.calls.now?.at} ${y.calls.now?.at}`
+    }
+    return `${await lose(a, b, 10)} | ${await lose(c, d, 60)}`
+  })
+  await call('it breaks while it rings and stays away: over for both', '-/0/-/out gone | -/0/-/in missed', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(200)
+    w.cut(a, b)
+    await w.run(31_000)
     return state(a, b)
+  })
+  await call('a no that was lost is said again, and nothing rings anew', '- calling | -/0/-/out declined | -/0/-/in refused', async (w) => {
+    const [a] = w.person('a')
+    const [b] = w.person('b')
+    void a.calls.start('b')
+    await w.run(200)
+    void b.calls.hangUp()
+    w.cut(a, b)
+    await w.run(4_000)
+    const before = `${b.calls.now?.at ?? '-'} ${a.calls.now?.at}`
+    w.mend(a, b)
+    await w.run(3_000)
+    return `${before} | ${state(a, b)}`
+  })
+  await call('a page of theirs that opens while it rings, rings too', 'ringing ringing | live/1/b1/ | -/0/-/ | live/1/a0/', async (w) => {
+    const [a] = w.person('a')
+    const [b, c] = w.person('b', 2)
+    c.away = true
+    void a.calls.start('b')
+    await w.run(3_000)
+    c.away = false
+    await w.run(2_000)
+    const before = `${b.calls.now?.at} ${c.calls.now?.at}`
+    void c.calls.answer()
+    await w.run(300)
+    return `${before} | ${state(a, b, c)}`
   })
   await call('an answer that never comes back sends nothing and gives up', 'joining/1/-/ | -/0/-/in gone', async (w) => {
     const [a] = w.person('a')
@@ -1085,9 +1202,9 @@ for (const [host, site] of [
     await w.run(200)
     a.away = true
     void b.calls.answer()
-    await w.run(1_000)
+    await w.run(29_000)
     const before = state(b)
-    await w.run(6_000)
+    await w.run(2_000)
     return `${before} | ${state(b)}`
   })
   await call('an answer that takes too long to come back is over for both', '-/0/-/out gone | -/0/-/in gone', async (w) => {
@@ -1095,11 +1212,11 @@ for (const [host, site] of [
     const [b] = w.person('b')
     void a.calls.start('b')
     await w.run(200)
-    b.late = 7_000
+    b.late = 32_000
     void b.calls.answer()
-    await w.run(1)
+    await w.run(30_500)
     b.late = 0
-    await w.run(20_000)
+    await w.run(10_000)
     return state(a, b)
   })
   await call('a ring taken back before this side got to it makes no sound', '-/0/-/out unanswered | -/0/-/in missed', async (w) => {

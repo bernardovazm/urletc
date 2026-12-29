@@ -2188,6 +2188,11 @@ tool, game or history. There is one message box and one feed, for whoever is con
   answer (`pick`) was confirmed (`on`): an answer that crosses a ring being taken back opens no
   call. Every tab of the person rings and one gets it. Both pressing Call at once makes one call,
   the lower id. No answer ends it after 45 s. Leaving the room or closing the page ends it for both.
+  A connection that breaks ends nothing for 30 s, since the two pages find each other again by
+  themselves: whatever was on its way is lost with it, so a ring and an answer are said every 1.5 s
+  until they are answered, and a page that has a call while its connection is gone asks with `pick`
+  whether the other still has it too. A yes brings the streams back, an `end` ends it. The time
+  between is not counted. A ring also reaches a page of theirs that opens meanwhile.
   Another microphone goes into the stream that is out, so nothing is negotiated. One that was
   unplugged shows as off, and the next one opens only at the button: it may hear more of the place.
   It rings with half of Android's Oberon ringtone (`ring.mp3`, 28 KB, Apache-2.0, loaded at the

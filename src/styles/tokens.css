@@ -910,7 +910,22 @@ label.row > span {
 .body.side-collapsed {
   grid-template-columns: minmax(0, 1fr);
 }
+/* Unpinned, it lies over the page as the drawer of a small one does. */
+.body.side-floats > .sidebar {
+  position: fixed;
+  top: calc(var(--topbar-h) + var(--rail-h));
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-drawer);
+  width: var(--sidebar-w);
+}
+.side-pin {
+  color: var(--fg-mute);
+}
 @media (max-width: 820px) {
+  .side-pin {
+    display: none;
+  }
   .body {
     grid-template-columns: minmax(0, 1fr);
   }

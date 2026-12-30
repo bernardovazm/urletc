@@ -7777,11 +7777,34 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // The conversations of before show in the people panel, and what waits in them goes.
   if (boxWasFor.length) void withDirect(() => {})
   else if (!stageView && !logView) void getItem<unknown[]>('direct').then((had) => (had?.length ? withDirect(() => renderRoster()) : undefined))
-  let sidebarOpen = (await getItem<boolean>('sidebar-open')) ?? false
-  const setSidebarOpen = (v: boolean) => {
+  // Unpinned it lies over the page while it is pointed at or was pressed for, and what is watched has its
+  // width the rest of the time.
+  let sideFloats = (await getItem<boolean>('side-floats')) ?? false
+  let sidebarOpen = !sideFloats && ((await getItem<boolean>('sidebar-open')) ?? false)
+  let sideHovered = false // open for as long as the mouse is on it
+  let sideLeaves = 0
+  const setSidebarOpen = (v: boolean, hovered = false) => {
+    clearTimeout(sideLeaves)
     sidebarOpen = v
-    void setItem('sidebar-open', v)
+    sideHovered = v && hovered
+    if (!sideFloats) void setItem('sidebar-open', v)
     applySidebar()
+  }
+  const sidePin = button(
+    icon(Pin),
+    () => {
+      sideFloats = !sideFloats
+      void setItem('side-floats', sideFloats)
+      setSidebarOpen(true, sideFloats && sidebar.matches(':hover'))
+      if (sideFloats) toast(tr('Point at the people button to see this panel again, or press it'), 5000)
+    },
+    'icon sm side-pin',
+  )
+  /** A dialog or a menu it opened, or a name being typed in it, is no way out of it. */
+  const sideBusy = () => !!document.querySelector('.menu, .modal') || (sidebar.contains(document.activeElement) && document.activeElement!.matches('input'))
+  const sideLeft = () => {
+    clearTimeout(sideLeaves)
+    if (sideFloats && sideHovered) sideLeaves = window.setTimeout(() => (sideBusy() ? sideLeft() : setSidebarOpen(false)), 400)
   }
   // On the way back where rooms are off, and otherwise on no button that a second press would set off.
   const sideTitle = el('h4', { text: tr('Devices & people'), tabindex: '-1' })
@@ -7796,6 +7819,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       el('span', { class: 'spacer' }),
       ...(p2pReady ? [sideOffline] : []),
       refreshBtn,
+      sidePin,
       button(icon(PanelRightClose), () => setSidebarOpen(false), 'icon sm', tr('Hide this panel')),
     ]),
     sideTools,
@@ -7806,12 +7830,37 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const center = el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap])
   if (!stageView) await followWidth()
   const bodyEl = el('div', { class: 'body' }, [center, sidebar])
-  const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen), 'icon roster-toggle', tr('Show / hide devices & people'))
+  // Pressed while the mouse alone keeps it open, it stays.
+  const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen || sideHovered), 'icon roster-toggle', tr('Show / hide devices & people'))
+  for (const x of [peersBtn, sidebar]) {
+    x.addEventListener('pointerenter', (e) => {
+      clearTimeout(sideLeaves)
+      if (sideFloats && !sidebarOpen && e.pointerType === 'mouse') setSidebarOpen(true, true)
+    })
+    x.addEventListener('pointerleave', sideLeft)
+  }
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      const on = e.target as Element
+      if (sideFloats && sidebarOpen && !sidebar.contains(on) && !peersBtn.contains(on) && !on.closest?.('.menu, .modal-back, #toasts')) setSidebarOpen(false)
+    },
+    true,
+  )
+  sidebar.addEventListener('keydown', (e) => {
+    if (!sideFloats || e.key !== 'Escape' || e.defaultPrevented) return
+    setSidebarOpen(false)
+    peersBtn.focus()
+  })
   peopleBtn = peersBtn
   updateStatus()
   const applySidebar = () => {
     sidebar.classList.toggle('open', sidebarOpen)
-    bodyEl.classList.toggle('side-collapsed', !sidebarOpen)
+    bodyEl.classList.toggle('side-collapsed', !sidebarOpen || sideFloats)
+    bodyEl.classList.toggle('side-floats', sideFloats)
+    sidePin.title = sideFloats ? tr('Keep this panel beside the page') : tr('Unpin this panel: it lies over the page and goes when you leave it')
+    sidePin.setAttribute('aria-label', sideFloats ? tr('Keep this panel beside the page') : tr('Unpin this panel'))
+    sidePin.firstElementChild?.classList.toggle('filled', !sideFloats)
     peersBtn.setAttribute('aria-expanded', String(sidebarOpen)) // the drawer's state, for a screen reader
   }
   applySidebar()

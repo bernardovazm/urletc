@@ -706,6 +706,16 @@ is read.
   conversation since (`ai-held`, by chat, in sessionStorage), gets the system prompt, the page and
   the conversation so far; after that, only what is new. A computer keeps one chat per device,
   the extension one per tab, and a site opened by hand starts anew each time.
+- **Helpers** (`helpers-core.ts`, off; the button beside the picker, or the settings). The AI that
+  answers may hand parts of a big request to other chats: a fenced block per part, tagged `helper`
+  and with its name in the first line, since a site can lose the tag. Each part goes alone to a new
+  chat of whoever helps: the AI that answers, another site through the same computer or extension, or
+  a provider with a saved key. What they say goes back as `<helper_answer part by>`, which the system
+  prompt calls data like the rest, and the first AI writes the answer from it. At most 4 parts in an
+  answer and 3 such answers for a request, since every part is a question of its own for a site's
+  limits or a key's bill; 5 minutes for each. Sites and local models take their parts one after
+  another, providers all at once. A part that fails says why, and the first AI is told to do it
+  itself. No command in a helper's answer can be run, and the room gets the final answer alone.
 - **One conversation per room**, kept as `ai-chats` for the last 6, by code, or by the tag of its
   log for a persistent room, whose code changes: a room's computers read the one held there, so
   what was asked and run in one room does not reach the next. What was asked elsewhere is marked

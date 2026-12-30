@@ -23,9 +23,11 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   It reads the open cards, the room and its computers, and the commands it proposes run on a
   computer with urletc when you press Run, or by themselves if you say so, with the output sent
   back. No key and no account: the urletc program on a computer in the room asks for every device
-  there, in a browser window of its own. Without the program you copy and paste. API keys (Gemini, OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek) and
-  local models (Ollama, LM Studio) are in its settings. Room codes, links and keys are masked
-  first. Routines ask something again every hour, day or week while urletc is open, and what a
+  there, in a browser window of its own. Without the program you copy and paste. API keys (Gemini,
+  OpenRouter, OpenAI, Anthropic, Groq, Mistral, DeepSeek, Venice) and local models (Ollama, LM
+  Studio) are in its settings. With Helpers on, the AI hands parts of a big request to other chats
+  and writes the answer from what they say. Room codes, links and keys are masked first. Routines
+  ask something again every hour, day or week while urletc is open, and what a
   chat settles is kept for the next ones in the room, whichever AI answers.
 - Dictation (`#/dictate`): a page of its own that keeps listening through pauses, takes
   spoken punctuation and autosaves notes; the browser's recognizer or Whisper on the device. The

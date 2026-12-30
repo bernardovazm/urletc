@@ -149,18 +149,18 @@ function serve(ui) {
         box.textContent = words.slice(0, (i += 5)).join(' ')
         return me.stop || i >= words.length ? end() : ui.later(box, draw)
       }
-      if (/<\\/command_output[^>]*>\\s*$|^I ran this on desk:/.test(q)) box.textContent = 'Read it. Answer ' + n + '.'
+      if (/<\\/(?:command_output|helper_answer)[^>]*>\\s*$|^I ran this on desk:/.test(q)) box.textContent = 'Read it. Answer ' + n + '.'
       else {
         // One block, or an answer of several: a listing with no language, which a shell would read
         // as a file to empty, and a deletion before the last.
-        for (const cmd of line(q).includes('tidy-up') ? [line(q).includes('slow') ? 'touch gone; sleep 5' : 'touch kept gone; seq 400', 'kept -> listed', 'rm gone', 'ls kept'] : ['']) {
+        for (const cmd of line(q).includes('tidy-up') ? [line(q).includes('slow') ? 'touch gone; sleep 5' : 'touch kept gone; seq 400', 'kept -> listed', 'rm gone', 'ls kept'] : line(q).includes('split-it') ? ['helper: The doors\\nThere are 3 doors.\\nCount them.', 'helper: The windows\\nCount the windows.'] : ['']) {
           const reply = document.getElementById('reply').content.cloneNode(true)
           const block = reply.querySelector('code')
           reply.querySelector('[data-n]').textContent = 'Answer ' + n + '.'
           if (cmd) block.textContent = cmd
           // What it notes for later chats, in a block that lost its name too.
           if (line(q).includes('note-it')) block.textContent = 'room memory\\nThe door is blue'
-          if (cmd.includes('->') || line(q).includes('note-it')) block.dataset.codeLanguage = block.closest('div').querySelector(':scope > div').textContent = ''
+          if (cmd.includes('->') || cmd.startsWith('helper:') || line(q).includes('note-it')) block.dataset.codeLanguage = block.closest('div').querySelector(':scope > div').textContent = ''
           box.append(reply)
         }
       }
@@ -576,7 +576,8 @@ with sync_playwright() as p:
     check('gemini: what an answer notes is kept, and not shown as code', noted.locator('.ai-kept').count() == 1 and 'The door is blue' in noted.locator('.ai-kept').inner_text()
           and 'room memory' not in noted.inner_text() and noted.locator('.ai-cmd, .ai-code').count() == 0, noted.inner_text())
     check('gemini: that chat is told its number with the next question, and not again',
-          len(asked) == 4 and '#1 (' in asked[2] and 'The door is blue' in asked[2] and 'The page changed' not in asked[2] and said(asked[2]).endswith('What else?') and '#1 (' not in asked[3], str([a[:300] for a in asked[2:]]))
+          len(asked) == 4 and '#1 (' in asked[2] and 'The door is blue' in asked[2] and 'The page changed' not in asked[2] and said(asked[2]).endswith('What else?') and '#1 (' not in asked[3],
+          str([len(asked), [[x in a for x in ('#1 (', 'The door is blue', 'The page changed')] + [a.partition('The page changed')[2][-1500:-300]] for a in asked[2:]]]))
     check('gemini: each question says again to note what is lasting, right before it', len(asked) == 4 and all(a.count('end with the memory block') == 1 for a in asked)
           and asked[3].startswith('Look first') and asked[3].endswith('\n\nAnd then?'), str([a[-400:] for a in asked]))
 
@@ -721,6 +722,34 @@ with sync_playwright() as p:
     check('pictures: one the site refuses goes as the text read in it, in a new chat, and the feed says so',
           gpt[0].evaluate('pictures.join()') == '0' and '<attachment name="shot.png"' in last and 'Hello' in last and page.locator('.ai-assistant').count() == n + 4
           and page.locator('.sys', has_text='did not take the picture').count() == 1, str((gpt[0].evaluate('pictures.join()'), last[-200:], page.locator('.ai-error').all_inner_texts())))
+    gpt[0].close()
+
+    # Two parts of a request go to helpers at the other site, and what they say comes back to the
+    # chat that handed them over.
+    settings(page)
+    page.locator('.ai-helpers-on').check()
+    page.locator('.ai-helper-pick').select_option('Gemini')
+    close_settings(page)
+    says = page.locator('.composer .ai-helpers').get_attribute('title')
+    before = page.locator('.ai-assistant').count()
+    page.fill(BOX, 'split-it please')
+    page.press(BOX, 'Enter')
+    parts = page.locator('.ai-helped')
+    poll(lambda: page.locator('.ai-assistant').count() == before + 2 and not busy(page), 60, page)
+    gem, gpt = sites('gemini.google.com'), sites('chatgpt.com')
+    asked, told = gem[-1].evaluate('asked') if gem else [''], gpt[0].evaluate('asked')
+    check('helpers: the bar says who helps, and each part shows under the answer, with who did it',
+          'to Gemini' in says and parts.count() == 2 and all('Gemini' in x and 'Answer 1.' in x for x in parts.all_inner_texts())
+          and page.locator('.ai-assistant').nth(before).locator('.ai-task').all_inner_texts() == ['The doors', 'The windows']
+          and page.locator('.ai-assistant').nth(before).locator('.ai-cmd').count() == 0, str((says, parts.all_inner_texts(), page.locator('.ai-error').all_inner_texts())))
+    check('helpers: each is asked in a chat of its own, and told its part alone',
+          len(asked) == 1 and asked[0].endswith('Count the windows.') and 'doors' not in asked[0] and 'split-it' not in asked[0] and 'assistant built into urletc' not in asked[0], str(asked))
+    check('helpers: the chat that handed the parts over gets both answers and writes the whole',
+          len(told) == 2 and 'tagged helper' in told[0] and all(f'<helper_answer part="{x}" by="Gemini">' in told[1] for x in ('The doors', 'The windows'))
+          and 'Read it.' in page.locator('.ai-assistant').last.inner_text(), str([a[-900:] for a in told]))
+    page.locator('.composer .ai-helpers').click()
+    check('helpers: a press on the bar turns them off', page.locator('.composer .ai-helpers').get_attribute('aria-pressed') == 'false')
+    gem[-1].close()
     gpt[0].close()
 
     # Signed in there: the question goes to a chat the site does not save, and to the account's

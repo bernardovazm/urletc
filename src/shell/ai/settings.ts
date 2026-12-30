@@ -10,6 +10,7 @@ import { icon } from '../icons'
 import { button, copyText, el, openModal, toast } from '../ui'
 import { extensionSettings, older, type Extension, type Way } from './bridge'
 import { ADVANCED, EXTENSION_URL, EXTENSION_ZIP, listModels, onDevice, openRouterSignIn, preset, PRESETS, SITES, type ProviderId } from './providers'
+import { MAX_TASKS } from './helpers-core'
 import type { Asks } from './risks'
 import { SOURCE_IDS, SOURCE_LABEL, SOURCE_TITLE, type SourceId } from './sources'
 
@@ -36,6 +37,10 @@ export interface AiState {
   textOnly: boolean
   /** The question goes with no instructions, and what is read of the page as plain text under it. */
   plain: boolean
+  /** The AI hands parts of a big request to helpers. */
+  helpers: boolean
+  /** Who helps: a chat site by its name, a provider by its id, or '' for the AI that answers. */
+  helper: string
   /** When the person is asked before a proposed command runs. */
   asks: Asks
   on: Record<SourceId, boolean>
@@ -53,6 +58,7 @@ export interface SettingsHost {
   pickSite(name: string): Promise<void>
   setShare(on: boolean): void
   setPlain(on: boolean): void
+  setHelpers(set: Partial<Pick<AiState, 'helpers' | 'helper'>>): void
   /** Whether it reads one of the sources. */
   setOn(id: SourceId, on: boolean): void
   /** Something changed that the bar or a command's buttons show. */
@@ -330,6 +336,21 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
   ]) as HTMLDetailsElement
   advanced.open = state.provider !== 'paste'
 
+  // ---------- helpers ----------
+  const helperPick = el('select', { class: 'ai-helper-pick', 'aria-label': t('Who helps') }) as HTMLSelectElement
+  helperPick.addEventListener('change', () => h.setHelpers({ helper: helperPick.value }))
+  const helperRow = el('label', { class: 'row tight' }, [el('span', { class: 'small', text: t('Who helps') }), helperPick])
+  const renderHelpers = () => {
+    helperPick.replaceChildren(
+      el('option', { value: '', text: t('The AI that answers') }),
+      ...SITES.filter((s) => s.drive).map((s) => el('option', { value: s.name, text: s.name })),
+      ...ADVANCED.filter((p) => (p.needsKey ? !!keys[p.id] : p.local || chromeState === 'available')).map((p) => el('option', { value: p.id, text: p.name })),
+    )
+    helperPick.value = state.helper
+    if (helperPick.selectedIndex < 0) helperPick.value = ''
+    helperRow.classList.toggle('hidden', !state.helpers)
+  }
+
   // ---------- commands ----------
   const runsOn = h.runsOn()?.name ?? t('the computer you pick')
   const missing = h.noComputer()
@@ -388,6 +409,7 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
   }
   render()
   renderAsks()
+  renderHelpers()
   m.box.append(
     el('div', { class: 'row modal-head' }, [el('h3', { text: t('AI chat settings') }), el('span', { class: 'spacer' }), button(icon(X), m.close, 'icon sm', t('Close'))]),
     el('h4', { text: t('Who answers') }),
@@ -395,6 +417,24 @@ export async function openSettings(h: SettingsHost, at = '.ai-site[aria-pressed=
     where,
     extension,
     advanced,
+    el('h4', { text: t('Helpers') }),
+    check(
+      state.helpers,
+      t('Hand parts of a big request to helpers'),
+      (on) => {
+        h.setHelpers({ helpers: on })
+        renderHelpers()
+      },
+      'ai-helpers-on',
+    ),
+    helperRow,
+    el('p', {
+      class: 'muted small',
+      text: t(
+        'The AI splits the request, up to {n} chats work on the parts, and it writes the answer from what they say. Each part is a question of its own for the limits of a site, or for what a key pays.',
+        { n: MAX_TASKS },
+      ),
+    }),
     el('h4', { text: t('Commands') }),
     ...(missing.length ? [el('p', { class: 'muted small' }, missing)] : []),
     told,

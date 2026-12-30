@@ -5171,6 +5171,30 @@ button.ai-kept:hover {
 .ai-fold[aria-busy='true'] > .ai-copy-answer {
   display: none;
 }
+/* A part handed to a helper, in the answer, and what the helper said, under it. */
+.ai-task {
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--border);
+}
+.ai-task > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  list-style: none;
+}
+.ai-task > p {
+  margin: 0.35rem 0 0;
+  color: var(--fg-dim);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-part {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* Someone else's, in their message. */
 .msg .bubble.ai-body {
   max-width: 100%;

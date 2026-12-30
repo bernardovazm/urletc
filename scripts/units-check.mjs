@@ -31,7 +31,7 @@ const bundle = await rolldown({
         id === '\0address'
           ? "export const url = '', calls = {}; export default ''"
           : id === '\0entry'
-          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/ai/memory-core.ts', 'shell/mic.ts', 'workers/voice-core.ts', 'shell/direct/call.ts', 'tools/watch-core.ts', 'tools/twitch-chat-core.ts']
+          ? ['shell/ai/context.ts', 'shell/ai/render.ts', 'shell/ai/risks.ts', 'shell/qr.ts', 'p2p/name-core.mjs', 'tools/url-safety.ts', 'p2p/uplink.ts', 'shell/zoom.ts', 'shell/links.ts', 'shell/ai/routines-core.ts', 'shell/ai/memory-core.ts', 'shell/mic.ts', 'workers/voice-core.ts', 'shell/direct/call.ts', 'tools/watch-core.ts', 'tools/twitch-chat-core.ts', 'shell/ai/helpers-core.ts', 'shell/previews-core.ts']
               .map((f) => `export * from ${JSON.stringify(new URL(`../src/${f}`, import.meta.url).pathname)}`)
               .join('\n')
           : null,
@@ -40,6 +40,13 @@ const bundle = await rolldown({
 })
 const { output } = await bundle.generate({ format: 'esm', codeSplitting: false })
 const {
+  previewOf,
+  wordsOf,
+  taskOf,
+  tasksOf,
+  helperRules,
+  wallOf,
+  keptOf,
   heardOf,
   emotesOf,
   partsOf,
@@ -1597,6 +1604,62 @@ check(
   check('twitch chat: nothing else', [':tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!', '', 'garbage', '@a=b', line('id=1', '')].every((l) => heardOf(l) === null))
   const on = (site, live = true) => chatPageOf({ site, ref: 'some', live })
   check('watch: only the chat of Kick is a page of its own', on('kick') === 'https://kick.com/popout/some/chat' && !on('twitch') && !on('kick', false))
+}
+
+{
+  // The parts an answer hands to helpers.
+  const block = (tag, body) => '```' + tag + '\n' + body + '\n```'
+  const two = `I will split it.\n\n${block('helper', 'helper: Prices\nFind the prices of A.\nIn euros.')}\n\n${block('', 'Helper:  Reviews \nWhat do people say of A?')}`
+  check('helpers: a part by its tag, and by its first line where the tag is gone', JSON.stringify(tasksOf(two)) === JSON.stringify([{ title: 'Prices', text: 'Find the prices of A.\nIn euros.' }, { title: 'Reviews', text: 'What do people say of A?' }]), JSON.stringify(tasksOf(two)))
+  check('helpers: other blocks are none', tasksOf(`${block('sh', 'ls')}\n${block('', 'help: me')}\n${block('js', 'const helper = 1')}`).length === 0)
+  check('helpers: nor one with nothing to do, nor one still coming', tasksOf(block('helper', 'helper: Empty')).length === 0 && tasksOf('```helper\nhelper: Half\nFind').length === 0)
+  check('helpers: a tagged one without a title has its first line for one', JSON.stringify(tasksOf(block('helper', 'Compare A and B'))) === '[{"title":"Compare A and B","text":"Compare A and B"}]')
+  const many = Array.from({ length: 9 }, (_, i) => block('helper', `helper: ${i} ${'x'.repeat(200)}\ndo ${i}`)).join('\n')
+  check('helpers: so many at most, with short titles', tasksOf(many).length === 4 && tasksOf(many).every((x) => x.title.length <= 80), tasksOf(many).length)
+  check('helpers: the last round is said to be the last', helperRules(1).includes('the last time') && helperRules(2).includes('2 more times'))
+}
+
+{
+  // Watch together: the wall of players, and what comes back at the next visit.
+  const fits = (n, w, h, under) => {
+    const { cols, tall } = wallOf(n, w, h, under)
+    const rows = Math.ceil(n / cols)
+    return rows * (tall + under) + 12 * (rows - 1) <= h && cols * ((tall * 16) / 9) + 12 * (cols - 1) <= w + 1
+  }
+  check('watch: one player takes the width, or the height where that is less', JSON.stringify([wallOf(1, 1600, 900, 0), wallOf(1, 800, 900, 0)]) === '[{"cols":1,"tall":900},{"cols":1,"tall":450}]', JSON.stringify([wallOf(1, 1600, 900, 0), wallOf(1, 800, 900, 0)]))
+  check('watch: up to six fit a window', [1, 2, 3, 4, 5, 6].every((n) => fits(n, 1500, 900, 40)), JSON.stringify([1, 2, 3, 4, 5, 6].map((n) => wallOf(n, 1500, 900, 40))))
+  const kept = { room: 'r', at: 1_000_000, all: [{ id: 'abcd-1234', site: 'youtube', ref: 'jNQXAC9IVRw', live: false, on: true, pos: 5, rate: 1, all: false }, { id: 'abcd-1235', site: 'youtube', ref: '<x>', live: false, on: true, pos: 5, rate: 1, all: false }, 7] }
+  const again = (x, room = 'r', now = 2_000_000) => keptOf(x, room, now).map((o) => o.ref).join()
+  check('watch: what was open comes back, and nothing that is no video', again(kept) === 'jNQXAC9IVRw', JSON.stringify(keptOf(kept, 'r', 2_000_000)))
+  check('watch: not in another room, nor a day later, nor from garbage', !again(kept, 's') && !again(kept, 'r', 1_000_000 + 13 * 3_600_000) && !again(null) && !again({ room: 'r', at: 'x', all: {} }))
+  check('watch: with no room they go on below, large enough to watch', wallOf(6, 420, 500, 40).cols === 1 && wallOf(6, 420, 500, 40).tall >= 180, JSON.stringify(wallOf(6, 420, 500, 40)))
+}
+
+{
+  // What a link shows of itself.
+  const site = (href) => previewOf(href)?.site ?? null
+  const x = previewOf('https://twitter.com/some_one/status/1234567890123?s=20')
+  check('previews: a post, without what followed its address', new URL(x.ask).origin === 'https://publish.x.com' && new URL(x.ask).searchParams.get('url') === 'https://x.com/some_one/status/1234567890123', x.ask)
+  const post = x.read({ author_name: 'Some\u202e One\n', html: '<blockquote class="twitter-tweet"><p lang="en" dir="ltr">First &amp; last<br><br>&lt;b&gt; <a href="https://t.co/x">pic.twitter.com/x</a> &#39;ok&#39; &#x1F600; &nope;</p>&mdash; Some One</blockquote>' })
+  check('previews: its words, and nothing of its page', post.title === 'Some One' && post.text === "First & last\n\n<b> pic.twitter.com/x 'ok' \u{1f600} &nope;", JSON.stringify(post))
+  check('previews: an answer that is something else says nothing', wordsOf(undefined) === '' && wordsOf('<p>never closed') === '' && x.read({ html: 5 }).title === '')
+  const yt = previewOf('https://youtu.be/jNQXAC9IVRw?t=3')
+  check('previews: a video is asked about by its id alone', new URL(yt.ask).searchParams.get('url') === 'https://www.youtube.com/watch?v=jNQXAC9IVRw' && yt.read({ title: 'Me at the zoo', author_name: 'jawed' }).picture === 'https://i.ytimg.com/vi/jNQXAC9IVRw/mqdefault.jpg', yt.ask)
+  check('previews: a channel that may be live, without asking', previewOf('https://www.twitch.tv/Some_Channel').said.picture === 'https://static-cdn.jtvnw.net/previews-ttv/live_user_some_channel-320x180.jpg')
+  const song = previewOf('https://open.spotify.com/intl-pt/track/4cOdK2wGLETKBW3PvgPWqT?si=abc')
+  check('previews: a song, whose cover is only taken from where covers are', !!song.read({ title: 'S', thumbnail_url: 'https://image-cdn-ak.spotifycdn.com/image/ab67' }).picture && !song.read({ title: 'S', thumbnail_url: 'https://spotifycdn.com.example/image/ab67' }).picture)
+  const at = {
+    'https://giphy.com/gifs/some-name-3o7TKSjRrfIPjeiVyM': 'https://i.giphy.com/media/3o7TKSjRrfIPjeiVyM/giphy.gif',
+    'https://media1.giphy.com/media/abc/giphy.gif?cid=1': 'https://media1.giphy.com/media/abc/giphy.gif?cid=1',
+    'https://tenor.com/pt-BR/view/good-morning-gif-27231379': 'https://tenor.com/view/good-morning-gif-27231379.gif',
+    'https://media1.tenor.com/m/abc/x.gif': 'https://media1.tenor.com/m/abc/x.gif',
+    'https://i.imgur.com/abc123.gifv': 'https://i.imgur.com/abc123.gif',
+    'https://cdn.discordapp.com/attachments/1/2/x.png?ex=1&is=2': 'https://cdn.discordapp.com/attachments/1/2/x.png?ex=1&is=2',
+  }
+  const wrong = Object.entries(at).filter(([a, b]) => previewOf(a)?.picture !== b)
+  check('previews: pictures of the sites that keep them', !wrong.length, JSON.stringify(wrong.map(([a]) => [a, previewOf(a)])))
+  const none = ['https://example.com/x.gif', 'http://i.imgur.com/abc.png', 'https://i.imgur.com.example/abc.png', 'https://i.imgur.com:8443/abc.png', 'https://x.com/some_one', 'https://notx.com/a/status/1', 'https://tenor.com/users/a', 'https://cdn.discordapp.com/attachments/1/2/x.exe', 'https://www.youtube.com/@some', 'https://kick.com/some', 'https://open.spotify.com/user/x', 'nothing']
+  check('previews: no other site is asked', none.every((h) => site(h) === null), JSON.stringify(none.filter((h) => site(h))))
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

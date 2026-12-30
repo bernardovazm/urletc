@@ -9,7 +9,7 @@
 //
 // Loaded when first turned on (console.ts), so the console's chunk carries none of it.
 
-import { CalendarClock, ClipboardPaste, Copy, Lock, MessageSquarePlus, NotebookPen, Play, Settings2, Square, SquareTerminal, Users } from 'lucide'
+import { CalendarClock, ClipboardPaste, Copy, Lock, MessageSquarePlus, Network, NotebookPen, Play, Settings2, Square, SquareTerminal, Users } from 'lucide'
 import { t, tp } from '../../core/i18n'
 import { getItem, removeItem, setItem } from '../../core/store'
 import { holdUpdateWhile } from '../../core/update-hold'
@@ -27,11 +27,12 @@ import { button, copyText, el, openModal, setLabel, toast, waitingText } from '.
 import { AT_SITE, askSite, findExtension, findWays, onExtension, showSite, SiteError, siteErrorText } from './bridge'
 import { answerLink, type AnswerLink } from './computer'
 import { ACCESS_ON, MEMORY_AGAIN, clip, commandRules, holdsSecret, memoryPart, redact, stripAnsi, systemPrompt, wrap } from './context'
+import { HELPER_PROMPT, helperRules, MAX_ROUNDS, taskOf, tasksOf, type Task } from './helpers-core'
 import { openMemory } from './memory'
 import { change, editNotes, readNotes, takeNotes, type Change } from './memory-core'
 import { plainFile, plainPart, plainResult } from './plain'
-import { codeBox, commandFamily, commandText, firstWords, parts, pieces, prose } from './render'
-import { listModels, openRouterKey, preset, PRESETS, ProviderError, SITES, siteTarget, stream, type Msg, type Preset, type ProviderId } from './providers'
+import { answerParts, codeBox, commandFamily, commandText, firstWords, parts, pieces, prose } from './render'
+import { ADVANCED, listModels, openRouterKey, preset, PRESETS, ProviderError, SITES, siteTarget, stream, type Msg, type Preset, type ProviderId } from './providers'
 import { risksOf, type Asks } from './risks'
 import { openRoutines } from './routines'
 import { takeRoutine, type Routine } from './routines-core'
@@ -88,6 +89,8 @@ interface Turn {
   end?: RunEnd
   ms?: number
   reason?: string
+  /** result: what a helper, named in `via`, was asked to do, for one that no command printed. */
+  helper?: string
 }
 
 // The conversations by room code: a room's computers read the one held there, so none follows the
@@ -104,6 +107,8 @@ const WIRE_BUDGET = 60_000
 // The same for a chat site new to the conversation, whose box takes less.
 const SITE_WIRE_BUDGET = 16_000
 const OUTPUT_TO_MODEL = 16_000
+const HELPER_TO_MODEL = 12_000
+const HELPER_MS = 5 * 60_000 // how long one has for its part
 const RUN_TIMEOUT = 120_000
 const SHOWN_OUTPUT = 200_000
 // Answers in a row whose commands run on their own before the person is asked to go on.
@@ -166,6 +171,8 @@ export function mountAiChat(host: AiHost): AiChat {
     share: true,
     textOnly: false,
     plain: false,
+    helpers: false,
+    helper: '',
     asks: 'each',
     on: { ...SOURCE_DEFAULTS },
   }
@@ -187,6 +194,8 @@ export function mountAiChat(host: AiHost): AiChat {
   /** The commands of an answer going one after another on their own. */
   let batch: AbortController | null = null
   let rounds = 0
+  /** Answers since the last question that handed parts of it to helpers. */
+  let handed = 0
   /** Stop was pressed: what ends from it sends nothing back. */
   let halted = false
   let stops = 0
@@ -256,6 +265,7 @@ export function mountAiChat(host: AiHost): AiChat {
   ) as HTMLSelectElement
   const runsOn = el('div', { class: 'ai-runs' }, [icon(SquareTerminal), pick, level])
   const shareBtn = button('', () => setShare(!state.share), 'icon sm ai-share')
+  const helpersBtn = button(icon(Network), () => setHelpers({ helpers: !state.helpers }), 'icon sm ai-helpers') as HTMLButtonElement
   const newBtn = button(icon(MessageSquarePlus), () => newChat(), 'icon sm ai-new', t('New chat')) as HTMLButtonElement
   newBtn.disabled = true
   const routinesBtn = button(
@@ -275,7 +285,15 @@ export function mountAiChat(host: AiHost): AiChat {
     ready = v
     newBtn.disabled = !v
   }
-  const bar = el('div', { class: 'ai-bar', role: 'group', 'aria-label': t('AI chat') }, [whoBtn, runsOn, el('span', { class: 'spacer' }), shareBtn, routinesBtn, newBtn])
+  const bar = el('div', { class: 'ai-bar', role: 'group', 'aria-label': t('AI chat') }, [
+    whoBtn,
+    runsOn,
+    el('span', { class: 'spacer' }),
+    helpersBtn,
+    shareBtn,
+    routinesBtn,
+    newBtn,
+  ])
 
   const who = (): string => {
     const p = current()
@@ -307,6 +325,15 @@ export function mountAiChat(host: AiHost): AiChat {
     level.disabled = state.plain
     level.title = state.plain ? t('Without instructions, each command waits for Run.') : asksNote(state.asks, wanted.name)
     level.classList.toggle('hidden', !wanted.id || (!away && !selected()))
+    helpersBtn.disabled = state.plain
+    helpersBtn.title = state.plain
+      ? t('Without instructions, the AI cannot ask helpers.')
+      : state.helpers
+        ? t('Helpers are on: the AI hands parts of a big request to {name} and puts the answers together. Press to have it answer alone.', { name: helperNames() })
+        : t('Helpers: the AI hands parts of a big request to others and puts the answers together. Press to turn them on.')
+    helpersBtn.setAttribute('aria-label', t('Helpers'))
+    helpersBtn.setAttribute('aria-pressed', String(state.helpers && !state.plain))
+    helpersBtn.classList.toggle('on', state.helpers && !state.plain)
     setLabel(shareBtn, icon(state.share ? Users : Lock))
     shareBtn.title = state.share
       ? t('What you ask goes to everyone connected, and so do the answers. Press to keep it to yourself from now on.')
@@ -331,6 +358,15 @@ export function mountAiChat(host: AiHost): AiChat {
     renderBar()
   }
 
+  /** Whether the AI has helpers, and who they are, in every tab of this browser. */
+  const setHelpers = (set: Partial<Pick<AiState, 'helpers' | 'helper'>>) => {
+    Object.assign(state, set)
+    void setItem('ai-helpers', state.helpers)
+    void setItem('ai-helper', state.helper)
+    tabs.postMessage(set)
+    renderBar()
+  }
+
   /** Whether a source is read, in every tab of this browser. */
   const setOn = (id: SourceId, on: boolean) => {
     state.on[id] = on
@@ -351,6 +387,7 @@ export function mountAiChat(host: AiHost): AiChat {
         pickSite,
         setShare,
         setPlain,
+        setHelpers,
         setOn,
         changed: () => {
           renderBar()
@@ -594,7 +631,8 @@ export function mountAiChat(host: AiHost): AiChat {
       state.share && (!said || lastAsked(said).some((x) => x.shared)) && host.company()
         ? '\n\nOther people read this conversation too: leave out what the page holds, or a command printed, that the request does not need.'
         : ''
-    const page = `${commandRules({ computer: c, computers: runners, asks: state.asks, off: answersOnly() ? (answerers.find((x) => x.id === wanted.id) ?? null) : null })}${seen}\n\n${read}`
+    const helpers = helpersOn() ? `\n\n${helperRules(MAX_ROUNDS - handed)}` : ''
+    const page = `${commandRules({ computer: c, computers: runners, asks: state.asks, off: answersOnly() ? (answerers.find((x) => x.id === wanted.id) ?? null) : null })}${helpers}${seen}\n\n${read}`
     const memory = notes ? memoryPart(notes) : ''
     return { page, parts: ctx.parts, memory, lasting: ctx.lasting, system: [systemPrompt(new Date()), memory, page].filter(Boolean).join('\n\n'), hidden: ctx.hidden, target }
   }
@@ -733,7 +771,7 @@ export function mountAiChat(host: AiHost): AiChat {
     }
     draw()
   }
-  tabs.onmessage = (e: MessageEvent<string | (Partial<Pick<AiState, 'share' | 'plain' | 'on'>> & { notes?: true })>) => {
+  tabs.onmessage = (e: MessageEvent<string | (Partial<Pick<AiState, 'share' | 'plain' | 'on' | 'helpers' | 'helper'>> & { notes?: true })>) => {
     if (typeof e.data === 'object') {
       const { notes, ...set } = e.data
       if (notes || (set.on && set.on.memory !== state.on.memory)) memoryChanged()
@@ -813,7 +851,13 @@ export function mountAiChat(host: AiHost): AiChat {
   const textOf = (part: Part): string =>
     turns
       .filter((x) => part.thread.contains(nodes.get(x.id) ?? null))
-      .map((x) => (x.role === 'result' ? `$ ${x.command ?? ''}\n${stripAnsi(x.text)}` : `${x.role === 'user' ? t('You') : throughText(x)}: ${x.text}`.trim()))
+      .map((x) =>
+        x.helper !== undefined
+          ? `${x.via} (${x.helper}): ${x.text || x.reason}`
+          : x.role === 'result'
+            ? `$ ${x.command ?? ''}\n${stripAnsi(x.text)}`
+            : `${x.role === 'user' ? t('You') : throughText(x)}: ${x.text}`.trim(),
+      )
       .join('\n\n')
   /** Whether what is asked now needs a card of its own. */
   const cardPassed = () => {
@@ -929,7 +973,10 @@ export function mountAiChat(host: AiHost): AiChat {
             },
           )
         : t('What you type below goes only to {name}. It reads the cards on this page and the names of the people and computers in the room.', { name: site })
-      where.replaceChildren(...(route().by === 'hand' && siteOf(site).drive ? noAnswerer() : [whereText(state, route())]))
+      where.replaceChildren(
+        ...(route().by === 'hand' && siteOf(site).drive ? noAnswerer() : [whereText(state, route())]),
+        ...(helpersOn() && helperNames() !== site ? [' ', t('Parts of it can go to {name} too.', { name: helperNames() })] : []),
+      )
     }
     describeIntro()
     return el('div', { class: 'ai-intro' }, [what, where])
@@ -987,6 +1034,7 @@ export function mountAiChat(host: AiHost): AiChat {
         ...(x.files ?? []).map(pictureNode),
         ...(x.text ? [el('div', { class: 'bubble' }, linked(x.text))] : []),
       ])
+    if (x.helper !== undefined) return fillHelper(helperNode(x), x)
     if (x.role === 'result') return resultNode(x)
     const node = answerNode(x)
     fillAnswer(node, x, false)
@@ -1019,7 +1067,9 @@ export function mountAiChat(host: AiHost): AiChat {
     // What it notes goes from the text itself once it is whole.
     const words = streaming && !x.plain ? takeNotes(x.text).words : x.text
     for (const p of parts(words)) {
+      const task = p.kind === 'code' && taskOf(p)
       if (p.kind === 'text') body.push(prose(p.text))
+      else if (task) body.push(taskNode(task))
       else body.push(codeBlock(p.lang, p.code, p.closed && !streaming, since))
     }
     if (streaming && !body.length) body.push(el('p', { class: 'muted small' }, waitingText(waiting)))
@@ -1238,6 +1288,150 @@ export function mountAiChat(host: AiHost): AiChat {
 
   const copy = (text: string) => void copyText(text)
 
+  // ---------- helpers ----------
+
+  const helperLabel = (name: string) => (SITES.some((s) => s.name === name) ? name : preset(name).name)
+  /** Who helps, in the order they are tried: the one picked, then the AI that answers. A site nothing
+   *  here can ask is none. */
+  const helpersNow = (): string[] =>
+    [...new Set([state.helper, state.provider === 'paste' ? state.site : state.provider])].filter(
+      (name) => name && (SITES.some((s) => s.name === name) ? route(name, 'paste').by !== 'hand' : true),
+    )
+  const helperNames = () => helperLabel(helpersNow()[0] ?? (state.helper || who()))
+  /** Whether what is asked now can be handed over in parts. */
+  const helpersOn = () => state.helpers && !state.plain && handed < MAX_ROUNDS && helpersNow().length > 0
+  const handsOver = (x: Turn): Task[] => (x.plain || !helpersOn() ? [] : tasksOf(x.text))
+
+  /** A part an answer hands over: its name, and all the helper is told. */
+  const taskNode = (task: Task): HTMLElement =>
+    el('details', { class: 'ai-task' }, [el('summary', { class: 'small' }, [icon(Network), el('span', { text: task.title })]), el('p', { class: 'small', text: task.text })])
+  const helperNode = (x: Turn): HTMLElement =>
+    el('details', { class: 'ai-turn ai-result ai-fold ai-helped' }, [
+      el('summary', { class: 'ai-who small muted' }, [
+        el('span', { class: 'chev', text: '>', 'aria-hidden': 'true' }),
+        el('span', { class: 'ai-by' }),
+        el('strong', { class: 'ai-part', text: x.helper }),
+        el('span', { class: 'ai-first' }),
+      ]),
+      el('div', { class: 'ai-body' }),
+    ])
+  /** `waiting` until all of it is there. */
+  const fillHelper = (node: HTMLElement, x: Turn, waiting = ''): HTMLElement => {
+    node.setAttribute('aria-busy', String(!!waiting))
+    const by = node.querySelector('.ai-by')
+    if (by) by.textContent = x.via ?? ''
+    node.querySelector('.ai-first')?.replaceChildren(...(waiting ? waitingText(waiting) : [x.reason || firstWords(x.text)]))
+    node.querySelector('.ai-body')?.replaceChildren(...answerParts(x.text), ...(x.reason ? [el('p', { class: 'small', text: x.reason })] : []))
+    return node
+  }
+
+  /** Asks one helper, in a chat of its own, and gives what it has said so far, whole each time. */
+  const askHelper = async (name: string, task: Task, signal: AbortSignal, hear: (text: string) => void, wait: (text: string) => void): Promise<void> => {
+    const words = hide(task.text)
+    if (!SITES.some((s) => s.name === name)) {
+      const p = preset(name)
+      const key = p.needsKey ? ((await getItem<string>(`ai-key:${p.id}`)) ?? '') : ''
+      if (p.needsKey && !key) throw new ProviderError(t('No key for {name} is saved in this browser.', { name: p.name }))
+      const model = (await getItem<string>(`ai-model:${p.id}`)) || p.model || (await listModels(p, key))[0] || ''
+      let text = ''
+      for await (const s of stream({ preset: p, key, model, system: HELPER_PROMPT, messages: [{ role: 'user', content: words }], signal })) hear((text += s))
+      return
+    }
+    const r = route(name, 'paste')
+    if (r.by !== 'computer' && r.by !== 'extension') throw new SiteError('closed')
+    // The chat this tab has at that site becomes the helper's. If it was the conversation's, the next
+    // question starts another and tells it everything.
+    hold(await chatOf(r, name), '')
+    const o = { prompt: `${HELPER_PROMPT}\n\n---\n\n${words}`, images: [], fresh: true, signal, onSent: () => {} }
+    const asked = {
+      onWait: (mark: string) =>
+        wait(t('Waiting for someone at {name} to allow this device. It shows there as {mark}...', { name: r.by === 'computer' ? r.computer.name : '', mark })),
+      onAllowed: () => wait(t('Asking {site}…', { site: name })),
+    }
+    const replies = r.by === 'computer' ? linkTo(r.computer).ask({ ...o, ...asked, site: r.drive }) : askSite({ ...o, site: r.drive, own: state.own })
+    for await (const text of replies) hear(text)
+  }
+  const passedOn = new WeakSet<Turn>()
+  /** Has helpers do the parts an answer hands over, each under it as it comes: false once that was
+   *  stopped. */
+  const handOver = async (node: HTMLElement): Promise<boolean> => {
+    const x = answers.get(node)
+    const tasks = x && !passedOn.has(x) ? handsOver(x) : []
+    if (!x || !tasks.length) return true
+    passedOn.add(x)
+    handed++
+    const mine = talk
+    const names = helpersNow()
+    const ctrl = (batch = new AbortController())
+    const off = whenGone(node, () => ctrl.abort())
+    host.changed()
+    // A chat site and a model on this computer do one part after another.
+    let line: Promise<void> = Promise.resolve()
+    const inLine = (run: () => Promise<void>) => (line = line.then(run, run))
+    const parts = tasks.map(async (task) => {
+      const y: Turn = { id: crypto.randomUUID(), role: 'result', text: '', ts: Date.now(), helper: task.title }
+      let waiting = t('Waiting for its turn…')
+      let frame = 0
+      const paint = () => {
+        frame = 0
+        host.keepEnd(() => fillHelper(shown, y, waiting))
+      }
+      const wait = (text: string) => {
+        waiting = text
+        paint()
+      }
+      const shown = put(helperNode(y), y)
+      wait(waiting)
+      const own = new AbortController()
+      const gone = whenGone(shown, () => own.abort())
+      for (const name of names) {
+        const p = SITES.some((s) => s.name === name) ? null : preset(name)
+        const signal = AbortSignal.any([ctrl.signal, own.signal])
+        const ask = async () => {
+          if (signal.aborted) return
+          Object.assign(y, { via: helperLabel(name), text: '' })
+          wait(t('Working on it…'))
+          const late = AbortSignal.timeout(HELPER_MS)
+          await askHelper(
+            name,
+            task,
+            AbortSignal.any([signal, late]),
+            (text) => {
+              y.text = text
+              frame ||= requestAnimationFrame(paint)
+            },
+            wait,
+          )
+          if (late.aborted) throw new Error(t('It took too long.'))
+          if (!y.text.trim() && !signal.aborted) throw new Error(t('It gave no answer.'))
+        }
+        try {
+          await (p && !p.local && p.kind !== 'chrome' ? ask() : inLine(ask))
+          delete y.reason
+          break
+        } catch (e) {
+          if (signal.aborted) break
+          const r = p ? null : route(name, 'paste')
+          y.reason = e instanceof SiteError ? siteErrorText(e.code, name, r?.by === 'computer' ? r.computer.name : '') : (e as Error).message
+        }
+      }
+      cancelAnimationFrame(frame)
+      gone()
+      if (mine !== talk || !shown.isConnected) return
+      // Stopped with nothing to show for it.
+      if (!y.text && !y.reason) return take(shown)
+      y.ts = Date.now()
+      turns.push(y)
+      save()
+      host.keepEnd(() => fillHelper(shown, y))
+    })
+    await Promise.all(parts)
+    off()
+    if (batch === ctrl) batch = null
+    if (mine === talk) settled()
+    return !ctrl.signal.aborted && mine === talk
+  }
+
   const resultNode = (x: Turn, live?: { pre: HTMLElement; status: HTMLElement; actions: HTMLElement }): HTMLElement => {
     const pre = live?.pre ?? el('pre', { class: 'ai-out', text: stripAnsi(x.text) })
     const status = live?.status ?? el('span', { class: 'small', text: resultLine(x) })
@@ -1310,7 +1504,9 @@ export function mountAiChat(host: AiHost): AiChat {
   }
   /** Sends the results back that came since the last answer, once nothing else is going. */
   const sendWaiting = () => {
-    if (awake() && state.autoSend && !halted && !answering && !batch && !runs.size && turns[turns.length - 1]?.role === 'result') void sendBack()
+    // What a helper says always goes back: the AI waits for it.
+    const goes = state.autoSend || unanswered(turns).every((x) => x.role !== 'result' || x.helper !== undefined)
+    if (awake() && goes && !halted && !answering && !batch && !runs.size && turns[turns.length - 1]?.role === 'result') void sendBack()
   }
   const run = async (c: ShellAgent, command: string, byPress: boolean, signal?: AbortSignal): Promise<Turn | null> => {
     const code = host.room.code()
@@ -1519,6 +1715,10 @@ export function mountAiChat(host: AiHost): AiChat {
 
   const hide = (s: string) => redact(s, host.codes(), secrets()).text
   const resultWire = (x: Turn, plain = false): string => {
+    if (x.helper !== undefined) {
+      const said = [clip(hide(x.text), HELPER_TO_MODEL), ...(x.reason ? [`(${x.text ? 'it broke off' : 'no answer'}: ${x.reason})`] : [])].filter(Boolean).join('\n')
+      return plain ? `${x.helper}:\n${said}` : wrap({ tag: 'helper_answer', attrs: { part: x.helper, by: x.via ?? '' }, body: said })
+    }
     const [command, output] = [hide(x.command ?? ''), clip(hide(stripAnsi(x.text)), OUTPUT_TO_MODEL)]
     if (plain) return plainResult({ computer: x.computer ?? '', command, output, ...(x.end === 'exit' ? { exit: x.exit } : { why: x.reason || x.end }) })
     const attrs: Record<string, string> = {
@@ -1662,7 +1862,7 @@ export function mountAiChat(host: AiHost): AiChat {
     if (!q && !files.length) return false
     // Read inside the click: Firefox and Safari allow the clipboard nowhere else.
     const clipboard = readClipboard()
-    rounds = 0
+    rounds = handed = 0
     const x: Turn = { id: crypto.randomUUID(), role: 'user', text: q, ts: Date.now(), shared: state.share }
     const read = files.map(readFile)
     if (files.length) x.files = read.map((f) => f.sent)
@@ -1879,7 +2079,8 @@ export function mountAiChat(host: AiHost): AiChat {
           if (!ctrl.signal.aborted) {
             void worked()
             void keepNotes(node, x, changes, read).catch(() => {})
-            shareAnswer(x, node)
+            // Everyone gets the whole answer, once its parts are in it.
+            if (!handsOver(x).length) shareAnswer(x, node)
             void after(node)
           } else if (host.company()) shareAnswer(x, node, true)
         } else take(node)
@@ -1893,6 +2094,7 @@ export function mountAiChat(host: AiHost): AiChat {
   /** What follows an answer: its commands run when that is on, and output that came meanwhile
    *  goes back. While one waits for a look, that of those before it does too. */
   const after = async (node: HTMLElement, from?: HTMLElement) => {
+    if (!from && !(await handOver(node))) return askQueued()
     if ((from || (!answers.get(node)?.plain && (await autoOn()))) && (answering || !node.isConnected || !(await runAll(node, from)))) return askQueued()
     if (node.isConnected) sendWaiting()
     askQueued()
@@ -1972,7 +2174,7 @@ export function mountAiChat(host: AiHost): AiChat {
       turns.push(x)
       save()
       const answered = put(renderTurn(x), x)
-      shareAnswer(x, answered, true)
+      if (!handsOver(x).length) shareAnswer(x, answered, true)
       void keepNotes(answered, x, changes, read).catch(() => {})
       void after(answered)
     }
@@ -2082,7 +2284,7 @@ export function mountAiChat(host: AiHost): AiChat {
         picked = true
         renderBar()
       }
-      rounds = 0
+      rounds = handed = 0
       byClock = !byPress
       const x: Turn = { id: crypto.randomUUID(), role: 'user', text: r.text, ts: Date.now(), shared: r.share && state.share, routine: true, target: computer }
       turns.push(x)
@@ -2163,7 +2365,7 @@ export function mountAiChat(host: AiHost): AiChat {
         if (!had && state.extension && added) toast(t('The extension is in: Gemini and ChatGPT answer here now.'))
       })
     })
-    const [pid, s, mine, back, share, asText, plain, saved, src, comp] = await Promise.all([
+    const [pid, s, mine, back, share, asText, plain, helpers, helper, saved, src, comp] = await Promise.all([
       getItem<ProviderId>('ai-provider'),
       getItem<string>('ai-site'),
       getItem<boolean>('ai-own'),
@@ -2171,6 +2373,8 @@ export function mountAiChat(host: AiHost): AiChat {
       getItem<boolean>('ai-share'),
       getItem<boolean>('ai-text-only'),
       getItem<boolean>('ai-plain'),
+      getItem<boolean>('ai-helpers'),
+      getItem<string>('ai-helper'),
       getItem('ai-asks'),
       getItem<Partial<Record<SourceId, boolean>>>('ai-sources'),
       getItem<{ id?: unknown; name?: unknown }>('ai-computer'),
@@ -2182,6 +2386,8 @@ export function mountAiChat(host: AiHost): AiChat {
     state.share = share ?? true
     state.textOnly = asText === true
     state.plain = plain === true
+    state.helpers = helpers === true
+    if (helper && (SITES.some((x) => x.name === helper && x.drive) || ADVANCED.some((p) => p.id === helper))) state.helper = helper
     if (typeof share !== 'boolean') {
       untold = !!((await getItem(CHATS_KEY)) ?? (await getItem(ONE_CHAT_KEY)))
       if (!untold) void setItem('ai-share', true)

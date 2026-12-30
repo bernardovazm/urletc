@@ -4453,7 +4453,7 @@ input.log-link-input {
 }
 /* A read-only tab joins no room, so the screen controls would reach no one. */
 :root.log-view .topbar button.screen-share,
-:root.log-view .topbar button.screen-add {
+:root.log-view .topbar button.screen-change {
   display: none;
 }
 /* The chip says "saved room" instead of a 28-character live code, with no "code" label. */
@@ -4506,12 +4506,12 @@ input.log-link-input {
   }
 }
 @media (max-width: 860px) {
-  .topbar button.screen-add {
+  .topbar button.screen-change {
     display: none;
   }
 }
 @media (max-width: 1100px) {
-  .topbar button.screen-add .lbl {
+  .topbar button.screen-change .lbl {
     position: absolute;
     width: 1px;
     height: 1px;

@@ -31,6 +31,8 @@ export interface Calling {
   shows(): ReadonlySet<Shown> | null
   /** Starts or ends the own camera or screen in the call. */
   toggle(kind: Shown): Promise<void>
+  /** Another screen in the place of the one that shows. */
+  change(): Promise<void>
 }
 export type Shown = 'cam' | 'screen'
 
@@ -204,9 +206,35 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
     }
     if (calls.now !== c || c.mic.more.has(kind)) return s.getTracks().forEach((x) => x.stop())
     c.mic.more.set(kind, s)
-    s.getVideoTracks()[0]?.addEventListener('ended', () => c.mic.more.get(kind) === s && void toggle(kind))
+    endsWith(c.mic, kind, s)
     publish(c.to, c.id, s, kind)
     draw()
+  }
+  const endsWith = (mine: Mine, kind: Shown, s: MediaStream) => {
+    const [picture] = s.getVideoTracks()
+    picture?.addEventListener('ended', () => mine.more.get(kind) === s && s.getVideoTracks()[0] === picture && void toggle(kind))
+  }
+  async function change(): Promise<void> {
+    const c = calls.now
+    const s = c?.at === 'live' && c.mic.more.get('screen')
+    if (!s) return
+    let next: MediaStream
+    try {
+      next = await host.captureScreen!()
+    } catch (e) {
+      return toast((e as DOMException).name === 'NotAllowedError' ? t('Nothing changed. The same screen is still shared.') : t('The screen could not be shared'))
+    }
+    if (calls.now !== c || c.mic.more.get('screen') !== s) return next.getTracks().forEach((x) => x.stop())
+    for (const kind of ['video', 'audio']) {
+      const old = s.getTracks().find((x) => x.kind === kind)
+      const track = next.getTracks().find((x) => x.kind === kind)
+      old?.stop() // without another one it stays, and keeps the place of the next
+      if (!track) continue
+      if (old) s.removeTrack(old)
+      s.addTrack(track)
+      host.swap(c.to, s, old, track)
+    }
+    endsWith(c.mic, 'screen', s)
   }
 
   function settleEarly(): void {
@@ -401,6 +429,7 @@ export function mountCalling(host: DirectHost, who: People, ended: (key: string,
     start,
     calls,
     toggle,
+    change,
     shows: () => (calls.now?.at === 'live' ? new Set(calls.now.mic.more.keys()) : null),
     stream,
     named(from, m) {

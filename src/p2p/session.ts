@@ -829,7 +829,7 @@ export interface RoomSession {
   relink(): void
   /** Sends `track` in the place of `old`, once the caller put it there in a published stream; with
    *  no `old`, beside what the stream has. */
-  swapSound(stream: MediaStream, old: MediaStreamTrack | undefined, track: MediaStreamTrack): void
+  swapTrack(stream: MediaStream, old: MediaStreamTrack | undefined, track: MediaStreamTrack): void
   removeMedia(stream: MediaStream): void
   /** Tells every peer, and those still to come, what a published screen shows. */
   describeScreen(stream: MediaStream, screen: SharedScreen): void
@@ -1130,7 +1130,7 @@ export async function joinRoomSession(opts: {
     if (closedFiles.size > MAX_CLOSED_FILES) closedFiles.delete(closedFiles.values().next().value as string)
   }
   const activeStreams = new Map<MediaStream, unknown>() // stream to its metadata, kept for re-send on handshake
-  // The one peer a stream of a call is for. sendStream and sendSound, the only two that hand a track to
+  // The one peer a stream of a call is for. sendStream and sendTrack, the only two that hand a track to
   // a connection, ask mayGet, so nothing that offers "every stream" can offer one of these.
   // A peer names itself, so it is the identity key that counts.
   const onlyFor = new Map<MediaStream, One>()
@@ -2328,9 +2328,9 @@ export async function joinRoomSession(opts: {
   }
   const offerMedia = (peerId: string, stream: MediaStream, meta: unknown) => queueMedia(peerId, () => sendStream(peerId, stream, meta))
 
-  /** swapSound for one peer. The receiver keeps its track where there was one, and gets one more in
+  /** swapTrack for one peer. The receiver keeps its track where there was one, and gets one more in
    *  the stream it already shows where there was none. */
-  async function sendSound(peerId: string, stream: MediaStream, old: MediaStreamTrack | undefined, track: MediaStreamTrack): Promise<void> {
+  async function sendTrack(peerId: string, stream: MediaStream, old: MediaStreamTrack | undefined, track: MediaStreamTrack): Promise<void> {
     const pc = room.getPeers()[peerId]
     if (!pc) return
     const senders = pc.getSenders()
@@ -2344,7 +2344,10 @@ export async function joinRoomSession(opts: {
       return
     }
     if (!mayGet(peerId, stream)) return
-    if (sender) return sender.replaceTrack(track)
+    if (sender) {
+      await sender.replaceTrack(track)
+      return runAdaptTick() // a picture may be of another size
+    }
     const tracks = stream.getTracks()
     // A stream not sent yet goes with this track in it.
     if (!tracks.includes(track) || senders.some((s) => trackOf(s) === track) || !senders.some((s) => trackOf(s) && tracks.includes(trackOf(s)!))) return
@@ -2931,9 +2934,9 @@ export async function joinRoomSession(opts: {
       syncAdaptLoop()
     },
 
-    swapSound(stream, old, track) {
+    swapTrack(stream, old, track) {
       if (!activeStreams.has(stream)) return
-      for (const peerId of peers.keys()) if (mediaChain.has(peerId)) queueMedia(peerId, () => sendSound(peerId, stream, old, track))
+      for (const peerId of peers.keys()) if (mediaChain.has(peerId)) queueMedia(peerId, () => sendTrack(peerId, stream, old, track))
     },
 
     relink() {

@@ -66,6 +66,8 @@ export interface Direct {
   mute(off: boolean): void
   /** The own camera and screen in the call. Null without one. */
   shows(): ReadonlySet<Shown> | null
+  /** Another screen in the place of the one that shows in the call. */
+  changeScreen(): void
   show(kind: Shown): void
 }
 
@@ -938,6 +940,7 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     mute: calling.mute,
     shows: calling.shows,
     show: (kind) => void calling.toggle(kind),
+    changeScreen: () => void calling.change(),
   }
   drawBar()
   direct.peopleChanged()

@@ -2386,8 +2386,10 @@ tool, game or history. There is one message box and one feed, for whoever is con
   camera or muting the one that is live, and Stop only while something is shared. The live
   microphone's icon fills with its loudness (`shell/mic-level.ts`), measured here on the track
   being sent, and its audio context is closed while the microphone is muted. Several screens
-  can be shared at once (a game table and a music tab). While one is live the top bar and the stage head offer
-  Add screen, and with several live the top bar reads "Sharing 2 screens" and asks which to
+  can be shared at once (a game table and a music tab). While one is live the top bar offers Change
+  screen, which puts another one in its place in the same stream (`swapTrack` in `session.ts`), so for
+  viewers it is the same picture with something else in it; the stage head offers Add screen, and
+  with several live the top bar reads "Sharing 2 screens" and asks which to
   stop, each entry named by number, surface and sound. Each of your own screens carries a bar
   under the picture: the surface (tab, window, entire screen), whether sound was captured and
   a switch that sends silence on that track ("Viewers hear it" / "Muted for viewers"), an

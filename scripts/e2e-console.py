@@ -5643,13 +5643,14 @@ with sync_playwright() as p:
     }''')
     TOP_SCREEN.click()
     poll(lambda: spg.locator('.tiles .stage-tile.kind-screen').count() == 1, 10)
-    TOP_ADD = spg.locator('.topbar button.screen-add')
-    check('while a screen is shared the top bar offers to add another',
-          TOP_ADD.is_visible() and TOP_ADD.inner_text() == 'Add screen', '%d visible=%s' % (TOP_ADD.count(), TOP_ADD.count() and TOP_ADD.is_visible()))
+    TOP_CHANGE = spg.locator('.topbar button.screen-change')
+    check('while a screen is shared the top bar offers another one in its place',
+          TOP_CHANGE.is_visible() and TOP_CHANGE.inner_text() == 'Change screen', '%d visible=%s' % (TOP_CHANGE.count(), TOP_CHANGE.count() and TOP_CHANGE.is_visible()))
     own_bar = spg.locator('.stage-tile.own-screen .tile-bar').first
     check('your own screen has its controls in a bar under the picture, visible without hover',
           own_bar.is_visible() and own_bar.locator('button.share-stop').is_visible() and own_bar.locator('button.share-add').is_visible())
-    check('the stage head offers to add a screen too', spg.locator('.tiles-head button.stage-add').is_visible())
+    TOP_ADD = spg.locator('.tiles-head button.stage-add')
+    check('the stage head offers to add a screen too', TOP_ADD.is_visible())
     TOP_ADD.click()
     two = poll(lambda: spg.locator('.tiles .stage-tile.kind-screen').count() == 2, 10)
     check('Add screen starts a second share beside the first', bool(two),
@@ -5660,6 +5661,7 @@ with sync_playwright() as p:
           f"{TOP_SCREEN.inner_text()!r} haspopup={TOP_SCREEN.get_attribute('aria-haspopup')!r}")
     stops = spg.eval_on_selector_all('.stage-tile.own-screen button.share-stop', 'els => els.map(e => e.title)')
     # Numbered from 1 once there are two: a lone "screen" beside "screen 2" read as the only one.
+    check('with two of them each is changed from its own bar', not TOP_CHANGE.is_visible() and spg.locator('.stage-tile.own-screen button.share-change').count() == 2)
     check('two screens from one person carry two numbered names',
           len(set(stops)) == 2 and any(t.endswith(' 1') for t in stops) and any(t.endswith(' 2') for t in stops), str(stops))
     if two:
@@ -5696,7 +5698,7 @@ with sync_playwright() as p:
               not re.search(r' \d$', spg.locator('.stage-tile.own-screen button.share-stop').first.get_attribute('title') or ''))
     TOP_SCREEN.click()
     poll(lambda: spg.locator('.tiles .stage-tile').count() == 0, 10)
-    check('Add screen leaves the bar once nothing is shared', not TOP_ADD.is_visible())
+    check('and nothing is offered in its place once nothing is shared', not TOP_CHANGE.is_visible() and not TOP_ADD.is_visible())
     check('no page error on the screen share path', not serrs, ' | '.join(serrs)[:200])
     sctx.close()
 

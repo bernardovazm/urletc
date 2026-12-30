@@ -52,11 +52,11 @@ import {
   PictureInPicture2,
   Pin,
   Plug,
-  Plus,
   Power,
   QrCode,
   RadioTower,
   RefreshCw,
+  Replace,
   ScreenShare,
   ScreenShareOff,
   Speech,
@@ -3211,6 +3211,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return tile
   }
 
+  const madeByTool = new WeakSet<MediaStream>() // what a tool plays, with nothing to pick in its place
+  const CHANGE_TITLE = tr('Show another screen, window or tab in the place of this one, with nothing ending for who watches')
   const SURFACE_WORD: Record<string, string> = { browser: tr('Tab'), window: tr('Window'), monitor: tr('Entire screen') }
   /** "Screen 2 · Tab · sound": the number (sourceOrdinal), the surface the browser reports,
    *  and sound when the share carries an audio track and `withSound` asks for it. */
@@ -3234,7 +3236,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  sound switch sends silence on the same track, and the mode is a capture setting. */
   function shareBar(tile: StageTile, relabelers: Array<() => void>): HTMLElement {
     const stream = tile.stream
-    const video = stream.getVideoTracks()[0]
+    const video = () => stream.getVideoTracks()[0] // another one once the screen was changed
     const name = el('span', { class: 'share-name' })
     relabelers.push(() => (name.textContent = shareName(sourceOrdinal(tile), stream, false)))
 
@@ -3304,13 +3306,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
     const mode = el('select', { class: 'share-mode', 'aria-label': tr('Optimize this screen for') }) as HTMLSelectElement
     for (const [k, name] of Object.entries(SHARE_MODES)) mode.append(el('option', { value: k, text: name }))
-    if (video) mode.value = shareMode(video)
+    if (video()) mode.value = shareMode(video())
     mode.title = tr(
       'Auto tells a game or a video from a page. Text and detail keeps small text sharp at a lower frame rate. Games and video keeps movement smooth and gives up size first. Maximum quality sends up to 60 frames a second and half as many bits again: it takes a fast upload, and work from this computer.',
     )
     mode.addEventListener('change', () => {
-      if (!video) return
-      setShareMode(video, mode.value as ShareMode)
+      if (!video()) return
+      setShareMode(video(), mode.value as ShareMode)
       // Text is what one share is about. The other choices are about this computer and its link,
       // so the next share starts with them.
       if (mode.value !== 'detail') void setItem('share-mode', mode.value)
@@ -3329,7 +3331,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         offerPcSound()
         syncControls()
       }
-      const least = video && sentRates(video).sort((a, b) => a.width * a.fps - b.width * b.fps)[0]
+      const least = video() && sentRates(video()).sort((a, b) => a.width * a.fps - b.width * b.fps)[0]
       rate.textContent = least ? tr('{height}p · {fps} fps · {mbps} Mb/s', { height: least.height, fps: least.fps, mbps: (least.bps / 1e6).toFixed(1) }) : ''
       rate.title = least
         ? [
@@ -3357,6 +3359,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     stageSubs.add(syncMain)
     relabelers.push(syncMain)
 
+    const change = button(tr('Change screen'), () => void changeScreen(stream), 'ghost small share-change', CHANGE_TITLE)
+    if (madeByTool.has(stream)) change.classList.add('hidden')
     const add = button(tr('Add screen'), () => void startMedia('screen'), 'ghost small share-add', tr('Share another screen, window or tab alongside this one'))
     const stop = button(tr('Stop'), () => unpublish(stream), 'ghost small share-stop')
     relabelers.push(() => {
@@ -3385,6 +3389,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       rate,
       el('span', { class: 'spacer' }),
       main,
+      change,
       add,
       stop,
     ])
@@ -3713,7 +3718,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     send: (to, m) => sessions.get(to.via as Tier)?.sendDirect(to, m) ?? Promise.resolve(false),
     sendFile: async (to, file, id, others) => !!(await sessions.get(to.via as Tier)?.sendFile(file, undefined, { key: to.key, peerId: to.peerId, id, ...others }))?.length,
     publish: (to, stream, meta) => void sessions.get(to.via as Tier)?.addMedia(stream, meta, to),
-    swap: (to, stream, old, track) => sessions.get(to.via as Tier)?.swapSound(stream, old, track),
+    swap: (to, stream, old, track) => sessions.get(to.via as Tier)?.swapTrack(stream, old, track),
     unpublish: (to, stream) => sessions.get(to.via as Tier)?.removeMedia(stream),
     callChanged: () => syncPrivate(),
     covered: (from) => !!needsCover(from.peerId),
@@ -4195,7 +4200,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       line = await openMic({ ...opts, onStale: again })
     }
     const stream = line?.stream ?? opts.stream ?? (await captureScreen())
-    if (opts.stream) markSound(stream)
+    if (opts.stream) {
+      markSound(stream)
+      madeByTool.add(stream)
+    }
     if (stops !== before) return stream.getTracks().forEach((t) => t.stop())
     for (const t of stream.getTracks()) if (opts.off?.includes(t.kind)) t.enabled = false
     if (opts.off?.includes('audio')) line?.mute(true)
@@ -4231,24 +4239,29 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       screenTookStage(tile)
       countView(SCREEN_ENTRY)
     }
-    // The browser ends a source on its own: the "Stop sharing" bar, the OS sharing
-    // indicator, an unplugged camera. None of those pass through the stop controls, and a
-    // source left published there stays tiled and guarded here, and is re-offered as a
-    // dead track to every peer that joins later. track.stop() fires no `ended`, so this
-    // only runs for an end the page did not ask for.
-    // A screen is its picture: its sound may come from the program, which goes on.
-    const lives = () => (kind === 'screen' ? stream.getVideoTracks() : stream.getTracks())
-    const ended = () => {
-      if (localStreams.has(stream) && !lives().some((t) => t.readyState === 'live')) unpublish(stream)
-    }
-    for (const t of stream.getTracks()) t.addEventListener('ended', ended)
-    ended()
+    for (const t of stream.getTracks()) endsWith(stream, t)
     if (!localStreams.has(stream)) return // it ended while the sessions were being offered it
     notifyStage()
     syncMediaButtons()
     if (!targets.length) sys(tr('Started locally. Pair a device or share a code to stream it.'))
     else if (!only.length && sessions.has('nearby')) sys(tr('Only your devices and this room get it, not people nearby.'))
     if (kind !== 'screen' && stream.getAudioTracks().length) void offerWriting(stream)
+  }
+
+  /** The browser ends a source on its own: the "Stop sharing" bar, the OS sharing indicator, an
+   *  unplugged camera. None of those pass through the stop controls, and a source left published there
+   *  stays tiled and guarded here, and is re-offered as a dead track to every peer that joins later.
+   *  track.stop() fires no `ended`, so this only runs for an end the page did not ask for. */
+  function endsWith(stream: MediaStream, track: MediaStreamTrack): void {
+    const ended = () => {
+      // A screen is its picture: its sound may come from the program, which goes on.
+      const lives = localStreams.get(stream)?.kind === 'screen' ? stream.getVideoTracks() : stream.getTracks()
+      if (!localStreams.has(stream) || lives.some((t) => t.readyState === 'live')) return
+      if (localStreams.get(stream)?.kind === 'mic') toast(tr('Your microphone closed, so nobody hears you. Press the microphone to use another one.'), 8000)
+      unpublish(stream)
+    }
+    track.addEventListener('ended', ended)
+    ended()
   }
 
   // ---------- mouse and keyboard of a shared screen (ARCHITECTURE 5.8) ----------
@@ -4343,14 +4356,48 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     pcSound?.share?.sync()
   }
   document.addEventListener('volumechange', syncVoices, true)
-  function swapSound(stream: MediaStream, next: MediaStreamTrack): void {
-    const old = stream.getAudioTracks()[0]
+  /** Puts a track in the place of the one of its kind, for the viewers too: nothing ends for them. */
+  function swapTrack(stream: MediaStream, next: MediaStreamTrack): void {
+    const old = stream.getTracks().find((t) => t.kind === next.kind)
     if (old === next || !localStreams.has(stream)) return
     if (old) stream.removeTrack(old)
     stream.addTrack(next)
-    applySound(stream)
-    for (const s of mediaTiers()) s.swapSound(stream, old, next)
+    if (next.kind === 'audio') applySound(stream)
+    for (const s of mediaTiers()) s.swapTrack(stream, old, next)
     relabelTiles()
+  }
+  /** Another screen, window or tab in the place of a shared one. The browser asks which, and until it is
+   *  answered the viewers go on with the old one. */
+  async function changeScreen(stream: MediaStream): Promise<void> {
+    let next: MediaStream
+    try {
+      next = await captureScreen()
+    } catch (e) {
+      return toast((e as DOMException).name === 'NotAllowedError' ? tr('Nothing changed. The same screen is still shared.') : mediaErrorText('screen', ''))
+    }
+    const [was] = stream.getVideoTracks()
+    const [picture] = next.getVideoTracks()
+    if (!localStreams.has(stream)) return next.getTracks().forEach((t) => t.stop())
+    setShareMode(picture, shareMode(was))
+    endsWith(stream, picture)
+    swapTrack(stream, picture)
+    was.stop()
+    const [heard] = next.getAudioTracks()
+    if (pcSound?.stream === stream) {
+      pcSound.own?.stop()
+      pcSound.own = heard // taken once the program's sound ends
+    } else {
+      // One that ended keeps the place of the next.
+      liveSound(stream)?.stop()
+      if (heard) swapTrack(stream, heard)
+    }
+    if (heard) endsWith(stream, heard)
+    noteUse('screen/change')
+    describeScreens()
+    void watchOwnScreen()
+    offerPcSound()
+    syncControls()
+    syncMediaButtons()
   }
   /** Takes the program's sound for a share, in the place of what the browser captured. */
   async function startPcSound(stream: MediaStream, pressed = false): Promise<void> {
@@ -4369,7 +4416,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       code,
       relayOnly,
       own: mine.own,
-      swap: (track) => swapSound(stream, track),
+      swap: (track) => swapTrack(stream, track),
       voices: playsVoices,
       useOwn: () => {
         Object.assign(state, { by: 'browser', asked: true, muted: undefined })
@@ -4397,7 +4444,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (!was) return
     pcSound = null
     was.share?.close()
-    if (back && was.own) swapSound(was.stream, was.own)
+    if (back && was.own) swapTrack(was.stream, was.own)
     else was.own?.stop()
   }
   /** Starts it by itself for a whole screen shared with its sound, and ends it with that. */
@@ -4575,13 +4622,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   const screenBtn = button(screenLabel(), () => toggleScreen(screenBtn), 'ghost tool-pin screen-share', screenTitle())
   screenBtn.dataset.tool = SCREEN_ENTRY
-  // Beside it while a screen is live: adding a second share was only reachable through an
-  // unlabelled composer button that an expanded stage hides.
-  const screenAddBtn = button(
-    [icon(Plus), el('span', { class: 'lbl', text: tr('Add screen') })],
-    () => void startMedia('screen'),
-    'ghost screen-add hidden',
-    tr('Share another screen, window or tab alongside the current one'),
+  // Beside it while one screen is live, as most people share one at a time. Of several each has its own in
+  // the bar under it.
+  const screenChangeBtn = button(
+    [icon(Replace), el('span', { class: 'lbl', text: tr('Change screen') })],
+    () => (direct?.shows()?.has('screen') ? direct.changeScreen() : void changeScreen(localScreens()[0])),
+    'ghost screen-change hidden',
+    CHANGE_TITLE,
   )
   const stageAddBtn = button(tr('Add screen'), () => void startMedia('screen'), 'ghost small stage-add hidden', tr('Share another screen, window or tab alongside the current one'))
   tilesHead.insertBefore(stageAddBtn, tilesHead.querySelector('.row.tight'))
@@ -4598,10 +4645,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     screenBtn.setAttribute('aria-pressed', String(pressed))
     screenBtn.classList.toggle('on', pressed)
-    screenAddBtn.classList.toggle('hidden', !on || !screenBtn.isConnected)
+    const one = localScreens().length + (direct?.shows()?.has('screen') ? 1 : 0) === 1 && !madeByTool.has(localScreens()[0])
+    screenChangeBtn.classList.toggle('hidden', !one || !screenBtn.isConnected)
     stageAddBtn.classList.toggle('hidden', !on || !screenCapture || !!stageView)
-    if (screenBtn.isConnected && screenAddBtn.parentElement !== screenBtn.parentElement) screenBtn.after(screenAddBtn)
-    if (!screenBtn.isConnected) screenAddBtn.remove()
+    if (screenBtn.isConnected && screenChangeBtn.parentElement !== screenBtn.parentElement) screenBtn.after(screenChangeBtn)
+    if (!screenBtn.isConnected) screenChangeBtn.remove()
   }
 
   // Connect as a launcher entry, for the same reason: it opens a dialog rather than a card,

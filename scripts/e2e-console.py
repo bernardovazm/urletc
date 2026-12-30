@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from playwright.sync_api import sync_playwright
 
@@ -10546,6 +10547,73 @@ with sync_playwright() as p:
     check('code: on a phone nothing in the bar is pushed out', wpg.evaluate('document.documentElement.scrollWidth <= innerWidth'))
     check('no page error with any of it', not werr, '; '.join(werr)[:300])
     wctx.close()
+
+    # --- what a link shows of itself ---
+    # The sites are stubs. What the page may load from them is the policy of the build.
+    lkctx = browser.new_context()
+    lk_asked = []
+    LK_GIF = base64.b64decode('R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=')
+    def lk_site(route):
+        url = route.request.url
+        lk_asked.append(url)
+        if 'oembed' not in url:
+            return route.fulfill(status=404) if 'gone' in url else route.fulfill(content_type='image/gif', body=LK_GIF)
+        about = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)['url'][0]
+        if about.endswith('404'):
+            return route.fulfill(status=404, headers={'access-control-allow-origin': '*'}, body='no')
+        body = {'title': 'A video <b>bold</b>', 'author_name': 'Some channel'} if 'youtube' in url else {'title': 'A song', 'thumbnail_url': 'https://i.scdn.co/image/ab12'} if 'spotify' in url else {'author_name': 'Some One', 'html': '<blockquote><p lang="en">Two &amp; <a href="https://t.co/x">three</a><br>lines<img src=x onerror=alert(1)></p>&mdash; Some One</blockquote>'}
+        route.fulfill(json=body, headers={'access-control-allow-origin': '*'})
+    for x in ('https://www.youtube.com/**', 'https://publish.x.com/**', 'https://open.spotify.com/**', 'https://i.ytimg.com/**', 'https://i.scdn.co/**', 'https://i.imgur.com/**', 'https://i.giphy.com/**', 'https://static-cdn.jtvnw.net/**', 'https://example.com/**'):
+        lkctx.route(x, lk_site)
+    lkpg = lkctx.new_page()
+    lk_err = []
+    lkpg.on('pageerror', lambda e: lk_err.append(str(e)))
+    lkpg.on('console', lambda m: lk_err.append(m.text) if 'Content Security Policy' in m.text else None)
+    lkpg.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
+    lkpg.wait_for_selector('.composer', timeout=30000)
+    lkpg.evaluate("window.dispatchEvent(new CustomEvent('wt:nearby', { detail: false }))")
+    def lk_say(text):
+        lkpg.fill('.composer textarea', text)
+        lkpg.press('.composer textarea', 'Enter')
+        return lkpg.locator('.feed-item .msg', has_text=text.split()[0]).last
+    lk_said = lambda m: m.locator('.link-look.told')
+    m = lk_say('one https://youtu.be/jNQXAC9IVRw')
+    check('links: a video shows its title, who made it and its picture', bool(poll_page(lkpg, lambda: lk_said(m).count() == 1, 10)) and lk_said(m).locator('strong').inner_text() == 'A video <b>bold</b>' and 'YouTube · Some channel' in lk_said(m).inner_text()
+          and bool(poll_page(lkpg, lambda: lk_said(m).locator('img').evaluate('(i) => i.naturalWidth') == 1, 5)), str((m.inner_text(), lk_asked)))
+    lk_said(m).click()
+    check('links: it asks before it opens, as the link does', bool(poll_page(lkpg, lambda: lkpg.locator('.link-ask').count() == 1, 5)) and 'youtu.be' in lkpg.locator('.link-ask').inner_text())
+    lkpg.keyboard.press('Escape')
+    m = lk_say('two https://x.com/some_one/status/20')
+    check('links: a post says what is written in it, as text', bool(poll_page(lkpg, lambda: lk_said(m).count() == 1, 10)) and lk_said(m).locator('.link-look-text').inner_text() == 'Two & three\nlines' and lk_said(m).locator('img').count() == 0, m.inner_text())
+    m = lk_say('three https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT and https://www.twitch.tv/some_channel')
+    check('links: a song and a channel, each its own', bool(poll_page(lkpg, lambda: lk_said(m).count() == 2, 10)) and 'A song' in m.inner_text() and 'some_channel (Twitch)' in m.inner_text(), m.inner_text())
+    m = lk_say('four https://i.imgur.com/e2e.gif')
+    check('links: a picture is shown', bool(poll_page(lkpg, lambda: m.locator('.link-pic:not(.waits) img').count() == 1, 10)), m.inner_html()[-300:])
+    m.locator('.link-pic img').click()
+    check('links: and larger at a press', bool(poll_page(lkpg, lambda: lkpg.locator('.lightbox').count() == 1, 3)))
+    lkpg.keyboard.press('Escape')
+    m = lk_say('five https://i.imgur.com/gone.gif https://youtu.be/xxxxxxxx404 https://example.com/x.gif')
+    lkpg.wait_for_timeout(2500)
+    check('links: one that is gone leaves nothing behind, and no other site is asked', m.locator('.link-pic, .link-look').count() == 0 and not any('example.com' in x for x in lk_asked), str((m.inner_text(), lk_asked)))
+    n_asked = len(lk_asked)
+    m = lk_say('six https://www.youtube.com/watch?v=jNQXAC9IVRw&t=9')
+    check('links: the same one again is not asked about again', bool(poll_page(lkpg, lambda: lk_said(m).count() == 1, 10)) and not any('oembed' in x for x in lk_asked[n_asked:]), str(lk_asked[n_asked:]))
+    for i in range(30):
+        lk_say(f'line{i}')
+    lkpg.locator('.feed').first.evaluate('(f) => (f.scrollTop = 0)')
+    n_asked = len(lk_asked)
+    m = lk_say('seven https://i.imgur.com/below.gif')
+    lkpg.locator('.feed').first.evaluate('(f) => (f.scrollTop = 0)')
+    lkpg.evaluate("location.hash = '#/t/settings'")
+    lkpg.wait_for_selector('.link-previews-chk', timeout=20000)
+    lkpg.locator('.link-previews-chk').uncheck()
+    check('links: turned off in Settings, none is left', bool(poll_page(lkpg, lambda: lkpg.locator('.link-looks').count() == 0, 5)))
+    n_asked = len(lk_asked)
+    m = lk_say('eight https://i.imgur.com/off.gif')
+    lkpg.wait_for_timeout(1500)
+    check('links: and none is loaded', m.locator('.link-looks').count() == 0 and len(lk_asked) == n_asked, str(lk_asked[n_asked:]))
+    check('links: no page error, and nothing the policy of the page refused', not lk_err, '; '.join(lk_err)[:400])
+    lkctx.close()
 
     # --- clipboard: the app opens on the Clipboard tool, and keeps it current ---
     # Driven with real clipboard content through the real boot path rather than by mounting

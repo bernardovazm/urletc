@@ -2363,6 +2363,14 @@ tool, game or history. There is one message box and one feed, for whoever is con
   one. A site can be let through from there, per host, unless something speaks against the address or
   it is urletc itself; Settings lists those sites and takes them back. Links printed in a terminal
   ask the same way.
+- **What a link leads to** shows under the message (`src/shell/previews.ts`, `link-previews` in
+  Settings, on): the title of a YouTube video, the words of a post on X, a song on Spotify, the picture
+  of a live Twitch channel, and pictures of GIPHY, Tenor, Imgur and Discord as pictures, three for a
+  message. The reader's browser asks those sites itself, without cookies or a referrer, once the message
+  is in view; other links show nothing. A page cannot read other sites (CORS), a server of ours would
+  learn what people send each other, and loading a picture from any address would tell the sender's own
+  server when and from where it was read. What the sites say is drawn as text. The links of somebody
+  whose pictures are covered (below) wait for the same press, and nothing is asked with the rooms off.
 - **Finding things:** an empty feed offers Share my screen, Join with a code and See the tools;
   on a phone (`pointer: coarse`) joining comes first and sharing is left to the message box's
   button. Above them stand this device's name and the room's code, changed by typing over them;
@@ -3084,10 +3092,13 @@ copy in this document drifts out of date, which is what happened to the previous
   HTTP fetch: one loop per tool, only while the tab is visible and online, backing off to 15
   minutes on failure, and never mounted in stage view. e2e checks that `vite.config.ts` and
   `vercel.json` carry the same policy and that every manifest `net` origin is in it.
-- `frame-src` has the players of Watch together (4.7) and nothing else besides this origin. They run
-  in `credentialless` frames, apart from the page and from the cookies of their sites. For the chat
-  of a Twitch channel `connect-src` has its chat server and `img-src` the folder of its emotes, the
-  only pictures the page takes from another site.
+- `frame-src` has the players of Watch together and Kick's chat page (4.7) and nothing else besides this
+  origin. They run in `credentialless` frames, apart from the page and from the cookies of their sites.
+  For the chat of a Twitch channel `connect-src` has its chat server and `img-src` the folder of its
+  emotes.
+- `img-src` and `connect-src` name the sites links show something of (6), each of which only its own
+  operator can read the log of. Any other host stays out, `https:` as a whole above all: a picture
+  address is a way to send something out of the page.
 - No `Permissions-Policy` header is sent, so geolocation keeps its default allowlist of
   `self`: the app may ask, and does so only from Weather's "Use my location" click, while
   the null-origin Workshop frames cannot, because a cross-origin frame needs an `allow`

@@ -1628,6 +1628,89 @@ iframe.watch-chat {
   flex: 1 1 12rem;
   overflow-wrap: anywhere;
 }
+/* What the links of a message show. */
+.link-looks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  width: 100%;
+  margin-top: 0.2rem;
+}
+.msg.me .link-looks {
+  align-items: flex-end;
+}
+.link-look {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: min(26rem, 88%);
+  min-height: 4.75rem;
+  padding: 0.5rem 0.75rem 0.5rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.85rem;
+  text-decoration: none;
+}
+.link-look:not(:has(img)) {
+  padding-left: 0.75rem;
+}
+@media (hover: hover) {
+  .link-look:hover {
+    background: var(--surface-2);
+  }
+}
+.link-look > img {
+  flex: none;
+  width: 6.5rem;
+  height: 3.66rem;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.link-look-words {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+.link-look-site {
+  overflow: hidden;
+  color: var(--fg-mute);
+  font-size: 0.74rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link-look strong {
+  display: -webkit-box;
+  overflow: hidden;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.link-look-text {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+}
+.link-pic {
+  max-width: min(20rem, 88%);
+}
+.link-pic.waits {
+  width: 12rem;
+  height: 8rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.link-pic.waits > img {
+  visibility: hidden;
+}
 .clip-history-head button.armed {
   color: var(--bg);
   background: var(--danger);

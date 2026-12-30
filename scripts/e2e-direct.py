@@ -392,6 +392,14 @@ def messages(browser):
     check("a stranger's file waits for a yes", poll(lambda: yes.count() == 1, 30, ana) and got(ana, 'odd.bin').locator('a').count() == 0, notes(ana))
     yes.click()
     check('then it comes', poll(lambda: got(ana, 'odd.bin').locator('a[download]').count() == 1, 40, ana), notes(ana))
+    # A link of somebody new shows nothing by itself either, and its site is not asked.
+    asked = []
+    ana.context.route('https://i.imgur.com/**', lambda r: (asked.append(r.request.url), r.fulfill(content_type='image/png', body=DOT)))
+    write(cid, 'see https://i.imgur.com/e2e.png')
+    hides = cards(ana, 'see https').locator('.pic-cover')
+    check('what a link of somebody new leads to waits for a yes too', poll(lambda: hides.count() == 1, 20, ana) and not asked, str((notes(ana)[-300:], asked)))
+    hides.locator('button', has_text='Show').click()
+    check('and is then loaded', poll(lambda: cards(ana, 'see https').locator('.link-pic:not(.waits) img').count() == 1, 10, ana) and len(asked) == 1, str(asked))
     attach(cid, 'no.bin')
     cid.locator('.composer button.primary').click()
     no = got(ana, 'no.bin').locator('button', has_text='Decline')

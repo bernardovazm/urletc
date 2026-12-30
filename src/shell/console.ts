@@ -151,6 +151,7 @@ import { isStaleChunk, staleToolNotice, toolToReopen } from './stale-tool'
 import { button, copyText, el, openModal, setLabel, toast, waitingText, type Label } from './ui'
 import { trackKeyboardInset } from './kb-inset'
 import { linked } from './links'
+import { previewsFor, setPreviews } from './previews'
 import { followWidth } from './width'
 import { addCode, chooseHidden, codesHidden, followChoice, textOf } from './codes'
 import { readSites } from './open-link'
@@ -307,6 +308,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // person: whose pictures were shown is kept.
   let coverPictures = (await getItem<boolean>('cover-pictures')) ?? true
   const letFrom = new Set((await getItem<string[]>('let-from')) ?? [])
+  let linkPreviews = (await getItem<boolean>('link-previews')) ?? true
   // This device's TURN relay, as Settings stored it (the normalized list, never the raw
   // paste). Handed to the engine when it loads; null falls back to the deployment's relay.
   let turnServers = (await getItem<RTCIceServer[]>('turn-servers')) ?? null
@@ -688,6 +690,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     change()
     if (follow) feed.scrollTop = feed.scrollHeight
   }
+  setPreviews({ off: () => offline, keepEnd: keepBottom })
   // A feed image is a preview capped at 300px; pressing it shows the image at full size
   // over the page. Escape, a press anywhere or the close button puts it away.
   const LIGHTBOX_MAX = 4096 // longest side of the full-size view, in canvas pixels
@@ -887,7 +890,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  before the write: Safari allows clipboard writes only while the click is being handled,
    *  so the PNG, ready a task later, goes in as a promise the item resolves itself. */
   const copyCard = (node: HTMLElement): void => {
-    const img = node.querySelector<HTMLImageElement>('img.preview')
+    const img = node.querySelector<HTMLImageElement>('img.preview:not(.link-pic *)')
     const text = cardText(node)
     // What is private stays off the clipboard's own card, which reads it as this page gets the focus.
     if ('private' in node.dataset) return text ? void copyText(text, directHost.copy) : toast(tr('Nothing to copy'))
@@ -2019,7 +2022,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       'data-tier': tier || null,
       'data-asked': askedBy(m, tier),
     })
-    node.append(...sayingOf(node, m, via ? `${saidBy(m)} · ${via}` : saidBy(m)))
+    const cover = (make: () => HTMLElement) => coveredPicture(m.mine ? null : m.peerId, m.name, make)
+    node.append(...sayingOf(node, m, via ? `${saidBy(m)} · ${via}` : saidBy(m), undefined, linkPreviews ? cover : undefined))
     return node
   }
   /** Whose AI chat a message is from, '' for this browser's, and null for any other message. */
@@ -2028,10 +2032,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const saidBy = (m: Pick<ChatMessage, 'name' | 'by' | 'to'>): string =>
     m.by ? tr('{ai}, asked by {name}', { ai: m.by, name: m.name }) : m.to ? tr('{name}, to {ai}', { name: m.name, ai: m.to }) : m.name
   /** What message `node` says under `who`. An AI's answer keeps its lists and code, and folds. */
-  const sayingOf = (node: HTMLElement, m: Pick<ChatMessage, 'text' | 'by'>, who: string, when?: Node): HTMLElement[] => {
+  const sayingOf = (node: HTMLElement, m: Pick<ChatMessage, 'text' | 'by'>, who: string, when?: Node, cover?: (make: () => HTMLElement) => HTMLElement): HTMLElement[] => {
     const head = [el('span', { class: 'said-by', text: who }), ...(when ? [when] : [])]
     const bubble = el('div', { class: 'bubble' }, linked(m.text))
-    if (!m.by) return [el('div', { class: 'who' }, head), bubble]
+    if (!m.by) return [el('div', { class: 'who' }, head), bubble, ...(cover ? previewsFor(m.text, cover) : [])]
     cardTexts.set(node, () => m.text)
     const first = el('span', { class: 'ai-first' })
     // Plain text stands in for it until this is here, or where a newer deploy took it away.
@@ -3732,6 +3736,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     covered: (from) => !!needsCover(from.peerId),
     uncover: (from) => void shownFrom.add(needsCover(from.peerId) ?? from.key),
     screenShared: () => watched(),
+    previews: () => linkPreviews,
     picture: (key, who, make) => {
       const here = mergedPeers().find((x) => x.peer.pubKeyHex === key)
       const from = here ? pictureKey(here.peer.peerId) : coverPictures && !verified.has(key) && !letFrom.has(key) ? key : null
@@ -8527,6 +8532,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   window.addEventListener('wt:cover-pictures', (e) => {
     coverPictures = !!(e as CustomEvent).detail
     showPictures()
+  })
+  window.addEventListener('wt:link-previews', (e) => {
+    linkPreviews = !!(e as CustomEvent).detail
+    if (!linkPreviews) for (const x of feedInner.querySelectorAll('.link-looks')) x.remove()
   })
   window.addEventListener('wt:cover-video', (e) => {
     coverVideo = !!(e as CustomEvent).detail

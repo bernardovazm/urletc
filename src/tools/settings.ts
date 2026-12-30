@@ -204,6 +204,12 @@ const tool: ToolModule = {
         void setItem('cover-pictures', cpChk.checked)
         window.dispatchEvent(new CustomEvent('wt:cover-pictures', { detail: cpChk.checked }))
       })
+      const lpChk = el('input', { type: 'checkbox', class: 'link-previews-chk' }) as HTMLInputElement
+      lpChk.checked = (await getItem<boolean>('link-previews')) ?? true
+      lpChk.addEventListener('change', () => {
+        void setItem('link-previews', lpChk.checked)
+        window.dispatchEvent(new CustomEvent('wt:link-previews', { detail: lpChk.checked }))
+      })
       const woChk = el('input', { type: 'checkbox', class: 'watch-opens-chk' }) as HTMLInputElement
       woChk.checked = (await getItem<boolean>('watch-opens')) ?? true
       woChk.addEventListener('change', () => {
@@ -397,6 +403,12 @@ const tool: ToolModule = {
           el('span', { text: t('Open what others start in Watch together by itself. Each browser loads it from YouTube, Twitch or Kick.') }),
         ]),
         el('label', { class: 'row small' }, [cpChk, el('span', { text: t('Hide the first picture of anyone new until I press Show.') })]),
+        el('label', { class: 'row small' }, [
+          lpChk,
+          el('span', {
+            text: t('Show what links to YouTube, X, Spotify and Twitch lead to, and pictures from GIPHY, Tenor, Imgur and Discord. This browser loads them from there.'),
+          }),
+        ]),
         lkBox,
         el('div', { class: 'group-label', text: t('Private messages') }),
         el('label', { class: 'row small' }, [

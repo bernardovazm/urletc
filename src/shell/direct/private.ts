@@ -9,6 +9,7 @@ import { noteUse } from '../../core/report'
 import type { DirectSignal, FileOffer, ReceivedFile } from '../../p2p/session'
 import { icon } from '../icons'
 import { linked } from '../links'
+import { previewsFor } from '../previews'
 import { button, el, setLabel, toast, waitingText } from '../ui'
 import type { Line } from './call'
 import { lasted, mountCalling, type Shown } from './calling'
@@ -232,8 +233,10 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     ])
     const out: (Node | string)[] = [line]
     if (!n.mine && who.twin(key)) out.push(el('div', { class: 'small direct-twin', text: TWIN() }))
-    if (n.size === undefined) out.push(el('div', { class: 'bubble' }, linked(n.text)))
-    else {
+    if (n.size === undefined) {
+      out.push(el('div', { class: 'bubble' }, linked(n.text)))
+      if (host.previews()) out.push(...previewsFor(n.text, (make) => (n.mine ? make() : host.picture(key, nameOf(key), make))))
+    } else {
       const f = opened.get(n.id)
       if (f?.type.startsWith('image/')) {
         const make = () => {

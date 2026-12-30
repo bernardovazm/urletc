@@ -12,6 +12,7 @@ import { block, blockedPeople, useLetters, usesLetters, type Blocked } from '../
 import { letThrough, readSites } from '../shell/open-link'
 import type { ToolModule } from '../shell/registry'
 import { currentTheme, toggleTheme } from '../shell/theme'
+import { chooseWidth, currentWidth } from '../shell/width'
 import { button, el, toast } from '../shell/ui'
 import { getCloseGuard, releaseCloseGuard, setCloseGuard } from './close-guard'
 
@@ -58,10 +59,20 @@ const tool: ToolModule = {
         setChosenLang(langSel.value as Lang | 'auto')
         location.reload()
       })
+      const widthSel = el('select', { class: 'width-select' }) as HTMLSelectElement
+      widthSel.append(
+        el('option', { value: 'normal', text: t('normal') }),
+        el('option', { value: 'wide', text: t('wide') }),
+        el('option', { value: 'full', text: t('the whole page') }),
+      )
+      widthSel.value = currentWidth()
+      widthSel.addEventListener('change', () => chooseWidth(widthSel.value))
       container.append(
         el('div', { class: 'group-label', text: t('Appearance') }),
         el('label', { class: 'row small' }, [el('span', { text: t('Theme:') }), themeSel]),
         el('label', { class: 'row small' }, [el('span', { text: t('Language:') }), langSel]),
+        // A narrow page has one width.
+        ...(matchMedia('(min-width: 900px)').matches ? [el('label', { class: 'row small' }, [el('span', { text: t('Width of the messages:') }), widthSel])] : []),
       )
 
       const mode = await getStoreMode()

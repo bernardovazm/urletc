@@ -168,5 +168,9 @@
   "This browser sends:": "Este navegador envía:",
   "A report helps fix urletc: its version, the browser, the features used, the kinds of error, and how connections and shared pictures perform. That urletc was opened is a count, with the kind of link and whether it is the first time that day, and nothing else about you or this browser. Never messages, names, files, links or room codes. Only the people who maintain urletc can open them.": "Un informe ayuda a corregir urletc: su versión, el navegador, las funciones usadas, los tipos de error y cómo van las conexiones y las imágenes compartidas. Que se abrió urletc es un recuento, con el tipo de enlace y si es la primera vez ese día, y nada más sobre ti ni este navegador. Nunca mensajes, nombres, archivos, enlaces ni códigos de sala. Solo quienes mantienen urletc pueden abrirlos.",
   "Hide video from people outside my own devices until I press Show, so a stranger who joins from a room link seen on a stream stays off my stage. Add ?private to a room link to skip this in that room.": "Ocultar el video de personas que no sean mis propios dispositivos hasta que presione Mostrar, para que un extraño que se una desde un enlace de sala visto en una transmisión no aparezca en mi escena. Agrega ?private a un enlace de sala para omitir esto en esa sala.",
-  "Open what others start in Watch together by itself. Each browser loads it from YouTube, Twitch or Kick.": "Abrir solo lo que otros empiezan en \"Ver juntos\". Cada navegador lo carga de YouTube, Twitch o Kick."
+  "Open what others start in Watch together by itself. Each browser loads it from YouTube, Twitch or Kick.": "Abrir solo lo que otros empiezan en \"Ver juntos\". Cada navegador lo carga de YouTube, Twitch o Kick.",
+  "the whole page": "toda la página",
+  "Width of the messages:": "Ancho de los mensajes:",
+  "normal": "normal",
+  "wide": "amplio"
 }

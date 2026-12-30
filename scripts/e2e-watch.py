@@ -503,10 +503,14 @@ def fit(browser):
         check(f'{n} at once are all in sight', poll(lambda: inside(n), 8, me), str(([me.locator('.watch-tile').nth(i).bounding_box() for i in range(n)], box('.feed'))))
     act(me, 'Load the player again').click()
     check('a player that died is loaded again, alone', poll(lambda: sum('some_channel' in u for u in me.loads) == 2, 5, me) and len(me.loads) == 5 and len(refs(me)) == 4, str(me.loads))
-    by_hand(me, True, 500)
+    # Between the old frame and the new one there is none.
+    of_second = lambda js: next((f.evaluate(f"typeof on === 'undefined' ? null : {js}") for f in me.frames if 'abcdefghij2' in f.url), None)
+    there = lambda: of_second('now()') or -99
+    # Until it plays, the page takes it to be where it was told to start.
+    check('a video plays before it is skipped', poll(lambda: of_second('on'), 10, me))
+    of_second('set(true, 500)')
     me.wait_for_timeout(1000)
     me.locator('.watch-tile').nth(1).locator('button[title="Load the player again"]').click()
-    there = lambda: next((f.evaluate("typeof on === 'undefined' ? -99 : now()") for f in me.frames if 'abcdefghij2' in f.url), -99)
     check('and a video goes on where it was', poll(lambda: 495 < there() < 520, 10, me), str(there()))
     me.set_viewport_size({'width': 390, 'height': 800})
     check('on a phone there is no larger one', poll(lambda: not larger.first.is_visible(), 5, me))

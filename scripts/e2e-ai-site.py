@@ -450,6 +450,11 @@ with sync_playwright() as p:
         '', channel='chromium', headless=True, locale='en-US', service_workers='block', viewport={'width': 1280, 'height': 860},
         args=[f'--disable-extensions-except={EXT}', f'--load-extension={EXT}', *MAPPED])
     ctx.add_init_script(HIDDEN)
+    # Devices of a suite that runs beside this one are near, and one that comes or goes is a changed page to tell the chat of.
+    ctx.add_init_script("""if (location.origin === '%s') {
+  const t = setInterval(() => window.dispatchEvent(new CustomEvent('wt:nearby', { detail: false })), 50)
+  setTimeout(() => clearInterval(t), 8000)
+}""" % APP)
 
     def app(route):
         r = ctx.request.get(BASE + route.request.url[len(APP):])

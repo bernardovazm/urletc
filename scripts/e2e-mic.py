@@ -7,7 +7,8 @@ it is played.
 
 Asserted: voice isolation is what a computer starts with, keeps the voice and takes the noise out of
 the pauses; each choice is heard at once on the same stream; the browser is asked for its own
-processing only where it is the one to do it; mute, volume, stop and an unplugged microphone; the
+processing only where it is the one to do it; mute, volume, stop and an unplugged microphone; muted
+for some seconds or with rooms off, the device is let go; the
 choice outlives a reload; without the model the browser's own reduction takes over and the page says
 so; two presses open one; the device check records what the others would get; a phone starts with its own
 processing and can have the other, with a camera that was off staying off; a microphone is sent
@@ -140,6 +141,15 @@ with sync_playwright() as p:
     check('muted: nothing is heard', hears(2000)['loud'] < -90)
     toggle.click()
     check('and again it is', poll(lambda: hears(5000)['loud'] > -36, 20, ana))
+    stream, n = hears(300)['id'], me.evaluate('window.__asked.length')
+    toggle.click()
+    check('muted for some seconds, the microphone is let go', poll(lambda: me.evaluate(LIVE) == 0, 8, me) and toggle.is_visible(), str(me.evaluate(LIVE)))
+    check('and nothing asks to write what it hears', me.locator('.mic-writes').count() == 0)
+    toggle.click()
+    check('and taken again after that, as it was, on the same stream', poll(lambda: hears(5000)['loud'] > -36, 20, ana) and hears(300)['id'] == stream and me.evaluate('window.__asked.length') == n + 1 and me.evaluate(LIVE) == 1 and asked().get('noiseSuppression') is False, str((hears(300), me.evaluate('window.__asked.length'), n)))
+    toggle.click(), toggle.click()
+    me.wait_for_timeout(4000)
+    check('two quick presses leave it open', me.evaluate(LIVE) == 1 and me.evaluate('window.__asked.length') == n + 1)
     me.locator('.composer .bar button[title^="Stop sharing"]').click()
     check('stopped, the microphone is closed', poll(lambda: me.evaluate(LIVE) == 0, 3, me), str(me.evaluate(LIVE)))
     check('and the other side has none', poll(lambda: hears(100) is None, 15, ana))
@@ -217,10 +227,21 @@ with sync_playwright() as p:
     start(phone)
     check('a phone starts with its own processing', poll(lambda: (asked(phone) or {}).get('noiseSuppression') is True, 10, phone), str(asked(phone)))
     check('and is heard', poll(lambda: (hears(5000) or {'loud': -99})['loud'] > -36, CONNECT, ana))
+    phone.locator('.composer .bar button[title="Mute your microphone"]').click()
+    check('muted there, it is let go too', poll(lambda: phone.evaluate(LIVE) == 0, 8, phone), str(phone.evaluate(LIVE)))
+    phone.locator('.composer .bar button[title="Unmute your microphone"]').click()
+    check('and taken again', poll(lambda: phone.evaluate(LIVE) == 1, 8, phone) and poll(lambda: (hears(5000) or {'loud': -99})['loud'] > -36, 30, ana), str((phone.evaluate(LIVE), hears(300))))
     phone.evaluate("location.hash = '#/t/settings'")
     phone.locator('.mic-settings input[value=voice]').check()
     check('and can have voice isolation while it is live', poll(lambda: asked(phone).get('noiseSuppression') is False, 10, phone) and poll(lambda: (hears() or {}).get('quiet', 0) < -62, 40, ana), str((asked(phone), hears())))
     check('with one microphone open', phone.evaluate(LIVE) == 1)
+    phone.evaluate("location.hash = ''")
+    if not phone.locator('.sidebar').is_visible():
+        phone.locator('.topbar button.roster-toggle').click()
+    # The first press asks, since something is live.
+    phone.locator('.sidebar button.offline-toggle').click()
+    phone.locator('.sidebar button.offline-toggle').click()
+    check('rooms off, it is closed', poll(lambda: phone.evaluate(LIVE) == 0, 8, phone) and poll(lambda: 'What you were sharing has ended.' in phone.locator('.feed').first.inner_text(), 10, phone), str(phone.evaluate(LIVE)))
     ctx.close()
 
     # --- what happens while one opens, with nobody else there ---

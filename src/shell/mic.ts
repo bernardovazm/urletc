@@ -120,8 +120,12 @@ export interface MicLine {
   label: string
   /** What takes the noise out now. */
   noise(): MicNoise
+  /** Muted for a moment, the device is let go, so that the browser stops saying it is in use, and taken
+   *  again when it is not. */
   mute(on: boolean): void
 }
+/** A cough does not close it: it takes some tenths of a second to come back. */
+const LET_GO_MS = 3_000
 
 /** Rejects as getUserMedia does. */
 export async function openMic(opts: MicOptions = {}): Promise<MicLine> {
@@ -212,7 +216,15 @@ export async function openMic(opts: MicOptions = {}): Promise<MicLine> {
     }
     mic.addEventListener('ended', over)
     markRaw(mic, noise() === 'off')
-    return { stream: new MediaStream([mic, ...picture]), label: mic.label, noise, mute: () => {} }
+    let idle = 0
+    const mute = (on: boolean) => {
+      clearTimeout(idle)
+      // What goes out is the device itself here, so another one takes its place. With a camera beside it
+      // that would close the camera too.
+      if (on && opts.onStale && !picture.length) idle = window.setTimeout(() => mic.stop(), LET_GO_MS)
+      else if (!on && mic.readyState === 'ended') opts.onStale?.()
+    }
+    return { stream: new MediaStream([mic, ...picture]), label: mic.label, noise, mute }
   }
 
   async function graph(): Promise<MicLine | null> {
@@ -240,11 +252,14 @@ export async function openMic(opts: MicOptions = {}): Promise<MicLine> {
       let joined: AudioNode | null = null
       let voice: AudioWorkletNode | null = null
       let muted = false
+      let idle = 0
+      let away = false // let go while it is muted
 
       const stopTrack = track.stop.bind(track)
       const close = (byBrowser: boolean) => {
         if (closed) return
         closed = true
+        clearTimeout(idle)
         voice?.port.postMessage({ over: true })
         mic?.stop()
         stopTrack()
@@ -304,7 +319,12 @@ export async function openMic(opts: MicOptions = {}): Promise<MicLine> {
        *  and Chromium goes on with the old one while the old track lives, so that one is closed
        *  first: a gap of some milliseconds. */
       const settle = async (): Promise<void> => {
-        if (closed) return
+        if (closed || (away && muted)) return
+        if (away) {
+          away = false
+          opened = '' // to be captured again
+          await within(engine.resume(), START_WAIT)
+        }
         if (wanted().noise === 'voice' && !without && !bytes) {
           bytes = await within(loadVoice(), MODEL_WAIT)
           if (bytes) why = ''
@@ -325,6 +345,14 @@ export async function openMic(opts: MicOptions = {}): Promise<MicLine> {
         join()
         tellTrouble()
       }
+      const letGo = async (): Promise<void> => {
+        if (closed || away || !muted) return
+        away = true
+        mic?.stop()
+        source?.disconnect()
+        source = joined = null
+        await engine.suspend()
+      }
       const follow = (): Promise<void> => (queue = queue.then(settle).catch(() => close(true)))
       apply = () => void follow()
       if (mic?.readyState !== 'live') opened = '' // unplugged meanwhile: settle opens what is there
@@ -335,7 +363,7 @@ export async function openMic(opts: MicOptions = {}): Promise<MicLine> {
       given = true
       // A phone call or the system takes the sound engine away and may not give it back unasked.
       engine.addEventListener('statechange', () => {
-        if (!closed && engine.state !== 'running') void engine.resume().catch(() => {})
+        if (!closed && !away && engine.state !== 'running') void engine.resume().catch(() => {})
       })
       return {
         stream: new MediaStream([track, ...picture]),
@@ -344,6 +372,9 @@ export async function openMic(opts: MicOptions = {}): Promise<MicLine> {
         mute(on) {
           muted = on
           voice?.port.postMessage({ muted: muted || noise() !== 'voice' })
+          clearTimeout(idle)
+          if (on) idle = window.setTimeout(() => (queue = queue.then(letGo).catch(() => {})), LET_GO_MS)
+          else if (away) void follow()
         },
       }
     } catch (e) {

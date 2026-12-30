@@ -2133,6 +2133,10 @@ heard at once on the stream that is out, with nothing published again.
   their microphones, and a page's sound engine is suspended by a call or a locked screen.
 - **What is sent.** Opus in mono at 64 kbit/s, 128 for Studio, and 32 beside a picture on a link
   under 800 kbit/s (`voiceBits` in `src/p2p/uplink.ts`); Chromium's own choice is 32.
+- **Muted it is let go.** After 3 s muted the device is closed, and the browser's sign that a page uses
+  the microphone goes out; the track that is out stays, silent, so nobody's connection changes. Unmuting
+  opens it again, and says so where the browser no longer gives it. Turning the rooms off ends the
+  microphone and the camera, since nobody can get them.
 - **No push to talk.** A page sees keys only while it is in front, which is not where a game is.
 - `scripts/e2e-mic.py` plays speech over a fan and a keyboard into Chromium's fake microphone and
   measures what the other side plays.

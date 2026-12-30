@@ -4173,6 +4173,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     direct?.redraw()
   }
 
+  let reachSaid = false // who gets what is shared, once for each page
   /** Publish one local source (camera / screen / mic) to the trusted tiers (personal +
    *  code, NEVER nearby), tagging it with {kind,label} metadata and adding a stage tile.
    *  This is the single publish path for both the composer buttons and the Studio tool. */
@@ -4244,7 +4245,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     notifyStage()
     syncMediaButtons()
     if (!targets.length) sys(tr('Started locally. Pair a device or share a code to stream it.'))
-    else if (!only.length && sessions.has('nearby')) sys(tr('Only your devices and this room get it, not people nearby.'))
+    else if (!only.length && sessions.has('nearby') && !reachSaid) {
+      reachSaid = true
+      sys(tr('Only your devices and this room get it, not people nearby.'))
+    }
     if (kind !== 'screen' && stream.getAudioTracks().length) void offerWriting(stream)
   }
 
@@ -4665,9 +4669,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
 
   /** Mute the mic / blank the camera by flipping `track.enabled`, deliberately not by
    *  stopping the track: stopping tears the source down, removes it from every session and
-   *  forces a fresh getUserMedia with a new stream id on resume, so peers watch you
-   *  disappear and come back. Flipping `enabled` keeps the transport and the id; you go
-   *  quiet/black. */
+   *  forces a new stream id on resume, so peers watch you disappear and come back. Flipping
+   *  `enabled` keeps the transport and the id; you go quiet/black. The microphone behind the
+   *  track is let go meanwhile (mic.ts). */
   let turnedOff = new Set<MediaStreamTrack>() // by the last press that turned some off
   function setLocalEnabled(k: 'audio' | 'video', on: boolean): void {
     if (k === 'audio' && on && inPrivate()) return toast(ROOM_MIC_OFF(), 5000)
@@ -4680,7 +4684,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (k === 'audio') {
       const heard = (s: MediaStream) => s.getAudioTracks().some((t) => t.enabled)
       if (captions) captions.handle.setEnabled(heard(captions.stream))
-      for (const [s, line] of micLines) line.mute(!heard(s))
+      if (!on) offOffer()
+      for (const [s, line] of [...micLines]) line.mute(!heard(s))
     }
     syncMediaButtons()
   }
@@ -4694,6 +4699,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     stream.getTracks().forEach((t) => t.stop())
     if (pcSound?.stream === stream) endPcSound(false)
     if (captions?.stream === stream) endCaptions() // its clone would keep the mic open
+    if (stream.getAudioTracks().length && localStreams.get(stream)?.kind !== 'screen') offOffer()
     localStreams.delete(stream)
     micLines.delete(stream)
     void watchOwnScreen()
@@ -8466,6 +8472,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       roomsChannel?.postMessage({ off: on })
     }
     if (on) {
+      // With nobody left to get them, a microphone or a camera that stays open only makes one wonder what for.
+      const shared = stopMedia()
       for (const peerId of [...inboundInvites.keys()]) dismissInvite(peerId)
       await withdrawInvites(() => true)
       // A code switch on its way finishes, or is held, before the rooms are left.
@@ -8479,7 +8487,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       nearbyState = 'off'
       updateCodeChip()
       syncCodeUrl()
-      sys(tr('Rooms off. This device is connected to no one: no paired devices, no nearby, no public list and no code room. Tools keep working.'))
+      sys(
+        [
+          tr('Rooms off. This device is connected to no one: no paired devices, no nearby, no public list and no code room. Tools keep working.'),
+          ...(shared ? [tr('What you were sharing has ended.')] : []),
+        ].join(' '),
+      )
     } else {
       engine?.reconnect()
       direct?.peopleChanged()

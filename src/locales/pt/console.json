@@ -745,6 +745,7 @@
   "Your microphone closed, so nobody hears you. Press the microphone to use another one.": "Seu microfone foi fechado, então ninguém ouve você. Pressione o microfone para usar outro.",
   "Nothing changed. The same screen is still shared.": "Nada mudou. A mesma tela continua compartilhada.",
   "This link also lets people into {names} through urletc. To invite people, use a new code, or make urletc there ask first or require a password.": "Este link também deixa as pessoas entrarem em {names} pelo urletc. Para convidar pessoas, use um código novo, ou faça o urletc de lá perguntar antes ou exigir uma senha.",
+  "What you were sharing has ended.": "O que você estava compartilhando terminou.",
   "Drag to change the width. A double click sets it back": "Arraste para mudar a largura. Um clique duplo volta ao normal",
   "Width of the messages": "Largura das mensagens"
 }

@@ -107,17 +107,22 @@ import { streamed, worked } from './coffee'
 import { createContext } from './context'
 import { addGameHandler } from '../tools/room-handlers'
 import {
+  bringBack,
   cardOpen,
   dropOffers,
   endMine,
   framesPlay,
   hearOffer,
+  isAgain,
+  KEPT,
+  keptOf,
   keyOf,
   MAX_PLAYERS,
   noteClosed,
   offersNow,
   onOffer,
   onPlaying,
+  onRoom,
   playing,
   refusedLately,
   sameVideo,
@@ -228,6 +233,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // given it would show it in its tray.
   const roomSubs = new Set<(code: string | null) => void>()
   const toolCode = () => (codeLabel && !(memberRoom && codeLabel === memberRoom.code) ? codeLabel : null)
+  /** The room this page is in, for what belongs to one room. */
+  const roomPlace = () => (memberRoom && codeLabel === memberRoom.code ? `log:${memberRoom.tag}` : codeLabel)
+  onRoom(roomPlace)
   /** Every code this page was told of, for keeping them out of what goes to a model: the feed still
    *  names rooms left since. */
   const knownCodes = new Set<string>()
@@ -5862,6 +5870,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if (byItself && cardOpen() && !playing.size) return takeOff(card)
     bringIntoView(card) // the feed followed it while it held its title alone
   }
+  /** What was playing here for this room before the page went, unless another tab plays it. */
+  const watchAgain = async () => {
+    const man = registry.get('watch')
+    if (!man || stageView || logView || !navigator.locks) return
+    if (document.hidden) await new Promise<void>((seen) => document.addEventListener('visibilitychange', () => seen(), { once: true }))
+    await navigator.locks.request(KEPT, { ifAvailable: true }, async (free) => {
+      const all = free ? keptOf(await getItem(KEPT).catch(() => undefined), roomPlace()) : []
+      if (!all.length || bringBack(all) || watchLoading) return
+      watchLoading = true
+      const card = await launchTool(man, false, true).finally(() => (watchLoading = false))
+      if (card) bringIntoView(card)
+    })
+  }
   /** Draws the line of one person, a new one where there is `news`. */
   const drawWatch = (from: string, news: boolean) => {
     const os = [...watchWaits.values()].filter((o) => o.from === from)
@@ -5899,7 +5920,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const key = keyOf(o)
     if (what === 'same' || !registry.get('watch')) return
     if (what !== 'new') return void (watchWaits.delete(key) && watchDraws(o.from))
-    if (playing.has(key)) return // back after its page was not heard for a while
+    if (playing.has(key) || isAgain(o)) return // back after its page was not heard for a while, or was loaded again
     if (!document.hidden && opensItself(o)) {
       openedWatch.push(Date.now())
       announce(tr('{name} is watching {what}', { name: mergedPeers().find((x) => x.peer.peerId === o.from)?.peer.name ?? tr('peer'), what: whatOf(o) }))
@@ -7562,7 +7583,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     codes: () => [...new Set([codeLabel, memberRoom?.code ?? '', pendingCode, ...knownCodes])].filter(Boolean),
     room: roomCaps,
     routineAsked: () => void (aiOpen || setItem(ROUTINE_ASKED, true)),
-    place: () => (memberRoom && codeLabel === memberRoom.code ? `log:${memberRoom.tag}` : codeLabel),
+    place: roomPlace,
     relayOnly,
     offline: () => offline,
     company: () => reachableCount() > 0 || savedHere(),
@@ -8562,5 +8583,5 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (memberRoom) return
     }
     await setCode(saved.length >= 4 ? saved : generateJoinCode())
-  })()
+  })().then(watchAgain)
 }

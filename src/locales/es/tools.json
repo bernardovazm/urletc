@@ -779,5 +779,6 @@
   "{n} at once is the most. Close one first.": "El máximo es {n} a la vez. Cierra uno antes.",
   "{name} stopped {what}.": "{name} detuvo {what}.",
   "Links from YouTube, Twitch or Kick, {n} at once at most. They open for the others in the room too, and each browser loads them from that site.": "Enlaces de YouTube, Twitch o Kick, {n} a la vez como máximo. Se abren también para los demás en la sala, y cada navegador los carga de ese sitio.",
-  "Add another": "Añadir otro"
+  "Add another": "Añadir otro",
+  "Load the player again": "Cargar el reproductor de nuevo"
 }

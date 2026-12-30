@@ -5,10 +5,10 @@
 // YouTube's player is driven by the messages its own script sends, without loading that script into the
 // page. The other two offer nothing a page may use that way, so there everybody presses play alone.
 
-import { Maximize2, MessageSquare, Plus, X } from 'lucide'
+import { Maximize2, MessageSquare, Plus, RotateCw, X } from 'lucide'
 import { t } from '../core/i18n'
 import { noteUse } from '../core/report'
-import { getItem, setItem } from '../core/store'
+import { getItem, removeItem, setItem } from '../core/store'
 import { getAllSessions, type RoomSession } from '../p2p/session'
 import { icon } from '../shell/icons'
 import { getStudio } from '../shell/studio'
@@ -23,24 +23,31 @@ import {
   frameOf,
   framesPlay,
   isSame,
+  KEEP_MS,
+  KEPT,
   keyOf,
   MAX_PLAYERS,
   noteClosed,
   noteRefused,
   offersNow,
+  onAgain,
+  onBack,
   onEndMine,
   onOffer,
   onWant,
   pageOf,
   placeNow,
   playing,
+  roomOf,
   sameVideo,
   saidOf,
   SITES,
   takeWanted,
   tellPlaying,
   videosOf,
+  wallOf,
   whatOf,
+  type Kept,
   type Offer,
   type One,
   type Place,
@@ -62,10 +69,11 @@ const say = (m: Said, only?: string) => {
 }
 /** Written only where it changes, since what holds it is read out when it does. */
 const write = (node: HTMLElement, text: string) => void (node.textContent === text || (node.textContent = text))
-const nameOf = (peerId: string) =>
+const peerOf = (peerId: string) =>
   sessions()
     .flatMap((s) => s.roster())
-    .find((p) => p.peerId === peerId)?.name
+    .find((p) => p.peerId === peerId)
+const nameOf = (peerId: string) => peerOf(peerId)?.name
 
 interface Player {
   node: HTMLElement
@@ -174,6 +182,20 @@ function playerOf(v: Video, at: Place, muted: boolean, moved: (byHand: boolean) 
   }
 }
 
+/** The chat of a site that only its own page can show, framed: without an account, as the players are, and
+ *  unable to take this page elsewhere. */
+function framedChat(v: Video, page: string): { node: HTMLElement; close(): void } {
+  const node = el('iframe', {
+    class: 'watch-chat',
+    credentialless: '',
+    sandbox: 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox',
+    referrerpolicy: 'strict-origin-when-cross-origin',
+    title: t('Chat from {site}', { site: SITES[v.site].name }),
+    src: page,
+  })
+  return { node, close: () => node.remove() }
+}
+
 /** One player and what is under it. */
 interface Tile {
   /** Its id if it was started here, or the key of the offer. */
@@ -187,13 +209,18 @@ interface Tile {
   theirs?: Offer
   /** Whoever started it, as they were last called. */
   who: string
+  /** And their key, which stays theirs when their page is loaded again. */
+  by?: string
   /** Why it is followed no more. A page that left may be back. */
   ended?: 'left' | 'stopped'
   /** Stopped following by hand. */
   alone: boolean
   steered: number
+  /** What its player calls when it was moved. */
+  moved?: (byHand: boolean) => void
   player: Player | null
   stop: HTMLElement
+  larger: HTMLElement
   draw(): void
   end?(): void
 }
@@ -201,6 +228,7 @@ interface Tile {
 const tool: ToolModule = {
   async activate(container: HTMLElement, ctx: ToolContext) {
     let withChat = (await getItem<boolean>('watch-chat').catch(() => undefined)) ?? true
+    let wide = (await getItem<boolean>('watch-wide').catch(() => undefined)) ?? false // one alone, over the width of the page
     const local: Array<() => void> = []
     cleanups.set(container, local)
     const grid = el('div', { class: 'watch-tiles' })
@@ -221,7 +249,7 @@ const tool: ToolModule = {
 
     const tiles: Tile[] = []
     let big: Tile | null = null
-    let chat: { of: Tile; ui: ReturnType<typeof twitchChat> } | null = null
+    let chat: { of: Tile; ui: { node: HTMLElement; close(): void } } | null = null
     let adding = false // the form shows beside what plays
     let stopped = '' // what somebody just stopped, while nothing else is here
 
@@ -230,7 +258,7 @@ const tool: ToolModule = {
       for (const x of tiles) x.draw()
       const some = tiles.length > 0
       main.classList.toggle('hidden', !some)
-      container.closest('.feed-item')?.classList.toggle('spread', tiles.length > 1)
+      container.closest('.feed-item')?.classList.toggle('spread', tiles.length > 1 || (some && wide))
       form.classList.toggle('hidden', (some && !adding) || tiles.length >= MAX_PLAYERS)
       more.classList.toggle('hidden', !some || tiles.length >= MAX_PLAYERS)
       more.setAttribute('aria-expanded', String(adding))
@@ -247,12 +275,53 @@ const tool: ToolModule = {
         .join(' ')
       write(line, says)
       drawOffers()
+      fit()
     }
-    const enlarge = (x: Tile | null) => {
+    const setBig = (x: Tile | null) => {
       big = x
       for (const y of tiles) y.node.classList.toggle('big', y === x)
-      drawAll()
     }
+    /** One of several takes the width of the card, one alone that of the page. */
+    const enlarge = (x: Tile) => {
+      if (tiles.length > 1) setBig(big === x ? null : x)
+      else {
+        wide = !wide
+        void setItem('watch-wide', wide)
+      }
+      drawAll()
+      x.node.scrollIntoView({ block: 'nearest' })
+    }
+
+    // ---------- as large as there is room for ----------
+    const feed = container.closest<HTMLElement>('.feed')
+    const AROUND = 136 // of the card besides its players: its title, what is below them and the space around it
+    const UNDER = 40 // the line under each
+    let room = 0
+    let fitted = ''
+    const fit = () => {
+      if (!feed?.clientHeight || !grid.clientWidth) return
+      const tall = feed.clientHeight - AROUND
+      // The message box grows line by line, and what is watched does not follow each of them.
+      if (Math.abs(tall - room) > 100) room = tall
+      const width = grid.clientWidth
+      const wall = wallOf(big ? 1 : tiles.length, width, room, UNDER)
+      const cols = big ? wallOf(tiles.length - 1, width, 0, UNDER).cols : wall.cols
+      const { paddingLeft, paddingRight } = getComputedStyle(feed)
+      const widest = feed.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)
+      const column = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--maxw'))
+      for (const x of tiles) x.larger.classList.toggle('hidden', tiles.length > 1 ? !big && cols < 2 : widest < column + 40)
+      const now = `${cols} ${wall.tall} ${!!big} ${room}`
+      if (now === fitted) return
+      fitted = now
+      grid.style.setProperty('--cols', String(cols))
+      grid.style.setProperty('--col', big ? '1fr' : `${Math.ceil((wall.tall * 16) / 9)}px`)
+      grid.style.setProperty('--tall', `${wall.tall}px`)
+      container.style.setProperty('--room', `${room}px`)
+    }
+    const sized = new ResizeObserver(fit)
+    if (feed) sized.observe(feed)
+    sized.observe(grid)
+    local.push(() => sized.disconnect())
     const close = (x: Tile, byHand = true) => {
       const at = tiles.indexOf(x)
       if (at < 0) return
@@ -270,7 +339,7 @@ const tool: ToolModule = {
         noteClosed(x.theirs.id)
         if (!x.ended) noteRefused(x.theirs.from)
       }
-      if (big === x) enlarge(null)
+      if (big === x || tiles.length < 2) setBig(null)
       if (!tiles.length) adding = false
       if (chat?.of === x) setChat(tiles.find(chats) ?? null)
       drawAll()
@@ -279,7 +348,7 @@ const tool: ToolModule = {
     }
     const link = (href: string, text: string, title: string) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', text, title })
     /** Puts one in the card. `fill` gives what is shown of it, once the tile is there to be asked. */
-    const put = (from: Pick<Tile, 'key' | 'v' | 'mine' | 'theirs' | 'who'>, name: string, fill: (x: Tile) => HTMLElement): Tile => {
+    const put = (from: Pick<Tile, 'key' | 'v' | 'mine' | 'theirs' | 'who' | 'by'>, name: string, fill: (x: Tile) => HTMLElement): Tile => {
       const { v } = from
       const site = v ? SITES[v.site].name : ''
       const called = v ? link(pageOf(v), name, t('Open it on {site}', { site })) : el('span', { text: name })
@@ -293,7 +362,8 @@ const tool: ToolModule = {
         },
         'primary small',
       )
-      const larger = button(icon(Maximize2), () => enlarge(big === x ? null : x), 'icon sm quiet watch-larger', t('Show it larger'))
+      const larger = button(icon(Maximize2), () => enlarge(x), 'icon sm quiet', t('Show it larger'))
+      const anew = v && framesPlay() ? button(icon(RotateCw), () => reload(x), 'icon sm quiet', t('Load the player again')) : null
       const talk = button(
         icon(MessageSquare),
         () => {
@@ -305,7 +375,7 @@ const tool: ToolModule = {
         t('Chat from {site}', { site }),
       )
       const page = v && chatPageOf(v)
-      const talks = page ? link(page, '', t('Open its chat')) : null
+      const talks = page && !framesPlay() ? link(page, '', t('Open its chat')) : null
       if (talks) {
         talks.classList.add('watch-talks')
         talks.setAttribute('aria-label', t('Open its chat'))
@@ -319,13 +389,13 @@ const tool: ToolModule = {
         steered: 0,
         player: null,
         stop,
+        larger,
         draw() {
           if (x.theirs) x.who = nameOf(x.theirs.from) ?? x.who
           write(says, saysOf(x))
           write(back, t('Back in step with {name}', { name: x.who }))
           back.classList.toggle('hidden', !x.alone || !!x.ended)
-          larger.classList.toggle('hidden', tiles.length < 2)
-          larger.setAttribute('aria-pressed', String(big === x))
+          larger.setAttribute('aria-pressed', String(tiles.length > 1 ? big === x : wide))
           talk.classList.toggle('hidden', !chats(x))
           talk.setAttribute('aria-pressed', String(chat?.of === x))
         },
@@ -341,7 +411,7 @@ const tool: ToolModule = {
             says,
             back,
           ]),
-          el('div', { class: 'row tight' }, [larger, talk, ...(talks ? [talks] : []), stop]),
+          el('div', { class: 'row tight' }, [larger, talk, ...(talks ? [talks] : []), ...(anew ? [anew] : []), stop]),
         ]),
       )
       grid.append(x.node)
@@ -366,6 +436,7 @@ const tool: ToolModule = {
     /** The frame of its site, or why there is none. The first one alone starts with sound. */
     const play = (x: Tile, at: Place, moved: (byHand: boolean) => void): HTMLElement => {
       const name = x.node
+      x.moved = moved
       if (!x.v || !framesPlay())
         return el('p', { class: 'muted watch-none', text: t('This browser does not let a page show players of other sites. Open it on its own site instead.') })
       x.player = playerOf(
@@ -380,13 +451,27 @@ const tool: ToolModule = {
       )
       return x.player.node
     }
+    /** A page is not told when the process of a frame died, which leaves a grey sheet in its place, nor that
+     *  a player gave up. */
+    const reload = (x: Tile) => {
+      const was = x.player
+      if (!was || !x.moved) return
+      const at: Place =
+        x.theirs && !x.alone && !x.ended
+          ? { on: x.theirs.on, pos: placeNow(x.theirs), rate: x.theirs.rate }
+          : (was.now() ?? (x.mine ? { ...x.mine.at, pos: placeNow(x.mine.at) } : { on: true, pos: 0, rate: 1 }))
+      const spot = was.node.nextSibling
+      was.close()
+      x.node.insertBefore(play(x, x.v?.live ? { on: true, pos: 0, rate: 1 } : at, x.moved), spot)
+    }
     const titleOf = (v: Video) => (v.live ? v.ref : SITES[v.site].name)
 
     // ---------- the chat of one of them ----------
-    const chats = (x: Tile) => !!x.v?.live && x.v.site === 'twitch'
+    const chats = (x: Tile) => !!x.v?.live && (x.v.site === 'twitch' || (!!chatPageOf(x.v) && framesPlay()))
     const setChat = (x: Tile | null) => {
       chat?.ui.close()
-      chat = x?.v ? { of: x, ui: twitchChat(x.v.ref) } : null
+      const page = x?.v && chatPageOf(x.v)
+      chat = x?.v ? { of: x, ui: page ? framedChat(x.v, page) : twitchChat(x.v.ref) } : null
       if (chat) side.append(chat.ui.node)
       drawAll()
     }
@@ -408,8 +493,32 @@ const tool: ToolModule = {
       tellAll()
       drawAll()
     }, EVERY_MS)
-    /** Whether there is room for it. */
-    const start = (v: Video): boolean => {
+    // What was started here is there again after a reload, or a return to the page. Of several tabs the
+    // first one keeps it, or each would bring back what plays in another.
+    let keeps = false
+    let letGo: (() => void) | undefined
+    let kept = ''
+    let keptAt = 0
+    const keep = () => {
+      const all = tiles.flatMap(oneOf)
+      const which = `${roomOf()} ${all.map((x) => `${x.id}${x.on}`).join()}`
+      if (!keeps || (which === kept && (!all.some((x) => !x.live) || Date.now() - keptAt < KEEP_MS))) return
+      kept = which
+      keptAt = Date.now()
+      void (all.length ? setItem(KEPT, { room: roomOf(), at: keptAt, all } satisfies Kept) : removeItem(KEPT)).catch(() => {})
+    }
+    const keeping = window.setInterval(keep, 1_000)
+    const holdKept = () => {
+      if (keeps || letGo || !navigator.locks) return
+      const held = new Promise<void>((done) => (letGo = done))
+      void navigator.locks.request(KEPT, () => {
+        keeps = true
+        keep()
+        return held
+      })
+    }
+    /** Whether there is room for it. `was`: it played here before the page went. */
+    const start = (v: Video, was?: One): boolean => {
       const had = tiles.filter((x) => x.v && sameVideo(x.v, v))
       if (had.some((x) => !x.alone && !x.ended)) {
         ctx.toast(t('That one is already here'))
@@ -418,16 +527,17 @@ const tool: ToolModule = {
       had.forEach((x) => close(x))
       if (tiles.length >= MAX_PLAYERS) return false
       noteUse('watch/start')
-      const from: Place = { on: true, pos: v.at ?? 0, rate: 1 }
-      const id = crypto.randomUUID()
-      put({ key: id, v, who: '', mine: { id, all: all.checked, at: { ...from, heard: Date.now() } } }, titleOf(v), (x) => play(x, from, tellAll))
+      const from: Place = was ? { on: was.on, pos: was.pos, rate: was.rate } : { on: true, pos: v.at ?? 0, rate: 1 }
+      const id = was?.id ?? crypto.randomUUID()
+      put({ key: id, v, who: '', mine: { id, all: was?.all ?? all.checked, at: { ...from, heard: Date.now() } } }, titleOf(v), (x) => play(x, from, tellAll))
+      holdKept()
       return true
     }
     const FULL = () => ctx.toast(t('{n} at once is the most. Close one first.', { n: MAX_PLAYERS }))
     const add = () => {
       const { videos: found, rest } = videosOf(box.value)
       if (!found.length) return ctx.toast(box.value.trim() ? t('That is no link to a video or a live channel of YouTube, Twitch or Kick') : t('Paste the link first'))
-      if (!found.every(start)) FULL()
+      if (!found.every((v) => start(v))) FULL()
       tellAll()
       box.value = rest.join(' ')
       if (rest.length) {
@@ -501,7 +611,7 @@ const tool: ToolModule = {
       if (tiles.length >= MAX_PLAYERS) return byItself ? undefined : FULL()
       noteUse('watch/join')
       noteClosed(o.id, false)
-      const x = put({ key, v: o, who: nameOf(o.from) ?? t('peer'), theirs: o }, titleOf(o), (x) =>
+      const x = put({ key, v: o, who: nameOf(o.from) ?? t('peer'), by: peerOf(o.from)?.pubKeyHex, theirs: o }, titleOf(o), (x) =>
         play(x, { on: o.on, pos: placeNow(o), rate: o.rate }, (byHand) => {
           if (!byHand || !x.theirs || x.alone || x.ended) return
           const is = x.player?.now()
@@ -560,6 +670,20 @@ const tool: ToolModule = {
         drawAll()
       }),
     )
+    onAgain((o) => {
+      const x = tiles.find((y) => y.ended === 'left' && y.theirs && isSame(y.theirs, o) && y.by && y.by === peerOf(o.from)?.pubKeyHex)
+      if (!x) return false
+      playing.delete(x.key)
+      x.key = keyOf(o)
+      x.theirs = o
+      x.ended = undefined
+      playing.set(x.key, x.v)
+      follow(x)
+      drawAll()
+      tellPlaying()
+      return true
+    })
+    local.push(() => onAgain(undefined))
     local.push(
       onWant((o, byItself) => {
         join(o, byItself)
@@ -614,6 +738,9 @@ const tool: ToolModule = {
       chat?.ui.close()
       chat = null
       for (const x of [...tiles]) close(x)
+      clearInterval(keeping)
+      keep()
+      letGo?.()
     })
 
     const form = el('div', { class: 'stack' }, [
@@ -656,10 +783,16 @@ const tool: ToolModule = {
     const again = () => tiles.length > 0 && tiles.length < MAX_PLAYERS && ask()
     card?.addEventListener('wt:again', again)
     local.push(() => card?.removeEventListener('wt:again', again))
+    local.push(
+      onBack((had) => {
+        had.forEach((x) => start({ site: x.site, ref: x.ref, live: x.live }, x))
+        if (had.length) tellAll()
+      }),
+    )
     const { asked, offers } = takeWanted()
     for (const o of offers) join(o, true)
     drawAll()
-    if (!asked && !matchMedia('(pointer: coarse)').matches) box.focus()
+    if (!asked && !tiles.length && !matchMedia('(pointer: coarse)').matches) box.focus()
   },
 
   deactivate(container: HTMLElement) {

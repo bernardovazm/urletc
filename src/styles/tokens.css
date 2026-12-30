@@ -1463,11 +1463,14 @@ details.card > .card-body {
   display: grid;
   gap: 12px;
 }
+/* How many stand side by side, and how tall one may be to be in sight, is worked out in watch.ts. */
 .watch-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
+  grid-template-columns: repeat(var(--cols, 1), minmax(0, var(--col, 1fr)));
   gap: 12px;
   align-items: start;
+  align-content: start;
+  justify-content: center;
   min-width: 0;
 }
 .watch-tile {
@@ -1476,12 +1479,9 @@ details.card > .card-body {
 .watch-tile.big {
   grid-column: 1 / -1;
   order: -1;
-}
-/* One column, where none is larger than another. */
-@container (max-width: 50.7rem) {
-  .watch-larger {
-    display: none;
-  }
+  justify-self: center;
+  width: 100%;
+  max-width: calc(var(--tall) * 16 / 9);
 }
 .watch-foot {
   display: flex;
@@ -1585,6 +1585,13 @@ details.card > .card-body {
 .watch-chat-lines p {
   margin: 0 0 4px;
 }
+iframe.watch-chat {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: clamp(16rem, 100dvh - min(26rem, 56.25vw) - 17rem, 26rem);
+  background: #0b0e0f; /* until the site's own page is there */
+}
 /* Beside the players it is as tall as they are, and stays in sight along them. */
 @container (min-width: 60rem) {
   .watch-main:has(> .watch-side:not(.hidden)) {
@@ -1596,12 +1603,15 @@ details.card > .card-body {
     display: flex;
     flex-direction: column;
     min-height: 16rem;
-    max-height: calc(100dvh - 14rem);
+    max-height: max(16rem, var(--room, 100dvh - 14rem));
     contain: size;
   }
   .watch-chat {
     flex: 1;
     min-height: 0;
+  }
+  iframe.watch-chat {
+    height: auto;
   }
   .watch-chat-lines {
     height: 100%;

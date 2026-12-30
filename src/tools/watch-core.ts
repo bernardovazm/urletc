@@ -125,8 +125,27 @@ export function frameOf(v: Video, page: { origin: string; hostname: string }, po
 /** The page of it on its own site. */
 export const pageOf = (v: Video): string =>
   v.site === 'youtube' ? `https://www.youtube.com/watch?v=${v.ref}` : v.site === 'twitch' ? `https://www.twitch.tv/${v.live ? '' : 'videos/'}${v.ref}` : `https://kick.com/${v.ref}`
-/** The chat of a live channel where only its own site can show it. */
+/** The chat of a live channel where only its own site can show it: a page that can be framed too. */
 export const chatPageOf = (v: Video): string | null => (v.live && v.site === 'kick' ? `https://kick.com/popout/${v.ref}/chat` : null)
+
+/** How `n` players stand in `width` by `height`, so that all of them are in sight and as large as can be:
+ *  how many side by side, and how tall one may be. `under` is what each has below it. */
+export function wallOf(n: number, width: number, height: number, under: number, gap = 12): { cols: number; tall: number } {
+  const most = Math.max(1, Math.min(n, Math.floor((width + gap) / (LEAST_W + gap))))
+  let best = { cols: 1, tall: 0 }
+  for (let cols = 1; cols <= most; cols++) {
+    const rows = Math.ceil(n / cols)
+    const wide = (width - gap * (cols - 1)) / cols
+    const tall = Math.min((wide * 9) / 16, (height - gap * (rows - 1)) / rows - under)
+    if (tall > best.tall + 1) best = { cols, tall }
+  }
+  // With no room for all of them they go below what is seen, no smaller than can be watched.
+  if (best.tall < LEAST_H) best = { cols: most, tall: Math.max(LEAST_H, height - under) }
+  return { cols: best.cols, tall: Math.floor(best.tall) }
+}
+/** Twitch plays by itself only in 400 by 300 or more (dev.twitch.tv/docs/embed/video-and-clips). */
+const LEAST_W = 400
+const LEAST_H = 180
 
 // ---------- over the room ----------
 export const EVERY_MS = 4_000
@@ -218,6 +237,10 @@ export const cardOpen = (): boolean => !!taker
 let ends: (() => boolean) | undefined
 export const onEndMine = (then: typeof ends): void => void (ends = then)
 export const endMine = (): boolean => !!ends?.()
+/** Whether the card has the player of somebody whose page went and is back with the same one. */
+let again: ((o: Offer) => boolean) | undefined
+export const onAgain = (then: typeof again): void => void (again = then)
+export const isAgain = (o: Offer): boolean => !!again?.(o)
 /** What is to play here: an open card takes it, or the next one opens with it. */
 let wanted: Offer[] = []
 export const wantedNow = (): readonly Offer[] => wanted
@@ -241,6 +264,40 @@ export const takeWanted = (): { asked: boolean; offers: Offer[] } => {
   const all = wanted
   wanted = []
   return { asked: !!all.length, offers: all.flatMap((o) => offers.get(keyOf(o)) ?? []) }
+}
+
+// ---------- for a return to the page ----------
+/** What a page started, with the room it was in: nobody else is shown it. */
+export interface Kept {
+  room: string
+  at: number
+  all: One[]
+}
+export const KEPT = 'watch-mine'
+export const KEEP_MS = 12_000
+const KEPT_MS = 12 * 3_600_000 // a day later it would be a surprise
+/** What of it opens again in `room`. */
+export function keptOf(x: unknown, room: string, now = Date.now()): One[] {
+  const k = x as Partial<Kept> | null | undefined
+  if (!k || typeof k !== 'object' || k.room !== room || typeof k.at !== 'number' || !(now - k.at < KEPT_MS) || !Array.isArray(k.all)) return []
+  return k.all.slice(0, MAX_PLAYERS).flatMap(oneOf)
+}
+/** The room this page is in, as it is told apart here. The shell says it. */
+let roomNow = () => ''
+export const onRoom = (now: typeof roomNow): void => void (roomNow = now)
+export const roomOf = (): string => roomNow()
+let back: One[] = []
+let backTo: ((all: One[]) => void) | undefined
+/** Hands them to the card, and says whether one is open: the next one takes them. */
+export function bringBack(all: One[]): boolean {
+  if (backTo) backTo(all)
+  else back = all
+  return !!backTo
+}
+export function onBack(take: (all: One[]) => void): () => void {
+  backTo = take
+  take(back.splice(0))
+  return () => void (backTo === take && (backTo = undefined))
 }
 
 /** Those somebody closed in this tab, which do not open by themselves again, nor after a reload. */

@@ -849,9 +849,16 @@ file of the device. `watch-core.ts` has the links, the messages and the offers, 
   closes one is not shown the next of the same person by itself for a minute. A tab in the
   background opens it once it is looked at, so nothing starts to talk there.
 - **One card holds up to six players.** With more than one it takes the width of the page, unless a
-  width was chosen (6), and each is at least 400 by 300: Twitch does not start by itself in less.
-  The first alone starts with sound. A tile is made larger by the grid it stands in, since a frame
-  that is moved in the page loads anew. One chat shows at a time, beside the players from 60rem on.
+  width was chosen (6). `wallOf` picks the columns that give the largest picture that is whole in the
+  feed as it is now; Twitch does not start by itself in less than 400 by 300, so with no room for that
+  they go on below. The first alone starts with sound. A tile is made larger by the grid it stands in,
+  since a frame that is moved in the page loads anew; a single one takes the width and height of the
+  feed. One chat shows at a time, beside the players from 60rem on.
+- **After a reload or a return** what this page had started opens again at its place, in the same room
+  and within 12 hours (`watch-mine`). What somebody closed does not. Whoever
+  followed it goes on with it, as the page that is back has the same device and video.
+- **A player that shows the browser's own error** (the process of a frame can end without the page
+  hearing of it) is loaded anew by a button of its tile.
 - **Messages**, over the room's `game` envelopes of the code and paired tiers: `watch` with the
   site, the id, the place and the speed of all a page plays, every 4 s and at each pause or skip, of
   which an older page reads the first; `watch-do` from another page where all may steer, of which the
@@ -876,7 +883,9 @@ file of the device. `watch-core.ts` has the links, the messages and the offers, 
   things from 81 sites in 9 s, most of them for advertising (measured 2026-12-28); the player alone
   loads from 9. Messages that moderators take out go here too. The last 150 are kept, on the page
   only, and while somebody reads further up the new ones wait. Links in them ask before they open (6).
-  Kick's chat server wants an id that only its site gives out, so its chat opens in a tab.
+  Kick's chat server wants an id that only its site gives out, so there its own chat page is framed
+  (`kick.com/popout/<channel>/chat`), without an account, in a sandbox that keeps
+  it from taking this page elsewhere.
 - **The frames** need `credentialless` in a page isolated as this one is (10), which also gives them
   no cookies of the site: no account, no history. Firefox has no such frames and shows a link to the
   video in their place. `Referrer-Policy: no-referrer` holds for the page, while the frame sends

@@ -9,7 +9,7 @@
 
 import { currentLang, t } from '../../core/i18n'
 
-export type ProviderId = 'gemini' | 'openrouter' | 'openai' | 'anthropic' | 'groq' | 'mistral' | 'deepseek' | 'ollama' | 'lmstudio' | 'chrome' | 'paste'
+export type ProviderId = 'gemini' | 'openrouter' | 'openai' | 'anthropic' | 'groq' | 'mistral' | 'deepseek' | 'venice' | 'ollama' | 'lmstudio' | 'chrome' | 'paste'
 
 export interface Preset {
   id: ProviderId
@@ -21,6 +21,8 @@ export interface Preset {
   needsKey: boolean
   model: string
   models: string[]
+  /** Where it says which model each of its own names stands for now, for one that has such names. */
+  names?: string
   keyUrl?: string
   /** A server on this computer, which the browser asks before reaching. */
   local?: boolean
@@ -130,6 +132,21 @@ export const PRESETS: Preset[] = [
     keyUrl: 'https://platform.deepseek.com/api_keys',
     budget: 24_000,
     note: () => t('Paid per use, at a low price.'),
+  },
+  {
+    id: 'venice',
+    name: 'Venice', // i18n-ignore product name
+    kind: 'openai',
+    base: 'https://api.venice.ai/api/v1',
+    needsKey: true,
+    // Its models are replaced every few weeks; these names stay.
+    model: 'default',
+    models: ['default', 'default_reasoning', 'most_uncensored'],
+    names: 'https://api.venice.ai/api/v1/models/traits',
+    keyUrl: 'https://venice.ai/settings/api',
+    sees: true,
+    budget: 24_000,
+    note: () => t('Paid per use. Venice keeps no prompts. What goes to a model it lists as Anonymized is answered by another company, which is not told who asks.'),
   },
   {
     id: 'ollama',
@@ -254,6 +271,14 @@ async function* events(res: Response): AsyncGenerator<{ event: string; data: str
   yield* take(true)
 }
 
+/** The model `name` stands for now, asked once a page. */
+const named = new Map<string, Record<string, unknown>>()
+async function modelOf(p: Preset, name: string, signal: AbortSignal): Promise<string> {
+  if (!p.names) return name
+  if (!named.has(p.names)) named.set(p.names, ((await (await call(p, p.names, { signal })).json()) as { data?: Record<string, unknown> }).data ?? {})
+  return String(named.get(p.names)?.[name] ?? name)
+}
+
 const headers = (p: Preset, key: string): Record<string, string> =>
   p.kind === 'anthropic'
     ? { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }
@@ -304,7 +329,7 @@ export async function* stream(r: StreamRequest): AsyncGenerator<string> {
   const res = await call(p, `${p.base}/chat/completions`, {
     method: 'POST',
     headers: headers(p, r.key),
-    body: JSON.stringify({ model: r.model, messages: [...(r.system ? [{ role: 'system', content: r.system }] : []), ...messages], stream: true }),
+    body: JSON.stringify({ model: await modelOf(p, r.model, r.signal), messages: [...(r.system ? [{ role: 'system', content: r.system }] : []), ...messages], stream: true }),
     signal: r.signal,
   })
   // A server that ignores stream answers in one piece.
@@ -433,6 +458,9 @@ export const SITES: Site[] = [
   { name: 'Perplexity', link: (q) => `https://www.perplexity.ai/search?q=${q}`, home: 'https://www.perplexity.ai/', max: 7_000 },
   { name: 'Duck.ai', link: (q) => `https://duck.ai/?q=${q}`, home: 'https://duck.ai/', max: 10_000 },
   { name: 'Grok', link: (q) => `https://grok.com/?q=${q}`, home: 'https://grok.com/', max: 7_000 },
+  // Signed out it answers, and takes no question from its address. Its terms allow no asking by a program
+  // on the site, only by key.
+  { name: 'Venice', link: null, home: 'https://venice.ai/chat', max: 0 },
   { name: 'Le Chat', link: (q) => `https://chat.mistral.ai/chat?q=${q}`, home: 'https://chat.mistral.ai/chat', max: 12_000 },
 ]
 

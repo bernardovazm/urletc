@@ -1324,6 +1324,34 @@ with sync_playwright() as p:
     page.locator('.ai-provider').click()
     page.locator('.ai-settings .ai-plain').uncheck()
     page.locator('.ai-settings button[aria-label="Close"]').click()
+    # Venice names its models by what they are for, and says apart which one that is now.
+    _venice = []
+
+    def _venice_route(route):
+        _q = route.request
+        if _q.method == 'POST':
+            _venice.append(_q.post_data or '')
+            route.fulfill(status=200, headers={'content-type': 'text/event-stream', 'access-control-allow-origin': '*'}, body=_ai_sse('Venice here.'))
+        elif _q.method == 'GET':
+            _venice.append(_q.url)
+            route.fulfill(json={'data': {'default': 'e2e-model-now', 'most_uncensored': 'e2e-other'}}, headers={'access-control-allow-origin': '*'})
+        else:
+            route.fulfill(status=204, headers={'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, GET'})
+    ctx.route('https://api.venice.ai/**', _venice_route)
+    page.locator('.ai-provider').click()
+    page.locator('.ai-settings input[name=ai-provider][value=venice]').check()
+    page.fill('.ai-settings input[type=password]', 'e2e-venice-key')
+    page.locator('.ai-settings .ai-use').click()
+    poll_page(page, lambda: page.locator('.ai-settings').count() == 0, 3)
+    _ask('Are you Venice?')
+    _ask('And still?')
+    check('ai: Venice is among the sites and the keys, and its "default" is asked for once and sent as the model it stands for',
+          'Venice' in _sites and len(_venice) == 3 and _venice[0].endswith('/models/traits') and all(json.loads(x).get('model') == 'e2e-model-now' for x in _venice[1:])
+          and 'Venice here.' in page.locator('.ai-assistant').last.inner_text(), str(([x[:120] for x in _venice], _sites, page.locator('.ai-error').all_inner_texts())))
+    page.locator('.ai-provider').click()
+    page.locator('.ai-settings input[name=ai-provider][value=gemini]').check()
+    page.locator('.ai-settings .ai-use').click()
+    poll_page(page, lambda: page.locator('.ai-settings').count() == 0, 3)
     _ai_calls = len(_ai_bodies)
     page.evaluate("(c) => { location.hash = '#/join/' + c }", OWN_CODE)
     check('ai: back in the first room, its conversation is back',

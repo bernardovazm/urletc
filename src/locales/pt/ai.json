@@ -272,6 +272,7 @@
   "{name} is not answering. Control comes back when it does.": "{name} não está respondendo. O controle volta quando responder.",
   "{name} stopped answering.": "{name} parou de responder.",
   "Move this bar: drag it, or press an arrow key": "Mover esta barra: arraste, ou aperte uma seta do teclado",
+  "Paid per use. Venice keeps no prompts. What goes to a model it lists as Anonymized is answered by another company, which is not told who asks.": "Pago por uso. A Venice não guarda as perguntas. O que vai para um modelo marcado lá como Anonymized é respondido por outra empresa, que não fica sabendo quem pergunta.",
   "Someone at that computer said no.": "Alguém naquele computador disse não.",
   "Nobody at that computer answered.": "Ninguém naquele computador respondeu.",
   "Someone at that computer is being asked about the AI chat first. Try again in a moment.": "Naquele computador já há uma pergunta aberta sobre o chat com IA. Tente de novo em instantes.",

@@ -764,8 +764,11 @@ is read.
 - **An API key or a local model** (`ADVANCED` in `providers.ts`). An OpenAI-compatible streaming
   client covers Gemini (`generativelanguage.googleapis.com/v1beta/openai`, model
   `gemini-3.5-flash-lite`, whose free tier needs only a Google account), OpenRouter, OpenAI,
-  Groq, Mistral, DeepSeek, and Ollama (`localhost:11434`) and LM Studio (`localhost:1234`) on
-  this computer. Anthropic has its own adapter and the
+  Groq, Mistral, DeepSeek, Venice, and Ollama (`localhost:11434`) and LM Studio (`localhost:1234`)
+  on this computer. Venice changes its models every few weeks, so what is asked for is a role
+  (`default`, `default_reasoning`, `most_uncensored`), which its `/models/traits` turns into a name
+  once a visit. As a site it is asked by hand alone: its terms forbid automated requests through its
+  web page (section 12(d), read 2026-12-30). Anthropic has its own adapter and the
   `anthropic-dangerous-direct-browser-access` header. Every origin is in `connect-src`, in
   `vercel.json` and `vite.config.ts` alike, so no other host can be reached. OpenRouter also
   signs in with PKCE: the page redirects to `openrouter.ai/auth`, and the `?code=` it comes back

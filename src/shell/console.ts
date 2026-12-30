@@ -6817,7 +6817,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** The room's code, to be changed where it shows: another one typed over it becomes the room with
    *  `use`, on Enter or a button. The change event would join half a code: it also comes when the
    *  window is left to read the rest of it, and when the field goes off the page. */
-  const codeField = (cls: string, joined: (code: string) => void): { field: HTMLInputElement; use: () => Promise<void> } => {
+  const codeField = (cls: string, joined: (code: string) => void): { field: HTMLInputElement; use: () => Promise<boolean> } => {
     const f = el('input', {
       type: 'text',
       class: cls,
@@ -6829,18 +6829,21 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       enterkeyhint: 'go',
       'aria-label': tr('Your join code'),
     }) as HTMLInputElement
+    /** Whether it is the code of the room now. */
     const use = async () => {
       const code = normalizeJoinCode(f.value)
-      if (f.readOnly || code === codeLabel) return
+      if (f.readOnly) return false
+      if (code === codeLabel) return true
       if (code.length < 4) {
         toast(tr('Use at least 4 letters or digits'))
         f.value = codeLabel.toUpperCase()
-        return
+        return false
       }
       f.readOnly = true // the old room is left before there is a new one, and the field stays meanwhile
       const moved = await setCode(code).finally(() => (f.readOnly = false))
       f.value = codeLabel.toUpperCase()
       if (moved) joined(code)
+      return moved
     }
     return { field: f, use }
   }
@@ -7450,6 +7453,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     codeChip.dataset.label = tr('code')
     codeChip.classList.toggle('hidden', !codeLabel)
     codeEye.classList.toggle('hidden', !codeLabel)
+    codeEdit.classList.toggle('hidden', !codeLabel || persistent)
     codeChip.classList.toggle('saved-room', persistent)
     codeChip.title = saving
       ? tr('Persistent room: its history is saved encrypted on 5 public relays. Click to copy the member link.')
@@ -7467,6 +7471,36 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       if (codesHidden()) toast(tr('The code is off the page and out of the address bar. Copying it still works.'), 4000)
     },
     'icon sm quiet code-eye hidden',
+  )
+  /** The code typed over where it stands. Enter joins; Escape and a press elsewhere leave it as it was. */
+  const codeEdit = button(
+    icon(Pencil),
+    () => {
+      const { field, use } = codeField('code-edit veil', saidJoined)
+      const fit = () => (field.size = Math.max(8, field.value.length))
+      let closed = false // taken out, it loses the focus and gets here again
+      const over = (focus: boolean) => {
+        if (closed) return
+        closed = true
+        for (const x of [codeChip, codeEdit]) x.classList.remove('gone')
+        field.remove()
+        if (focus) codeEdit.focus()
+      }
+      field.addEventListener('input', fit)
+      field.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') over(true)
+        if (e.key === 'Enter') void use().then((done) => done && over(true))
+      })
+      // The window is left to read the rest of a code, with the field still the one in use.
+      field.addEventListener('blur', () => !field.readOnly && document.hasFocus() && document.activeElement !== field && over(false))
+      for (const x of [codeChip, codeEdit]) x.classList.add('gone')
+      codeChip.before(field)
+      fit()
+      field.select()
+      field.focus()
+    },
+    'icon sm quiet code-pencil hidden',
+    tr('Change the room code'),
   )
   const drawEye = () => {
     const title = codesHidden() ? tr('Show the room code') : tr('Hide the room code, for when others see this screen')
@@ -7869,6 +7903,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     el('h1', { class: 'brand', text: 'urletc' }), // i18n-ignore product name
     statusChip,
     codeChip,
+    codeEdit,
     codeEye,
     el('span', { class: 'spacer' }),
     // Text buttons first, then every icon button in one run. Splitting the four icon

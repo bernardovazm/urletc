@@ -46,7 +46,7 @@ const CSP = [
   "font-src 'self'",
   "manifest-src 'self'",
   "connect-src 'self' https://api.mail.gw https://spoo.me https://raw.githubusercontent.com https://tessdata.projectnaptha.com https://huggingface.co https://*.huggingface.co https://*.hf.co https://*.xethub.hf.co https://cdn.jsdelivr.net https://api.coingecko.com https://api.frankfurter.dev https://api.coinbase.com https://api.open-meteo.com https://geocoding-api.open-meteo.com wss://relay.snort.social wss://bucket.coracle.social wss://purplerelay.com wss://relay.primal.net wss://relay.nostr.net wss://nostr.bitcoiner.social wss://offchain.pub wss://irc-ws.chat.twitch.tv https://generativelanguage.googleapis.com https://openrouter.ai https://api.openai.com https://api.anthropic.com https://api.groq.com https://api.mistral.ai https://api.deepseek.com http://localhost:11434 http://127.0.0.1:11434 http://localhost:1234 http://127.0.0.1:1234",
-  "frame-src 'self' https://www.youtube-nocookie.com https://player.twitch.tv https://player.kick.com https://kick.com https://kick.com https://kick.com",
+  "frame-src 'self' https://www.youtube-nocookie.com https://player.twitch.tv https://player.kick.com https://kick.com https://kick.com https://kick.com https://kick.com",
   "frame-ancestors 'none'",
   "require-trusted-types-for 'script'",
   "base-uri 'none'",

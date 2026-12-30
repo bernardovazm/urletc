@@ -2501,9 +2501,14 @@ tool, game or history. There is one message box and one feed, for whoever is con
   the tab's room is in `sessionStorage` for a reload. The other tabs follow over a `BroadcastChannel`,
   the page of a terminal among them. A QR code shows on its button alone, and a `#/stage/` link keeps
   the code in the address.
-- **The width of the column** of messages is dragged at either edge (`src/shell/width.ts`), which sets
-  `--maxw` for all that lines up with it and is kept in `feed-width`. Until then a card marked
-  `.spread` takes the width of the page.
+- **The width of the column** of messages is one of three steps in Settings (`src/shell/width.ts`),
+  which sets `--maxw` for all that lines up with it and is kept in `feed-width`. At the first a card
+  marked `.spread` takes the width of the page. It is not dragged, since an edge moved by accident has
+  no way back to the exact width it had.
+- **The room code** in the top bar is changed where it stands, with the pencil beside it: Enter moves to
+  the new room, Escape or leaving the field keeps the old one.
+- **The panel of devices and people** can be unpinned too (`side-floats`): it then lies over the page
+  while the mouse is on it or on its button, or after a press on that button until one elsewhere.
 - **The top bar** can be unpinned (`bar-folds`): it slides away and comes back while the mouse is at
   the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. The press
   that finds it folded sets nothing in it off, since a button may have come under it meanwhile. The

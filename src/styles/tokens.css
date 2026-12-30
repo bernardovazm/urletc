@@ -838,7 +838,7 @@ label.row > span {
   transform: translateY(calc(var(--up) * (var(--topbar-h) - 100%)));
   transition: transform 0.15s calc(0.1s + var(--up) * 0.2s);
 }
-:root.bar-folds .topbar:not(:root:not(.touch-input) .topbar:hover, .peek, .keys, :has([aria-expanded='true']:not(.roster-toggle))) {
+:root.bar-folds .topbar:not(:root:not(.touch-input) .topbar:hover, .peek, .keys, :has(input:focus, [aria-expanded='true']:not(.roster-toggle))) {
   --up: 1;
 }
 :root.bar-folds .topbar > * {
@@ -1985,6 +1985,25 @@ button.code-chip {
 button.code-chip:hover {
   color: var(--fg);
   background: var(--surface-2);
+}
+input.code-edit {
+  width: auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 0.6rem;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.topbar .gone {
+  display: none;
+}
+/* Connect has the same field, where the bar has no room for this. */
+@media (max-width: 720px) {
+  .topbar button.code-pencil {
+    display: none;
+  }
 }
 
 /* diff tool. One <div> per line inside the <pre>; color carries add/remove/context */

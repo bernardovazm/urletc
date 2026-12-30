@@ -186,6 +186,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: node scripts/e2e-win-sound.mjs
 
+      - name: Terminal as administrator on Windows
+        if: ${{ !cancelled() }}
+        run: node scripts/e2e-win-admin.mjs
+
   # urletc.exe on a Windows from before 11 24H2 (Server 2022 is build 20348), which does not
   # know the manifest's console policy: the exe still starts and speaks on a console's streams.
   windows-2022:

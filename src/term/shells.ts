@@ -31,9 +31,13 @@ export interface ShellAgent {
   /** Whether it answers the AI chat, as it says itself: 'no-browser' when it has none to ask in,
    *  absent from a version that does not say. */
   answers?: 'on' | 'off' | 'no-browser'
+  /** Whether its terminal opens at all; a version that does not say is there only with it on. */
+  shell: boolean
   /** Whether it takes control of its mouse and keyboard, as it says itself; absent from a version
    *  that does not say, which closes a connection that sends it anything but a join. */
   control?: boolean
+  /** It could, and somebody there turned that off. */
+  controlOff: boolean
   /** Whether it sends its sound to a page on it, without the programs left out there. */
   sound: boolean
   /** Whether it says this page is open on that same computer. */
@@ -169,9 +173,8 @@ export interface ShellRoomUse {
    *  ends, or on a new one within seconds, so lists keep the computer meanwhile. */
   spend(peerId: string): void
   spent(peerId: string): boolean
-  /** Stops this user. The room is left once no list or terminal of the page uses it; the
-   *  promise resolves once it is. */
-  release(): Promise<void>
+  /** Stops this user. The room is left STAY_MS after its last list or terminal of the page. */
+  release(): void
 }
 
 interface Joined {
@@ -187,8 +190,20 @@ interface Hub {
   spent: Set<string>
   joined: Joined | null
   ready: Promise<Joined>
-  close(): Promise<void>
+  /** Leaves the room, unless something uses it. */
+  leave(): void
+  timer: number
 }
+
+// How long a room nothing here uses stays joined. A computer that hears of this page through a relay
+// just after the page left takes it back, and then waits 13 s for an answer it already missed, so a
+// room left and joined again at once, as from a list to what was chosen in it, was that slow.
+const STAY_MS = 5_000
+
+// A computer that closes this page's connection says so, which the browser would notice only 10 s
+// later. This end follows once the computer is out of the room, if that is why: an offer it makes on
+// its way out, answered here, is waited for 15 s.
+const BYE_MS = 1_000
 
 const hubs = new Map<string, Hub>()
 const leaving = new Map<string, Promise<void>>()
@@ -203,23 +218,41 @@ function openHub(code: string, relayOnly: boolean, kind: Kind): Hub {
     spent: new Set(),
     joined: null,
     ready: Promise.resolve(null as unknown as Joined),
-    async close() {
+    leave() {
+      if (closed || hub.users.size) return
       closed = true
-      await hub.ready.catch(() => {})
-      await hub.joined?.room.leave().catch(() => {})
+      clearTimeout(hub.timer)
+      if (hubs.get(key) === hub) hubs.delete(key)
+      const done = hub.ready.then(
+        (j) => j.room.leave().catch(() => {}),
+        () => {},
+      )
+      leaving.set(key, done)
+      void done.then(() => {
+        unhook()
+        if (leaving.get(key) === done) leaving.delete(key)
+      })
     },
+    timer: 0,
   }
+  let unhook = () => {}
   hub.ready = (async () => {
     await leaving.get(key)
     const engine = await import('../p2p/session')
     const [both] = await Promise.all([shellRoom(code), engine.clockSynced()])
     const derived = kind === core.TERM_KIND ? both : both.answers
     if (closed) throw new Error(t('This room could not be joined.'))
+    unhook = engine.beforeDisconnect(() => hub.leave())
     const room = engine.joinTermRoom(derived.roomId, derived.password, relayOnly)
     const th = room.makeAction<Th>('th')
     const tf = room.makeAction<Uint8Array<ArrayBuffer>>('tf')
     th.onMessage = (data, ctx) => {
-      if ((data as Partial<Th> | null)?.t !== 'hello') {
+      const what = (data as Partial<Th> | null)?.t
+      if (what === 'bye') {
+        const pc = room.getPeers()[ctx.peerId]
+        return void setTimeout(() => pc?.close(), BYE_MS)
+      }
+      if (what !== 'hello') {
         for (const u of [...hub.users]) u.onNote?.(data, ctx.peerId)
         return
       }
@@ -247,10 +280,14 @@ export function useShellRoom(code: string, relayOnly: boolean, kind: Kind = core
   const key = `${kind}/${code}`
   let hub = hubs.get(key)
   if (!hub) {
-    hub = openHub(code, relayOnly, kind)
-    hubs.set(key, hub)
+    const made = openHub(code, relayOnly, kind)
+    hubs.set(key, made)
+    // The next one to try joins anew.
+    made.ready.catch(() => hubs.get(key) === made && hubs.delete(key))
+    hub = made
   }
   const h = hub
+  clearTimeout(h.timer)
   let onHello: ShellRoomUse['onHello'] = null
   let released = false
   const use: ShellRoomUse = {
@@ -293,7 +330,7 @@ export function useShellRoom(code: string, relayOnly: boolean, kind: Kind = core
       h.spent.add(peerId)
     },
     spent: (peerId) => h.spent.has(peerId),
-    async release() {
+    release() {
       if (released) return
       released = true
       for (const peerId of [...h.claims.keys()]) use.unclaim(peerId)
@@ -302,12 +339,9 @@ export function useShellRoom(code: string, relayOnly: boolean, kind: Kind = core
       use.onFrame = null
       use.onLeave = null
       use.onWanted = null
-      if (!h.users.delete(use) || h.users.size) return
-      if (hubs.get(key) === h) hubs.delete(key)
-      const done = h.close()
-      leaving.set(key, done)
-      await done
-      if (leaving.get(key) === done) leaving.delete(key)
+      h.users.delete(use)
+      clearTimeout(h.timer)
+      if (!h.users.size) h.timer = window.setTimeout(() => h.leave(), STAY_MS)
     },
   }
   h.users.add(use)
@@ -324,7 +358,7 @@ interface Watch {
   subs: Set<Sub>
   list: ShellAgent[]
   error: string
-  close(): Promise<void>
+  close(): void
 }
 
 // How long a list keeps a computer whose connection this page closed, or a command's agent did. It
@@ -344,7 +378,7 @@ function openWatch(code: string, relayOnly: boolean, kind: Kind): Watch {
     error: '',
     close() {
       closed = true
-      return use.release()
+      use.release()
     },
   }
   const byPeer = new Map<string, ShellAgent>()
@@ -376,7 +410,7 @@ function openWatch(code: string, relayOnly: boolean, kind: Kind): Watch {
         const h = await readHello(d, use.peers()[peerId], roomId, kind)
         if (!h || closed || inbox.get(peerId) !== box) continue
         // Unsigned: what a computer says of itself, and which page is on it.
-        const { ai, ctl, snd, here } = d as { ai?: unknown; ctl?: unknown; snd?: unknown; here?: unknown }
+        const { ai, sh, ctl, snd, here } = d as { ai?: unknown; sh?: unknown; ctl?: unknown; snd?: unknown; here?: unknown }
         const answers = ai === 1 ? 'on' : ai === 0 ? 'off' : ai === 2 ? 'no-browser' : undefined
         byPeer.set(peerId, {
           id: h.id,
@@ -385,7 +419,9 @@ function openWatch(code: string, relayOnly: boolean, kind: Kind): Watch {
           pw: h.pw,
           ask: h.ask,
           answers,
-          control: ctl === 1 ? true : ctl === 0 ? false : undefined,
+          shell: sh !== 0,
+          control: ctl === 1 ? true : ctl === 0 || ctl === 2 ? false : undefined,
+          controlOff: ctl === 2,
           sound: snd === 1,
           here: here === 1,
           peerId,
@@ -426,8 +462,7 @@ function openWatch(code: string, relayOnly: boolean, kind: Kind): Watch {
  * Reports the computers in `code`'s shell room, sorted by name, to `onChange` until the
  * returned stop is called; `onError` gets why the room could not be joined (relay only without
  * a relay, for one). `relayOnly` is the device's setting, as the console and view.ts read it.
- * The stop resolves once the room is left, after which the same page can join it again. With
- * `kind` it is the computers that answer the AI chat.
+ * With `kind` it is the computers that answer the AI chat.
  */
 export function watchShells(
   code: string,
@@ -435,7 +470,7 @@ export function watchShells(
   onChange: (list: ShellAgent[]) => void,
   onError: (message: string) => void = () => {},
   kind: Kind = core.TERM_KIND,
-): () => Promise<void> {
+): () => void {
   const key = `${kind}/${code}`
   let w = watches.get(key)
   if (!w) {
@@ -447,7 +482,7 @@ export function watchShells(
     onChange: (list) => {
       // For the console, which says so where the room's link is copied.
       if (list.length && kind === core.TERM_KIND)
-        window.dispatchEvent(new CustomEvent('wt:computers', { detail: { code, open: list.filter((a) => !a.pw && !a.ask).map((a) => a.name) } }))
+        window.dispatchEvent(new CustomEvent('wt:computers', { detail: { code, open: list.filter((a) => (a.shell || a.control) && !a.pw && !a.ask).map((a) => a.name) } }))
       onChange(list)
     },
     onError,
@@ -459,10 +494,10 @@ export function watchShells(
     if (watch.error) onError(watch.error)
     else sub.onChange(watch.list)
   })
-  return async () => {
+  return () => {
     if (!watch.subs.delete(sub) || watch.subs.size) return
     if (watches.get(key) === watch) watches.delete(key)
-    await watch.close()
+    watch.close()
   }
 }
 
@@ -488,7 +523,7 @@ export interface ListOptions {
 
 /** Fills `host` with the computers in `code`'s shell room, each with Open and Copy link, until
  *  the returned stop is called; the stop resolves once the room is left. */
-export function mountShellList(host: HTMLElement, code: string, relayOnly: boolean, o: ListOptions): () => Promise<void> {
+export function mountShellList(host: HTMLElement, code: string, relayOnly: boolean, o: ListOptions): () => void {
   const status = el('p', { class: 'small shell-status muted', role: 'status' }, waitingText(looking()))
   const rows = el('div', { class: 'shell-list' })
   // The way to put a computer here, from the start rather than after the wait.
@@ -528,9 +563,7 @@ export function mountShellList(host: HTMLElement, code: string, relayOnly: boole
       el('span', { class: 'muted small', text: `${OS_LABEL[a.os] ?? a.os} · ${a.id.slice(0, 8)}` }),
       ...(a.ask ? [el('span', { class: 'muted small shell-ask', text: t('Asks first') })] : []),
       el('span', { class: 'spacer' }),
-      openButton,
-      ...(tab ? [tab] : []),
-      copy,
+      ...(a.shell ? [openButton, ...(tab ? [tab] : []), copy] : [el('span', { class: 'muted small', text: t('Terminal access is off there') })]),
       ...(changed ? [el('span', { class: 'shell-changed small', text: t('Not the computer that had this name before') })] : []),
     ])
   }
@@ -568,6 +601,6 @@ export function mountShellList(host: HTMLElement, code: string, relayOnly: boole
   return () => {
     stopped = true
     clearTimeout(timer)
-    return stop()
+    stop()
   }
 }

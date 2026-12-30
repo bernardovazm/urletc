@@ -934,7 +934,7 @@ def tray_suite():
     m = info(r.stdout.decode('utf-8', 'replace'))
     check('tray: access off answers with terminal access off and saves it', r.returncode == 0 and m['access'] == 'off' and saved_config(env).get('access') is False, f'{r.returncode} {(r.stdout + r.stderr)[-300:]!r}')
     rc, out, err = run(v['link'], "Write-Output 'off'", wait=20)
-    check('tray: with access off, run finds no agent and exits 255', rc == 255, f'{rc} {out!r} {err[-300:]!r}')
+    check('tray: with access off, run is told so and exits 255', rc == 255 and 'Terminal access is off on that computer.' in err, f'{rc} {out!r} {err[-300:]!r}')
     r = cli('stop', env=env, timeout=60)
     rc, out = start('--hidden', env=env)
     st, s, text = status(env)

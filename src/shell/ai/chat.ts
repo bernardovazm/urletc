@@ -180,7 +180,7 @@ export function mountAiChat(host: AiHost): AiChat {
   let keepPick = false // chosen in the list, rather than held by a command run on it
   let watching: string | null = null
   let watchedAt = 0
-  let stopWatch: Array<() => Promise<void>> = []
+  let stopWatch: Array<() => void> = []
   let link: AnswerLink | null = null
   let answering: AbortController | null = null
   const runs = new Set<AbortController>()
@@ -466,7 +466,7 @@ export function mountAiChat(host: AiHost): AiChat {
 
   const watchRoom = (code: string | null) => {
     if (code === watching) return
-    for (const stop of stopWatch) void stop()
+    for (const stop of stopWatch) stop()
     stopWatch = []
     link?.close()
     link = null
@@ -478,7 +478,7 @@ export function mountAiChat(host: AiHost): AiChat {
     if (code && !host.offline()) {
       stopWatch = [
         watchShells(code, host.relayOnly, (list) => {
-          runners = list
+          runners = list.filter((c) => c.shell)
           pickOnly()
           renderBar()
           relabelAll()

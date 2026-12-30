@@ -91,8 +91,8 @@
   "Linux, or Node.js": "Linux, o Node.js",
   "More options": "Más opciones",
   "Copy link to these steps": "Copiar enlace a estos pasos",
-  "While terminal access is on, anyone in this room can use that computer's terminal, and on Windows its mouse and keyboard.": "Mientras el acceso a la terminal está activado, cualquiera en esta sala puede usar la terminal de esa computadora y, en Windows, su ratón y su teclado.",
-  "While terminal access is on, anyone in its room can use that computer's terminal, and on Windows its mouse and keyboard.": "Mientras el acceso a la terminal está activado, cualquiera en su sala puede usar la terminal de esa computadora y, en Windows, su ratón y su teclado.",
+  "Anyone in this room can use that computer's terminal while terminal access is on there, and on Windows its mouse and keyboard while screen control is.": "Cualquiera en esta sala puede usar la terminal de esa computadora mientras el acceso a la terminal esté activado en ella y, en Windows, su ratón y su teclado mientras lo esté el control de la pantalla.",
+  "Anyone in its room can use that computer's terminal while terminal access is on there, and on Windows its mouse and keyboard while screen control is.": "Cualquiera en su sala puede usar la terminal de esa computadora mientras el acceso a la terminal esté activado en ella y, en Windows, su ratón y su teclado mientras lo esté el control de la pantalla.",
   "Join a room first. Computers running urletc in it show here.": "Únete primero a una sala. Las computadoras que ejecuten urletc en ella se mostrarán aquí.",
   "Rooms are off on this device. Turn them on in Connect and join a room to see its computers.": "Las salas están desactivadas en este dispositivo. Actívalas en Conectar y únete a una sala para ver sus computadoras.",
   "Open {name} in a new tab": "Abrir {name} en una pestaña nueva",
@@ -124,7 +124,6 @@
   "Someone there is using the mouse.": "Alguien allí está usando el ratón.",
   "You control {name}": "Controlas {name}",
   "Which of its monitors is this?": "¿Cuál de sus monitores es este?",
-  "To control this screen, {who} has to run urletc on that Windows computer, in this room and with terminal access on.": "Para controlar esta pantalla, {who} debe ejecutar urletc en ese equipo con Windows, en esta sala y con el acceso a la terminal activado.",
   "Looking for that computer in this room…": "Buscando ese equipo en esta sala…",
   "Which computer is this?": "¿Qué equipo es este?",
   "What is shared now is not a whole screen, so it cannot be controlled.": "Lo que se comparte ahora no es una pantalla completa, así que no se puede controlar.",
@@ -147,5 +146,9 @@
   "Allow device {mark} in the urletc window on this computer to share its sound.": "Permite el dispositivo {mark} en la ventana de urletc de este equipo para compartir su sonido.",
   "This browser could not play the sound of this computer.": "Este navegador no pudo reproducir el sonido de este equipo.",
   "In a tab of its own it opens at once.": "En una pestaña propia se abre al instante.",
-  "Open this link from the terminal?": "¿Abrir este enlace de la terminal?"
+  "Open this link from the terminal?": "¿Abrir este enlace de la terminal?",
+  "The computer did not answer. urletc has to be running there, in this room, with screen control on.": "La computadora no respondió. urletc tiene que estar ejecutándose allí, en esta sala, con el control de la pantalla activado.",
+  "Screen control is off on {name}. {who} can turn it on from the urletc icon there.": "El control de la pantalla está desactivado en {name}. {who} puede activarlo desde el icono de urletc de allí.",
+  "To control this screen, {who} has to run urletc on that Windows computer, in this room and with screen control on.": "Para controlar esta pantalla, {who} debe ejecutar urletc en esa computadora con Windows, en esta sala y con el control de la pantalla activado.",
+  "Terminal access is off there": "El acceso a la terminal está desactivado allí"
 }

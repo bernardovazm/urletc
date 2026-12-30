@@ -151,6 +151,8 @@ export function doorkeeper({ show, hide, locked, changed, audit, perDevice, now 
       if (ai) forgetRefusals()
     },
     forgetAi: () => allowedAi.clear(),
+    /** More is on now than they were allowed into: those not using it now are asked about again. */
+    forgetAllowed: () => allowed.clear(),
     forgetRefusals,
     /** The questions open: {code, ai}. */
     open: () => [...questions.values()].map(({ code, ai }) => ({ code, ai })),

@@ -589,7 +589,6 @@
   "{who} wants to send you a file: {name}": "{who} quer enviar um arquivo para você: {name}",
   "QR code": "Código QR",
   "Point the other device's camera at it.": "Aponte a câmera do outro dispositivo para ele.",
-  "This link also opens the terminal of {names}. To invite people, use a new code, or make urletc there ask first or require a password.": "Este link também abre o terminal de {names}. Para convidar pessoas, use um código novo, ou faça o urletc de lá perguntar antes ou exigir uma senha.",
   "Go offline: stay unreachable and use the tools alone. Nothing connects to your devices, nearby, the public list or a code room, and no relay or discovery server is contacted, until you switch this back.": "Ficar offline: ninguém alcança este dispositivo e você usa só as ferramentas. Nada se conecta aos seus dispositivos, a quem está por perto, à lista pública ou a uma sala por código, e nenhum servidor de encontro é contatado, até você desligar isto.",
   "Ask them for the code at the top of their page, or send them yours below. Typing it in the message box joins it too.": "Peça o código que aparece no topo da página da pessoa, ou envie o seu, logo abaixo. Digitar o código na caixa de mensagem também entra na sala.",
   "Invite link as a QR code": "Link de convite como código QR",
@@ -741,6 +740,7 @@
   "The code is off the page and out of the address bar. Copying it still works.": "O código saiu da página e da barra de endereço. Copiar continua funcionando.",
   "Show the room code": "Mostrar o código da sala",
   "Hide the room code, for when others see this screen": "Esconder o código da sala, para quando outros veem esta tela",
+  "This link also lets people into {names} through urletc. To invite people, use a new code, or make urletc there ask first or require a password.": "Este link também deixa as pessoas entrarem em {names} pelo urletc. Para convidar pessoas, use um código novo, ou faça o urletc de lá perguntar antes ou exigir uma senha.",
   "Drag to change the width. A double click sets it back": "Arraste para mudar a largura. Um clique duplo volta ao normal",
   "Width of the messages": "Largura das mensagens"
 }

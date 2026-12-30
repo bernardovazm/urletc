@@ -12,7 +12,8 @@ to the chat; a second device is told the computer is taken; the sharing
 page names who has the mouse and keyboard and takes them back, which holds for a minute; with asking
 on the request waits for `allow`; the bar is dragged to a corner; a computer that stands still for half
 a minute is controlled again once it goes on; leaving frees the computer for the next request on the same
-connection; and turning terminal access off ends it.
+connection; and terminal access and screen control are on and off apart from each other, the list and
+who asks being told which.
 """
 import json
 import os
@@ -20,7 +21,7 @@ import re
 import signal
 import time
 from playwright.sync_api import sync_playwright
-from e2e_agent import CONNECT, MONITOR, Computer, check, page_of, poll, report, share
+from e2e_agent import BASE, CONNECT, MONITOR, Computer, check, page_of, poll, report, share
 
 desk = Computer()
 cli, lines = desk.cli, desk.lines
@@ -221,9 +222,31 @@ try:
 
         # --- it ends with what it needs ---
         n = len(lines())
-        cli('access', 'off')
-        check('terminal access off ends it', poll(lambda: said(bob) == 'Terminal access was turned off on that computer.', 15, bob) and lines(n)[-1:] == ['end'], said(bob))
+        out = cli('access', 'off').stdout
+        check('terminal access off, the terminal ends', poll(lambda: 'Terminal access was turned off on that computer.' in sharer.locator('body').inner_text(), 15, sharer))
+        bob.mouse.move(*aim(bob, 0.45, 0.45))
+        check('and the control goes on', poll(lambda: moves(n), 5, bob) and said(bob) == 'You control desk' and lines(n)[-1:] != ['end'], said(bob))
+        check('status says which one is on', re.search(r'Terminal access +off', out) and re.search(r'Screen control +on', out) and "use this computer's mouse and keyboard as" in out, out)
+        ana.evaluate("location.hash = '#/t/shells'")
+        row = ana.locator('.shell-row', has_text='desk')
+        check('the list says its terminal is off, with nothing to open', poll(lambda: row.count() and 'Terminal access is off there' in row.inner_text(), CONNECT, ana) and row.locator('button').count() == 0, row.inner_text() if row.count() else '')
+        ran = cli('run', f'{BASE}/#/shell/{desk.code}/desk', '--', 'true')
+        check('a command is refused, with the reason', ran.returncode == 255 and 'Terminal access is off on that computer.' in ran.stderr, ran.stderr[-300:])
+        n = len(lines())
+        cli('control', 'off')
+        check('screen control off ends it', poll(lambda: said(bob) == 'Screen control was turned off on that computer.', 15, bob) and lines(n)[-1:] == ['end'], said(bob))
         cli('access', 'on')
+        check('with the terminal alone on, its list opens it again', poll(lambda: row.count() and row.get_by_role('button', name='Open desk', exact=True).count(), CONNECT, ana))
+        poll(lambda: not bar(bob).count() or bar(bob).locator('.control-stop').click(), 5, bob)
+        press(bob)
+        check('and who asks for the control hears that it is off there', poll(lambda: 'Screen control is off on desk.' in said(bob), 45, bob), said(bob))
+        cli('access', 'off')
+        cli('control', 'on')
+        poll(lambda: not bar(bob).count() or bar(bob).locator('.control-stop').click(), 5, bob)
+        back = lambda: said(bob) == 'You control desk' or (not bar(bob).count() and press(bob))
+        check('on alone, it is had without the terminal', poll(back, CONNECT, bob), said(bob))
+        cli('access', 'on')
+        check('and stays when the terminal is on again', said(bob) == 'You control desk', said(bob))
         sharer.evaluate("window.__surface = 'window'")
         check('a window in place of the screen takes Control away', poll(lambda: 'not a whole screen' in said(bob), 15, bob) and take(ana).evaluate("b => b.classList.contains('hidden')"), said(bob))
         check('no page error', not (sharer.errors or ana.errors or bob.errors), str((sharer.errors, ana.errors, bob.errors))[:600])

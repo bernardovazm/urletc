@@ -1366,7 +1366,7 @@ which needs nothing installed. On either desktop it has an icon with a menu. Whi
 with terminal access on, it sits in the shell room derived from one app room's join code and
 shows under that room's Tools > Shells. Any device holding the code can list the room's computers
 and ask to use one's terminal as the account running urletc, or, on Windows, its mouse and keyboard
-while its screen is shared. Approving each device key once per
+while its screen is shared (screen control, a switch of its own). Approving each device key once per
 agent run, a generated password and an idle switch are options, all off by default; the access
 switch cuts everyone off. The other end is the app at `#/shell` (`src/term/view.ts` with xterm 6)
 or the same program's `connect` and `run`. The agent joins a Trystero room on the app's
@@ -1469,9 +1469,11 @@ the shell room derivation, the password key, the handshake transcripts and the f
   command, so a re-downloaded exe, or a Node in another place, takes over sign-in. `agent` is the
   foreground agent, for services and tests; `--no-tray` runs it without the icon, its options
   apply to that run only, and it never prints the link or the password. `status` prints Room,
-  Name, Terminal access, Ask first, Password (required or off; the value only from `password
+  Name, Terminal access, Screen control, Ask first, Password (required or off; the value only from
+  `password
   show`), Idle turn-off, Link, Agent id, Devices and those waiting, and exits 3 when no agent
-  runs. `stop`, `access on|off`, `room <code|link|->`, `ask on|off`, `password on|off|new|show`,
+  runs. `stop`, `access on|off`, `control on|off` (Windows), `room <code|link|->`, `ask on|off`,
+  `password on|off|new|show`,
   `idle <minutes>|never`, `name <name>`, `allow <device>` and `deny <device>` act on the running
   agent, or save for its next start when none runs. Changes are served one at a time, so no
   change saves while an earlier one's kills run. `connect [<link> | -] [--no-lan] [--timeout S]`
@@ -1591,7 +1593,13 @@ the shell room derivation, the password key, the handshake transcripts and the f
   device never opens a frame while a password is set counts as a wrong password; 5 in 10 minutes
   refuse every join for 60 s, with a tray balloon and an audit line, never the password. A device
   that guesses wrong hears nothing, since BYE needs the key; `password off` drops it.
-- **Idle and rename.** Terminal access is on by default (`ACCESS_DEFAULT`) and turns itself off
+- **Terminal access and screen control** are switched each on its own, and a yes to a device covers what
+  was on when it was asked: turning the other one on asks about devices again. With one of them off its
+  requests get BYE and what is open of it ends, while the other goes on; with both off the agent leaves
+  the room. A file from before the split reads screen control as terminal access was. The hello says
+  both (`sh`, and `ctl`: 0 cannot, 1 on, 2 turned off), so the list of Shells shows a computer whose
+  terminal is off as that, with nothing to open.
+- **Idle and rename.** Both are on by default (`ACCESS_DEFAULT`) and turn off
   after `idle` minutes with no shell, command or question open; the default is never
   (`IDLE_DEFAULT` 0), and the tray offers 15, 60, 240 and never. The clock restarts when access turns on and when the
   last session or question ends. Turning off sends BYE `Terminal access was turned off on that
@@ -1707,11 +1715,12 @@ the shell room derivation, the password key, the handshake transcripts and the f
   channel, which held a command to 70 KB/s over Wi-Fi where gathered frames reach 250 KB/s. A
   command never waits for its device, and holds a slot while it runs.
 - **Control of a shared screen.** Control on the tile of a screen shared in the room takes the mouse
-  and keyboard of that computer, when it runs urletc on Windows in the same room with terminal
-  access on. It is a third kind of request beside a shell and a command, CONTROL instead of RESIZE
+  and keyboard of that computer, when it runs urletc on Windows in the same room with screen
+  control on. It is a third kind of request beside a shell and a command, CONTROL instead of RESIZE
   or EXEC, so the password, asking, the short-code rule and the idle clock hold as they are, one yes
-  covers every kind, and access off ends it. It adds no reach: a shell of the same account can send
-  the same input. `src/term/control.ts` is the viewer's side, over `dial` (`src/term/dial.ts`),
+  covers every kind that is on. Beside a shell it adds no reach, since one of the same account can send
+  the same input; alone it is what somebody at that computer sees being done. `src/term/control.ts`
+  is the viewer's side, over `dial` (`src/term/dial.ts`),
   which a command from the page uses too.
   - *Which computer.* The page that shares finds the program on its own computer: the agent compares
     the address ICE settled on for each connection with its own interfaces and says `here: 1` in its
@@ -1719,8 +1728,9 @@ the shell room derivation, the password key, the handshake transcripts and the f
     modified one in the same room can say it is on the sharer's computer when the sharer runs none,
     and then gets the viewer's input; with two that say so neither is taken, and the bar names the
     computer that answers. That page tells every peer, over the sealed app channel,
-    `{t: 'screen', id, surface, mon, pc}`: the stream, `displaySurface`, the monitor's number from
-    Chromium's track label (`screen:<n>:0`, an EnumDisplayDevices index) and the agent id. Only a
+    `{t: 'screen', id, surface, mon, pc, off}`: the stream, `displaySurface`, the monitor's number from
+    Chromium's track label (`screen:<n>:0`, an EnumDisplayDevices index) and the agent id, as `off`
+    where screen control is turned off there, which the viewer is then told. Only a
     share with surface `monitor` has the button, and one that becomes a window or a tab ends the
     control. With no agent found there, the viewer picks the computer from the room's list. A
     browser that gives no monitor number leaves it to the picture's shape, and then to the viewer.
@@ -1796,6 +1806,17 @@ the shell room derivation, the password key, the handshake transcripts and the f
   - Compiling the capture took 8 to 11 s on the Celeron above beside its browser coding the screen.
     With one program playing 1000 Hz as `discord.exe` and one 1700 Hz as `osu!.exe`, a viewer got the
     second alone, and not its own voice, which that browser played.
+- **The terminal as administrator** (Windows). An item of the icon's menu starts one more helper with
+  the `runas` verb, so Windows asks the person there, once, and shells and commands opened after that
+  run in it. It lasts until it is turned off, terminal access is, the room changes or urletc ends, and is
+  never saved, so no start brings it back by itself. Devices are asked about again when it comes on, with
+  the word administrator in the question, and `status` and the menu show it. UAC keeps the process apart
+  from the agent, so the two speak over a named pipe with a random name, on which the helper checks
+  that the agent's process is at the other end, and the agent takes one waiting connection at a time.
+  The elevated PowerShell compiles the helper only if its source has the SHA-256 it was started with,
+  in Windows' own temporary folder and with Windows' own modules, so another program of the account
+  cannot swap in code between the press and the compile. Someone with a terminal there while it is on
+  has the whole computer, which the question says.
 - **Ending.** Ending a shell or command sends HUP, CONT and then KILL to every process in its
   session or carrying its environment marker, which covers setsid and nohup jobs and a command's
   background jobs; on Windows it ends the job object. `stop`, SIGTERM, SIGINT, SIGHUP and Quit in
@@ -1815,7 +1836,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   present in that interval.
 - **Audit.** `audit.jsonl` (0600), and journald when present, records start, connect, leave, end,
   evict, busy, run, exit, control, control-end, changed, access-on, access-off, room, ask-on, ask-off, password-on,
-  password-off, password-new, idle, name, allow, deny, wrong-password, rejoin and stop, with device
+  password-off, password-new, idle, name, allow, deny, wrong-password, rejoin and stop, and control-on,
+  control-off, admin-on and admin-off, with device
   codes; never input, a command, the code, the password or a link. A connection's failed handshake
   or request, or a frame that is not bytes, ends that connection, and agent.log gets the error's
   name or code, not its message, which can quote a command.
@@ -1865,7 +1887,10 @@ the shell room derivation, the password key, the handshake transcripts and the f
   computer again within the 2 minutes reattaches. Trystero hands out one Room per room id, so the
   list and every terminal of one code in a page share a join through `useShellRoom`
   (`src/term/shells.ts`), which fans frames, hellos and leaves out to each user and hands a new
-  user the latest hello of each peer already connected. One join per hello is the agent's
+  user the latest hello of each peer already connected. The join outlives its last user by 5 s, since
+  Trystero takes a room left and joined again at once for the old one at the other end and then waits
+  about 13 s for an answer. An agent that drops a device says so on the room (`{t: 'bye'}`) before it
+  closes the connection, whose end the page would notice only 10 s later. One join per hello is the agent's
   rule, so a terminal that goes away without a goodbye closes its agent's connection, and the
   fresh connection Trystero then makes brings a fresh hello. xterm sits in an unpadded box
   inside the padded `.term-screen`: FitAddon sizes the terminal to its parent's computed
@@ -1967,7 +1992,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
 - **Windows tray.** `scripts/term-tray.cs` runs in a Windows PowerShell of its own, started with
   `-STA` and the only one that references System.Windows.Forms and System.Drawing, so the helper
   never loads WinForms. It speaks TAB-separated UTF-8 lines on stdio: the agent sends `state`
-  (code, name, access, link, autostart, devices, ask, password, idle, ask forced by a short code),
+  (code, name, access, link, autostart, devices, ask, password, idle, ask forced by a short code, and on
+  after those screen control and the administrator terminal),
   `notify` (opened, changed, idle, wrongpw or an error), `join` (show the Join window), `rename`,
   `show` (a balloon with the state), `details` (agent id, relays open of all, the route
   interface's IPv4, whether STUN gave a public address, whether local addresses are shared,
@@ -1982,7 +2008,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   `urletc · <name> · room <CODE> · N connected` (or `no room`, or `terminal access off`). The
   menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Details…`, `Open room in browser`,
   `Terminal access`
-  (checked), `Ask before each connection` (unchecked by default; checked and marked
+  (checked), `Open the terminal as administrator` (Windows), `Screen control` (Windows, checked),
+  `Ask before each connection` (unchecked by default; checked and marked
   `(short room code)` where a short code turned it on), a `Password` submenu with `Require a password`,
   `Show password…` and `New password…` behind a confirmation, a `Turn off when idle` submenu
   with `After 15 minutes`, `After 1 hour`, `After 4 hours` and `Never`, `Rename…`, `Copy link`,
@@ -2010,7 +2037,7 @@ the shell room derivation, the password key, the handshake transcripts and the f
   its windows under their own icon instead of powershell.exe's.
   The icon is redrawn with the state: an amber badge with `!` while a device waits for an
   answer, a green one with the number of devices connected (`9+` past nine), and the picture
-  greyed while terminal access is off.
+  greyed while terminal access and screen control are off.
   End of input closes the tray, and the agent exits when the tray does. Start with Windows writes
   or deletes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `urletc` with reg.exe
   by full path, as the quoted exe (or node.exe and the script) plus ` start --hidden`, and reads it
@@ -2062,13 +2089,14 @@ the shell room derivation, the password key, the handshake transcripts and the f
 - **Measured.** `run -- hostname` against an agent on the same Linux host over the real relays
   took 3.1 to 3.7 s from starting the client to its exit (Node 24; Node start-up, PBKDF2,
   rendezvous, WebRTC and the persistence baseline included); PBKDF2 alone is about 0.1 s. A device
-  that died was noticed after about 11 s. `scripts/term-check.mjs` (183 checks, no network),
+  that died was noticed after about 11 s. `scripts/term-check.mjs` (190 checks, no network),
   `scripts/linux-check.mjs` (104 checks: the program on a session bus of its own, with stand-ins
   for the panel, the notices and the windows), `scripts/e2e-term.py`, `scripts/e2e-control.py` and
   `scripts/e2e-sound.py` run in `e2e.sh`; the CI's
   windows job runs `scripts/e2e-windows.py` on windows-latest against the served file and the
-  exe, `scripts/e2e-win-control.mjs`, which drives a form there through the control helper, and
-  `scripts/e2e-win-sound.mjs`, which leaves programs that play a tone out of the captured sound.
+  exe, `scripts/e2e-win-control.mjs`, which drives a form there through the control helper,
+  `scripts/e2e-win-admin.mjs`, which starts the administrator helper, and `scripts/e2e-win-sound.mjs`,
+  which leaves programs that play a tone out of the captured sound.
 
 ### 5.9 The microphone
 

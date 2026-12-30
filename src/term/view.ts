@@ -31,6 +31,7 @@ import { trackKeyboardInset } from '../shell/kb-inset'
 import { openLink } from '../shell/open-link'
 import { button, el, setLabel, waitingText, type Label } from '../shell/ui'
 import { deviceKey, touch } from './device'
+import { byeReason } from './dial'
 import { openScreens, type OpenScreen } from './screens'
 import { AGENT_ID, mountShellList, pin, pinnedId, readHello, useShellRoom, type Hello } from './shells'
 
@@ -211,18 +212,17 @@ function showField(app: HTMLElement, old: boolean): void {
   input.focus()
 }
 
-/** The computers in `code`'s shell room. Open connects in this tab once the list has left
- *  the room, which the terminal then joins again. */
+/** The computers in `code`'s shell room. Open connects in this tab, over the list's connection. */
 async function showList(app: HTMLElement, code: string): Promise<void> {
   addCode(code)
   const body = el('div', { class: 'term-form term-list stack' })
   const f = frame(app, body)
   f.say(t('Computers in {code}', { code: code.toUpperCase() }))
-  let stop = async (): Promise<void> => {}
+  let stop = () => {}
   let gone = false
   const change = () => {
     gone = true
-    void stop()
+    stop()
     sessionStorage.removeItem(TARGET_KEY)
     showField(app, false)
   }
@@ -233,10 +233,9 @@ async function showList(app: HTMLElement, code: string): Promise<void> {
     open: (a) => {
       if (gone) return
       gone = true
-      void stop().then(() => {
-        store({ code, id: a.id, name: a.name, password: '' })
-        return mountTerm(app)
-      })
+      stop()
+      store({ code, id: a.id, name: a.name, password: '' })
+      void mountTerm(app)
     },
     write: (text) => navigator.clipboard.writeText(text),
   })
@@ -272,12 +271,12 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   try {
     derived = await room.ready
   } catch (e) {
-    void room.release()
+    room.release()
     say(t('Not connected'), (e as Error).message)
     setLabel(leaveButton, place.backLabel())
     return
   }
-  if (disposed) return void room.release()
+  if (disposed) return room.release()
 
   const term = new Terminal({
     cursorBlink: true,
@@ -351,7 +350,6 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   // The agent sent WAIT: someone at the computer is being asked, until the shell's output.
   let approval = false
   let connectedAs: [string, string, string] = ['', '', '']
-  let left: Promise<void> = Promise.resolve()
   let sendQ: Promise<unknown> = Promise.resolve()
   holdUpdateWhile(() => !!agentPeer && !ended)
   // Listed for the AI chat once the shell is connected, until it ends.
@@ -382,7 +380,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     say(text, hint)
     term.options.disableStdin = true
     setLabel(leaveButton, place.backLabel())
-    left = room.release().catch(() => {})
+    room.release()
   }
   const refused = () => {
     otherKey = true
@@ -555,12 +553,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
       approval = true
       say(t('Waiting for someone at {label} to allow this device. It shows there as {mark}.', { label, mark: mark.toUpperCase() }))
     } else if (f.type === core.F.BYE) {
-      let reason = ''
-      try {
-        reason = String((core.decodeJson(f.payload) as { reason?: unknown })?.reason ?? '').slice(0, 300)
-      } catch {
-        // shown without one
-      }
+      const reason = byeReason(f.payload)
       if (reason === 'busy') end(tp(MAX_SHELLS, '{name} already has {n} device connected.', '{name} already has {n} devices connected.', { name: label }))
       else end(t('Ended'), reason || t('The other side ended the session.'))
     }
@@ -657,21 +650,20 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
   // does not, so a reload reattaches. The room is left a moment after the BYE is handed over,
   // which leaving at once would drop with the connection.
   onLeave = () => {
-    const back = () => void left.then(() => place.back())
     // Ended already (shell exited, busy, access turned off): nothing is left to tell the agent.
-    if (ended) return back()
+    if (ended) return place.back()
     if (!agentPeer) {
       // A join on its way is taken back, or a shell opens there for nobody.
       for (const id of [...peers.keys()]) close(id)
       end(t('Ended'), t('You left.'))
-      return back()
+      return place.back()
     }
     send(core.F.BYE, core.encodeJson({ reason: 'left' }))
     room.spend(agentPeer)
     void sendQ.then(() =>
       setTimeout(() => {
         end(t('Ended'), t('You left. The shell there has ended.'))
-        back()
+        place.back()
       }, 200),
     )
   }
@@ -688,7 +680,7 @@ async function connect(app: HTMLElement, target: Target, place: Place = pagePlac
     clearTimeout(hint)
     clearTimeout(timer)
     resized.disconnect()
-    void room.release()
+    room.release()
     term.dispose()
   }
   const stillLooking = () => {

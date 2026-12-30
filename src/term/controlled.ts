@@ -8,14 +8,16 @@ import { useShellRoom, watchShells, type ShellAgent } from './shells'
 export interface Controlled {
   /** This computer's agent id, or '' when no urletc here takes control requests. */
   pc: string
+  /** The same id while screen control is turned off there, or ''. */
+  off: string
   /** The device that has the mouse and keyboard, as the program names it, or ''. */
   by: string
   /** What that device calls itself. */
   name: string
-  /** Whether it sends its sound without some programs (sound.ts). */
-  sound: boolean
+  /** The same id where it sends its sound without some programs (sound.ts), or ''. */
+  sound: string
 }
-export const NOBODY: Controlled = { pc: '', by: '', name: '', sound: false }
+export const NOBODY: Controlled = { pc: '', off: '', by: '', name: '', sound: '' }
 
 /** Reports it to `onChange` until `close`. */
 export function watchControlled(code: string, relayOnly: boolean, onChange: (now: Controlled) => void): { stopControl(): void; close(): void } {
@@ -24,7 +26,7 @@ export function watchControlled(code: string, relayOnly: boolean, onChange: (now
   let mine: ShellAgent | null = null
   let now = NOBODY
   const set = (next: Controlled) => {
-    if (next.pc === now.pc && next.by === now.by && next.name === now.name && next.sound === now.sound) return
+    if (next.pc === now.pc && next.off === now.off && next.by === now.by && next.name === now.name && next.sound === now.sound) return
     now = next
     onChange(now)
   }
@@ -34,9 +36,10 @@ export function watchControlled(code: string, relayOnly: boolean, onChange: (now
   }
   const unwatch = watchShells(code, relayOnly, (list) => {
     // Two that say they are here: neither is named, since only one can be.
-    const here = list.filter((a) => a.here && a.control)
+    const here = list.filter((a) => a.here && (a.control || a.controlOff || a.sound))
     mine = here.length === 1 ? here[0] : null
-    set(!mine ? NOBODY : mine.id === now.pc ? now : { ...NOBODY, pc: mine.id, sound: mine.sound })
+    const pc = mine?.control ? mine.id : ''
+    set({ ...(pc && pc === now.pc ? now : NOBODY), pc, off: mine?.controlOff ? mine.id : '', sound: mine?.sound ? mine.id : '' })
     // Every computer hears that this page opens nothing there, so none gets a shell ready for it.
     for (const a of list) {
       if (a.control === undefined || told.has(a)) continue
@@ -49,8 +52,8 @@ export function watchControlled(code: string, relayOnly: boolean, onChange: (now
       if (mine) void room.sendTh({ t: 'stop-control' }, mine.peerId).catch(() => {})
     },
     close() {
-      void unwatch()
-      void room.release()
+      unwatch()
+      room.release()
       now = NOBODY
     },
   }

@@ -22,6 +22,7 @@ import { detachedManifest, FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarE
 import {
   ACCESS_DEFAULT,
   BAD_ROOM,
+  BYE,
   cleanEnv,
   clipboardRoom,
   DECLINED,
@@ -414,11 +415,14 @@ check(
   parseArgs(['ai', 'on']).ai === true && parseArgs(['ai', 'off']).ai === false && [['ai'], ['ai', 'yes'], ['ai', 'on', '--lan'], ['ai', CODE]].every((a) => !!parseArgs(a).error),
 )
 check(
-  'args: access takes on or off and nothing else',
-  parseArgs(['access', 'on']).access === true &&
-    parseArgs(['access', 'off']).access === false &&
-    [['access'], ['access', 'yes'], ['access', 'on', 'off'], ['access', 'on', '--lan']].every((a) => !!parseArgs(a).error),
+  'args: access and control take on or off and nothing else',
+  ['access', 'control'].every(
+    (c) => parseArgs([c, 'on'])[c] === true && parseArgs([c, 'off'])[c] === false && [[c], [c, 'yes'], [c, 'on', 'off'], [c, 'on', '--lan']].every((a) => !!parseArgs(a).error),
+  ),
 )
+const dialed = readFileSync(new URL('../src/term/dial.ts', import.meta.url), 'utf8')
+const untold = Object.values(BYE).filter((b) => ![`t('${b}')`, `t("${b}")`].some((x) => dialed.includes(x)))
+check('the page has each reason a device is let go with, for its translations', !untold.length, untold.join(' | '))
 check(
   'args: room takes a code or link, or "-" for standard input',
   parseArgs(['room', byId]).room === CODE &&
@@ -527,7 +531,7 @@ check(
     }
   check(
     'files: agent.json is made on first use, tied to this machine, with a key, terminal access on, ask off, no password, no idle turn-off, the AI chat answered and no room',
-    Object.keys(c1).join() === 'v,machine,name,noLan,allowRoot,access,ask,password,idle,ai,key' &&
+    Object.keys(c1).join() === 'v,machine,name,noLan,allowRoot,access,control,ask,password,idle,ai,key' &&
       c1.ask === false &&
       c1.password === null &&
       c1.idle === 0 &&
@@ -592,7 +596,7 @@ check(
   check(
     'files: agent.json of the earlier version keeps its key, name and options; its room and password are dropped and no room is set',
     on.status === 0 &&
-      Object.keys(c4).join() === 'v,machine,name,noLan,allowRoot,access,ask,password,idle,ai,key' &&
+      Object.keys(c4).join() === 'v,machine,name,noLan,allowRoot,access,control,ask,password,idle,ai,key' &&
       c4.password === null &&
       c4.v === 3 &&
       c4.key === c1.key &&

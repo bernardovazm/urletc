@@ -70,7 +70,7 @@ export function dial(o: DialOptions): Dial {
   const release = () => {
     if (done) return
     done = true
-    void room.release()
+    room.release()
   }
   const hangUp = () => {
     if (done) return
@@ -227,10 +227,36 @@ export function dial(o: DialOptions): Dial {
   return line
 }
 
+// What the program says as it lets a device go, in English (BYE in scripts/urletc.mjs), for the
+// languages of this page.
+const reasons = (t: (text: string) => string) => [
+  t('Someone at that computer said no.'),
+  t('Nobody at that computer answered.'),
+  t('Someone at that computer is being asked about the AI chat first. Try again in a moment.'),
+  t('Terminal access was turned off on that computer.'),
+  t('Screen control was turned off on that computer.'),
+  t('Terminal access is off on that computer.'),
+  t('Screen control is off on that computer.'),
+  t('The administrator terminal was turned off on that computer.'),
+  t('That computer moved to another room.'),
+  t("That computer's password changed."),
+  t('Too many wrong passwords. Try again in a minute.'),
+  t('Another device controls that computer.'),
+  t('Only a page on that computer can send its sound.'),
+  t('Another page on this computer sends its sound already.'),
+  t('Someone at that computer stopped the control. It can be asked for again in a minute.'),
+  t('urletc stopped on that computer.'),
+  t('This connection could not keep up.'),
+  t('The control could not start on that computer.'),
+  t('The control stopped working on that computer.'),
+  t('The sound of that computer could not be captured.'),
+]
+
 /** The reason in a BYE, or ''. */
 export function byeReason(payload: Uint8Array): string {
   try {
-    return String((core.decodeJson(payload) as { reason?: unknown })?.reason ?? '').slice(0, 300)
+    const reason = String((core.decodeJson(payload) as { reason?: unknown })?.reason ?? '').slice(0, 300)
+    return reasons(t)[reasons((text) => text).indexOf(reason)] ?? reason
   } catch {
     return ''
   }

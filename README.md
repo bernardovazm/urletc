@@ -52,7 +52,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   for that room; it asks before starting on an administrator/root-equivalent account. See
   ARCHITECTURE 5.8.
 - Screen control: Control on a shared screen takes the mouse and keyboard of that computer, if it
-  runs urletc on Windows, under the same rules as its terminal; its own mouse goes first.
+  runs urletc on Windows, under the same rules as its terminal and with a switch of its own; its own
+  mouse goes first.
 - Sound of a shared screen: with urletc open on the same Windows computer, Programs under the screen
   chooses what viewers hear. Discord starts left out, and so do the room's own voices.
 - Stage: video from outside your devices arrives covered until you press Show, and so does the

@@ -83,7 +83,8 @@ class Computer:
 MONITOR = """
   window.__surface = 'monitor'
   navigator.mediaDevices.getDisplayMedia = async () => {
-    const c = document.createElement('canvas'); c.width = 1280; c.height = 720
+    if (window.__refuse) throw new DOMException('', 'NotAllowedError')
+    const c = document.createElement('canvas'); c.width = window.__width ?? 1280; c.height = 720
     const g = c.getContext('2d')
     setInterval(() => { g.fillStyle = '#204060'; g.fillRect(0, 0, 1280, 720); g.fillStyle = '#fff'; g.fillRect((Date.now() / 20) % 1200, 0, 40, 720) }, 100)
     const s = c.captureStream(12), t = s.getVideoTracks()[0], settings = t.getSettings.bind(t)

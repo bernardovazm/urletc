@@ -22,7 +22,7 @@ const tool: ToolModule = {
     const body = el('div', { class: 'stack' })
     const terms = el('div', { class: 'stack shell-terms' })
     container.append(body, terms)
-    let stop: (() => Promise<void>) | null = null
+    let stop: (() => void) | null = null
     let seq = 0
     // Open terminals by code and agent id: a second Open of one computer goes to its terminal,
     // since the agent keeps one shell per device and this page is one device.
@@ -58,7 +58,7 @@ const tool: ToolModule = {
     const show = async (code: string | null) => {
       const mine = ++seq
       closeAll()
-      void stop?.()
+      stop?.()
       stop = null
       // Rooms off and relay only are the device's settings, read as the console reads them.
       const off = (await getItem<boolean>('p2p-off')) ?? false
@@ -83,7 +83,7 @@ const tool: ToolModule = {
       seq++
       closeAll()
       unsubscribe()
-      void stop?.()
+      stop?.()
       stop = null
     })
   },

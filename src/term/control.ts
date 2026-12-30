@@ -118,7 +118,7 @@ export function startControl(o: ControlOptions): Control {
     again = false
     say(why, ...(retry ? [button(t('Try again'), begin, 'small')] : []))
   }
-  const notThere = () => t('The computer did not answer. urletc has to be running there, in this room, with terminal access on.')
+  const notThere = () => t('The computer did not answer. urletc has to be running there, in this room, with screen control on.')
   const askPassword = (computer: string, wrong: boolean) =>
     new Promise<string | null>((resolve) => {
       const input = el('input', { class: 'control-password', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': t('Password') }) as HTMLInputElement
@@ -233,26 +233,35 @@ export function startControl(o: ControlOptions): Control {
   /** The page that shares did not find a urletc on its computer, which a network can hide from it. */
   function choose(): void {
     const wanted = () =>
-      say(
-        t('To control this screen, {who} has to run urletc on that Windows computer, in this room and with terminal access on.', { who: o.who }),
-        el('a', { href: '/#/t/download', target: '_blank', rel: 'noopener' }, [t('Download App')]),
-      )
+      off.length
+        ? say(t('Screen control is off on {name}. {who} can turn it on from the urletc icon there.', { name: off.map((a) => a.name).join(', '), who: o.who }))
+        : say(
+            t('To control this screen, {who} has to run urletc on that Windows computer, in this room and with screen control on.', { who: o.who }),
+            el('a', { href: '/#/t/download', target: '_blank', rel: 'noopener' }, [t('Download App')]),
+          )
     say(t('Looking for that computer in this room…'))
     let found: ShellAgent[] = []
+    let off: ShellAgent[] = []
+    let waited = false
     const stop = watchShells(o.code, o.relayOnly, (list) => {
-      found = list.filter((a) => a.control && !a.here)
-      if (!found.length) return
+      // One the sharing page named, where control is off, is that computer: no other is offered.
+      off = list.filter((a) => a.controlOff && (screen.off ? a.id === screen.off : !a.here))
+      found = list.filter((a) => a.control && !a.here && !screen.off)
+      if (!found.length) return void ((waited || (screen.off && off.length)) && wanted())
       const pick = (a: ShellAgent) => {
         stopLooking?.()
         connect(a.id)
       }
       say(t('Which computer is this?'), ...found.map((a) => button(a.name, () => pick(a), 'small')))
     })
-    wait(LOOK_MS, () => found.length || wanted())
+    wait(LOOK_MS, () => {
+      waited = true
+      if (!found.length) wanted()
+    })
     stopLooking = () => {
       stopLooking = null
       clearTimeout(timer)
-      void stop()
+      stop()
     }
   }
   function begin(): void {
@@ -550,7 +559,7 @@ export function startControl(o: ControlOptions): Control {
       screen = next
       if (next.surface !== 'monitor') return ended(t('What is shared now is not a whole screen, so it cannot be controlled.'), false)
       // The sharing page found the program meanwhile.
-      if (stopLooking && next.pc) return begin()
+      if (stopLooking && (next.pc || next.off !== was.off)) return begin()
       if (!on) return
       if (next.mon !== was.mon && screens.some((s) => s.i === next.mon)) useMonitor(next.mon)
     },

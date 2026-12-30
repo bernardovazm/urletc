@@ -10,16 +10,18 @@
 //   state <code> <name> <access 0|1> <link> <autostart 0|1> <devices>
 //         <ask 0|1> <password as shown, or empty> <idle minutes, 0 for never>
 //         <ask forced by a short room code 0|1> <answers the AI chat 0|1, or empty> <room link>
-//         <the device with the mouse and keyboard, or empty>
+//         <the device with the mouse and keyboard, or empty> <screen control 0|1, or empty>
+//         <terminal as administrator 0|1|wait|always, or empty>
 //   details <open 0|1> <agent id> <relays open> <relays> <local IPv4> <public address seen 0|1>
 //           <local addresses shared 0|1> <connections tried> <connected> <failed>
 //           <last failure HH:MM, or empty> <devices waiting for an answer> <version>
 //   notify opened <DEVICE> | control <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw | refused
-//          | error <access|setting|autostart|room> <detail>
-//   ask <DEVICE> <account> [ai: the AI chat, not the terminal] | unask <DEVICE> | join [bad | failed <detail>]
-//   rename [bad] | show
-// The tray answers ready, access, ask, password, idle, name, room, allow, autostart, details
-// (asking for one, 1 to open the window), stop-control and quit. The state is in the menu, the tooltip, the
+//          | error <access|control|admin|setting|autostart|room> <detail>
+//   ask <DEVICE> <account> <ai|terminal|control: that alone, or empty for the last two>
+//   unask <DEVICE> | join [bad | failed <detail>] | rename [bad] | show
+//   elevate <program> <arguments>: has Windows start it as administrator
+// The tray answers ready, access, control, admin, elevated, ask, password, idle, name, room, allow,
+// autostart, details (asking for one, 1 to open the window), stop-control and quit. The state is in the menu, the tooltip, the
 // icon's badge and balloons; the Details, Join, Rename and Show password windows and the approval dialogs only
 // appear on request. Its process takes an AppUserModelID of its own, so the taskbar shows these
 // windows with the urletc icon rather than as Windows PowerShell.
@@ -60,16 +62,16 @@ public static class UrletcTray
     static System.Windows.Forms.Timer detailsTimer;
     static TextBox passwordBox;
     static Label passwordHeading;
-    static ToolStripMenuItem header, stopControl, openRoom, answerAi, accessItem, askItem, requirePassword, showPassword, newPassword;
+    static ToolStripMenuItem header, stopControl, openRoom, answerAi, accessItem, adminItem, controlItem, askItem, requirePassword, showPassword, newPassword;
     static ToolStripMenuItem idle15, idle60, idle240, idleNever, copyItem, autostart;
     static IconWindow iconWindow;
     static MethodInfo showMenu;
     static readonly Dictionary<string, AskForm> asks = new Dictionary<string, AskForm>();
     static readonly Text L = ChooseText();
     static string iconPath = "", code = "", name = "", link = "", roomLink = "", password = "", devices = "";
-    static string agentId = "", relaysOpen = "", relaysAll = "", localAddress = "", lastFailed = "", waiting = "", version = "";
+    static string agentId = "", relaysOpen = "", relaysAll = "", localAddress = "", lastFailed = "", waiting = "", version = "", admin = "";
     static int idle, tried, connected, failed;
-    static bool access, ask, askForced, haveState, haveDetails, showPending, asking, exiting, publicSeen, lanShared;
+    static bool access, control, ask, askForced, haveState, haveDetails, showPending, asking, exiting, publicSeen, lanShared;
 
     const int WM_CLOSE = 0x0010, WM_SYSCOMMAND = 0x0112, SC_CLOSE = 0xF060;
 
@@ -223,10 +225,10 @@ public static class UrletcTray
         readonly bool ai;
         Button deny;
 
-        public AskForm(string code, string account, bool ai)
+        public AskForm(string code, string account, string what)
         {
             Code = code;
-            this.ai = ai;
+            ai = what == "ai";
             Text = L.Title;
             Icon = (Icon)SystemIcons.Warning.Clone();
             Font = SystemFonts.MessageBoxFont;
@@ -241,7 +243,8 @@ public static class UrletcTray
 
             int em = Font.Height;
             TableLayoutPanel grid = NewGrid();
-            grid.Controls.Add(Line(string.Format(ai ? L.AskAiPrompt : L.AskControlPrompt, code, account), em));
+            if (!ai && what != "control" && AsAdmin()) account += " (" + L.Administrator + ")";
+            grid.Controls.Add(Line(string.Format(ai ? L.AskAiPrompt : what == "terminal" ? L.AskPrompt : what == "control" ? L.AskHandsPrompt : L.AskControlPrompt, code, account), em));
             FlowLayoutPanel buttons = NewButtons();
             deny = AddButton(buttons, L.Deny, em, AnswerNo);
             Button allow = AddButton(buttons, L.Allow, em, AnswerYes);
@@ -313,8 +316,9 @@ public static class UrletcTray
         else if (f[0] == "state" && f.Length >= 10) SetState(f);
         else if (f[0] == "details" && f.Length >= 13) SetDetails(f);
         else if (f[0] == "notify" && f.Length >= 2) Notification(f);
-        else if (f[0] == "ask" && f.Length >= 3) OpenAsk(f[1], f[2], f.Length > 3 && f[3] == "ai");
+        else if (f[0] == "ask" && f.Length >= 3) OpenAsk(f[1], f[2], f.Length > 3 ? f[3] : "");
         else if (f[0] == "unask" && f.Length >= 2) Unask(f[1]);
+        else if (f[0] == "elevate" && f.Length >= 3) Elevate(f[1], f[2]);
         else if (f[0] == "join") OpenJoin(JoinReason(f));
         else if (f[0] == "rename" && f.Length >= 2 && f[1] == "bad") OpenRename(L.BadName);
         else if (f[0] == "show")
@@ -344,6 +348,8 @@ public static class UrletcTray
         string controller = f.Length >= 14 ? f[13] : "";
         stopControl.Visible = controller.Length > 0;
         stopControl.Text = string.Format(L.StopControl, controller);
+        control = f.Length >= 15 && f[14] == "1";
+        admin = f.Length >= 16 ? f[15] : "";
         password = f[8];
         int minutes;
         idle = int.TryParse(f[9], NumberStyles.Integer, CultureInfo.InvariantCulture, out minutes) && minutes >= 0 ? minutes : 0;
@@ -352,6 +358,10 @@ public static class UrletcTray
         string room = code.ToUpperInvariant();
         header.Text = code.Length > 0 ? string.Format(L.RoomHeader, room, name) : L.NoRoom;
         accessItem.Checked = access;
+        adminItem.Visible = admin.Length > 0;
+        adminItem.Checked = AsAdmin();
+        adminItem.Enabled = access && (admin == "0" || admin == "1");
+        controlItem.Checked = control;
         askItem.Checked = ask;
         // On by itself in a room with a short code; the item says why, and turns it off there.
         askItem.Text = askForced ? L.AskForcedItem : L.AskBefore;
@@ -362,7 +372,7 @@ public static class UrletcTray
         copyItem.Enabled = link.Length > 0;
         string tip = L.Title + " \u00b7 " + name;
         tip += code.Length == 0 ? " \u00b7 " + L.NoRoomTip : " \u00b7 " + L.WordRoom + " " + room + " \u00b7 " +
-            (access ? string.Format(L.TipConnected, connected.ToString(CultureInfo.InvariantCulture)) : L.TipAccessOff);
+            (access || control ? string.Format(L.TipConnected, connected.ToString(CultureInfo.InvariantCulture)) : L.TipAccessOff);
         // NotifyIcon refuses a tooltip longer than 63 characters.
         icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         haveState = true;
@@ -426,14 +436,16 @@ public static class UrletcTray
     static string Reason(string s)
     {
         string known = null;
-        if (s.StartsWith("Terminal access stays off", StringComparison.Ordinal)) known = L.StaysOff;
-        else if (s.StartsWith("Terminal access is off, but", StringComparison.Ordinal)) known = L.OffNotSaved;
+        if (s.StartsWith("Terminal access stays off", StringComparison.Ordinal) || s.StartsWith("Screen control stays off", StringComparison.Ordinal)) known = L.StaysOff;
+        else if (s.StartsWith("Terminal access is off, but", StringComparison.Ordinal) || s.StartsWith("Screen control is off, but", StringComparison.Ordinal)) known = L.OffNotSaved;
         return known ?? s;
     }
 
     static string ErrorWhat(string key)
     {
         if (key == "access") return L.TerminalAccess;
+        if (key == "control") return L.ScreenControl;
+        if (key == "admin") return L.TerminalAdmin;
         if (key == "autostart") return L.StartWithWindows;
         if (key == "room" || key == "join") return L.ErrorRoom;
         return L.ErrorSetting;
@@ -457,7 +469,7 @@ public static class UrletcTray
             return;
         }
         string room = code.ToUpperInvariant();
-        Balloon(L.Title, access ? string.Format(L.RoomStateOn, room, name) : string.Format(L.RoomStateOff, room, name));
+        Balloon(L.Title, string.Format(access ? L.RoomStateOn : control ? L.RoomStateControl : L.RoomStateOff, room, name));
     }
 
     static void Balloon(string title, string text)
@@ -467,13 +479,13 @@ public static class UrletcTray
 
     // The icon says the state at a glance, as the tooltip does on hover: an amber badge with
     // "!" while a device waits for an answer, a green one with the number of devices
-    // connected (9+ past nine), and the picture greyed while terminal access is off.
+    // connected (9+ past nine), and the picture greyed while terminal access and screen control are off.
     static void UpdateIcon()
     {
         if (icon == null) return;
         int connected = devices.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Length;
         bool waitingNow = asks.Count > 0;
-        bool dim = haveState && !access;
+        bool dim = haveState && !access && !control;
         string key = (waitingNow ? "w" : "") + (dim ? "d" : "") + connected.ToString(CultureInfo.InvariantCulture);
         if (key == drawnFor) return;
         Size size = SystemInformation.SmallIconSize;
@@ -598,6 +610,9 @@ public static class UrletcTray
         // Checked follows the agent's state lines only: turning access or the password on can end
         // in the administrator question or a refusal, and a No leaves the setting unchanged.
         accessItem = new ToolStripMenuItem(L.TerminalAccess, null, delegate { Say("access\t" + (accessItem.Checked ? "0" : "1")); });
+        adminItem = new ToolStripMenuItem(L.TerminalAdmin, null, delegate { Say("admin\t" + (adminItem.Checked ? "0" : "1")); });
+        adminItem.Visible = false;
+        controlItem = new ToolStripMenuItem(L.ScreenControl, null, delegate { Say("control\t" + (controlItem.Checked ? "0" : "1")); });
         askItem = new ToolStripMenuItem(L.AskBefore, null, delegate { Say("ask\t" + (askItem.Checked ? "0" : "1")); });
 
         requirePassword = new ToolStripMenuItem(L.RequirePassword, null, delegate
@@ -639,10 +654,41 @@ public static class UrletcTray
         answerAi = new ToolStripMenuItem(L.AnswerAi, null, delegate { Say("ai\t" + (answerAi.Checked ? "0" : "1")); });
         ToolStripMenuItem quit = new ToolStripMenuItem(L.Quit, null, delegate { Say("quit"); ExitTray(); });
         menu.Items.AddRange(new ToolStripItem[] {
-            header, stopControl, openRoom, details, new ToolStripSeparator(), accessItem, askItem, passwords, idleMenu, answerAi,
+            header, stopControl, openRoom, details, new ToolStripSeparator(), accessItem, adminItem, controlItem, askItem, passwords, idleMenu, answerAi,
             rename, copyItem, changeRoom, autostart, new ToolStripSeparator(), quit,
         });
         return menu;
+    }
+
+    static bool AsAdmin() { return admin == "1" || admin == "always"; }
+
+    // Has Windows start `exe` as administrator, which it asks the person about. From here, since the
+    // press on this menu is what lets the question come to the front. Process.Start returns once it is
+    // answered, so it waits on a thread of its own.
+    static void Elevate(string exe, string args)
+    {
+        Thread t = new Thread(delegate ()
+        {
+            string said = "yes";
+            try
+            {
+                ProcessStartInfo start = new ProcessStartInfo(exe, args);
+                start.UseShellExecute = true;
+                start.Verb = "runas";
+                start.WindowStyle = ProcessWindowStyle.Hidden;
+                Process.Start(start);
+            }
+            catch (Win32Exception e)
+            {
+                // ERROR_CANCELLED: they said no.
+                said = e.NativeErrorCode == 1223 ? "no" : "failed\t" + e.Message.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+            }
+            try { window.BeginInvoke(new MethodInvoker(delegate { Say("elevated\t" + said); })); }
+            catch (InvalidOperationException) { /* the window is gone: the tray is closing */ }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.IsBackground = true;
+        t.Start();
     }
 
     // This computer's room in the person's own browser.
@@ -685,10 +731,10 @@ public static class UrletcTray
         return yes;
     }
 
-    static void OpenAsk(string code, string account, bool ai)
+    static void OpenAsk(string code, string account, string what)
     {
         if (asks.ContainsKey(code) || asks.Count >= 3) return;
-        AskForm form = new AskForm(code, account, ai);
+        AskForm form = new AskForm(code, account, what);
         asks.Add(code, form);
         UpdateIcon();
         Reveal(form);
@@ -822,7 +868,8 @@ public static class UrletcTray
             code.Length > 0 ? code.ToUpperInvariant() : L.NoRoom,
             name,
             haveDetails ? agentId : pending,
-            access ? L.On : L.Off,
+            !access ? L.Off : AsAdmin() ? L.OnAdmin : L.On,
+            control ? L.On : L.Off,
             askForced ? L.AskForced : ask ? L.On : L.Off,
             password.Length > 0 ? L.PasswordOn : L.PasswordOff,
             idle == 0 ? L.Never : string.Format(L.After, IdlePhrase(idle)),
@@ -839,9 +886,10 @@ public static class UrletcTray
         string hint = "";
         if (code.Length > 0)
         {
-            if (!access && !answerAi.Checked) hint = L.HintAccessOff;
+            bool on = access || control;
+            if (!on && !answerAi.Checked) hint = L.HintAccessOff;
             else if (haveDetails && relaysOpen == "0") hint = L.HintNoRelays;
-            else if (!access) hint = L.HintAccessOff;
+            else if (!on) hint = L.HintAccessOff;
             else if (failed > 0 && connected == 0) hint = L.HintFailed;
         }
         detailsHint.Text = hint;
@@ -1081,7 +1129,7 @@ public static class UrletcTray
         table.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         table.ColumnCount = 2;
         string[] labels = new string[] {
-            L.LabelRoom, L.LabelName, L.LabelAgent, L.TerminalAccess, L.AskBefore, L.Password, L.TurnOffIdle,
+            L.LabelRoom, L.LabelName, L.LabelAgent, L.TerminalAccess, L.ScreenControl, L.AskBefore, L.Password, L.TurnOffIdle,
             L.LabelDevices, L.LabelWaiting, L.LabelRelays, L.LabelLocal, L.LabelPublic, L.LabelConnections, L.LabelVersion,
         };
         detailValues = new Label[labels.Length];

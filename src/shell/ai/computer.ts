@@ -270,7 +270,7 @@ export function answerLink(code: string, agentId: string, relayOnly: boolean, pa
       settle('away')
       typing?.abort()
       leave()
-      void room.release()
+      room.release()
     },
   }
 }

@@ -654,7 +654,7 @@ try:
         check('card: on Linux it says the program joins this room and where it is then', 'Run it. It joins this room, shows an icon in the panel and adds itself to the applications menu.' in text, text[:400])
         check(
             "card: the warning line says what terminal access gives the room",
-            "While terminal access is on, anyone in this room can use that computer's terminal, and on Windows its mouse and keyboard." in text,
+            "Anyone in this room can use that computer's terminal while terminal access is on there, and on Windows its mouse and keyboard while screen control is." in text,
             text[-300:],
         )
         check(

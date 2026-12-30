@@ -14,8 +14,9 @@
 // refuses Add-Type, and then the agent says so instead of starting.
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -132,6 +133,9 @@ const regValue = (key, name) => {
   const m = new RegExp(`${name}\\s+REG_DWORD\\s+0x([0-9a-f]+)`, 'i').exec(r.stdout ?? '')
   return m ? parseInt(m[1], 16) : null
 }
+
+/** Whether this program itself runs as administrator, and every shell with it. */
+export const runsElevated = async () => /"S-1-16-(12288|16384)"/.test((await toolOutput('whoami.exe', ['/groups', '/fo', 'csv', '/nh'], 10_000)) ?? '')
 
 export function windowsRootEquivalenceHere() {
   const groupsCsv = spawnSync(sys32('whoami.exe'), ['/groups', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 5000 }).stdout
@@ -449,6 +453,21 @@ class FrameReader {
 const digest = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12)
 const psQuote = (s) => `'${s.replace(/'/g, "''")}'`
 
+/** Writes a C# source where the PowerShell that compiles it reads it; returns the path. Rewritten
+ *  only when it differs: a spare helper may be compiling this file meanwhile, and a rewrite truncates
+ *  it first. */
+function sourceFile(dir, kind, source) {
+  const file = path.join(dir, `${kind}-${digest(source)}.cs`)
+  let held = ''
+  try {
+    held = readFileSync(file, 'utf8')
+  } catch {
+    // not written yet
+  }
+  if (held !== source) writeFileSync(file, source, { mode: 0o600 })
+  return file
+}
+
 /** Why a PowerShell process that compiles one of the C# sources ended before it spoke. */
 function compileFailure(what, output) {
   const why = output.trim()
@@ -463,29 +482,34 @@ function compileFailure(what, output) {
  *  and speaks. */
 export async function startHelper(dir, kind = 'helper') {
   const [source, main] = kind === 'sound' ? [soundSource(), 'UrletcSound'] : [helperSource(), 'UrletcHelper']
-  const file = path.join(dir, `${kind}-${digest(source)}.cs`)
-  // Rewritten only when it differs: a spare helper may be compiling this file meanwhile, and a
-  // rewrite truncates it first.
-  let held = ''
-  try {
-    held = readFileSync(file, 'utf8')
-  } catch {
-    // not written yet
-  }
-  if (held !== source) writeFileSync(file, source, { mode: 0o600 })
-  const command = `$ErrorActionPreference='Stop'; Add-Type -Path ${psQuote(file)}; exit [${main}]::Run()`
+  const file = sourceFile(dir, kind, source)
+  const command = `$ErrorActionPreference='Stop'; Add-Type -Path ${psQuote(file)}${kind === 'helper' ? HELPER_NEEDS : ''}; exit [${main}]::Run()`
   const child = spawn(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   })
   // It compiles beside a browser that may be coding the screen, which takes a small computer whole.
   if (child.pid) ahead(child.pid)
+  let errText = ''
+  child.stderr.on('data', (b) => (errText += b.toString('utf8')))
+  const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code ?? 1)))
+  const failed = new Promise((_, reject) => child.on('error', (e) => reject(new Error(`Could not start Windows PowerShell: ${e.message}`))))
+  const h = speaker({ input: child.stdin, output: child.stdout, exited, kill: () => child.kill(), error: () => errText })
+  await Promise.race([h.ready.catch((said) => Promise.reject(compileFailure('The Windows helper', `${said}\n${errText}`))), failed])
+  return h
+}
+const HELPER_NEEDS = ' -ReferencedAssemblies System.Core' // named pipes
+
+/** The frames of a helper over `input` and `output`. `ready` resolves once it speaks, and rejects with
+ *  what it printed instead when it ended first. */
+function speaker({ input, output, exited, kill, error = () => '' }) {
   // A write after the helper died fails here; its exit reports it.
-  child.stdin.on('error', () => {})
+  input.on('error', () => {})
   const handlers = new Map()
   const waiting = []
   let errText = ''
   let started = false
+  let gone = false
   let pre = Buffer.alloc(0)
   const reader = new FrameReader((type, payload) => {
     if (type === T.ERROR) errText += payload.toString('utf8')
@@ -493,15 +517,8 @@ export async function startHelper(dir, kind = 'helper') {
     if (w >= 0) waiting.splice(w, 1)[0].resolve(payload)
     handlers.get(type)?.(payload)
   })
-  let gone = false
-  const exited = new Promise((resolve) =>
-    child.on('exit', (code) => {
-      gone = true
-      resolve(code ?? 1)
-    }),
-  )
   const ready = new Promise((resolve, reject) => {
-    child.stdout.on('data', (b) => {
+    output.on('data', (b) => {
       if (started) return reader.push(b)
       pre = Buffer.concat([pre, b])
       const i = pre.indexOf(MAGIC)
@@ -512,34 +529,124 @@ export async function startHelper(dir, kind = 'helper') {
       pre = Buffer.alloc(0)
       if (rest.length) reader.push(rest)
     })
-    child.stderr.on('data', (b) => (errText += b.toString('utf8')))
-    child.on('error', (e) => reject(new Error(`Could not start Windows PowerShell: ${e.message}`)))
-    void exited.then(() => started || reject(compileFailure('The Windows helper', `${pre.toString('utf8')}\n${errText}`)))
+    void exited.then(() => {
+      gone = true
+      if (!started) reject(pre.toString('utf8'))
+    })
   })
-  await ready
   const send = (type, payload = Buffer.alloc(0)) => {
-    if (!child.stdin.writable) return
+    if (!input.writable) return
     const h = Buffer.alloc(5)
     h[0] = type
     h.writeUInt32LE(payload.length, 1)
-    child.stdin.write(Buffer.concat([h, payload]))
+    input.write(Buffer.concat([h, payload]))
   }
   return {
+    ready,
     send,
     on: (type, fn) => handlers.set(type, fn),
     next: (type) => new Promise((resolve) => waiting.push({ type, resolve })),
     exited,
-    alive: () => !gone && child.stdin.writable,
+    alive: () => !gone && input.writable,
     // Reading stops, the pipe fills, and the helper and the program behind it wait.
-    pause: () => child.stdout.pause(),
-    resume: () => child.stdout.resume(),
-    error: () => errText,
+    pause: () => output.pause(),
+    resume: () => output.resume(),
+    error: () => errText + error(),
     quit() {
-      if (!child.stdin.writable) return
+      if (!input.writable) return
       send(T.QUIT)
-      child.stdin.end()
-      setTimeout(() => child.kill(), 3000).unref()
+      input.end()
+      setTimeout(kill, 3000).unref()
     },
+  }
+}
+
+// ---------- a helper that runs as administrator ----------
+// One process for every shell and command started while the icon's administrator item is on, so
+// Windows asks once. It makes a connection to a pipe of this program for each. Windows runs it
+// apart from this program, so nothing but that pipe is between the two.
+const ELEVATED_WAIT_MS = 60_000 // PowerShell's start and the compile, after the person said yes
+
+/** What the PowerShell that runs as administrator is told: it compiles the helper only while its
+ *  source is the one this program wrote, in a folder others cannot change the result in, with
+ *  Windows' own modules and none of the account's. */
+export const elevatedCommand = (file, source, name, pid) =>
+  [
+    "$ErrorActionPreference='Stop'",
+    "$env:TMP=$env:TEMP=[Environment]::GetFolderPath('Windows')+'\\Temp'",
+    "$env:PSModulePath=[Environment]::GetFolderPath('System')+'\\WindowsPowerShell\\v1.0\\Modules'",
+    `$b=[IO.File]::ReadAllBytes(${psQuote(file)})`,
+    `if ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)).Replace('-','') -ne '${createHash('sha256').update(source).digest('hex').toUpperCase()}') { exit 9 }`,
+    `Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString($b))${HELPER_NEEDS}`,
+    `exit [UrletcHelper]::Serve('${name}', ${pid})`,
+  ].join('; ')
+
+/**
+ * Starts that process. `launch(exe, args)` has Windows start it as administrator, which asks the
+ * person, and resolves to whether they agreed. Resolves to null when they did not, else to
+ * {take, end, over}: `take` gives a helper for one program, `end` ends all of them, and `over`
+ * resolves when the process is gone.
+ */
+export async function elevate({ dir, launch }) {
+  const source = helperSource()
+  const name = `urletc-${randomBytes(16).toString('hex')}`
+  const free = [] // connections waiting for a program: one, but for a moment
+  const wanted = []
+  const all = new Set()
+  let up = false
+  let finish
+  const over = new Promise((resolve) => (finish = resolve))
+  const server = createServer((socket) => {
+    if (free.length) return socket.destroy()
+    all.add(socket)
+    const exited = new Promise((resolve) => socket.on('close', () => resolve(1)))
+    const h = speaker({ input: socket, output: socket, exited, kill: () => socket.destroy() })
+    void exited.then(() => {
+      all.delete(socket)
+      const i = free.indexOf(h)
+      if (i < 0) return
+      free.splice(i, 1)
+      end() // the process keeps one waiting for as long as it runs
+    })
+    h.ready.then(
+      () => (wanted.length ? wanted.shift()(h) : free.push(h)),
+      () => {},
+    )
+  })
+  function end() {
+    server.close()
+    for (const h of free.splice(0)) h.quit()
+    for (const socket of all) setTimeout(() => socket.destroy(), 3000).unref()
+    for (const none of wanted.splice(0)) none(null)
+    finish()
+  }
+  const take = (ms = 10_000) => {
+    if (free.length) return Promise.resolve(free.shift())
+    return new Promise((resolve, reject) => {
+      const got = (h) => {
+        clearTimeout(timer)
+        if (h) resolve(h)
+        else reject(new Error('The administrator helper ended.'))
+      }
+      const timer = setTimeout(() => {
+        wanted.splice(wanted.indexOf(got), 1)
+        reject(new Error('The administrator helper did not answer.'))
+      }, ms)
+      wanted.push(got)
+    })
+  }
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(`\\\\.\\pipe\\${name}`, resolve)
+  })
+  try {
+    const command = elevatedCommand(sourceFile(dir, 'helper', source), source, name, process.pid)
+    if (!(await launch(powershell(), windowsCommandLine(['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command])))) return null
+    free.unshift(await take(ELEVATED_WAIT_MS))
+    up = true
+    return { take, end, over }
+  } finally {
+    if (!up) end()
   }
 }
 
@@ -667,9 +774,10 @@ async function stop(h) {
   await Promise.race([h.exited, new Promise((r) => setTimeout(r, 4000))])
 }
 
-/** A shell on a Windows pseudo console: the same shape as the Linux PTY in urletc.mjs. */
-export async function winPty({ dir, argv, cwd, env, cols, rows }) {
-  const h = await takeHelper(dir)
+/** A shell on a Windows pseudo console: the same shape as the Linux PTY in urletc.mjs. With `admin`,
+ *  what elevate gave, it runs as administrator. */
+export async function winPty({ dir, admin, argv, cwd, env, cols, rows }) {
+  const h = await (admin ? admin.take() : takeHelper(dir))
   const pid = await begin(h, 1, cols, rows, windowsCommandLine(argv), cwd, env)
   return {
     pid,
@@ -731,11 +839,11 @@ ${EACH_STATEMENT}
  * writes errors and progress as CLIXML whatever -OutputFormat says. Progress is off, since
  * nobody sees it and drawing it slows downloads several times over.
  */
-export async function winExec({ dir, command, cwd, env }) {
+export async function winExec({ dir, admin, command, cwd, env }) {
   const line = windowsCommandLine([powershell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', execScript(command)])
   // CreateProcess takes at most 32767 characters.
   if (line.length >= 32767) throw new Error(`The command is too long for Windows PowerShell: ${command.length} characters, at most about 32000.`)
-  const h = await takeHelper(dir)
+  const h = await (admin ? admin.take() : takeHelper(dir))
   const early = []
   let dataFn = (stream, b) => early.push([stream, b])
   h.on(T.OUT, (b) => dataFn('out', b))
@@ -763,13 +871,18 @@ export async function winExec({ dir, command, cwd, env }) {
  * and the tray words them in the display language (English, Portuguese or Spanish).
  *   agent -> tray  state <code> <name> <access 0|1> <link> <autostart 0|1> <devices, comma list>
  *                        <ask 0|1> <password as shown, or empty> <idle minutes, 0 never>
+ *                        <ask is the short code's doing 0|1> <answers the AI chat 0|1, or empty>
+ *                        <the room's page> <DEVICE that controls the screen, or empty>
+ *                        <screen control 0|1, or empty> <terminal as administrator 0|1|wait|always, or empty>
  *                  notify opened <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw | refused
- *                         | error <access|autostart|setting|ai> <detail>
+ *                         | error <access|control|admin|autostart|setting|ai> <detail>
  *                  join [bad | failed <detail>] (the Join window)  |  rename [bad] (the Rename window)
- *                  show (a balloon with the state)  |  ask <DEVICE> <account>  |  unask <DEVICE>
- *   tray -> agent  ready  |  access <0|1>  |  room <code>  |  autostart <0|1>  |  ai  |  quit
+ *                  show (a balloon with the state)  |  unask <DEVICE>
+ *                  ask <DEVICE> <account> <ai|terminal|control, or empty for both of these>
+ *                  elevate <program> <its arguments>
+ *   tray -> agent  ready  |  access <0|1>  |  control <0|1>  |  admin <0|1>  |  room <code>  |  autostart <0|1>  |  ai  |  quit
  *                  ask <0|1>  |  password <on|off|new>  |  idle <minutes>  |  name <name>
- *                  allow <DEVICE> <0|1>
+ *                  allow <DEVICE> <0|1>  |  elevated <yes|no|failed> <why>
  * The tray hides the Join window as it sends `room`; `join bad` or `join failed` answers a room
  * refused or not saved, and reopens the window with the entry kept and the reason under it;
  * `rename bad` does the same for `name`. The tray shows `show` only once a `state` has come, and

@@ -181,6 +181,7 @@ const IDLE_UNIT_MS = Number(process.env.URLETC_TERM_IDLE_SECONDS) > 0 ? Number(p
 // Tests only: a computer that is not Windows takes control requests too, with one made-up monitor,
 // and writes what it would do to this file.
 const CONTROL_FILE = process.env.URLETC_TERM_CONTROL_FILE || ''
+const CAN_CONTROL = WIN || !!CONTROL_FILE
 // Whether this computer can send its sound without some of its programs (term-sound.mjs).
 const SOUND = !!CONTROL_FILE || (WIN && Number(os.release().split('.')[2]) >= SOUND_BUILD)
 const SOUND_BEHIND = 40_000 // bytes on their way to the page, 0.2 s, past which more is left out
@@ -195,6 +196,10 @@ export const BYE = {
   noAnswer: 'Nobody at that computer answered.',
   chatFirst: 'Someone at that computer is being asked about the AI chat first. Try again in a moment.',
   accessOff: 'Terminal access was turned off on that computer.',
+  controlOff: 'Screen control was turned off on that computer.',
+  noTerminal: 'Terminal access is off on that computer.',
+  noControl: 'Screen control is off on that computer.',
+  adminOff: 'The administrator terminal was turned off on that computer.',
   moved: 'That computer moved to another room.',
   password: "That computer's password changed.",
   locked: 'Too many wrong passwords. Try again in a minute.',
@@ -215,7 +220,7 @@ export const DECLINED = 4
 // refuses instead of asking while start waits.
 const NO_ASK = 'URLETC_TERM_NO_ASK'
 const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--no-lan] [--allow-root] [--hidden]
-       ${RUN} status | stop | access on|off | room <code|link|->
+       ${RUN} status | stop | access on|off |${WIN ? ' control on|off |' : ''} room <code|link|->
        ${RUN} ask on|off | password on|off|new|show | idle <minutes>|never | name <name>
        ${RUN} allow <device> [ai] | deny <device>
        ${RUN} agent [--no-tray] [--room <code|link>] [--name N] [--no-lan] [--allow-root]
@@ -226,8 +231,12 @@ const USAGE = `usage: ${RUN} [start] [--room <code|link>] [--name N] [--no-lan] 
 start keeps this computer's terminal reachable in the background, in the room whose code or
 link --room gives, under this computer's name, with an icon in the ${WIN ? 'notification area' : "desktop's panel"}. While
 terminal access is on, devices in that room find it under Tools > Shells and can run commands
-here as this account${WIN ? ', or use its mouse and keyboard from the picture of a screen shared there' : ''};
-access off cuts everyone off, and room moves it to another room. Options
+here as this account; access off cuts them off, and room moves it to another room. ${
+  WIN
+    ? `While screen control
+is on they can use its mouse and keyboard, from the picture of a screen shared there. `
+    : ''
+}Options
 given to start are saved; agent's apply to that run only. --hidden starts it without a word, as
 ${WIN ? 'Windows does at sign-in' : 'the desktop does at login once its menu says so'}.${
   WIN
@@ -241,7 +250,7 @@ With ask on, someone here allows each device before its first shell or command: 
 and allow or deny answers the device code status lists. A device's first question to the AI chat
 is asked about too, and a yes to that lets it use nothing else: allow <device> ai says it is meant
 for that. password on makes devices give this
-computer's password too; show prints it, new replaces it. idle turns terminal access off after
+computer's password too; show prints it, new replaces it. idle turns terminal access${WIN ? ' and screen control' : ''} off after
 that many minutes with nothing running. All three are off by default, and each is saved.
 On an account that can become root or administrator without a password, start and access on
 ask before going on (No exits ${DECLINED}); a yes, or start's --allow-root, is saved.
@@ -260,7 +269,7 @@ answers the AI chat of the message box there, for every device in the room: it a
 ChatGPT in a Chrome or Edge window of its own, minimized, signed in nowhere, and leaves your own
 browser as it is. That needs no terminal access.${BUILD ? `\nbuilt from https://github.com/bernardovazm/urletc/commit/${BUILD}` : ''}`
 
-const COMMANDS = ['start', 'agent', 'status', 'stop', 'access', 'room', 'ask', 'password', 'idle', 'name', 'allow', 'deny', 'connect', 'run', 'open', 'ai']
+const COMMANDS = ['start', 'agent', 'status', 'stop', 'access', 'control', 'room', 'ask', 'password', 'idle', 'name', 'allow', 'deny', 'connect', 'run', 'open', 'ai']
 /** The one-line reason a room given on the command line is refused with. */
 export const BAD_ROOM = "That is not a room link or code: give the room's link, or its code of 1 to 32 letters and digits."
 export const BAD_NAME = 'A name is 1 to 32 letters, digits and dashes.'
@@ -275,6 +284,7 @@ export function parseArgs(argv) {
     room: '',
     roomStdin: false,
     access: null,
+    control: null,
     ask: null,
     ai: null,
     password: '',
@@ -293,7 +303,7 @@ export function parseArgs(argv) {
   const client = cmd === 'connect' || cmd === 'run'
   const configures = cmd === 'start' || cmd === 'agent'
   let i = cmd === argv[0] ? 1 : 0
-  if (cmd === 'access' || cmd === 'ask' || cmd === 'ai') {
+  if (['access', 'control', 'ask', 'ai'].includes(cmd)) {
     if (argv.length !== 2 || !['on', 'off'].includes(argv[1])) return { error: `${cmd} takes on or off` }
     o[cmd] = argv[1] === 'on'
     return o
@@ -420,7 +430,13 @@ export function rootQuestion(why, tty = false, act = START_ANYWAY) {
   const risk = rootRisk(why)
   return `${risk[0].toUpperCase()}${risk.slice(1)}${tty ? `\n${act} [y/N] ` : `\n\n${act}`}`
 }
-const ACCESS_ANYWAY = 'Turn terminal access on anyway?'
+/** What a device in the room can be let into, each with a setting of its own. */
+const OFFERS = {
+  access: { name: 'Terminal access', anyway: 'Turn terminal access on anyway?', off: BYE.accessOff, ends: 'shell' },
+  control: { name: 'Screen control', anyway: 'Turn screen control on anyway?', off: BYE.controlOff, ends: 'control' },
+}
+/** Whether anything is on that a device in the room could use. */
+const offers = (c) => c.access || (CAN_CONTROL && c.control)
 
 /** An answer typed at "Start anyway? [y/N]": y or yes in any case; anything else is No. */
 export const isYes = (line) => /^\s*y(es)?\s*$/i.test(String(line ?? ''))
@@ -570,15 +586,15 @@ function machineId() {
 const CONFIG_VERSION = 3
 
 function saveConfig(c) {
-  const { machine, code, name, lan, allowRoot, access, ask, askOffIn, password, idle, ai, key } = c
+  const { machine, code, name, lan, allowRoot, access, control, ask, askOffIn, password, idle, ai, key } = c
   writePrivate(
     statePath('agent.json'),
-    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, noLan: !lan, allowRoot, access, ask, askOffIn: askOffIn || undefined, password: password || null, idle, ai, key }, null, 2)}\n`,
+    `${JSON.stringify({ v: CONFIG_VERSION, machine, code: code || undefined, name, noLan: !lan, allowRoot, access, control, ask, askOffIn: askOffIn || undefined, password: password || null, idle, ai, key }, null, 2)}\n`,
   )
 }
 
 /**
- * agent.json as {v, machine, code, name, lan, allowRoot, access, ask, askOffIn, password, idle, key};
+ * agent.json as {v, machine, code, name, lan, allowRoot, access, control, ask, askOffIn, password, idle, ai, key};
  * code is '' when no room is known, askOffIn is the short code asking was turned off in (askPatch),
  * and password null when none is required. A file of the version
  * before shell rooms (v 1) keeps its name, options and key, so the pins devices hold and the
@@ -615,6 +631,8 @@ async function loadConfig() {
     lan: !(same && c.noLan === true),
     allowRoot: same && !!c.allowRoot,
     access: same && typeof c.access === 'boolean' ? c.access : ACCESS_DEFAULT,
+    // A file from before it was a setting of its own: it came with terminal access then.
+    control: same && typeof c.control === 'boolean' ? c.control : same && typeof c.access === 'boolean' ? c.access : ACCESS_DEFAULT,
     ask: v3 && typeof c.ask === 'boolean' ? c.ask : ASK_DEFAULT,
     askOffIn: (v3 && core.normCode(c.askOffIn)) || '',
     password: (v3 && core.normPassword(c.password)) || null,
@@ -630,6 +648,7 @@ async function loadConfig() {
     lan: typeof c.noLan === 'boolean' ? !c.noLan : undefined,
     allowRoot: c.allowRoot,
     access: c.access,
+    control: c.control,
     ask: c.ask,
     askOffIn: c.askOffIn || '',
     password: c.password,
@@ -839,9 +858,9 @@ function linuxRun({ command, marker }) {
   })
 }
 
-const windowsPty = ({ cols, rows, marker }) =>
-  win.winPty({ dir: stateDir(), argv: [win.sys32('WindowsPowerShell\\v1.0\\powershell.exe'), '-NoLogo'], cwd: os.homedir(), env: win.cleanWinEnv(process.env, marker), cols, rows })
-const windowsRun = ({ command, marker }) => win.winExec({ dir: stateDir(), command, cwd: os.homedir(), env: win.cleanWinEnv(process.env, marker) })
+const windowsPty = ({ cols, rows, marker, admin }) =>
+  win.winPty({ dir: stateDir(), admin, argv: [win.sys32('WindowsPowerShell\\v1.0\\powershell.exe'), '-NoLogo'], cwd: os.homedir(), env: win.cleanWinEnv(process.env, marker), cols, rows })
+const windowsRun = ({ command, marker, admin }) => win.winExec({ dir: stateDir(), admin, command, cwd: os.homedir(), env: win.cleanWinEnv(process.env, marker) })
 
 // ---------- persistence points ----------
 
@@ -1355,9 +1374,9 @@ async function agent(o) {
     saved = { ...(savedConfig(saved) ?? saved), ...patch }
     saveConfig(saved)
   }
-  // Asked only while access is on: an agent with access off holds no room, and turning access
-  // on asks then.
-  if (cfg.access) {
+  // Asked only while something is on: an agent with nothing on holds no room, and turning it on
+  // asks then.
+  if (offers(cfg)) {
     const refused = await rootGate({ ...o, tray: useTray }, cfg.allowRoot, () => {
       persist({ allowRoot: true })
       cfg.allowRoot = true
@@ -1386,6 +1405,11 @@ async function agent(o) {
   let sound = null
   /** The device that has this computer's mouse and keyboard: {p, by, screen, ...}, or null. */
   let hands = null
+  /** What starts shells and commands as administrator (win.elevate), or null; and what the icon shows
+   *  of it: '' where there is no such thing, '0', '1', 'wait' while Windows asks, 'always' when this
+   *  program runs as administrator itself. */
+  let admin = null
+  let adminShown = ''
   const handsOff = new Map() // device keys somebody here stopped, and until when they stay out
   const work = new Set() // kills and persistence reports in flight
   let current = null // the joined room
@@ -1426,6 +1450,8 @@ async function agent(o) {
     code: cfg.code,
     name: cfg.name,
     access: cfg.access,
+    control: CAN_CONTROL && cfg.control,
+    admin: !!admin || adminShown === 'always',
     ask: asking(),
     askForced: askForced(),
     password: cfg.password ? core.showPassword(cfg.password) : null,
@@ -1464,6 +1490,8 @@ async function agent(o) {
       browser ? (cfg.ai ? '1' : '0') : '',
       roomLink(cfg.code),
       hands ? hands.p.code.toUpperCase() : '',
+      CAN_CONTROL ? (cfg.control ? '1' : '0') : '',
+      adminShown,
     ])
   // The tray's Details window: what the state line lacks, and what the agent can tell about
   // being reached. `open` shows the window; otherwise it refreshes one already open.
@@ -1582,14 +1610,14 @@ async function agent(o) {
     tray?.send(['notify', 'changed', codes.join(', '), [...items, ...lost.map((k) => `${k}\u001e`)].join('\u001f')])
   }
 
-  // ----- idle: access turns off after cfg.idle minutes with no shell, command or question -----
+  // ----- idle: everything turns off after cfg.idle minutes with no shell, command or question -----
   const busy = () => shells.size + runs.size + door.open().length > 0 || !!hands || !!sound
-  /** Restarts the idle clock; called when access turns on and when the last session or question
+  /** Restarts the idle clock; called when something turns on and when the last session or question
    *  ends. A clock that runs out while something is busy does nothing: the end restarts it. */
   function armIdle() {
     clearTimeout(idleTimer)
     idleTimer = null
-    if (ending || !cfg.access || !cfg.idle) return
+    if (ending || !offers(cfg) || !cfg.idle) return
     idleTimer = setTimeout(idleOut, cfg.idle * IDLE_UNIT_MS)
   }
   const idleCheckpoint = () => {
@@ -1597,12 +1625,19 @@ async function agent(o) {
   }
   function idleOut() {
     idleTimer = null
-    if (ending || !cfg.access || !cfg.idle || busy()) return
+    if (ending || !offers(cfg) || !cfg.idle || busy()) return
     const minutes = cfg.idle
-    void inTurn(() => (cfg.access && !busy() ? accessOff('idle') : null)).then(
+    const was = Object.keys(OFFERS).filter((k) => cfg[k] && (k !== 'control' || CAN_CONTROL))
+    void inTurn(async () => {
+      if (busy()) return null
+      let r = null
+      for (const k of was) r = await offerOff(k, 'idle')
+      return r
+    }).then(
       (r) => {
-        if (!r || cfg.access) return
-        announce(['notify', 'idle', String(minutes)], `Terminal access turned off after ${minutes} minute${minutes === 1 ? '' : 's'} unused. \`${RUN} access on\` turns it on.`)
+        if (!r || offers(cfg)) return
+        const what = was.map((k) => OFFERS[k].name).join(' and ')
+        announce(['notify', 'idle', String(minutes)], `${what} turned off after ${minutes} minute${minutes === 1 ? '' : 's'} unused. ${was.map((k) => `\`${RUN} ${k} on\``).join(' and ')} ${was.length > 1 ? 'turn them' : 'turns it'} on.`)
       },
       (e) => process.stderr.write(`${e?.stack ?? e}\n`),
     )
@@ -1649,8 +1684,11 @@ async function agent(o) {
     clearTimeout(p.warm)
     if (peers.get(p.peerId) === p) peers.delete(p.peerId)
     const pc = p.room.room.getPeers()[p.peerId]
+    // Its page would take the closed connection for a good one for 10 s, and find this computer
+    // again only then.
+    if (pc && !p.channel && why !== 'disconnected') void p.room.th.send({ t: 'bye' }, { target: p.peerId }).catch(() => {})
     // What is queued for the device leaves first.
-    void p.q.then(() => setTimeout(() => pc?.close(), p.channel ? 500 : 0))
+    void p.q.then(() => setTimeout(() => pc?.close(), p.channel ? 500 : 200))
     p.unask?.(why)
     p.unask = p.held = null
     if (p.pw && p.channel && !p.opened && NO_KEY.has(why)) wrongPassword(p)
@@ -1690,7 +1728,7 @@ async function agent(o) {
     perDevice: MAX_SHELLS,
     audit,
     show(q) {
-      const [what, ai] = q.ai ? ["this computer's AI chat", ' ai'] : [`this computer's terminal as ${account}`, '']
+      const [what, ai] = q.ai ? ["this computer's AI chat", ' ai'] : [cfg.access ? `this computer's terminal as ${account}` : `this computer's mouse and keyboard as ${account}`, '']
       announce(
         askLine(q),
         `Device ${q.code} wants ${what}: \`${RUN} allow ${q.code}${ai}\` lets it in, \`${RUN} deny ${q.code}\` refuses. It waits ${ASK_MS / 60_000} minutes.`,
@@ -1705,7 +1743,8 @@ async function agent(o) {
       showState()
     },
   })
-  const askLine = (q) => ['ask', q.code.toUpperCase(), account, ...(q.ai ? ['ai'] : [])]
+  // With what a yes would let it use: the AI chat alone, or what is on.
+  const askLine = (q) => ['ask', q.code.toUpperCase(), account, q.ai ? 'ai' : !CAN_CONTROL || !cfg.control ? 'terminal' : cfg.access ? '' : 'control']
   /** Holds the device's first request until somebody here answers about its key. */
   function askFor(p, req) {
     p.held = { ...req, input: [], inputBytes: 0 }
@@ -1836,7 +1875,8 @@ async function agent(o) {
     showState()
     await s.watch.base
     if (s.ended) return
-    s.spawning = (WIN ? windowsPty : linuxPty)({ cols: size.cols, rows: size.rows, marker: s.marker }).catch((e) => {
+    s.admin = !!admin
+    s.spawning = (WIN ? windowsPty : linuxPty)({ cols: size.cols, rows: size.rows, marker: s.marker, admin }).catch((e) => {
       endShell(s, 'could not start', `The shell could not start: ${e?.message ?? e}`)
       return null
     })
@@ -1893,7 +1933,8 @@ async function agent(o) {
     showState()
     await run.watch.base
     if (run.done) return
-    run.spawning = (WIN ? windowsRun : linuxRun)({ command, marker: randomBytes(12).toString('hex') }).catch((e) => {
+    run.admin = !!admin
+    run.spawning = (WIN ? windowsRun : linuxRun)({ command, marker: randomBytes(12).toString('hex'), admin }).catch((e) => {
       sendBytes(p, core.F.ERR, Buffer.from(`The command could not start: ${e?.message ?? e}\n`))
       send(p, core.F.EXIT, core.encodeJson({ code: 127 }))
       endRun(run, 'could not start')
@@ -2122,26 +2163,36 @@ async function agent(o) {
     return started
   }
 
+  /** What a request is for: 'shell' (a command too), 'control' or 'sound'. */
+  const kindOf = (req) => (req.type === core.F.CONTROL ? 'control' : req.type === core.F.SOUND ? 'sound' : 'shell')
   /** Every shell and command ends, and every device with a channel or a join on the way is let
-   *  go with `bye`; lists watching the room stay. Resolves once all they started is dead. */
-  function endSessions(bye) {
-    const killed = [...shells.values()].map((s) => endShell(s, 'ended', bye))
-    for (const run of [...runs]) {
-      drop(run.p, 'ended', bye)
-      killed.push(endRun(run, 'ended'))
-    }
-    if (hands) {
+   *  go with `bye`; lists watching the room stay. With `only` it is what is of that kind, open or
+   *  still asked about. Resolves once all they started is dead. */
+  function endSessions(bye, only = '') {
+    const killed = []
+    const all = (kind) => !only || only === kind
+    if (all('shell')) killed.push(...endShells(bye))
+    if (hands && all('control')) {
       const h = hands
       drop(h.p, 'ended', bye)
       killed.push(h.killed)
     }
-    if (sound) {
+    if (sound && all('sound')) {
       const s = sound
       drop(s.p, 'ended', bye)
       killed.push(s.killed)
     }
-    for (const p of [...peers.values()]) if (p.channel || p.joinTaken) drop(p, 'ended', bye)
+    for (const p of [...peers.values()]) if (only ? p.held && kindOf(p.held) === only : p.channel || p.joinTaken) drop(p, 'ended', bye)
     return Promise.all(killed)
+  }
+  /** The shells and commands `which` picks end, and their devices are let go with `bye`. */
+  function endShells(bye, which = () => true) {
+    const killed = [...shells.values()].filter(which).map((s) => endShell(s, 'ended', bye))
+    for (const run of [...runs].filter(which)) {
+      drop(run.p, 'ended', bye)
+      killed.push(endRun(run, 'ended'))
+    }
+    return killed
   }
   /** endSessions, and every other connection is dropped too, before the room is left. */
   function endAll(bye) {
@@ -2211,8 +2262,9 @@ async function agent(o) {
    * a fresh ephemeral key. Each call supersedes the ones before on that connection (gen): only
    * the latest is answered, so a join made against a hello sent before a password change never
    * gets a channel under the key it named. Outside the signature: `ai`, which only words why no
-   * answer comes from here (1 answers the AI chat, 0 does not, 2 has no browser to ask in), `ctl`,
-   * whether it takes control requests, and `here`, whether that page is on this computer.
+   * answer comes from here (1 answers the AI chat, 0 does not, 2 has no browser to ask in), `sh`,
+   * whether terminal access is on, `ctl`, whether it takes control requests (2: that is turned off),
+   * and `here`, whether that page is on this computer.
    */
   async function sendHello(p) {
     const gen = ++p.gen
@@ -2224,7 +2276,7 @@ async function agent(o) {
     if (p.gone || p.gen !== gen) return
     Object.assign(p, { made, psk, pw: !!password })
     const ai = browser ? Number(cfg.ai) : 2
-    await r.th.send({ ...made.message, ai, ctl: WIN || CONTROL_FILE ? 1 : 0, snd: SOUND ? 1 : 0, here: Number(p.here) }, { target: p.peerId }).catch(() => drop(p, 'send failed'))
+    await r.th.send({ ...made.message, ai, sh: Number(cfg.access), ctl: !CAN_CONTROL ? 0 : cfg.control ? 1 : 2, snd: SOUND ? 1 : 0, here: Number(p.here) }, { target: p.peerId }).catch(() => drop(p, 'send failed'))
   }
   /** A fresh hello on every connection still before its join, so lists watching the room show
    *  a new name, password flag or ask flag by agent id. Connections with a channel keep theirs.
@@ -2313,7 +2365,7 @@ async function agent(o) {
       return want && { type: f.type, want }
     }
     if (f.type === core.F.CONTROL)
-      return (WIN || CONTROL_FILE) && r?.op === 'start' ? { type: f.type, name: cleanName(r.name ?? '', 32), screen: Number(r.screen), w: Number(r.w), h: Number(r.h) } : null
+      return CAN_CONTROL && r?.op === 'start' ? { type: f.type, name: cleanName(r.name ?? '', 32), screen: Number(r.screen), w: Number(r.w), h: Number(r.h) } : null
     return typeof r?.cmd === 'string' && r.cmd.trim() ? { type: core.F.EXEC, command: r.cmd, again: r.again === 1 } : null
   }
 
@@ -2360,6 +2412,9 @@ async function agent(o) {
       clearTimeout(p.timer)
       const req = readRequest(f)
       if (!req) return drop(p, 'bad request')
+      const kind = kindOf(req)
+      if (kind === 'shell' && !cfg.access) return drop(p, 'off', BYE.noTerminal)
+      if (kind === 'control' && !cfg.control) return drop(p, 'off', BYE.noControl)
       if (asking() && !door.allows(p.dev)) return askFor(p, req)
       return begin(p, req)
     }
@@ -2398,8 +2453,8 @@ async function agent(o) {
     audit,
   })
 
-  /** Whether the agent belongs in a room now: access on and a room known. */
-  const wanted = () => !ending && cfg.access && !!cfg.code
+  /** Whether the agent belongs in a room now: something on and a room known. */
+  const wanted = () => !ending && offers(cfg) && !!cfg.code
   async function join() {
     const code = cfg.code
     const d = await derive(code)
@@ -2460,10 +2515,13 @@ async function agent(o) {
     lockUntil = 0
   }
 
-  /** Turns terminal access on or off; resolves to info(), or to {error} when on was refused. */
-  const setAccess = (on) => inTurn(() => (on ? accessOn() : accessOff()))
-  async function accessOn() {
-    if (cfg.access) return info()
+  /** Turns terminal access ('access') or screen control ('control') on or off; resolves to info(),
+   *  or to {error} when on was refused. */
+  const setOffer = (what, on) => inTurn(() => (on ? offerOn(what) : offerOff(what)))
+  async function offerOn(what) {
+    if (what === 'control' && !CAN_CONTROL) return { error: 'Screen control works on Windows only.' }
+    if (cfg[what]) return info()
+    const { name, anyway } = OFFERS[what]
     // A yes saved since this agent started counts: `access on` asks on its own terminal, and
     // `start --allow-root` saves one, while this agent runs.
     if (!cfg.allowRoot && savedConfig(saved)?.allowRoot === true) cfg.allowRoot = true
@@ -2471,7 +2529,7 @@ async function agent(o) {
       const why = rootRefusal()
       const action = rootAction({ why, allowRoot: false, cmd: 'agent', win: WIN, tray: !!tray, tty: false, window: false, noAsk: false })
       if (action === 'ask') {
-        const answer = await askWindow(why, ACCESS_ANYWAY, session)
+        const answer = await askWindow(why, anyway, session)
         if (answer === 'no') return info()
         if (answer === 'yes') {
           cfg.allowRoot = true
@@ -2479,41 +2537,105 @@ async function agent(o) {
         }
       }
       if (!cfg.allowRoot && action !== 'run')
-        return { error: `Terminal access stays off: ${rootRisk(why)} \`${RUN} access on\` on a terminal asks first; elsewhere \`${RUN} start --allow-root\` saves a yes.` }
+        return { error: `${name} stays off: ${rootRisk(why)} \`${RUN} ${what} on\` on a terminal asks first; elsewhere \`${RUN} start --allow-root\` saves a yes.` }
     }
-    persist({ access: true })
-    cfg.access = true
-    audit('access-on')
+    persist({ [what]: true })
+    cfg[what] = true
+    audit(`${what}-on`)
+    // Whoever was allowed was asked about less than there is now.
+    door.forgetAllowed()
     showState()
-    await rejoin(null)
+    if (current) rehello()
+    else await rejoin(null)
     armIdle()
     return info()
   }
-  // Off takes effect even when it cannot be saved: the shells end and the room is left, and the
+  // Off takes effect even when it cannot be saved: the sessions end and the room is left, and the
   // answer says the next start turns it on again.
-  async function accessOff(why = '') {
-    if (!cfg.access) return info()
-    audit('access-off', why ? { why } : {})
-    cfg.access = false
+  async function offerOff(what, why = '') {
+    if (!cfg[what]) return info()
+    const { name, off, ends } = OFFERS[what]
+    audit(`${what}-off`, why ? { why } : {})
+    cfg[what] = false
     armIdle()
-    forgetDevices(false) // a yes to the AI chat alone opened no terminal
-    const old = current
-    current = null
-    showState()
+    if (what === 'access') endAdmin()
     let unsaved = null
-    try {
-      persist({ access: false })
-    } catch (e) {
-      unsaved = e
+    const save = () => {
+      try {
+        persist({ [what]: false })
+      } catch (e) {
+        unsaved = e
+      }
     }
-    try {
-      await endAll(BYE.accessOff)
-    } finally {
-      await rejoin(old)
+    if (offers(cfg)) {
+      // The other one goes on: so does the room, for those who were let into it.
+      const killed = endSessions(off, ends)
       showState()
+      save()
+      await killed
+      rehello()
+    } else {
+      forgetDevices(false) // a yes to the AI chat alone opened no terminal
+      const old = current
+      current = null
+      showState()
+      save()
+      try {
+        await endAll(off)
+      } finally {
+        await rejoin(old)
+        showState()
+      }
     }
-    if (unsaved) return { error: `Terminal access is off, but that could not be saved, so the next start turns it on: ${unsaved?.message ?? unsaved}` }
+    if (unsaved) return { error: `${name} is off, but that could not be saved, so the next start turns it on: ${unsaved?.message ?? unsaved}` }
     return info()
+  }
+
+  // ----- the terminal as administrator (Windows) -----
+  // On until it is turned off, terminal access is, the room changes or this program ends: never saved, so a start
+  // neither asks for it nor has it without a person here saying yes to Windows.
+  let launched = () => {} // what the icon says of Windows' question
+  async function adminOn() {
+    if (adminShown !== '0' || !cfg.access || !tray) return
+    adminShown = 'wait'
+    showState()
+    let made = null
+    try {
+      made = await win.elevate({
+        dir: stateDir(),
+        launch: (exe, args) =>
+          new Promise((resolve, reject) => {
+            launched = (said, why) => (said === 'yes' ? resolve(true) : said === 'no' ? resolve(false) : reject(new Error(why || 'Windows did not start it.')))
+            tray.send(['elevate', exe, args])
+          }),
+      })
+    } catch (e) {
+      tray?.send(['notify', 'error', 'admin', e?.message ?? String(e)])
+    }
+    // It could be turned off, or this program told to end, while Windows asked.
+    if (made && (!cfg.access || ending)) {
+      made.end()
+      made = null
+    }
+    adminShown = made ? '1' : '0'
+    admin = made
+    if (made) {
+      audit('admin-on')
+      door.forgetAllowed() // they were asked about without it
+      void made.over.then(() => {
+        if (admin === made) endAdmin()
+      })
+    }
+    showState()
+  }
+  function endAdmin() {
+    if (!admin) return
+    const was = admin
+    admin = null
+    adminShown = '0'
+    audit('admin-off')
+    void Promise.all(endShells(BYE.adminOff, (x) => x.admin)).finally(() => was.end())
+    showState()
   }
 
   /** Moves this computer to the shell room of `code`; resolves to info(). */
@@ -2522,6 +2644,7 @@ async function agent(o) {
     if (code === cfg.code) return info()
     audit('room')
     forgetDevices()
+    endAdmin() // other people
     const old = current
     current = null
     try {
@@ -2639,6 +2762,7 @@ async function agent(o) {
     clearTimeout(idleTimer)
     door.end()
     endAll(BYE.stopped)
+    endAdmin()
     if (WIN) win.coolHelper()
     await Promise.all([answers.end(), sleep(600)])
     await current?.room.leave().catch(() => {})
@@ -2685,9 +2809,9 @@ async function agent(o) {
         }
         return trayFailed ? { error: trayFailed } : { ok: true }
       }
-      if (op === 'access') {
-        if (typeof req.on !== 'boolean') return { error: 'access takes on: true or false' }
-        return setAccess(req.on)
+      if (op === 'access' || op === 'control') {
+        if (typeof req.on !== 'boolean') return { error: `${op} takes on: true or false` }
+        return setOffer(op, req.on)
       }
       if (op === 'room') {
         const code = core.parseRoomInput(req.code)
@@ -2732,7 +2856,9 @@ async function agent(o) {
     if (f[0] === 'quit') void shutdown('quit from the tray')
     else if (f[0] === 'details') sendDetails(f[1] === '1')
     else if (f[0] === 'stop-control') stopHands()
-    else if (f[0] === 'access') fromTray('access', setAccess(f[1] === '1'))
+    else if (f[0] === 'access' || f[0] === 'control') fromTray(f[0], setOffer(f[0], f[1] === '1'))
+    else if (f[0] === 'admin') void (f[1] === '1' ? adminOn() : endAdmin())
+    else if (f[0] === 'elevated') launched(f[1], f[2])
     else if (f[0] === 'ask') fromTray('setting', setAsk(f[1] === '1'))
     else if (f[0] === 'password') fromTray('setting', setPassword(f[1]))
     else if (f[0] === 'idle') fromTray('setting', setIdle(Number(f[1])))
@@ -2833,6 +2959,11 @@ async function agent(o) {
       trayReady()
     }
   } else trayReady()
+  if (WIN && tray)
+    void win.runsElevated().then((yes) => {
+      adminShown = yes ? 'always' : '0'
+      showState()
+    })
   audit('start', {
     pid: process.pid,
     agent: keys.id,
@@ -2840,6 +2971,7 @@ async function agent(o) {
     lan: cfg.lan,
     allowRoot: cfg.allowRoot,
     access: cfg.access,
+    control: CAN_CONTROL && cfg.control,
     ask: cfg.ask,
     password: !!cfg.password,
     idle: cfg.idle,
@@ -2907,12 +3039,16 @@ function printInfo(i, extra = []) {
   const waiting = list(false)
   const asking = i.waiting ?? []
   const user = os.userInfo().username
-  const what = WIN ? 'terminal, mouse and keyboard' : 'terminal'
+  const what = [...(i.access ? ['terminal'] : []), ...(i.control ? ['mouse and keyboard'] : [])].join(', or its ')
+  const on = Object.keys(OFFERS).filter((k) => i[k])
+  const while_ = `While ${on.map((k) => OFFERS[k].name.toLowerCase()).join(' or ')} is on`
+  const cutOff = `${on.map((k) => `\`${RUN} ${k} off\``).join(' and ')} ${on.length > 1 ? 'cut' : 'cuts'} everyone off.`
   process.stdout.write(
     [
       `Room             ${i.code ? roomLabel(i.code) : `none (\`${RUN} room <code>\` sets one)`}`,
       `Name             ${i.name}`,
-      `Terminal access  ${i.access ? 'on' : `off (\`${RUN} access on\` turns it on)`}`,
+      `Terminal access  ${i.access ? (i.admin ? 'on, as administrator' : 'on') : `off (\`${RUN} access on\` turns it on)`}`,
+      ...(CAN_CONTROL ? [`Screen control   ${i.control ? 'on' : `off (\`${RUN} control on\` turns it on)`}`] : []),
       `Ask first        ${i.ask ? (i.askForced ? `on: a room code shorter than ${core.STRONG_CODE} characters can be guessed (\`${RUN} ask off\` stops it for this room)` : 'on') : `off (\`${RUN} ask on\` turns it on)`}`,
       `Password         ${i.password ? `required (\`${RUN} password show\` prints it)` : 'off'}`,
       `Idle turn-off    ${idleLabel(i.idle)}`,
@@ -2929,13 +3065,7 @@ function printInfo(i, extra = []) {
         return `${n ? '                 ' : 'Asking about     '}${d}${ai ? ' (AI chat only)' : ''}: \`${RUN} allow ${d}${ai ? ' ai' : ''}\` lets it in, \`${RUN} deny ${d}\` refuses it`
       }),
       '',
-      ...(i.access
-        ? [
-            i.ask
-              ? `While terminal access is on, anyone in this room can ask to use this computer's ${what} as ${user}. \`${RUN} access off\` cuts everyone off.`
-              : `While terminal access is on, anyone in this room can use this computer's ${what} as ${user}. \`${RUN} access off\` cuts everyone off.`,
-          ]
-        : []),
+      ...(on.length ? [`${while_}, anyone in this room can ${i.ask ? 'ask to ' : ''}use this computer's ${what} as ${user}. ${cutOff}`] : []),
       ...extra,
       '',
     ].join('\n'),
@@ -3108,8 +3238,8 @@ async function start(o) {
     saveConfig(cfg)
   }
   // Asked here, before the agent is spawned, so the wait below cannot run out during it. With
-  // access off the agent holds no room, and turning access on asks then.
-  if (cfg.access) {
+  // nothing on the agent holds no room, and turning something on asks then.
+  if (offers(cfg)) {
     const refused = await rootGate(o, cfg.allowRoot, () => saveConfig({ ...cfg, allowRoot: true }))
     if (refused === DECLINED) return refused
     if (refused !== null) {
@@ -3173,29 +3303,31 @@ async function status() {
   return 0
 }
 
-/** access on|off on the running agent, or saved for its next start when none runs. */
-async function accessCommand(o) {
+/** access on|off or control on|off on the running agent, or saved for its next start when none runs. */
+async function offerCommand(what, on) {
+  const { name, anyway } = OFFERS[what]
+  if (what === 'control' && !CAN_CONTROL) return fail('Screen control works on Windows only.', 1)
   const i = await control('status')
   if (!i) {
     const cfg = await loadConfig()
-    saveConfig({ ...cfg, access: o.access })
-    process.stdout.write(`urletc is not running. Terminal access is ${o.access ? 'on' : 'off'} from its next start.\n`)
+    saveConfig({ ...cfg, [what]: on })
+    process.stdout.write(`urletc is not running. ${name} is ${on ? 'on' : 'off'} from its next start.\n`)
     return 0
   }
   if (!current3(i)) return fail(EARLIER(i), 1)
-  if (o.access && !i.access) {
+  if (on && !i[what]) {
     // On an account that can become root or administrator without a password the question is
     // asked here, where a person just typed the command; the agent asks again only with its
-    // tray, and refuses otherwise. A yes is saved, which the agent reads when access turns on.
+    // tray, and refuses otherwise. A yes is saved, which the agent reads when it turns on.
     const cfg = await loadConfig()
     const why = cfg.allowRoot ? null : rootRefusal()
     if (why && (WIN || (process.stdin.isTTY && process.stderr.isTTY))) {
-      const answer = WIN ? await askWindow(why, ACCESS_ANYWAY) : await askTerminal(rootQuestion(why, true, ACCESS_ANYWAY))
+      const answer = WIN ? await askWindow(why, anyway) : await askTerminal(rootQuestion(why, true, anyway))
       if (answer === 'no') return DECLINED
       if (answer === 'yes') saveConfig({ ...(await loadConfig()), allowRoot: true })
     }
   }
-  const r = await control('access', 60_000, { on: o.access })
+  const r = await control(what, 60_000, { on })
   if (!current3(r)) return fail(r?.error ?? 'urletc did not answer.', 1)
   printInfo(r)
   return 0
@@ -3828,7 +3960,7 @@ export async function main(argv) {
   if (o.cmd === 'start') return start(o)
   if (o.cmd === 'agent') return agent(o)
   if (o.cmd === 'status') return status()
-  if (o.cmd === 'access') return accessCommand(o)
+  if (o.cmd === 'access' || o.cmd === 'control') return offerCommand(o.cmd, o[o.cmd])
   if (o.cmd === 'room') return roomCommand(o)
   if (o.cmd === 'ask') return askCommand(o)
   if (o.cmd === 'password') return passwordCommand(o)

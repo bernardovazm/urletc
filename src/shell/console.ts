@@ -4278,14 +4278,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // The urletc on this computer, while a page here shares a whole screen: which of the room's
   // computers it is, for the viewers, and who has its mouse and keyboard.
   let ownScreen: { code: string; watch?: { stopControl(): void; close(): void } } | null = null
-  let controlled = { pc: '', by: '', name: '', sound: false }
+  let controlled = { pc: '', off: '', by: '', name: '', sound: '' }
   /** Tells the viewers what each screen shared from here shows. */
   function describeScreens(): void {
     for (const stream of localScreens()) {
       const surface = surfaceOf(stream)
       // Chromium numbers the monitors as Windows does.
       const mon = Number(/^screen:(\d+):/.exec(stream.getVideoTracks()[0]?.label ?? '')?.[1] ?? -1)
-      for (const s of mediaTiers()) s.describeScreen(stream, { surface, mon, pc: surface === 'monitor' ? controlled.pc : '' })
+      const { pc, off } = surface === 'monitor' ? controlled : { pc: '', off: '' }
+      for (const s of mediaTiers()) s.describeScreen(stream, { surface, mon, pc, off })
     }
   }
   async function watchOwnScreen(): Promise<void> {
@@ -4295,13 +4296,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const mine = (ownScreen = code ? { code } : null) as typeof ownScreen
     const set = (now: typeof controlled) => {
       if (ownScreen !== mine) return
-      const elsewhere = now.pc !== controlled.pc
+      const elsewhere = now.pc !== controlled.pc || now.off !== controlled.off
       controlled = now
       if (elsewhere) describeScreens()
       offerPcSound()
       syncControls()
     }
-    set({ pc: '', by: '', name: '', sound: false })
+    set({ pc: '', off: '', by: '', name: '', sound: '' })
     if (!mine) return
     const mod = await import('../term/controlled').catch(() => null)
     if (mod && ownScreen === mine) mine.watch = mod.watchControlled(mine.code, relayOnly, set)
@@ -4387,7 +4388,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     mine.share = share
     share.changed = syncControls
-    share.found(controlled.sound ? controlled.pc : '')
+    share.found(controlled.sound)
     syncControls()
   }
   /** Ends it; `back` puts what the browser captured in its place again. */
@@ -4407,7 +4408,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       endPcSound(true)
     }
     if (pcSound && pcSound.code !== (toolCode() ?? '')) void startPcSound(pcSound.stream)
-    if (pcSound) return pcSound.share?.found(controlled.sound ? controlled.pc : '')
+    if (pcSound) return pcSound.share?.found(controlled.sound)
     const next = controlled.sound && localScreens().find((s) => whole(s) && liveSound(s) && !soundOf(s).asked && !soundOf(s).muted)
     if (next) void startPcSound(next)
   }
@@ -6857,8 +6858,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return b
   }
 
-  // Computers seen in a room whose terminal opens to anyone holding the code (no password, no
-  // question). The link that invites to a call is that code, so it is said where it is copied.
+  // Computers seen in a room whose terminal, or mouse and keyboard, is open to anyone holding the code
+  // (no password, no question). The link that invites to a call is that code, so it is said where it is copied.
   const OPEN_COMPUTERS = 'open-computers'
   const openComputers = new Map<string, string[]>(Object.entries((await getItem<Record<string, string[]>>(OPEN_COMPUTERS).catch(() => undefined)) ?? {}))
   window.addEventListener('wt:computers', (e) => {
@@ -6875,7 +6876,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const names = openComputers.get(code)
     return names?.length
       ? [
-          tr('This link also opens the terminal of {names}. To invite people, use a new code, or make urletc there ask first or require a password.', {
+          tr('This link also lets people into {names} through urletc. To invite people, use a new code, or make urletc there ask first or require a password.', {
             names: new Intl.ListFormat(locale(), { type: 'conjunction' }).format(names),
           }),
         ]

@@ -15,11 +15,16 @@
 //
 // Either way the child runs in a job object that kills every process it started when the
 // session ends or this process dies.
+//
+// Run serves one session on the standard input and output. Serve, started as administrator, serves
+// one on each connection it makes to a named pipe of the agent.
 
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -30,28 +35,6 @@ public static class UrletcHelper
     const byte START = 1, IN = 2, RESIZE = 3, QUIT = 4, INPUTS = 5, SCREEN = 6, RELEASE = 7;
     // helper -> host; OUT is the pseudo console's output or the command's standard output
     const byte READY = 0x10, OUT = 0x11, EXIT = 0x12, STDERR = 0x13, ERROR = 0x14, STATUS = 0x15, SCREENS = 0x16;
-
-    static Stream stdout;
-    static readonly object outLock = new object();
-
-    static void Send(byte type, byte[] data, int offset, int count)
-    {
-        lock (outLock)
-        {
-            byte[] h = new byte[5];
-            h[0] = type;
-            h[1] = (byte)count; h[2] = (byte)(count >> 8); h[3] = (byte)(count >> 16); h[4] = (byte)(count >> 24);
-            stdout.Write(h, 0, 5);
-            if (count > 0) stdout.Write(data, offset, count);
-            stdout.Flush();
-        }
-    }
-
-    static void SendText(byte type, string s)
-    {
-        byte[] b = Encoding.UTF8.GetBytes(s);
-        Send(type, b, 0, b.Length);
-    }
 
     static bool ReadExact(Stream s, byte[] buf, int n)
     {
@@ -86,51 +69,122 @@ public static class UrletcHelper
 
     public static int Run()
     {
-        Stream stdin = Console.OpenStandardInput();
-        stdout = Console.OpenStandardOutput();
-        byte[] magic = Encoding.ASCII.GetBytes("URLETC1\n");
-        lock (outLock) { stdout.Write(magic, 0, magic.Length); stdout.Flush(); }
-        Child child = null;
-        byte[] head = new byte[5];
-        try
+        new Session(Console.OpenStandardInput(), Console.OpenStandardOutput()).Loop();
+        return 0;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
+
+    // One connection waits for a START; the next is made once it came. This process, and every
+    // program it started, ends when the one that waits is closed: the agent turned this off, or is
+    // gone. The pipe has to be the agent's own, whose name another process could have taken.
+    public static int Serve(string name, int agent)
+    {
+        while (true)
         {
-            while (ReadExact(stdin, head, 5))
+            NamedPipeClientStream pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous);
+            pipe.Connect(10000);
+            uint server;
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out server) || server != (uint)agent) return 1;
+            Session session = new Session(pipe, pipe);
+            Thread t = new Thread(delegate () { session.Loop(); pipe.Dispose(); });
+            t.IsBackground = true;
+            t.Start();
+            session.Used.WaitOne();
+            if (!session.Started) return 0;
+        }
+    }
+
+    // One program and the frames about it.
+    class Session
+    {
+        readonly Stream input, output;
+        readonly object gate = new object();
+        /// <summary>Set once START came, or the other side left before it.</summary>
+        public readonly ManualResetEvent Used = new ManualResetEvent(false);
+        public volatile bool Started;
+
+        public Session(Stream input, Stream output)
+        {
+            this.input = input;
+            this.output = output;
+        }
+
+        public void Send(byte type, byte[] data, int offset, int count)
+        {
+            lock (gate)
             {
-                int len = I32(head, 1);
-                if (len < 0 || len > (16 << 20)) break;
-                byte[] b = new byte[len];
-                if (!ReadExact(stdin, b, len)) break;
-                byte t = head[0];
-                if (t == QUIT) break;
-                if (t == START && child == null)
+                byte[] h = new byte[5];
+                h[0] = type;
+                h[1] = (byte)count; h[2] = (byte)(count >> 8); h[3] = (byte)(count >> 16); h[4] = (byte)(count >> 24);
+                // The agent may have left already, which Loop sees too.
+                try
                 {
-                    List<string> s = Strings(b, 5);
-                    if (b[0] == 3) child = new Control(s);
-                    else
-                    {
-                        List<string> env = s.GetRange(2, s.Count - 2);
-                        if (b[0] == 1) child = new Pty(s[0], s[1], env, (short)U16(b, 1), (short)U16(b, 3));
-                        else child = new Pipe(s[0], s[1], env);
-                    }
+                    output.Write(h, 0, 5);
+                    if (count > 0) output.Write(data, offset, count);
+                    output.Flush();
                 }
-                else if (t == IN && child != null) child.Write(b);
-                else if (t == RESIZE && child != null) child.Resize((short)U16(b, 0), (short)U16(b, 2));
-                else if (t == INPUTS && child != null) child.Input(b);
-                else if (t == SCREEN && child != null) child.Screen(I32(b, 0));
-                else if (t == RELEASE && child is Control)
-                {
-                    child.Kill();
-                    child = null;
-                    Send(EXIT, new byte[4], 0, 4);
-                }
+                catch (IOException) { }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
             }
         }
-        catch (Exception e)
+
+        public void SendText(byte type, string s)
         {
-            try { SendText(ERROR, e.ToString()); } catch { }
+            byte[] b = Encoding.UTF8.GetBytes(s);
+            Send(type, b, 0, b.Length);
         }
-        if (child != null) child.Kill();
-        return 0;
+
+        public void Loop()
+        {
+            Child child = null;
+            byte[] head = new byte[5];
+            try
+            {
+                byte[] magic = Encoding.ASCII.GetBytes("URLETC1\n");
+                lock (gate) { output.Write(magic, 0, magic.Length); output.Flush(); }
+                while (ReadExact(input, head, 5))
+                {
+                    int len = I32(head, 1);
+                    if (len < 0 || len > (16 << 20)) break;
+                    byte[] b = new byte[len];
+                    if (!ReadExact(input, b, len)) break;
+                    byte t = head[0];
+                    if (t == QUIT) break;
+                    if (t == START && child == null)
+                    {
+                        Started = true;
+                        Used.Set();
+                        List<string> s = Strings(b, 5);
+                        if (b[0] == 3) child = new Control(this, s);
+                        else
+                        {
+                            List<string> env = s.GetRange(2, s.Count - 2);
+                            if (b[0] == 1) child = new Pty(this, s[0], s[1], env, (short)U16(b, 1), (short)U16(b, 3));
+                            else child = new Pipe(this, s[0], s[1], env);
+                        }
+                    }
+                    else if (t == IN && child != null) child.Write(b);
+                    else if (t == RESIZE && child != null) child.Resize((short)U16(b, 0), (short)U16(b, 2));
+                    else if (t == INPUTS && child != null) child.Input(b);
+                    else if (t == SCREEN && child != null) child.Screen(I32(b, 0));
+                    else if (t == RELEASE && child is Control)
+                    {
+                        child.Kill();
+                        child = null;
+                        Send(EXIT, new byte[4], 0, 4);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                SendText(ERROR, e.ToString());
+            }
+            if (child != null) child.Kill();
+            Used.Set();
+        }
     }
 
     // ---------------- processes ----------------
@@ -239,8 +293,11 @@ public static class UrletcHelper
 
     abstract class Child
     {
+        protected readonly Session session;
         IntPtr job = IntPtr.Zero;
         int killed;
+
+        protected Child(Session session) { this.session = session; }
 
         // Starts the child suspended, puts it in a new job object and only then lets it run, so
         // nothing it starts is outside the job. Frees si's attribute list; returns the process.
@@ -288,11 +345,11 @@ public static class UrletcHelper
             return code;
         }
 
-        protected static void SendExit(uint code)
+        protected void SendExit(uint code)
         {
             byte[] c = new byte[4];
             c[0] = (byte)code; c[1] = (byte)(code >> 8); c[2] = (byte)(code >> 16); c[3] = (byte)(code >> 24);
-            Send(EXIT, c, 0, 4);
+            session.Send(EXIT, c, 0, 4);
         }
 
         protected static Thread Background(ThreadStart run)
@@ -304,7 +361,7 @@ public static class UrletcHelper
         }
 
         // Copies a pipe to frames of one type until the pipe closes.
-        protected static Thread Pump(SafeFileHandle pipe, byte type)
+        protected Thread Pump(SafeFileHandle pipe, byte type)
         {
             FileStream s = new FileStream(pipe, FileAccess.Read, 1, false);
             return Background(delegate ()
@@ -313,7 +370,7 @@ public static class UrletcHelper
                 try
                 {
                     int n;
-                    while ((n = s.Read(buf, 0, buf.Length)) > 0) Send(type, buf, 0, n);
+                    while ((n = s.Read(buf, 0, buf.Length)) > 0) session.Send(type, buf, 0, n);
                 }
                 catch { }
             });
@@ -337,7 +394,7 @@ public static class UrletcHelper
         FileStream input;
         readonly object inLock = new object();
 
-        public Pty(string commandLine, string cwd, List<string> env, short cols, short rows)
+        public Pty(Session session, string commandLine, string cwd, List<string> env, short cols, short rows) : base(session)
         {
             SafeFileHandle inRead, inWrite, outRead, outWrite;
             if (!CreatePipe(out inRead, out inWrite, IntPtr.Zero, 0) || !CreatePipe(out outRead, out outWrite, IntPtr.Zero, 0))
@@ -359,7 +416,7 @@ public static class UrletcHelper
             IntPtr process = Spawn(commandLine, cwd, env, 0, false, ref si, out pid);
             input = new FileStream(inWrite, FileAccess.Write, 1, false);
 
-            SendText(READY, "{\"pid\":" + pid + "}");
+            session.SendText(READY, "{\"pid\":" + pid + "}");
             Thread reader = Pump(outRead, OUT);
             Background(delegate ()
             {
@@ -390,7 +447,7 @@ public static class UrletcHelper
 
     class Pipe : Child
     {
-        public Pipe(string commandLine, string cwd, List<string> env)
+        public Pipe(Session session, string commandLine, string cwd, List<string> env) : base(session)
         {
             SafeFileHandle inRead, inWrite, outRead, outWrite, errRead, errWrite;
             if (!CreatePipe(out inRead, out inWrite, IntPtr.Zero, 0) || !CreatePipe(out outRead, out outWrite, IntPtr.Zero, 0) || !CreatePipe(out errRead, out errWrite, IntPtr.Zero, 0))
@@ -427,7 +484,7 @@ public static class UrletcHelper
                 foreach (SafeFileHandle h in ends) h.Dispose();
             }
 
-            SendText(READY, "{\"pid\":" + pid + "}");
+            session.SendText(READY, "{\"pid\":" + pid + "}");
             Thread outPump = Pump(outRead, OUT);
             Thread errPump = Pump(errRead, STDERR);
             Background(delegate ()
@@ -539,7 +596,7 @@ public static class UrletcHelper
         int levelOf, myLevel;
 
         /// <param name="pids">the processes whose windows take no press or key from here</param>
-        public Control(List<string> pids)
+        public Control(Session session, List<string> pids) : base(session)
         {
             foreach (string p in pids) { uint id; if (uint.TryParse(p, out id)) own.Add(id); }
             // The pointer keeps up while a browser codes the screen on every core.
@@ -548,7 +605,7 @@ public static class UrletcHelper
             myLevel = Level((uint)System.Diagnostics.Process.GetCurrentProcess().Id);
             GetCursorPos(out seen);
             Displays();
-            SendText(READY, monitorText);
+            session.SendText(READY, monitorText);
             Background(delegate ()
             {
                 Physical();
@@ -560,9 +617,9 @@ public static class UrletcHelper
                         int t = Environment.TickCount;
                         if ((keys.Count > 0 || buttons != 0) && t - lastFrame > SilentMs) Release();
                         Look(t);
-                        if (n % 20 == 0 && Displays()) SendText(SCREENS, monitorText);
+                        if (n % 20 == 0 && Displays()) session.SendText(SCREENS, monitorText);
                         string now = Blocked(t);
-                        if (now != said) { said = now; SendText(STATUS, now); }
+                        if (now != said) { said = now; session.SendText(STATUS, now); }
                     }
                     Thread.Sleep(TickMs);
                 }

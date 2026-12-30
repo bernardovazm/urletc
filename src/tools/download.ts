@@ -247,8 +247,8 @@ function render(container: HTMLElement, ctx: ToolContext, code: string | null): 
     el('p', {
       class: 'term-warn small',
       text: code
-        ? t("While terminal access is on, anyone in this room can use that computer's terminal, and on Windows its mouse and keyboard.")
-        : t("While terminal access is on, anyone in its room can use that computer's terminal, and on Windows its mouse and keyboard."),
+        ? t("Anyone in this room can use that computer's terminal while terminal access is on there, and on Windows its mouse and keyboard while screen control is.")
+        : t("Anyone in its room can use that computer's terminal while terminal access is on there, and on Windows its mouse and keyboard while screen control is."),
     }),
   )
 }

@@ -335,7 +335,14 @@ function watchRelaySockets(): void {
     }
   }
 }
+const lastWords = new Set<() => void>()
+/** Runs `fn` as disconnectAll begins; the return value takes that back. */
+export function beforeDisconnect(fn: () => void): () => void {
+  lastWords.add(fn)
+  return () => void lastWords.delete(fn)
+}
 export function disconnectAll(): void {
+  for (const fn of lastWords) fn()
   disconnected = true
   watchRelaySockets()
   pauseRelayReconnection()
@@ -627,6 +634,8 @@ export interface SharedScreen {
   mon: number
   /** The agent id of the urletc that runs on that computer and takes control requests, or ''. */
   pc: string
+  /** The same id while screen control is turned off there, or ''. */
+  off: string
 }
 
 export interface ChatMessage {
@@ -1979,12 +1988,14 @@ export async function joinRoomSession(opts: {
         emitRoster()
       }
     } else if (env.t === 'screen') {
-      const [id, surface, mon, pc] = [String(env.id ?? ''), String(env.surface ?? ''), Number(env.mon), String(env.pc ?? '')]
+      const [id, surface, mon] = [String(env.id ?? ''), String(env.surface ?? ''), Number(env.mon)]
+      const agent = (x: unknown) => (/^[0-9a-f]{16}$/.test(String(x ?? '')) ? String(x) : '')
       if (!id || id.length > 100) return
       ev.onScreen?.(ctx.peerId, id, {
         surface: ['monitor', 'window', 'browser'].includes(surface) ? surface : '',
         mon: Number.isInteger(mon) && mon >= 0 && mon < 64 ? mon : -1,
-        pc: /^[0-9a-f]{16}$/.test(pc) ? pc : '',
+        pc: agent(env.pc),
+        off: agent(env.off),
       })
     } else if (env.t === 'file') {
       // fileId keys two maps and now also identifies a stored history record, so it is

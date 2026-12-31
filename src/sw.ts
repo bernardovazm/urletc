@@ -183,7 +183,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(url.pathname.startsWith('/assets/') ? cacheFirst(req) : networkFirst(req))
 })
 
-const STORABLE_PATH = /^\/(?:assets|tesseract)\/[\w.-]+$|^\/(?:icon(?:-alert)?\.svg|manifest\.webmanifest)$/
+const STORABLE_PATH = /^\/(?:assets|tesseract)\/[\w.-]+$|^\/(?:icon(?:-alert)?\.svg|manifest\.webmanifest|start\.js)$/
 
 // A chunk an old tab asks for after a deploy is a 404 now that the SPA rewrite leaves
 // /assets/ out, but a host or proxy that falls back to index.html answers it 200 text/html.

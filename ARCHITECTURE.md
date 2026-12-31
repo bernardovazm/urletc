@@ -120,6 +120,10 @@ page loaded before the worker existed, so a tool opens offline without having be
 before. Browsers that ask to save data skip that step. Larger chunks, the workers and the OCR
 core are cached on first use.
 
+For about a second after a deploy the page can name a file that Vercel answers with 404, and nothing of
+the app would start. `public/start.js`, a script of its own, then loads the page again, at most three
+times a minute.
+
 The page itself comes from the network first. A browser that brings back the tabs of its last
 session, and Back, ask for a page as it was stored, however old, so those are checked with the
 server (`cache: 'no-cache'` in `src/sw.ts`): a tab kept across restarts went on opening the build of

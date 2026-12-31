@@ -11422,6 +11422,31 @@ with sync_playwright() as p:
     check('update: no page error on the update path', not up_errs, ' | '.join(up_errs)[:200])
     up_ctx.close()
 
+    # --- a file of the page is missing for a moment, as right after a deploy ---
+    sm_ctx = browser.new_context(service_workers='block')
+    sm_page = sm_ctx.request.get(BASE).text()
+    sm_files = {'the script': re.search(r'src="(/assets/index-[^"]+\.js)"', sm_page)[1], 'a file it needs': re.search(r'modulepreload"[^>]+href="(/assets/i18n-[^"]+)"', sm_page)[1],
+                'the style sheet': re.search(r'href="(/assets/index-[^"]+\.css)"', sm_page)[1]}
+
+    def sm_gone(asked, times):
+        def answer(route):
+            asked.append(1)
+            route.fulfill(status=404, content_type='text/plain', body='The page could not be found') if len(asked) <= times else route.continue_()
+        return answer
+    for sm_name, sm_file in sm_files.items():
+        sm_pg, sm_asked = sm_ctx.new_page(), []
+        sm_pg.route('**' + sm_file, sm_gone(sm_asked, 2))
+        sm_pg.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
+        sm_up = poll_page(sm_pg, lambda: len(sm_asked) > 2 and sm_pg.locator('.composer textarea').is_visible() and sm_pg.evaluate("getComputedStyle(document.querySelector('.app-shell')).display") == 'grid', 20)
+        check(f'missing file: {sm_name} missing at first, the page comes up by itself', bool(sm_up) and '#/join/x' in sm_pg.url, str((len(sm_asked), sm_pg.url, sm_pg.locator('body').inner_text()[:80])))
+        sm_pg.close()
+    sm_pg, sm_asked = sm_ctx.new_page(), []
+    sm_pg.route('**' + sm_files['the script'], sm_gone(sm_asked, 99))
+    sm_pg.goto(BASE)
+    sm_pg.wait_for_timeout(12000)
+    check('missing file: one that stays away is asked for four times and no more', len(sm_asked) == 4, str(len(sm_asked)))
+    sm_ctx.close()
+
     # A worker of the build the page already runs is no update. The first load after a
     # deploy runs the new build from the network, and its worker activating a moment later
     # reloaded the idle page, back onto the unlock screen in passphrase mode.

@@ -2981,11 +2981,18 @@ with sync_playwright() as p:
     # so the guest kept the previous score and never saw a result. Both paddles park at
     # the top edge, where a serve from the centre can never reach them, so every rally is
     # a point and the match finishes in seconds. Invites go by device name, because the
-    # lobby also lists nearby-tier peers from other contexts on this machine.
+    # lobby also lists nearby-tier peers from other contexts on this machine. The invited one is
+    # slow to finish the handshake, and listed at the other before it has: an invitation sent then
+    # used to be dropped there.
     rpcode = 'x' + os.urandom(3).hex()
     rpong = []
-    for _ in range(2):
+    for _slow in (False, True):
         _c = browser.new_context()
+        if _slow:
+            _c.add_init_script("""(() => {
+              const real = SubtleCrypto.prototype.deriveBits
+              SubtleCrypto.prototype.deriveBits = function (...a) { return new Promise((r) => setTimeout(r, 1500)).then(() => real.apply(this, a)) }
+            })()""")
         _p = _c.new_page()
         _p.goto(f'{BASE}/#/join/{rpcode}')
         _p.wait_for_selector('.composer', timeout=20000)
@@ -2994,10 +3001,13 @@ with sync_playwright() as p:
                       _p.locator('details.card[data-tool="pong"]')))
     (_ca, _pa, _na, _ka), (_cb, _pb, _nb, _kb) = rpong
     _row = _ka.locator('.pong-lobby .row', has_text=_nb)
-    if rpoll(_pa, lambda: _row.count() == 1, 90):
+    _inv = _kb.locator('.pong-lobby .row', has_text=f'{_na} invited you')
+    _listed = rpoll(_pa, lambda: _row.count() == 1, 90)
+    if _listed:
         _row.locator('button', has_text='Invite').click()
-        _inv = _kb.locator('.pong-lobby .row', has_text=f'{_na} invited you')
-        rpoll(_pb, lambda: _inv.count() == 1, 20)
+    _invited = bool(_listed and rpoll(_pb, lambda: _inv.count() == 1, 20))
+    check('pong: an invitation sent as soon as a player is listed arrives', _invited, 'no invitation' if _listed else f'{_nb} never reached the lobby of {_na}')
+    if _invited:
         _inv.locator('button', has_text='Accept').click()
         for _k in (_ka, _kb):
             _k.locator('canvas.pong').wait_for(state='visible', timeout=10000)
@@ -3015,8 +3025,6 @@ with sync_playwright() as p:
             return (int(m.group(1)), int(m.group(2))) if m else None
         check('pong: the two players agree on a best of 3',
               _score(_sa) is not None and _score(_sb) == _score(_sa)[::-1] and max(_score(_sa)) == 2, f'{_sa!r} | {_sb!r}')
-    else:
-        check('pong: both players see the result when the match ends', False, f'{_nb} never reached the lobby of {_na}')
     _ca.close()
     _cb.close()
 

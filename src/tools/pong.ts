@@ -10,7 +10,7 @@
 // secrets.
 
 import { t } from '../core/i18n'
-import { getAllSessions, type RoomSession } from '../p2p/session'
+import { eachSession, getAllSessions } from '../p2p/session'
 import type { ToolModule } from '../shell/registry'
 import { button, el } from '../shell/ui'
 import { addGameHandler } from './room-handlers'
@@ -436,18 +436,7 @@ const tool: ToolModule = {
           return
       }
     }
-    // Subscribe on every current session; the poll picks up sessions that join later and
-    // drops the ones that left.
-    const gameSubs = new Map<RoomSession, () => void>()
-    const syncHandlers = () => {
-      const live = getAllSessions()
-      for (const [s, off] of gameSubs) {
-        if (live.includes(s)) continue
-        off()
-        gameSubs.delete(s)
-      }
-      for (const s of live) if (!gameSubs.has(s)) gameSubs.set(s, addGameHandler(s, onGame))
-    }
+    const unhear = eachSession((s) => addGameHandler(s, onGame))
 
     // --- controls, either pointer on the board or arrow keys and W/S when focused ---
     const pointerY = (clientY: number) => {
@@ -497,9 +486,8 @@ const tool: ToolModule = {
       raf = requestAnimationFrame(loop)
     }
 
-    // --- periodic re-sync of sessions and lobby, plus disconnect detection ---
+    // --- periodic re-sync of the lobby, plus disconnect detection ---
     const tick = () => {
-      syncHandlers()
       const peers = allPeers()
       if (opp && !peers.some((p) => p.peerId === opp)) {
         endGame(t('{name} disconnected.', { name: oppName }))
@@ -513,7 +501,6 @@ const tool: ToolModule = {
       if (!opp) renderLobby()
     }
 
-    syncHandlers()
     renderLobby()
     showView()
     raf = requestAnimationFrame(loop)
@@ -527,8 +514,7 @@ const tool: ToolModule = {
       window.removeEventListener('wt:theme', onTheme)
       if (opp) sendTo(opp, { t: 'bye' })
       else if (pendingOut) sendTo(pendingOut, { t: 'cancel' })
-      for (const off of gameSubs.values()) off()
-      gameSubs.clear()
+      unhear()
     })
   },
 

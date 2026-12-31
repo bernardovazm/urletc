@@ -929,6 +929,23 @@ const liveSessions = new Set<RoomSession>()
 export function getAllSessions(): RoomSession[] {
   return [...liveSessions]
 }
+const turns = new Set<(s: RoomSession, joined: boolean) => void>()
+/** Runs `f` for every joined session: those there now, and each later one before its room brings
+ *  anything. What `f` returns is run as that session leaves, and for all of them by what this
+ *  returns. */
+export function eachSession(f: (s: RoomSession) => () => void): () => void {
+  const undo = new Map(getAllSessions().map((s) => [s, f(s)]))
+  const turn = (s: RoomSession, joined: boolean) => {
+    if (joined) return void undo.set(s, f(s))
+    undo.get(s)?.()
+    undo.delete(s)
+  }
+  turns.add(turn)
+  return () => {
+    turns.delete(turn)
+    for (const off of undo.values()) off()
+  }
+}
 
 // v names what `sig` covers. A peer sending anything else signed over its ephemeral key and
 // the room alone, which verifies on any connection in the room, so it is turned away.
@@ -1812,13 +1829,18 @@ export async function joinRoomSession(opts: {
     }
   }
 
-  /** Open a sealed frame from a peer, waiting briefly for a channel its handshake is still
-   *  deriving. 'none' when the peer has no channel, 'fail' when the frame does not open. */
-  async function openFrom(peerId: string, data: SealedMessage): Promise<{ st: PeerState; plain: Uint8Array } | 'none' | 'fail'> {
+  /** A peer whose handshake is through, waiting briefly for one that is still deriving. */
+  async function greeted(peerId: string): Promise<(PeerState & { channel: SecureChannel }) | null> {
     const st = peers.get(peerId)
+    if (st && !st.channel) await Promise.race([st.channelReady, new Promise((r) => setTimeout(r, CHANNEL_WAIT_MS))])
+    return st?.channel && peers.get(peerId) === st ? (st as PeerState & { channel: SecureChannel }) : null
+  }
+
+  /** Open a sealed frame from a peer. 'none' when the peer has no channel, 'fail' when the frame
+   *  does not open. */
+  async function openFrom(peerId: string, data: SealedMessage): Promise<{ st: PeerState; plain: Uint8Array } | 'none' | 'fail'> {
+    const st = await greeted(peerId)
     if (!st) return 'none'
-    if (!st.channel) await Promise.race([st.channelReady, new Promise((r) => setTimeout(r, CHANNEL_WAIT_MS))])
-    if (!st.channel || peers.get(peerId) !== st) return 'none'
     try {
       return { st, plain: await st.channel.open(data) }
     } catch {
@@ -2173,9 +2195,10 @@ export async function joinRoomSession(opts: {
 
   // Real-time game/state payloads. Authenticated peers only, the same gate as chat and
   // gossip; the payload is handed opaque to the registered handler (e.g. the Pong tool).
-  gameAction.onMessage = (data, ctx) => {
-    if (!peers.get(ctx.peerId)?.channel || isCut(ctx.peerId)) return
-    gameHandler?.(data, ctx.peerId)
+  gameAction.onMessage = async (data, ctx) => {
+    // Only the first ones wait: the other end was done with the handshake a moment before this one.
+    if (!peers.get(ctx.peerId)?.channel && !(await greeted(ctx.peerId))) return
+    if (!isCut(ctx.peerId)) gameHandler?.(data, ctx.peerId)
   }
 
   // Invite channel (presence tier only). Everything here is one join code and nothing
@@ -3036,13 +3059,14 @@ export async function joinRoomSession(opts: {
       historyHeld.clear()
       historyAsked.clear()
       historyTaken.clear()
-      liveSessions.delete(api)
+      if (liveSessions.delete(api)) for (const turn of [...turns]) turn(api, false)
       if (active === api) active = null
     },
   }
   if (!opts.presenceOnly) {
     if (opts.primary || !active) active = api
     liveSessions.add(api)
+    for (const turn of [...turns]) turn(api, true)
   }
   return api
 }

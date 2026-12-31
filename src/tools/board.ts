@@ -14,7 +14,7 @@
 // card clobber the first.
 
 import { t, tp } from '../core/i18n'
-import { getAllSessions, type RoomSession } from '../p2p/session'
+import { eachSession, getAllSessions } from '../p2p/session'
 import type { ToolModule } from '../shell/registry'
 import { button, el } from '../shell/ui'
 import { addGameHandler } from './room-handlers'
@@ -338,7 +338,7 @@ function onGame(payload: unknown, from: string): void {
 // One subscription per session for the whole page, held while any card is open. Each card
 // subscribing on its own registered the same onGame twice, which the fan-out stores once,
 // so closing one card unsubscribed the board and left the other card deaf.
-const gameSubs = new Map<RoomSession, () => void>()
+let unhear: (() => void) | null = null
 let openCards = 0
 // Last full-state answer per peer, and an answer held back until STATE_ANSWER_MS has passed.
 // A hello inside the window is deferred, not dropped: it can be a peer reopening its card,
@@ -356,20 +356,15 @@ function answerState(peerId: string): void {
   if (wait <= 0) send()
   else stateDeferred.set(peerId, window.setTimeout(send, wait))
 }
-const syncHandlers = () => {
-  const live = boardSessions()
-  for (const [s, off] of gameSubs) {
-    if (live.includes(s) && openCards > 0) continue
-    off()
-    gameSubs.delete(s)
-  }
-  if (openCards === 0) {
-    stateAnswered.clear()
-    for (const t of stateDeferred.values()) window.clearTimeout(t)
-    stateDeferred.clear()
-    return
-  }
-  for (const s of live) if (!gameSubs.has(s)) gameSubs.set(s, addGameHandler(s, onGame))
+/** A card more, or one less, is open. */
+const countCards = (by: 1 | -1) => {
+  openCards += by
+  if (openCards > 0) return void (unhear ??= eachSession((s) => (s.historyCapable() ? addGameHandler(s, onGame) : () => {})))
+  unhear?.()
+  unhear = null
+  stateAnswered.clear()
+  for (const t of stateDeferred.values()) window.clearTimeout(t)
+  stateDeferred.clear()
 }
 
 const detachers = new WeakMap<HTMLElement, () => void>()
@@ -503,7 +498,6 @@ const tool: ToolModule = {
     }
 
     const tick = () => {
-      syncHandlers()
       const now = peers()
       for (const id of now) {
         if (!seen.has(id)) {
@@ -705,8 +699,7 @@ const tool: ToolModule = {
     // quiet; the window's resize event does fire.
     window.addEventListener('resize', draw)
 
-    openCards++
-    syncHandlers()
+    countCards(1)
     for (const id of peers()) seen.add(id)
     broadcast({ t: 'board-hello', epoch })
     // Peers that said hello while no card was open here got no answer, and they already
@@ -738,8 +731,7 @@ const tool: ToolModule = {
         wrap.querySelectorAll('.board-text-input').forEach((n) => n.remove())
       }
       drawing = null
-      openCards--
-      syncHandlers() // the last card to close drops the subscriptions
+      countCards(-1)
     })
   },
 

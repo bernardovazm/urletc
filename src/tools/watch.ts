@@ -9,7 +9,7 @@ import { Maximize2, MessageSquare, Plus, RotateCw, X } from 'lucide'
 import { t } from '../core/i18n'
 import { noteUse } from '../core/report'
 import { getItem, removeItem, setItem } from '../core/store'
-import { getAllSessions, type RoomSession } from '../p2p/session'
+import { eachSession, getAllSessions } from '../p2p/session'
 import { icon } from '../shell/icons'
 import { getStudio } from '../shell/studio'
 import type { ToolContext, ToolModule } from '../shell/registry'
@@ -718,22 +718,9 @@ const tool: ToolModule = {
       x.player?.go(m)
       tellAll()
     }
-    const subs = new Map<RoomSession, () => void>()
-    const listen = () => {
-      const live = sessions()
-      for (const s of live) if (!subs.has(s)) subs.set(s, addGameHandler(s, onGame))
-      for (const [s, off] of subs) {
-        if (live.includes(s)) continue
-        off()
-        subs.delete(s)
-      }
-    }
-    listen()
-    const listening = window.setInterval(listen, 1500)
+    local.push(eachSession((s) => (s.historyCapable() ? addGameHandler(s, onGame) : () => {})))
     local.push(() => {
-      clearInterval(listening)
       clearInterval(telling)
-      for (const off of subs.values()) off()
       for (const x of waiting.values()) clearTimeout(x)
       chat?.ui.close()
       chat = null

@@ -2565,9 +2565,12 @@ tool, game or history. There is one message box and one feed, for whoever is con
 - **The panel of devices and people** can be unpinned too (`side-floats`): it then lies over the page
   while the mouse is on it or on its button, or after a press on that button until one elsewhere. A strip
   at the right edge does what the button does, once the mouse has rested there for 150 ms with no button
-  held, and its line takes the warning colour with news of somebody, as the dot on the button.
+  held, and its line takes the warning colour with news of somebody, as the dot on the button. It leaves
+  the top bar its place also while that is folded up, so the bar never covers its first line.
 - **The top bar** can be unpinned (`bar-folds`): it slides away and comes back while the mouse is at
-  the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. The press
+  the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. The page
+  moves down by the same 44 px and up again, so nothing is covered; it keeps its size, and its last
+  44 px are out of sight meanwhile. The press
   that finds it folded sets nothing in it off, since a button may have come under it meanwhile. The
   strip that stays turns to the warning colour when a connection is in trouble or rooms are off.
 - **E2EE and forward secrecy:** WebRTC DTLS is transport-only and a relay sees metadata, so

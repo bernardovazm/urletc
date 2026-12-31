@@ -10322,6 +10322,7 @@ with sync_playwright() as p:
     # keyboard, an open menu, and a finger, which does not hover.
     TOP = "() => { const r = document.querySelector('.topbar').getBoundingClientRect(); return Math.round(r.bottom) }"
     BODY = "() => Math.round(document.querySelector('.body').getBoundingClientRect().top)"
+    TALL = "() => document.querySelector('.body').offsetHeight"
     bctx = browser.new_context(viewport={'width': 1280, 'height': 800})
     bpg = bctx.new_page()
     bpg.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
@@ -10335,8 +10336,13 @@ with sync_playwright() as p:
     check('top bar: unpinned it says how to get it back', 'Point at the top edge' in bpg.locator('#toasts').inner_text(), bpg.locator('#toasts').inner_text())
     bpg.mouse.move(640, 500)
     check('top bar: it folds away and the room it took goes to the page', bool(folded(bpg)) and bpg.evaluate(BODY) <= b_body - 36, str((bpg.evaluate(TOP), bpg.evaluate(BODY), b_body)))
+    b_tall = bpg.evaluate(TALL)
+    bpg.mouse.move(640, 3), bpg.mouse.move(640, 500)
+    bpg.wait_for_timeout(500)
+    check('top bar: a mouse that only touches the edge does not bring it', bpg.evaluate(TOP) <= 16 and bpg.evaluate(BODY) <= b_body - 36, str((bpg.evaluate(TOP), bpg.evaluate(BODY))))
     bpg.mouse.move(640, 3)
-    check('top bar: the mouse at the top edge brings it back, over the page', bool(back(bpg)) and bpg.evaluate(BODY) <= b_body - 36, str(bpg.evaluate(TOP)))
+    check('top bar: the mouse at the top edge brings it back, and the page makes room for it as it is', bool(back(bpg)) and bool(poll_page(bpg, lambda: bpg.evaluate(BODY) == b_body, 2)) and bpg.evaluate(TALL) == b_tall,
+          str((bpg.evaluate(TOP), bpg.evaluate(BODY), b_body, bpg.evaluate(TALL), b_tall)))
     bpg.locator('.topbar .tools-btn').click()
     bmenu = bpg.locator('.tool-grid').bounding_box()
     bpg.mouse.move(bmenu['x'] + 60, bmenu['y'] + 90)
@@ -10358,6 +10364,19 @@ with sync_playwright() as p:
     bpg.keyboard.press('Tab')
     b_at = poll_page(bpg, lambda: bpg.evaluate("document.activeElement.closest('.topbar') !== null") or bpg.keyboard.press('Tab'), 6)
     check('top bar: the keyboard reaches it and it shows', bool(b_at) and bool(back(bpg)), str(bpg.evaluate(TOP)))
+    bpg.mouse.move(640, 3)
+    back(bpg)
+    b_side, b_people = bpg.locator('.sidebar'), bpg.locator('.topbar button.roster-toggle')
+    if not b_side.is_visible():
+        b_people.click()
+    bpg.locator('.sidebar button.side-pin').click()
+    bpg.mouse.move(640, 500)
+    folded(bpg)
+    bpg.mouse.move(640, 3)
+    back(bpg)
+    b_people.hover()
+    check('top bar: the panel unpinned too starts under it', bool(poll_page(bpg, lambda: b_side.is_visible(), 3)) and b_side.bounding_box()['y'] >= bpg.evaluate(TOP) - 1, str((b_side.bounding_box(), bpg.evaluate(TOP))))
+    bpg.locator('.sidebar button.side-pin').click()
     bpg.mouse.move(640, 3)
     back(bpg)
     pin.click()

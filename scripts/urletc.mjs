@@ -212,6 +212,7 @@ export const BYE = {
 const CHECK_MS = 30_000
 const CLOCK_JUMP_MS = 60_000
 const START_WAIT_MS = 20_000
+const SILENT_MS = 30_000
 const TRAY_WAIT_MS = 60_000 // Windows PowerShell compiles the tray before it shows
 const ROOT_GROUPS = ['docker', 'lxd', 'incus', 'libvirt', 'disk']
 // start's exit code when its question about an administrator or root account is answered No.
@@ -1148,8 +1149,8 @@ async function portHere(pc) {
 const controlFile = () => statePath('run', 'control.json')
 
 /** The running agent's answer to one request (`args` go along with op), or null when none
- *  answers. */
-function control(op, timeoutMs = 5000, args = {}) {
+ *  answers; `silent` is called when one is there and lets the time run out. */
+function control(op, timeoutMs = 5000, args = {}, silent = null) {
   const info = readJson(controlFile())
   if (typeof info?.pipe !== 'string' || typeof info?.token !== 'string') return Promise.resolve(null)
   return new Promise((resolve) => {
@@ -1159,7 +1160,10 @@ function control(op, timeoutMs = 5000, args = {}) {
       c.destroy()
       resolve(v)
     }
-    c.setTimeout(timeoutMs, () => done(null))
+    c.setTimeout(timeoutMs, () => {
+      silent?.()
+      done(null)
+    })
     c.on('error', () => done(null))
     c.on('end', () => done(null))
     c.on('data', (d) => {
@@ -1173,6 +1177,17 @@ function control(op, timeoutMs = 5000, args = {}) {
       }
     })
   })
+}
+
+/** What the running agent says of itself, or null when none runs. One that is there and says nothing
+ *  is an error: taken for not running, it would keep terminal access on after `access off` or `stop`
+ *  said otherwise. A computer short of memory can need longer than the 5 s of control. */
+async function whoRuns() {
+  let silent = false
+  const i = await control('status', SILENT_MS, {}, () => (silent = true))
+  if (!silent) return i
+  const pid = readJson(controlFile())?.pid
+  throw new Error(`it is running (pid ${pid}) and has not answered for ${SILENT_MS / 1000} s, so it goes on as it was. Try again, or end it: ${WIN ? 'taskkill /F /PID' : 'kill -9'} ${pid}`)
 }
 
 const listen = (server, where) =>
@@ -3182,7 +3197,7 @@ async function start(o) {
     cfg = { ...cfg, name: o.name || cfg.name, lan: o.lan ?? cfg.lan, allowRoot: o.allowRoot || cfg.allowRoot }
     saveConfig(cfg)
   }
-  let running = await control('status')
+  let running = await whoRuns()
   // An agent of the version before shell rooms (the exe downloaded before) holds the control
   // pipe this one needs: it is stopped, and this start takes its place. So is one of another
   // build when this file was opened by hand: a download opened while the previous one runs is
@@ -3293,7 +3308,7 @@ async function start(o) {
 }
 
 async function status() {
-  const i = await control('status')
+  const i = await whoRuns()
   if (!i) {
     process.stderr.write('urletc is not running.\n')
     return 3
@@ -3307,7 +3322,7 @@ async function status() {
 async function offerCommand(what, on) {
   const { name, anyway } = OFFERS[what]
   if (what === 'control' && !CAN_CONTROL) return fail('Screen control works on Windows only.', 1)
-  const i = await control('status')
+  const i = await whoRuns()
   if (!i) {
     const cfg = await loadConfig()
     saveConfig({ ...cfg, [what]: on })
@@ -3341,7 +3356,7 @@ async function roomCommand(o) {
     code = core.parseRoomInput(await readLine(process.stdin)) ?? ''
     if (!code) return fail(BAD_ROOM, 2)
   }
-  const i = await control('status')
+  const i = await whoRuns()
   if (!i) {
     const cfg = await loadConfig()
     saveConfig({ ...cfg, code })
@@ -3361,7 +3376,7 @@ async function roomCommand(o) {
  * the exit code and the agent's answer.
  */
 async function settingCommand(op, args, offline) {
-  const i = await control('status')
+  const i = await whoRuns()
   if (!i) {
     const cfg = await loadConfig()
     const [patch, text] = offline(cfg)
@@ -3390,7 +3405,7 @@ const nameCommand = async (o) => (await settingCommand('name', { name: o.name },
 /** password on|off|new|show: on keeps a password already set, new makes another; both print it. */
 async function passwordCommand(o) {
   if (o.password === 'show') {
-    const i = await control('status')
+    const i = await whoRuns()
     const shown = i ? (current3(i) ? i.password : null) : ((p) => p && core.showPassword(p))((await loadConfig()).password)
     if (!shown) return fail(`No password is set: \`${RUN} password on\` sets one.`, 1)
     process.stdout.write(`${shown}\n`)
@@ -3407,7 +3422,7 @@ async function passwordCommand(o) {
 
 /** allow|deny <device>: answers the question about a device waiting. */
 async function answerCommand(o) {
-  const i = await control('status')
+  const i = await whoRuns()
   if (!i) return fail('urletc is not running.', 3)
   if (!current3(i)) return fail(EARLIER(i), 1)
   const r = await control(o.cmd, 60_000, { device: o.device, ai: o.ai })
@@ -3424,7 +3439,7 @@ async function answerCommand(o) {
 }
 
 async function stop() {
-  const i = await control('status')
+  const i = await whoRuns()
   if (!i) {
     process.stdout.write('urletc is not running.\n')
     return 0

@@ -1509,7 +1509,9 @@ the shell room derivation, the password key, the handshake transcripts and the f
   runs. `stop`, `access on|off`, `control on|off` (Windows), `room <code|link|->`, `ask on|off`,
   `password on|off|new|show`,
   `idle <minutes>|never`, `name <name>`, `allow <device>` and `deny <device>` act on the running
-  agent, or save for its next start when none runs. Changes are served one at a time, so no
+  agent, or save for its next start when none runs. An agent that is there and answers nothing for
+  30 s is an error (exit 1, with its pid) and nothing is saved: read as not running, `access off`
+  would leave terminal access on. Changes are served one at a time, so no
   change saves while an earlier one's kills run. `connect [<link> | -] [--no-lan] [--timeout S]`
   opens another computer's terminal here (Ctrl+] then q leaves; Ctrl+] twice sends Ctrl+]); `run
   [<link> | -] [--no-lan] [--timeout S] -- <command…>` runs one command there, streams output and

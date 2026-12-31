@@ -1459,6 +1459,21 @@ globalThis.WebSocket = class extends Real {
         ans = json.loads(control_request(state_b, {'op': 'name', 'name': '--'}) or b'{}')
         check('control: a name normName refuses is refused with its reason', bool(ans.get('error')) and control_status(ENV_B).get('name') == 'bravo-two', str(ans)[:200])
 
+        # ---------- an agent that does not answer ----------
+        # Stopped as if the computer had no time for it. Taken for not running, it would have terminal
+        # access on again as soon as it goes on.
+        saved = open(os.path.join(state_b, 'agent.json'), 'rb').read()
+        os.kill(ctl['pid'], signal.SIGSTOP)
+        off = spawn('access', 'off', env=ENV_B)
+        time.sleep(22)
+        late = spawn('status', env=ENV_B)
+        code, out, err = off.result(40)
+        os.kill(ctl['pid'], signal.SIGCONT)
+        late_code, late_out, late_err = late.result(40)
+        check('silent: access off says that it runs and does not answer, and changes nothing',
+              code == 1 and f"running (pid {ctl['pid']})" in err and open(os.path.join(state_b, 'agent.json'), 'rb').read() == saved, f'{code} {out}{err}')
+        check('silent: one that goes on after 8 s is heard', late_code == 0 and any('bravo-two' in line for _, line in late_out), f'{late_code} {late_out}{late_err}'[:300])
+
         # ---------- stop ----------
         r = cli('stop', env=ENV_B)
         check('stop: it stops the foreground agent, which exits 0', r.returncode == 0 and 'Stopped.' in r.stdout and exit_code(b.proc, 20) == 0, f'{r.stdout}{r.stderr} {b.proc.poll()}')

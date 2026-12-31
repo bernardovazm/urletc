@@ -1136,8 +1136,8 @@ with sync_playwright() as p:
         seen = page.evaluate("""() => {
           const run = [...document.querySelectorAll('.ai-run')].find((b) => b.innerText.includes('anyway'))
           const bar = document.querySelector('.ai-bar')
-          const [button, text, top, feed] = [run, run.closest('.ai-cmd').querySelector('textarea'), bar, document.querySelector('.feed')].map((x) => x.getBoundingClientRect())
-          return { over: Math.round(text.top - feed.top), under: Math.round(feed.bottom - button.bottom), bar: Math.round(top.top - feed.bottom) }
+          const [button, text, top, feed, box] = [run, run.closest('.ai-cmd').querySelector('textarea'), bar, document.querySelector('.feed'), document.querySelector('.composer-wrap')].map((x) => x.getBoundingClientRect())
+          return { over: Math.round(text.top - feed.top), under: Math.round(box.top - button.bottom), bar: Math.round(top.top - box.top) }
         }""")
         check('levels: the one that waits is in view over the bar, with what it waits for', min(seen.values()) >= 0,
               str((seen, page.locator('.ai-warn:visible').first.inner_text())))
@@ -1335,7 +1335,7 @@ with sync_playwright() as p:
         before = len(LOADS)
         pg2.locator('.ai-toggle').click()
         early = poll(lambda: len(LOADS) == before + 1, 60, pg2)
-        ends = "() => document.querySelector('.feed').getBoundingClientRect().bottom - document.querySelector('.ai-intro').getBoundingClientRect().bottom"
+        ends = "() => document.querySelector('.composer-wrap').getBoundingClientRect().top - document.querySelector('.ai-intro').getBoundingClientRect().bottom"
         check('on: its card says what happens with a question, all of it in view', poll(lambda: pg2.locator('.ai-asks').is_visible(), 60, pg2) and 'also goes to ChatGPT' in pg2.locator('.ai-intro').inner_text() and pg2.evaluate(ends) >= 0, str(pg2.evaluate(ends)))
         pg2.fill(BOX, 'Ahead of time')
         pg2.press(BOX, 'Enter')

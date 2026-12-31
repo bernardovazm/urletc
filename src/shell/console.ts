@@ -668,6 +668,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // newest item was one flick away. Never over the start screen: only status lines are below
   // it, and in a short window the control covered its buttons.
   const belowView = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight
+  /** How much of the feed is in sight: it can run on under the message box (tokens.css, --below). */
+  const inSight = () => feed.clientHeight - (parseFloat(getComputedStyle(feed).scrollPaddingBottom) || 0)
   /** Whether the newest item was in view when the feed last scrolled or its content changed. */
   let atBottom = true
   const follows = () => !empty.isConnected
@@ -677,11 +679,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // No height: an expanded stage hides the feed, which keeps its place for when it is back.
     if (!feed.clientHeight) return
     const below = belowView()
+    const height = inSight()
     // At another height than the observer below last saw, the feed shrank and the observer has
     // yet to follow, unless this is someone scrolling up.
-    if (feed.clientHeight === seenHeight || feed.scrollTop < seenTop) atBottom = below <= AT_BOTTOM_PX
+    if (height === seenHeight || feed.scrollTop < seenTop) atBottom = below <= AT_BOTTOM_PX
     seenTop = feed.scrollTop
-    jumpDock.classList.toggle('on', !empty.isConnected && below > Math.max(AT_BOTTOM_PX, feed.clientHeight * 0.75))
+    jumpDock.classList.toggle('on', !empty.isConnected && below > Math.max(AT_BOTTOM_PX, height * 0.75))
   }
   /** Makes a change that can grow the newest item or shrink the feed, and keeps the newest
    *  item in view if it was. */
@@ -762,16 +765,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // The feed itself shrinks from below when the message box takes another line or a phone's
   // keyboard opens, which covered the newest item for whoever was reading it. Not while a
   // field in the feed has the focus: a tall card's field would leave the view instead.
-  if ('ResizeObserver' in window) {
-    const sizes = new ResizeObserver((changes) => {
-      if (!feed.clientHeight) return
-      seenHeight = feed.clientHeight
-      if (atBottom && follows() && changes.some((c) => c.target === feed) && !feed.contains(document.activeElement)) feed.scrollTop = feed.scrollHeight
-      syncJumpLatest()
-    })
-    sizes.observe(feedInner)
-    sizes.observe(feed)
-  }
+  const sizes =
+    'ResizeObserver' in window
+      ? new ResizeObserver((changes) => {
+          feed.style.setProperty('--under', `${captionsRow.offsetHeight + composerWrap.offsetHeight}px`)
+          if (!feed.clientHeight) return
+          seenHeight = inSight()
+          if (atBottom && follows() && changes.some((c) => c.target !== feedInner) && !feed.contains(document.activeElement)) feed.scrollTop = feed.scrollHeight
+          syncJumpLatest()
+        })
+      : null
   // Every feed item (card, message, even system lines) can be removed with its own delete
   // button, revealed on hover where there is one and always visible where there is not;
   // `onRemove` lets tool cards deactivate cleanly first, told whether it was their own button.
@@ -3961,6 +3964,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     capMinBtn,
     button(icon(CaptionsOff), () => endCaptions(), 'icon sm', tr('Turn captions off for this share')),
   ])
+  const captionsRow = el('div', { class: 'captions-row' }, [captionsEl])
   const showCaption = (t: string, status = false) => {
     captionsEl.classList.remove('hidden')
     capText.classList.toggle('muted', status)
@@ -5250,7 +5254,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     return card
   }
-  const bringIntoView = (card: HTMLElement) => card.scrollIntoView({ block: card.offsetHeight > feed.clientHeight ? 'start' : 'nearest' })
+  const bringIntoView = (card: HTMLElement) => card.scrollIntoView({ block: card.offsetHeight > inSight() ? 'start' : 'nearest' })
   /** Takes the feed item that holds `node` off the feed. */
   function takeOff(node: HTMLElement): void {
     const item = node.closest('.feed-item')
@@ -5807,6 +5811,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const beside = window.innerWidth - composer.getBoundingClientRect().right >= TOASTS_W
       document.documentElement.style.setProperty('--composer-h', beside ? '0px' : `${composerWrap.offsetHeight}px`)
     }).observe(composerWrap)
+  for (const x of [feedInner, feed, captionsRow, composerWrap]) sizes?.observe(x)
   function applyComposerCollapsed() {
     composerWrap.classList.toggle('composer-collapsed', composerCollapsed)
     setLabel(composerCollapseBtn, icon(composerCollapsed ? ChevronUp : ChevronDown))
@@ -7872,7 +7877,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       sideFloats = !sideFloats
       void setItem('side-floats', sideFloats)
       setSidebarOpen(true, sideFloats && sidebar.matches(':hover'))
-      if (sideFloats) toast(matchMedia('(hover: none)').matches ? tr('Tap the right edge to see this panel again') : tr('Point at the right edge to see this panel again'), 5000)
+      if (sideFloats)
+        toast(matchMedia('(hover: none)').matches ? tr('Tap the right edge to see this panel again') : tr('Point at the line on the right to see this panel again'), 5000)
     },
     'icon sm side-pin',
   )
@@ -7903,12 +7909,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   ])
   // Landmarks: the bar is the banner, the stage, feed and composer the main region, the
   // roster a complementary one, so a screen reader can jump between them.
-  const center = el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap])
+  const center = el('main', { class: 'center' }, [tilesRegion, feed, captionsRow, composerWrap])
   if (!stageView) await followWidth()
-  // What it leaves of itself at the right edge while it is unpinned, as the folded bar does at the top. The
+  // What it leaves of itself on the right while it is unpinned, as the folded bar does at the top. The
   // people button does the same for the keyboard and a screen reader.
   const sideEdge = el('div', { class: 'side-edge', 'aria-hidden': 'true' })
-  const bodyEl = el('div', { class: 'body' }, [center, sideEdge, sidebar])
+  const bodyEl = el('div', { class: 'body' }, [center, el('div', { class: 'side-rail' }, [sideEdge]), sidebar])
   // Pressed while the mouse alone keeps it open, it stays.
   const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen || sideHovered), 'icon roster-toggle', tr('Show / hide devices & people'))
   for (const x of [peersBtn, sidebar]) {

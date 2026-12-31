@@ -916,6 +916,7 @@ label.row > span {
   font-size: 0.82rem;
 }
 .body {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--sidebar-w);
   min-height: 0;
@@ -944,19 +945,34 @@ label.row > span {
   z-index: var(--z-drawer);
   width: var(--sidebar-w);
 }
-/* The way back to it: a strip of its own at the edge, beside the scrollbar of the page and not over it. */
-.side-edge {
+/* The way back to it: a line inside the scrollbar, which has the edge of the window to itself, in the empty
+   margin of the page. The rail has the chat's own gutter, so the line keeps clear of a scrollbar of any
+   width; only the line and a little around it take the mouse. */
+.side-rail {
   display: none;
 }
 @media (min-width: 821px) {
   .body.side-floats {
-    grid-template-columns: minmax(0, 1fr) 8px;
+    grid-template-columns: minmax(0, 1fr);
   }
-  .body.side-floats > .side-edge {
+  .body.side-floats > .side-rail {
+    position: absolute;
+    inset-block: 0;
+    right: var(--direct-w, 0);
+    display: grid;
+    align-items: center;
+    overflow: hidden;
+    scrollbar-gutter: stable;
+    pointer-events: none;
+  }
+  .side-edge {
     display: grid;
     align-items: center;
     justify-items: center;
+    width: 8px;
+    height: min(8rem, 100%);
     cursor: pointer;
+    pointer-events: auto;
   }
   .side-edge::after {
     content: '';
@@ -973,8 +989,8 @@ label.row > span {
   }
 }
 @media (min-width: 821px) and (hover: none) {
-  .body.side-floats {
-    grid-template-columns: minmax(0, 1fr) 16px;
+  .side-edge {
+    width: 16px;
   }
 }
 @keyframes side-in {
@@ -1038,7 +1054,7 @@ label.row > span {
 .center > .feed {
   grid-row: 2;
 }
-.center > .captions {
+.center > .captions-row {
   grid-row: 3;
 }
 .center > .composer-wrap {
@@ -1057,14 +1073,51 @@ label.row > span {
    while .composer, whose wrapper never scrolls, does not, and the card edges jump by a
    scrollbar width. `both-edges` reserves the gutter on each side, so the centre never moves
    and the width never changes with the scroll state; .composer-wrap and .tiles-region
-   reserve the identical gutter so all three rows share one column. */
+   reserve the identical gutter so all three rows share one column.
+   --below is what lies over its last lines: the message box, where there is a mouse (next block). */
 .feed {
+  --below: 0px;
   --feed-top: 1.1rem;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable both-edges;
   padding: var(--feed-top) 1.1rem 1.1rem;
   min-width: 0;
+}
+/* With a mouse the feed runs on under the captions and the message box, for its scrollbar to go down to the
+   edge of the window, as that of a page does, and not to end above the box. Its last lines keep clear of
+   them by --under, their height (console.ts), and they leave the gutter with the scrollbar in it uncovered
+   and within reach. Where the scrollbar takes no room, on a touch screen, it would be under the box. */
+@media (hover: hover) {
+  .center > .feed {
+    --below: var(--under, 0px);
+    grid-column: 1;
+    grid-row: 2 / span 3;
+    isolation: isolate;
+    scroll-padding-bottom: var(--below);
+  }
+  .feed::after {
+    content: '';
+    display: block;
+    height: var(--below);
+  }
+  .center > :is(.captions-row, .composer-wrap) {
+    grid-column: 1;
+    position: relative;
+    pointer-events: none;
+  }
+  /* A scrollbar drawn over the page has no gutter: it is left the empty margin instead. */
+  .center > :is(.captions-row, .composer-wrap)::before {
+    content: '';
+    position: absolute;
+    inset: 0 0.5rem 0 0;
+    background: var(--bg);
+    pointer-events: auto;
+  }
+  .center > :is(.captions-row, .composer-wrap) > * {
+    position: relative;
+    pointer-events: auto;
+  }
 }
 .feed-inner {
   max-width: var(--maxw);
@@ -1180,7 +1233,7 @@ label.row > span {
    scrollport, which varies with scroll position. */
 .jump-dock {
   position: sticky;
-  bottom: 0.45rem;
+  bottom: calc(0.45rem + var(--below));
   height: 0;
   display: flex;
   align-items: flex-end;
@@ -2411,7 +2464,7 @@ button.icon.on {
    camera; on a wide one they stay as a chat column beside the stage (below). Stopping a
    share is the topbar's screen button or the stop on your own tile. Shrinking or collapsing
    the stage brings the feed and the composer back. */
-:root.stage-max .captions {
+:root.stage-max .captions-row {
   display: none;
 }
 @media not all and (min-width: 1000px) and (min-aspect-ratio: 5/4) {
@@ -2458,6 +2511,11 @@ button.icon.on {
     grid-row: 1;
     padding: var(--feed-top) 0.5rem 0.4rem;
     border-left: 1px solid var(--border);
+  }
+  @media (hover: hover) {
+    :root.stage-max .center > .feed {
+      grid-row: 1 / span 2;
+    }
   }
   :root.stage-max .center > .composer-wrap {
     grid-column: 2;
@@ -3285,13 +3343,15 @@ video.tile {
   }
 }
 
-/* live captions (on-device Whisper), a quiet strip between feed and composer.
-   The one row with no wrapper of its own, so it cannot mirror the feed's scrollbar
-   gutter: it lands on the same edges as the cards whenever the column is at --maxw, and
-   sits one gutter wider on each side below that. Hardcoding the gutter here instead would
-   be wrong on every platform that draws overlay scrollbars, where the gutter is zero. */
+/* live captions (on-device Whisper), a quiet strip between feed and composer, in a row with
+   the feed's gutter, as the composer's. */
+.captions-row {
+  overflow: hidden;
+  scrollbar-gutter: stable both-edges;
+  padding-inline: 1.1rem;
+}
 .captions {
-  width: min(var(--maxw), calc(100% - 2.2rem));
+  max-width: var(--maxw);
   margin: 0 auto 0.2rem;
   display: flex;
   gap: 0.5rem;
@@ -4772,8 +4832,8 @@ input.log-link-input {
     min-width: 32px;
     height: 32px;
   }
-  .captions {
-    width: min(var(--maxw), calc(100% - 1.4rem));
+  .captions-row {
+    padding-inline: 0.7rem;
   }
 }
 @media (max-width: 470px) {

@@ -380,7 +380,7 @@ def offers(browser):
         dan.press('.composer textarea', 'Enter')
     act(offer(dan), 'Watch along').click()
     check('pressed, it plays in step, and the line goes', together(me, dan, True, secs=20) and offer(dan).count() == 0, str((at(me), at(dan))))
-    seen = lambda pg: tiles(pg).evaluate("(f) => { const a = f.getBoundingClientRect(), b = f.closest('.feed').getBoundingClientRect(); return a.top >= b.top - 1 && a.bottom <= b.bottom + 1 }")
+    seen = lambda pg: tiles(pg).evaluate("(f) => { const a = f.getBoundingClientRect(), b = f.closest('.feed').getBoundingClientRect(); return a.top >= b.top - 1 && a.bottom <= document.querySelector('.composer-wrap').getBoundingClientRect().top + 1 }")
     check('in view, however long the feed is', poll(lambda: seen(dan), 5, dan))
     act(ana, 'Stop watching').click()
     ana.wait_for_timeout(9000)
@@ -580,7 +580,7 @@ def fit(browser):
         f, c = box('.feed'), me.locator('.watch-tile')
         me.locator('details.card[data-tool="watch"]').evaluate("(n) => n.scrollIntoView({ block: 'nearest' })")
         all_ = [c.nth(i).bounding_box() for i in range(c.count())]
-        return len(all_) == n and all(b['y'] >= f['y'] - 1 and b['y'] + b['height'] <= f['y'] + f['height'] + 1 for b in all_)
+        return len(all_) == n and all(b['y'] >= f['y'] - 1 and b['y'] + b['height'] <= box('.composer-wrap')['y'] + 1 for b in all_)
     start(me, 'https://www.twitch.tv/some_channel')
     larger = me.locator('button[title="Show it larger"]')
     check('one alone is in sight whole, with a button to make it larger', poll(lambda: inside() and larger.is_visible() and larger.get_attribute('aria-pressed') == 'false', 10, me), str((box('.watch-tile'), box('.feed'))))

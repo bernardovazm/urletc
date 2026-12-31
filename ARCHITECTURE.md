@@ -2575,16 +2575,21 @@ tool, game or history. There is one message box and one feed, for whoever is con
 - **The room code** in the top bar is changed where it stands, with the pencil beside it: Enter moves to
   the new room, Escape or leaving the field keeps the old one.
 - **The panel of devices and people** can be unpinned too (`side-floats`): it then lies over the page
-  while the mouse is on it or on its button, or after a press on that button until one elsewhere. A strip
-  at the right edge does what the button does, once the mouse has rested there for 150 ms with no button
-  held, and its line takes the warning colour with news of somebody, as the dot on the button. It leaves
-  the top bar its place also while that is folded up, so the bar never covers its first line.
+  while the mouse is on it or on its button, or after a press on that button until one elsewhere. A line
+  beside the scrollbar does what the button does, once the mouse has rested there for 150 ms with no
+  button held, and takes the warning colour with news of somebody, as the dot on the button. It stands in
+  the empty margin of the page: at the edge itself it had the place where a hand looks for the scrollbar. The panel leaves the top bar
+  its place also while that is folded up, so the bar never covers its first line.
 - **The top bar** can be unpinned (`bar-folds`): it slides away and comes back while the mouse is at
   the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. The page
   moves down by the same 44 px and up again, so nothing is covered; it keeps its size, and its last
   44 px are out of sight meanwhile. The press
   that finds it folded sets nothing in it off, since a button may have come under it meanwhile. The
   strip that stays turns to the warning colour when a connection is in trouble or rooms are off.
+- **The scrollbar of the chat** goes from the top bar to the bottom of the window. Where there is a mouse
+  the feed runs on under the captions and the message box, whose height (`--under`, measured in
+  `console.ts`) it keeps free after its last line and in `scroll-padding-bottom`; what is in sight is its
+  `clientHeight` less that padding. The box leaves the scrollbar uncovered.
 - **E2EE and forward secrecy:** WebRTC DTLS is transport-only and a relay sees metadata, so
   the app adds app-layer AES-256-GCM keyed by ephemeral-X25519 ECDH into HKDF per connection.
   Because the app does talk to public-room strangers over untrusted relays, the

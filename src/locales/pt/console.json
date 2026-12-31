@@ -742,7 +742,7 @@
   "Nothing changed. The same screen is still shared.": "Nada mudou. A mesma tela continua compartilhada.",
   "This link also lets people into {names} through urletc. To invite people, use a new code, or make urletc there ask first or require a password.": "Este link também deixa as pessoas entrarem em {names} pelo urletc. Para convidar pessoas, use um código novo, ou faça o urletc de lá perguntar antes ou exigir uma senha.",
   "Change the room code": "Trocar o código da sala",
-  "Point at the right edge to see this panel again": "Aponte para a borda direita para ver este painel de novo",
+  "Point at the line on the right to see this panel again": "Aponte para a linha à direita para ver este painel de novo",
   "Tap the right edge to see this panel again": "Toque na borda direita para ver este painel de novo",
   "Keep this panel beside the page": "Manter este painel ao lado da página",
   "Unpin this panel: it lies over the page and goes when you leave it": "Desafixar este painel: ele fica sobre a página e some quando você sai dele",

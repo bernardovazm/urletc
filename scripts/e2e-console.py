@@ -9937,14 +9937,15 @@ with sync_playwright() as p:
         kpg.keyboard.press('Shift+Enter')
         kpg.keyboard.type('another draft line')
     kpg.wait_for_timeout(400)
-    open_ta, open_wrap, open_feed = kh('.composer textarea'), kh('.composer-wrap'), kh('.feed')
+    kseen = lambda: kpg.evaluate("() => document.querySelector('.composer-wrap').getBoundingClientRect().top - document.querySelector('.feed').getBoundingClientRect().top")
+    open_ta, open_wrap, open_feed = kh('.composer textarea'), kh('.composer-wrap'), kseen()
     check('composer: typing grows the box, so autosize is live while expanded',
           open_ta > 55, str(open_ta))
 
     open_icon = ktoggle.locator('svg.ico').inner_html()
     ktoggle.click()
     kpg.wait_for_timeout(400)
-    shut_wrap, shut_feed = kh('.composer-wrap'), kh('.feed')
+    shut_wrap, shut_feed = kh('.composer-wrap'), kseen()
     check('composer: clicking the toggle collapses it', kshut() and not kta.is_visible())
     check('composer: the toggle flips to the expand state',
           ktoggle.get_attribute('aria-expanded') == 'false' and ktoggle.locator('svg.ico').count() == 1
@@ -10054,7 +10055,7 @@ with sync_playwright() as p:
       const f = document.querySelector('.feed').getBoundingClientRect()
       const vv = window.visualViewport
       return {inset: getComputedStyle(document.documentElement).getPropertyValue('--kb-inset').trim(),
-              composerBottom: Math.round(cw.bottom), feedH: Math.round(f.height),
+              composerBottom: Math.round(cw.bottom), feedH: Math.round(cw.top - f.top),
               visibleBottom: Math.round(vv.offsetTop + vv.height)} }""")
     check('keyboard: the shell insets by the occluded height',
           kopen['inset'].endswith('px') and abs(float(kopen['inset'][:-2]) - KB_PX) <= 2, str(kopen))
@@ -10230,8 +10231,8 @@ with sync_playwright() as p:
     hpg.add_init_script("navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('', 'NotFoundError') }")
     hpg.goto(BASE)
     hpg.wait_for_selector('.composer', timeout=30000)
-    HOME = ("() => { const f = document.querySelector('.feed'), b = document.querySelector('.empty-start button').getBoundingClientRect(), r = f.getBoundingClientRect();"
-            " return {top: f.scrollTop, below: f.scrollHeight - f.scrollTop - f.clientHeight, height: f.clientHeight, first: b.top >= r.top && b.bottom <= r.bottom,"
+    HOME = ("() => { const f = document.querySelector('.feed'), b = document.querySelector('.empty-start button').getBoundingClientRect(), top = f.getBoundingClientRect().top, end = document.querySelector('.composer-wrap').getBoundingClientRect().top;"
+            " return {top: f.scrollTop, below: f.scrollHeight - f.scrollTop - f.clientHeight, height: end - top, first: b.top >= top && b.bottom <= end,"
             " jump: getComputedStyle(document.querySelector('.feed .jump-latest')).visibility} }")
     hst = hpg.evaluate(HOME)
     check('start screen: a computer leads with Share my screen, a narrow window too',
@@ -10254,7 +10255,7 @@ with sync_playwright() as p:
     hnote = hpg.locator('.feed .media-note')
     check('start screen: an answer to something pressed scrolls into view',
           bool(poll(lambda: hnote.count() == 1, 10)) and hpg.evaluate(
-              "() => { const n = document.querySelector('.feed .media-note').getBoundingClientRect(), f = document.querySelector('.feed').getBoundingClientRect(); return n.bottom <= f.bottom + 1 }"),
+              "() => { const n = document.querySelector('.feed .media-note').getBoundingClientRect(), box = document.querySelector('.composer-wrap').getBoundingClientRect(); return n.bottom <= box.top + 1 }"),
           str(hpg.evaluate(HOME)))
     hctx.close()
 
@@ -10415,6 +10416,55 @@ with sync_playwright() as p:
     bpg.mouse.move(180, 6)
     check('top bar: with a mouse beside the finger pointing works too', bool(back(bpg)), str(bpg.evaluate(TOP)))
     bctx.close()
+
+    # --- the scrollbar of the chat goes down to the edge of the window ---
+    # Playwright hides scrollbars, so this has a browser of its own that shows them.
+    with_bars = p.chromium.launch(headless=True, ignore_default_args=['--hide-scrollbars'])
+    bars = with_bars.new_context(viewport={'width': 1366, 'height': 592}).new_page()
+    berrs = []
+    bars.on('pageerror', lambda e: berrs.append(str(e)))
+    bars.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
+    bars.wait_for_selector('.composer', timeout=30000)
+    bars_box = bars.locator('.composer textarea')
+    for i in range(30):
+        bars_box.fill(f'line {i}')
+        bars_box.press('Enter')
+    BARS = """() => { const f = document.querySelector('.feed'), r = f.getBoundingClientRect(), box = document.querySelector('.composer-wrap').getBoundingClientRect()
+      const last = [...document.querySelectorAll('.feed-item')].pop().getBoundingClientRect(), jump = document.querySelector('.jump-latest').getBoundingClientRect()
+      return { wide: (f.offsetWidth - f.clientWidth) / 2, right: innerWidth - r.right, bottom: innerHeight - r.bottom, at: Math.round(f.scrollTop), end: Math.round(f.scrollHeight - f.scrollTop - f.clientHeight),
+        clear: Math.round(box.top - last.bottom), jump: Math.round(box.top - jump.bottom), box: Math.round(box.top) } }"""
+    bar_is = lambda: bars.evaluate(BARS)
+    bars.wait_for_timeout(300)
+    bs = bar_is()
+    check('scrollbar: it is at the edge of the window, down to the bottom', bs['wide'] > 5 and bs['right'] == 0 and bs['bottom'] == 0, str(bs))
+    check('scrollbar: the newest message stands clear of the message box', bs['end'] <= 1 and 0 <= bs['clear'] <= 30, str(bs))
+    bars_box.fill('a\nb\nc\nd')
+    bars.wait_for_timeout(300)
+    bs2 = bar_is()
+    check('scrollbar: also of a box that grows', bs2['box'] < bs['box'] - 30 and bs2['end'] <= 1 and abs(bs2['clear'] - bs['clear']) <= 2, str((bs, bs2)))
+    bars_box.fill('')
+    bars.wait_for_timeout(300)
+    bars.mouse.move(1366 - 5, 592 - 40)  # the thumb, beside the message box
+    bars.mouse.down()
+    bars.mouse.move(1366 - 5, 300, steps=6)
+    bars.mouse.up()
+    bars.wait_for_timeout(300)
+    bs = bar_is()
+    check('scrollbar: it is dragged where it stands beside the message box', bs['end'] > 300, str(bs))
+    check('scrollbar: the way back to the newest stands over the box', 0 <= bs['jump'] <= 30 and bars.locator('.jump-latest').is_visible(), str(bs))
+    under = bars.evaluate("(y) => [20, 280, 683, 1090, 1340].map((x) => [...document.elementsFromPoint(x, y)][0].closest('.feed') !== null)", bs['box'] + 60)
+    check('scrollbar: no message is seen or pressed under the box', not any(under), str(under))
+    bars.locator('.topbar button.roster-toggle').click()
+    bars.locator('.sidebar button.side-pin').click()
+    bars.mouse.move(500, 300)
+    poll_page(bars, lambda: not bars.locator('.sidebar').is_visible(), 3)
+    bar_line = bars.locator('.side-edge').bounding_box()
+    check('scrollbar: the line of the panel stands beside it', 0 <= 1366 - bs['wide'] - bar_line['x'] - bar_line['width'] <= 1 and bar_is()['right'] == 0, str((bar_line, bar_is())))
+    bars.mouse.move(1366 - 4, bar_line['y'] + 40)
+    bars.wait_for_timeout(600)
+    check('scrollbar: and a mouse on the scrollbar does not bring the panel', not bars.locator('.sidebar').is_visible())
+    check('scrollbar: no page error', not berrs, '; '.join(berrs)[:300])
+    with_bars.close()
 
     # --- the room code is kept off the page when asked ---
     # For somebody whose screen others see. The page is looked at as it is read, tooltips included,
@@ -10587,7 +10637,8 @@ with sync_playwright() as p:
     s_edge = wpg.locator('.side-edge')
     s_strip, s_feed = s_edge.bounding_box(), wpg.locator('.feed').bounding_box()
     s_x, s_y = s_strip['x'] + s_strip['width'] / 2, s_strip['y'] + s_strip['height'] / 2
-    check('panel: a strip of it stays at the edge, beside the scrollbar', s_strip['x'] + s_strip['width'] == wpg.viewport_size['width'] and s_strip['x'] >= s_feed['x'] + s_feed['width'], str((s_strip, s_feed)))
+    s_words = wpg.evaluate("() => Math.max(...[...document.querySelectorAll('.feed-inner, .composer')].map((x) => x.getBoundingClientRect().right))")
+    check('panel: a line of it stays on the right, in the margin of the page', s_words <= s_strip['x'] and s_feed['x'] + s_feed['width'] - 40 <= s_strip['x'], str((s_strip, s_feed, s_words)))
     s_line = lambda: wpg.evaluate("getComputedStyle(document.querySelector('.side-edge'), '::after').backgroundColor")
     s_plain = s_line()
     wpg.evaluate("document.querySelector('.roster-toggle').classList.add('news')")

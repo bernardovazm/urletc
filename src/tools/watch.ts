@@ -300,13 +300,13 @@ const tool: ToolModule = {
     let fitted = ''
     const fit = () => {
       if (!feed?.clientHeight || !grid.clientWidth) return
-      const tall = feed.clientHeight - AROUND
+      const { paddingLeft, paddingRight, scrollPaddingBottom } = getComputedStyle(feed)
+      const tall = feed.clientHeight - (parseFloat(scrollPaddingBottom) || 0) - AROUND // the message box lies over the rest
       // The message box grows line by line, and what is watched does not follow each of them.
       if (Math.abs(tall - room) > 100) room = tall
       const width = grid.clientWidth
       const wall = wallOf(big ? 1 : tiles.length, width, room, UNDER)
       const cols = big ? wallOf(tiles.length - 1, width, 0, UNDER).cols : wall.cols
-      const { paddingLeft, paddingRight } = getComputedStyle(feed)
       const widest = feed.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)
       const column = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--maxw'))
       for (const x of tiles) x.larger.classList.toggle('hidden', tiles.length > 1 ? !big && cols < 2 : widest < column + 40)
@@ -319,7 +319,7 @@ const tool: ToolModule = {
       container.style.setProperty('--room', `${room}px`)
     }
     const sized = new ResizeObserver(fit)
-    if (feed) sized.observe(feed)
+    for (const x of [feed, feed?.parentElement?.querySelector(':scope > .composer-wrap')]) if (x) sized.observe(x)
     sized.observe(grid)
     local.push(() => sized.disconnect())
     const close = (x: Tile, byHand = true) => {

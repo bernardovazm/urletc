@@ -18,6 +18,7 @@ import { carriesKeyLink } from '../core/key-links'
 
 const ENDPOINT = 'https://spoo.me/'
 const HISTORY_MAX = 12
+const ANSWER_MS = 15_000
 
 export type Validation = { url: string } | { error: string }
 
@@ -80,15 +81,18 @@ function readError(body: unknown, status: number): string {
  * outcome rather than a red console line.
  */
 export async function shortenUrl(target: string, signal?: AbortSignal): Promise<string> {
+  const late = AbortSignal.timeout(ANSWER_MS)
+  const unanswered = () => new Error(t('spoo.me did not answer. Try again later.'))
   let res: Response
   try {
     res = await fetch(ENDPOINT, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body: new URLSearchParams({ url: target }).toString(),
-      signal,
+      signal: signal ? AbortSignal.any([signal, late]) : late,
     })
   } catch {
+    if (late.aborted) throw unanswered()
     // Offline, DNS failure, blocked by an extension, or connect-src refusing the origin.
     throw new Error(t('Could not reach spoo.me. Check the connection and try again.'))
   }
@@ -100,6 +104,7 @@ export async function shortenUrl(target: string, signal?: AbortSignal): Promise<
     // Provider answered with something that is not JSON, usually an HTML error page.
   }
   const short = readShortUrl(body)
+  if (!short && late.aborted) throw unanswered()
   if (!res.ok || !short) throw new Error(readError(body, res.status))
   return short
 }

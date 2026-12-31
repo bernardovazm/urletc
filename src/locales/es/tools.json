@@ -268,6 +268,7 @@
   "spoo.me refused the link (HTTP {status}).": "spoo.me rechazó el enlace (HTTP {status}).",
   "spoo.me could not be reached.": "No se pudo alcanzar spoo.me.",
   "Could not reach spoo.me. Check the connection and try again.": "No se pudo conectar con spoo.me. Comprueba la conexión e inténtalo de nuevo.",
+  "spoo.me did not answer. Try again later.": "spoo.me no respondió. Inténtalo de nuevo más tarde.",
   "This session": "Esta sesión",
   "Shorten": "Acortar",
   "Sending to spoo.me...": "Enviando a spoo.me...",

@@ -2,9 +2,11 @@
 // without an account. Its own chat page can be framed, and brings dozens of advertising sites with it.
 
 import { t } from '../core/i18n'
+import { getItem } from '../core/store'
 import { linked } from '../shell/links'
 import { button, el, waitingText } from '../shell/ui'
-import { heardOf, partsOf, type Heard } from './twitch-chat-core'
+import { heardOf, partsOf, withAdded, type Added, type Heard } from './twitch-chat-core'
+import { addedEmotes } from './twitch-emotes'
 
 const SERVER = 'wss://irc-ws.chat.twitch.tv:443'
 const PICTURES = 'https://static-cdn.jtvnw.net/emoticons/v2'
@@ -17,25 +19,42 @@ const NEAR_END = 24
 
 type Line = Extract<Heard, { t: 'says' }>
 
-function emote(id: string, name: string): HTMLElement {
-  const src = (size: string) => `${PICTURES}/${id}/default/dark/${size}`
+const isCalm = matchMedia('(prefers-reduced-motion: reduce)')
+
+function picture(name: string, [src, twice]: [string, string?], ofTwitch = false): HTMLElement {
   const img = el('img', {
-    crossorigin: 'anonymous',
+    ...(ofTwitch ? { crossorigin: 'anonymous' } : {}), // BetterTTV's server does not say who may read its pictures
     referrerpolicy: 'no-referrer',
     decoding: 'async',
     alt: name,
     title: name,
-    srcset: `${src('1.0')} 1x, ${src('2.0')} 2x`,
-    src: src('1.0'),
+    ...(twice ? { srcset: `${src} 1x, ${twice} 2x` } : {}),
+    src,
   })
   img.addEventListener('error', () => img.replaceWith(name))
   return img
 }
+function emote(id: string, name: string): HTMLElement {
+  const src = (size: string) => `${PICTURES}/${id}/${isCalm.matches ? 'static' : 'default'}/dark/${size}`
+  return picture(name, [src('1.0'), src('2.0')], true)
+}
 
-function lineOf(x: Line): HTMLElement {
+type Part = string | Added | { id: string; name: string }
+function lineOf(x: Line, added: Map<string, Added>): HTMLElement {
   const who = el('b', { text: x.name })
   if (x.color) who.style.setProperty('--name', x.color)
-  const said = partsOf(x.text, x.emotes).flatMap((p) => (typeof p === 'string' ? linked(p) : [emote(p.id, p.name)]))
+  const said: (Node | string)[] = []
+  let last: HTMLElement | null = null // the emote just before, for one that lies over it
+  for (const p of partsOf(x.text, x.emotes).flatMap((p): Part[] => (typeof p === 'string' ? withAdded(p, added) : [p]))) {
+    if (typeof p === 'string') {
+      if (p.trim()) last = null
+      said.push(...linked(p))
+      continue
+    }
+    const img = 'id' in p ? emote(p.id, p.name) : picture(p.name, (isCalm.matches && p.still) || p.src)
+    if (last && 'over' in p) last.append(img)
+    else said.push((last = el('span', { class: 'emote' }, [img])))
+  }
   return el('p', { 'data-id': x.id, 'data-user': x.user }, [el('bdi', {}, [who]), x.action ? ' ' : ': ', el('bdi', {}, said)])
 }
 
@@ -53,6 +72,49 @@ export function twitchChat(channel: string): { node: HTMLElement; close(): void 
   let drawing = 0
   let waiting: Line[] = []
 
+  let room = ''
+  let isAdding = false // from the other services, which are not asked while this is off
+  let added = new Map<string, Added>()
+  const lines = new WeakMap<Element, Line>()
+  const drawn = (x: Line) => {
+    const row = lineOf(x, added)
+    lines.set(row, x)
+    return row
+  }
+  /** Draws again the lines that these names are in, or all. */
+  const redraw = (names?: Set<string>) => {
+    for (const row of [...list.children]) {
+      const x = lines.get(row)
+      if (x && (!names || x.text.split(/\s+/).some((word) => names.has(word)))) row.replaceWith(drawn(x))
+    }
+    if (!held) down()
+  }
+  let asked: object | null = null
+  const add = () => {
+    if (!isAdding || !room || asked) return
+    const mine = (asked = {})
+    addedEmotes(room, (all, fresh) => {
+      if (closed || asked !== mine) return
+      added = all
+      redraw(new Set(fresh.map((x) => x.name)))
+    })
+  }
+  const setAdding = (on: boolean) => {
+    isAdding = on
+    if (on) return add()
+    asked = null
+    if (added.size) {
+      added = new Map()
+      redraw()
+    }
+  }
+  const onSwitch = (e: Event) => setAdding(!!(e as CustomEvent).detail)
+  window.addEventListener('wt:chat-emotes', onSwitch)
+  void getItem<boolean>('chat-emotes').then(
+    (on) => !closed && setAdding(on ?? true),
+    () => !closed && setAdding(true),
+  )
+
   const atEnd = () => list.scrollHeight - list.scrollTop - list.clientHeight < NEAR_END
   let size = ''
   const sizeNow = () => `${list.scrollHeight} ${list.clientWidth} ${list.clientHeight}`
@@ -66,7 +128,7 @@ export function twitchChat(channel: string): { node: HTMLElement; close(): void 
     if (held || document.hidden || !waiting.length) return
     const more = waiting
     waiting = []
-    list.append(...more.map(lineOf))
+    list.append(...more.map(drawn))
     while (list.childElementCount > KEEP) list.firstElementChild?.remove()
     down()
   }
@@ -107,6 +169,8 @@ export function twitchChat(channel: string): { node: HTMLElement; close(): void 
     else if (x.t === 'in') {
       tries = 0
       state.textContent = list.childElementCount || waiting.length ? '' : t('Nothing written yet')
+      room ||= x.room ?? ''
+      add()
     } else if (x.t === 'gone') gone((id, user) => (x.id ? x.id === id : !x.user || x.user === user))
     else {
       state.textContent = ''
@@ -156,6 +220,7 @@ export function twitchChat(channel: string): { node: HTMLElement; close(): void 
       clearTimeout(drawing)
       sized.disconnect()
       document.removeEventListener('visibilitychange', onLook)
+      window.removeEventListener('wt:chat-emotes', onSwitch)
       ws?.close()
       node.remove()
     },

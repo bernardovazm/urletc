@@ -216,6 +216,12 @@ const tool: ToolModule = {
         void setItem('watch-opens', woChk.checked)
         window.dispatchEvent(new CustomEvent('wt:watch-opens', { detail: woChk.checked }))
       })
+      const ceChk = el('input', { type: 'checkbox', class: 'chat-emotes-chk' }) as HTMLInputElement
+      ceChk.checked = (await getItem<boolean>('chat-emotes')) ?? true
+      ceChk.addEventListener('change', () => {
+        void setItem('chat-emotes', ceChk.checked)
+        window.dispatchEvent(new CustomEvent('wt:chat-emotes', { detail: ceChk.checked }))
+      })
       // TURN relay. The parsed, normalized list is what gets stored; the raw paste is never
       // kept, and nothing here is sent to peers. The console applies a change live
       // (wt:turn), so rooms already joined use it for the connections they build next.
@@ -401,6 +407,10 @@ const tool: ToolModule = {
         el('label', { class: 'row small' }, [
           woChk,
           el('span', { text: t('Open what others start in Watch together by itself. Each browser loads it from YouTube, Twitch or Kick.') }),
+        ]),
+        el('label', { class: 'row small' }, [
+          ceChk,
+          el('span', { text: t('Show emotes of 7TV, BetterTTV and FrankerFaceZ in the chat of a Twitch channel. Those sites then see which channel it is.') }),
         ]),
         el('label', { class: 'row small' }, [cpChk, el('span', { text: t('Hide the first picture of anyone new until I press Show.') })]),
         el('label', { class: 'row small' }, [

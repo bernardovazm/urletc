@@ -1629,10 +1629,24 @@ iframe.watch-chat {
 .watch-chat-lines b[style] {
   color: oklch(from var(--name) var(--name-light) min(c, 0.17) h);
 }
+.watch-chat-lines .emote {
+  position: relative;
+}
 .watch-chat-lines img {
   height: 28px;
+  max-width: 100%;
   margin: -4px 0;
+  object-fit: contain;
   vertical-align: middle;
+}
+/* One that belongs on top of the emote before it. */
+.watch-chat-lines .emote > img + img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: none;
+  margin: 0;
+  translate: -50% -50%;
 }
 .watch-chat-state {
   position: absolute;

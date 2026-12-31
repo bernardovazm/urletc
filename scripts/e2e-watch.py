@@ -72,6 +72,23 @@ def person(browser, name, init='', new=False, **kind):
     ctx = browser.new_context(viewport={'width': 1280, 'height': 860}, locale='en-US', **kind)
     ctx.add_init_script(f"(() => {{{'' if new else COVER_OFF};{init}}})()")
     ctx.route(re.compile(r'^https://static-cdn\.jtvnw\.net/'), lambda r: r.fulfill(status=200, content_type='image/png', headers={'access-control-allow-origin': '*'}, body=DOT))
+    asked = []
+
+    def emotes(r):
+        """The three services that add emotes to a Twitch chat, each with one for all and one of the channel."""
+        u = r.request.url
+        asked.append(u)
+        if re.search(r'//cdn\.', u):
+            return r.fulfill(status=404) if '/gone/' in u else r.fulfill(status=200, content_type='image/png', body=DOT)
+        seven = lambda *all_: {'emotes': [{'id': i, 'name': n, 'flags': f and 1, 'data': {'flags': f, 'listed': True, 'animated': True}} for i, n, f in all_]}
+        said = {'betterttv.net/3/cached/emotes/global': [{'id': 'b1', 'code': 'FeelsGood', 'animated': False}],
+                'betterttv.net/3/cached/users/twitch/1': {'channelEmotes': [{'id': 'gone', 'code': 'Lost', 'animated': False}], 'sharedEmotes': []},
+                'frankerfacez.com/v1/set/global': {'default_sets': [3], 'sets': {'3': {'emoticons': [{'id': 9, 'name': 'YooHoo', 'urls': {'1': 'x', '2': 'x'}}]}}},
+                '7tv.io/v3/emote-sets/global': seven(('01A', 'RainTime', 256), ('01L', 'Lewd', 1 << 16)),
+                '7tv.io/v3/users/twitch/1': {'emote_set': seven(('01B', 'YooHoo', 0))}}
+        hit = next((v for k, v in said.items() if u.endswith(k)), None)
+        r.fulfill(status=200 if hit else 404, headers={'access-control-allow-origin': '*'}, json=hit or {'message': 'user not found'})
+    ctx.route(re.compile(r'^https://([\w-]+\.)?(7tv\.(io|app)|betterttv\.net|frankerfacez\.com)/'), emotes)
     chats = []
 
     def chat(ws):
@@ -86,6 +103,7 @@ def person(browser, name, init='', new=False, **kind):
     ctx.route_web_socket(re.compile(r'^wss://irc-ws\.chat\.twitch\.tv'), chat)
     pg = page(ctx, name)
     pg.chats = chats
+    pg.asked = asked
     return pg
 
 
@@ -412,6 +430,19 @@ def chat(browser):
     pic = lines(me).first.locator('img')
     check('an emote as its picture, by its name', pic.get_attribute('alt') == 'Kappa' and pic.get_attribute('src').startswith('https://static-cdn.jtvnw.net/emoticons/v2/25/') and poll(lambda: pic.evaluate('(i) => i.naturalWidth === 1'), 10, me))
     check('markup as text', '<img src=x onerror=alert(1)>' in text(me) and lines(me).nth(1).locator('img').count() == 0)
+    say(msg(4, 'one YooHoo RainTime and Lewd, Lost YooHoo, FeelsGood', 'uma'), msg(5, 'RainTime alone', 'uma'))
+    uma = lambda n: me.locator(f'.watch-chat-lines p[data-id="m{n}"]')
+    pics = lambda n: uma(n).locator('img').evaluate_all('(all) => all.map((i) => [i.alt, new URL(i.src).host + new URL(i.src).pathname, i.naturalWidth])')
+    want = [['YooHoo', 'cdn.7tv.app/emote/01B/1x.webp', 1], ['RainTime', 'cdn.7tv.app/emote/01A/1x.webp', 1], ['FeelsGood', 'cdn.betterttv.net/emote/b1/1x.webp', 1]]
+    check('emotes of 7TV, BetterTTV and FrankerFaceZ too, the channel\'s own first', poll(lambda: uma(4).count() == 1 and pics(4) == want, 10, me), str((uma(4).count() and pics(4), me.asked)))
+    check('one that goes over another lies on it, and alone it stands in the line', uma(4).locator('.emote').first.locator('img').count() == 2 and pics(5) == [want[1]] and abs(uma(4).locator('img').nth(0).bounding_box()['x'] - uma(4).locator('img').nth(1).bounding_box()['x']) < 20, str([b.bounding_box() for b in uma(4).locator('img').all()]))
+    check('one whose picture is gone, a sexual one and a word beside a comma stay words', 'and Lewd, Lost YooHoo,' in uma(4).inner_text(), repr(uma(4).inner_text()))
+    me.evaluate("window.dispatchEvent(new CustomEvent('wt:chat-emotes', { detail: false }))")
+    check('switched off, they are words again and those of Twitch stay', poll(lambda: uma(4).locator('img').count() == 0, 5, me) and 'YooHoo RainTime' in uma(4).inner_text() and pic.count() == 1, uma(4).inner_text())
+    lists = len([u for u in me.asked if '//cdn.' not in u])
+    me.evaluate("window.dispatchEvent(new CustomEvent('wt:chat-emotes', { detail: true }))")
+    check('and on again without asking anew', poll(lambda: uma(4).locator('img').count() == 3, 5, me) and lists == 6 and len([u for u in me.asked if '//cdn.' not in u]) == 6, str(lists))
+    say(*(f'@target-msg-id=m{n} :tmi.twitch.tv CLEARMSG #some_channel :x\r\n' for n in (4, 5)))
     lines(me).first.locator('a').click()
     check('a link in it asks before it opens', poll(lambda: me.locator('.modal, dialog[open]').count() == 1, 5, me) and 'example.com' in me.locator('.modal, dialog[open]').first.inner_text())
     me.keyboard.press('Escape')

@@ -50,6 +50,10 @@ const {
   heardOf,
   emotesOf,
   partsOf,
+  bttvEmotes,
+  ffzEmotes,
+  sevenEmotes,
+  withAdded,
   chatPageOf,
   videoOf,
   frameOf,
@@ -1600,10 +1604,32 @@ check(
   check('twitch chat: a message taken out', same('@login=ana;target-msg-id=m-1 :tmi.twitch.tv CLEARMSG #some_channel :hi', { t: 'gone', id: 'm-1' }))
   check('twitch chat: a person, or everybody', same('@ban-duration=5 :tmi.twitch.tv CLEARCHAT #some_channel :Ana', { t: 'gone', user: 'ana' }) && same(':tmi.twitch.tv CLEARCHAT #some_channel', { t: 'gone' }))
   check('twitch chat: the server asks for a sign of life', same('PING :tmi.twitch.tv', { t: 'ping', said: 'tmi.twitch.tv' }))
-  check('twitch chat: joined, and told to come back', same('@room-id=1 :tmi.twitch.tv ROOMSTATE #some_channel', { t: 'in' }) && same(':tmi.twitch.tv RECONNECT', { t: 'leave' }))
+  check('twitch chat: joined, and told to come back', same('@room-id=1 :tmi.twitch.tv ROOMSTATE #some_channel', { t: 'in', room: '1' }) && same('@room-id=../2 :tmi.twitch.tv ROOMSTATE #some_channel', { t: 'in' }) && same(':tmi.twitch.tv RECONNECT', { t: 'leave' }))
   check('twitch chat: nothing else', [':tmi.twitch.tv 001 justinfan1 :Welcome, GLHF!', '', 'garbage', '@a=b', line('id=1', '')].every((l) => heardOf(l) === null))
   const on = (site, live = true) => chatPageOf({ site, ref: 'some', live })
   check('watch: only the chat of Kick is a page of its own', on('kick') === 'https://kick.com/popout/some/chat' && !on('twitch') && !on('kick', false))
+}
+
+{
+  // What other services add to a Twitch chat.
+  const names = (all) => all.map((x) => x.name).join()
+  const bttv = bttvEmotes([{ id: 'a1', code: ':tf:', animated: false }, { id: 'a2', code: 'cvMask', animated: false }, { id: 'a3', code: 'w!', modifier: true }, { id: '../x', code: 'Bad' }, { id: 'a4', code: 'two words' }, { id: 'a5' }, null])
+  check('emotes: BetterTTV for all', JSON.stringify(bttv) === JSON.stringify([{ name: ':tf:', src: ['https://cdn.betterttv.net/emote/a1/1x.webp', 'https://cdn.betterttv.net/emote/a1/2x.webp'] }, { name: 'cvMask', src: ['https://cdn.betterttv.net/emote/a2/1x.webp', 'https://cdn.betterttv.net/emote/a2/2x.webp'], over: true }]), JSON.stringify(bttv))
+  const own = bttvEmotes({ id: 'x', channelEmotes: [{ id: 'b1', code: 'Hop', animated: true }], sharedEmotes: [{ id: 'b2', code: 'TopHat', animated: false }] })
+  check('emotes: BetterTTV of a channel, still where nothing should move', names(own) === 'Hop,TopHat' && own[0].still[0] === 'https://cdn.betterttv.net/emote/b1/static/1x.webp' && !('over' in own[1]), JSON.stringify(own))
+  const set = (...emoticons) => ({ emoticons })
+  const ffz = ffzEmotes({ default_sets: [3], sets: { 3: set({ id: 9, name: 'ZrehplaR', urls: { 1: 'https://elsewhere.example/x', 2: 'x' } }, { id: 10, name: 'ffzW', modifier: true, urls: {} }), 4: set({ id: 11, name: 'Rented', urls: {} }) } })
+  check('emotes: FrankerFaceZ, only the sets everybody has', JSON.stringify(ffz) === JSON.stringify([{ name: 'ZrehplaR', src: ['https://cdn.frankerfacez.com/emote/9/1', 'https://cdn.frankerfacez.com/emote/9/2'] }]), JSON.stringify(ffz))
+  const moves = ffzEmotes({ room: {}, sets: { 64: set({ id: 12, name: 'Laugh', urls: { 1: 'x' }, animated: { 1: 'x', 2: 'x' } }) } })
+  check('emotes: FrankerFaceZ of a channel, one that moves', moves[0].src.join() === 'https://cdn.frankerfacez.com/emote/12/animated/1,https://cdn.frankerfacez.com/emote/12/animated/2' && moves[0].still.join() === 'https://cdn.frankerfacez.com/emote/12/1', JSON.stringify(moves))
+  const seven = (id, name, flags = 0, more = {}, on = 0) => ({ id, name, flags: on, data: { flags, listed: true, animated: false, ...more } })
+  const all = [seven('01A', 'Dance', 0, { animated: true }), seven('01B', 'Rain', 256, {}, 1), seven('01C', 'Lewd', 1 << 16), seven('01D', 'Flash', 1 << 17), seven('01E', 'Hidden', 0, { listed: false }), seven('01F', '\u{1f525}')]
+  const got = sevenEmotes({ emote_set: { emotes: all } })
+  check('emotes: 7TV, without sexual, flashing and unlisted ones', names(got) === 'Dance,Rain,\u{1f525}' && names(sevenEmotes({ emotes: all })) === names(got) && got[0].still[0] === 'https://cdn.7tv.app/emote/01A/1x_static.webp' && got[1].over === true, JSON.stringify(got))
+  check('emotes: answers that are none', [null, 'x', 5, [], {}, { emotes: 'x' }, { emote_set: null }, { sets: [null, 7] }, { channelEmotes: {} }].every((x) => [bttvEmotes, ffzEmotes, sevenEmotes].every((read) => read(x).length === 0)))
+  const added = new Map(got.map((x) => [x.name, x]))
+  const said = (text) => JSON.stringify(withAdded(text, added).map((x) => (typeof x === 'string' ? x : [x.name])))
+  check('emotes: whole words only, with the spaces kept', said('so Dance  Rain, Dance') === '["so ",["Dance"],"  Rain, ",["Dance"]]' && said('Dancer constructor') === '["Dancer constructor"]' && said('') === '[]', said('so Dance  Rain, Dance'))
 }
 
 {

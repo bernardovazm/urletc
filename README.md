@@ -41,7 +41,8 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   somebody you met before and who is away waits for them on public relays, encrypted, for 30 days.
 - Watch together: YouTube videos and Twitch or Kick channels, up to six at once, open for everyone in
   the room, and a video file goes out as a shared screen. YouTube stays in step; a Twitch or Kick
-  channel has its live chat beside it.
+  channel has its live chat beside it, the one of Twitch with the emotes of 7TV, BetterTTV and
+  FrankerFaceZ.
 - Links: one to YouTube, X, Spotify or Twitch shows what it leads to, and pictures of GIPHY, Tenor,
   Imgur and Discord show under the message, loaded from there by each browser. Settings turn it off.
 - Persistent rooms: chat saved encrypted on public Nostr relays; member link (`#/r/…`)

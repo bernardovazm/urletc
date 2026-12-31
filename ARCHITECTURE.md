@@ -899,6 +899,15 @@ file of the device. `watch-core.ts` has the links, the messages and the offers, 
   Kick's chat server wants an id that only its site gives out, so there its own chat page is framed
   (`kick.com/popout/<channel>/chat`), without an account, in a sandbox that keeps
   it from taking this page elsewhere.
+- **Emotes of BetterTTV, FrankerFaceZ and 7TV** in that Twitch chat (`twitch-emotes.ts`): each has a
+  public list for all channels and one by the channel's number, which `ROOMSTATE` gives. The lists are
+  asked for when the chat opens and kept for 10 minutes; the lines that came first are drawn again. A
+  name is an emote only as a whole word, Twitch's own go first, and the channel's go before those for
+  all. Whoever runs a channel fills its list, so the address of a picture is made from its id and never
+  taken from the answer, and 7TV's emotes marked sexual or as rapid flashing, and those it does not list,
+  stay words. So do the ones that only change the emote beside them. With reduced motion asked for, the
+  still pictures are shown. The services learn the channel and the viewer's address, and a switch in
+  Settings (`chat-emotes`) keeps them out. Kick's chat is its own page, where nothing can be added.
 - **The frames** need `credentialless` in a page isolated as this one is (10), which also gives them
   no cookies of the site: no account, no history. Firefox has no such frames and shows a link to the
   video in their place. `Referrer-Policy: no-referrer` holds for the page, while the frame sends
@@ -3121,8 +3130,8 @@ copy in this document drifts out of date, which is what happened to the previous
   `vercel.json` carry the same policy and that every manifest `net` origin is in it.
 - `frame-src` has the players of Watch together and Kick's chat page (4.7) and nothing else besides this
   origin. They run in `credentialless` frames, apart from the page and from the cookies of their sites.
-  For the chat of a Twitch channel `connect-src` has its chat server and `img-src` the folder of its
-  emotes.
+  For the chat of a Twitch channel `connect-src` has its chat server and the lists of the three emote
+  services, and `img-src` the folders of the emotes.
 - `img-src` and `connect-src` name the sites links show something of (6), each of which only its own
   operator can read the log of. Any other host stays out, `https:` as a whole above all: a picture
   address is a way to send something out of the page.

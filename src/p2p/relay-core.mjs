@@ -6,17 +6,23 @@
 // reads "could not connect" before the next try. So these go over every open relay, and over one
 // that opened later, or refused them, as soon as the same offer comes over it. Which copy arrives
 // makes no difference: the first answer to an offer is taken and the others are ignored.
+//
+// Trystero offers nothing more to a peer whose answer it has. An offer that comes again is one whose
+// answer was lost, most often because it went over a relay the other side had not opened yet, so the
+// answer goes over that relay again.
 
 /** An answer or an address of the answering side, by the order of the fields in Trystero's message. */
 const ANSWERS = /^\["EVENT",.*"content":"\{\\"peerId\\":\\"\w+\\",\\"(answer|candidate)\\":/
 /** How long Trystero waits for a connection once it answered. */
 const WAITS_MS = 23_300
+/** An offer this soon after its answer was on its way before the answer arrived. */
+const CROSSED_MS = 400
 
 /** `Native` with that done by its sockets. `sockets` is Trystero's getRelaySockets and `sign` its
  *  createEvent: what goes out later is stamped anew, since a relay hands on nothing from before the
  *  other side's subscription. */
 export function answersOverAll(Native, sockets, sign) {
-  /** By the id of the offer: what answered it, each with the sockets it went over and its id there. */
+  /** By the id of the offer: what answered it, each with the sockets it went over, when, and its id there. */
   const answers = new Map()
   const isRelay = (ws) => Object.values(sockets()).includes(ws)
   const send = (ws, data) => Native.prototype.send.call(ws, data)
@@ -26,11 +32,12 @@ export function answersOverAll(Native, sockets, sign) {
     if (!kind || !isRelay(from)) return
     const { id, content, tags } = JSON.parse(data)[1]
     const { offerId } = JSON.parse(content)
-    const over = new Map([[from, id]])
+    const at = Date.now()
+    const over = new Map([[from, { id, at }]])
     for (const ws of Object.values(sockets())) {
       if (!ws || ws === from || ws.readyState !== 1) continue
       send(ws, data)
-      over.set(ws, id)
+      over.set(ws, { id, at })
     }
     if (!offerId) return
     let of = answers.get(offerId)
@@ -45,14 +52,16 @@ export function answersOverAll(Native, sockets, sign) {
     for (const [offer, { until, said }] of answers) {
       if (Date.now() > until) answers.delete(offer)
       else if (refused) {
-        for (const m of said) if (m.over.get(ws) === refused) m.over.delete(ws)
+        for (const m of said) if (m.over.get(ws)?.id === refused) m.over.delete(ws)
       } else if (data.includes('\\"offer\\":') && data.includes(offer)) {
         for (const m of said) {
-          if (m.over.has(ws)) continue
-          m.over.set(ws, '')
+          const before = m.over.get(ws)
+          if (before && Date.now() - before.at < CROSSED_MS) continue
+          const now = { id: '', at: Date.now() }
+          m.over.set(ws, now)
           void Promise.resolve(sign(m.topic, m.content)).then((again) => {
             if (ws.readyState !== 1) return
-            m.over.set(ws, JSON.parse(again)[1].id)
+            now.id = JSON.parse(again)[1].id
             send(ws, again)
           })
         }

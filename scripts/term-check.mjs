@@ -864,6 +864,12 @@ check('relays: the agent rendezvous on the same relays as the app', JSON.stringi
   await hear(b, `["OK","${JSON.parse(b.out[1])[1].id}",false,"rate-limited: slow down"]`)
   await hear(b, offer('o1'))
   check('relays: and what one refused over that one again', got(b).join() === 'a1,c1,c1', got(b).join())
+  const clock = Date.now
+  Date.now = () => clock() + 1000
+  await hear(b, offer('o1'))
+  await hear(b, offer('o1'))
+  Date.now = clock
+  check('relays: an offer that comes again a second later brings them again, once', got(b).join() === 'a1,c1,c1,a1,c1', got(b).join())
   a.send(say({ answer: 'a2', offerId: 'o1' }))
   const again = new Answering()
   sockets.b = again

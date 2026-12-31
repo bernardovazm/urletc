@@ -1688,5 +1688,14 @@ check(
   check('previews: no other site is asked', none.every((h) => site(h) === null), JSON.stringify(none.filter((h) => site(h))))
 }
 
+{
+  const file = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
+  const page = file('index.html')
+  const home = /<link rel="canonical" href="([^"]+)"/.exec(page)?.[1]
+  const site = JSON.parse(/<script type="application\/ld\+json">([^<]+)</.exec(page)?.[1] ?? '{}')
+  const found = [site.url, /<loc>([^<]+)</.exec(file('public/sitemap.xml'))?.[1], /^Sitemap: (\S+)sitemap\.xml$/m.exec(file('public/robots.txt'))?.[1]]
+  check('search engines: page, site name, sitemap and robots.txt give one address', !!home && found.every((u) => u === home) && site.name === 'urletc', JSON.stringify([home, ...found]))
+}
+
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

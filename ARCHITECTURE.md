@@ -153,7 +153,7 @@ urletc/
 |-- vercel.json                # headers: COOP/COEP/CSP/Trusted-Types, SPA rewrite
 |-- package.json               # engines.node ">=20.19", exact-pinned deps (no ^/~)
 |-- package-lock.json          # committed (npm)
-|-- index.html                 # single entry; zero inline <script>
+|-- index.html                 # single entry; no inline code, only the site's name as JSON-LD
 |-- public/
 |   `-- sandbox.html           # null-origin runner page (QuickJS + RPC dispatcher)
 |-- src/

@@ -2578,12 +2578,13 @@ tool, game or history. There is one message box and one feed, for whoever is con
   while the mouse is on it or on its button, or after a press on that button until one elsewhere. A line
   beside the scrollbar does what the button does, once the mouse has rested there for 150 ms with no
   button held, and takes the warning colour with news of somebody, as the dot on the button. It stands in
-  the empty margin of the page: at the edge itself it had the place where a hand looks for the scrollbar. The panel leaves the top bar
-  its place also while that is folded up, so the bar never covers its first line.
+  the empty margin of the page: at the edge itself it had the place where a hand looks for the scrollbar.
 - **The top bar** can be unpinned (`bar-folds`): it slides away and comes back while the mouse is at
-  the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. The page
-  moves down by the same 44 px and up again, so nothing is covered; it keeps its size, and its last
-  44 px are out of sight meanwhile. The press
+  the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. It lies
+  over the page, of which nothing moves. The panel has the whole height then: beside the page the bar ends
+  at it (from 1240 px, under which the bar needs the width), and over the page it covers the end of the
+  bar. Called from the bar it opens under it, and the bar stays until the panel is gone (`.held`), so that
+  neither covers the other and nothing moves under the mouse. The press
   that finds it folded sets nothing in it off, since a button may have come under it meanwhile. The
   strip that stays turns to the warning colour when a connection is in trouble or rooms are off.
 - **The scrollbar of the chat** goes from the top bar to the bottom of the window. Where there is a mouse

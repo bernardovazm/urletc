@@ -1845,7 +1845,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const talkOnly = (key: string) =>
     withDirect((d) => {
       d.pick([key])
-      if (matchMedia('(max-width: 820px)').matches) setSidebarOpen(false) // it lies over the box there
+      if (small.matches) setSidebarOpen(false) // it lies over the box there
       focusBox()
     })
   const privateButton = (key: string, who: string, here = true) =>
@@ -7864,8 +7864,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   let sidebarOpen = !sideFloats && ((await getItem<boolean>('sidebar-open')) ?? false)
   let sideHovered = false // open for as long as the mouse is on it
   let sideLeaves = 0
+  const small = matchMedia('(max-width: 820px)')
   const setSidebarOpen = (v: boolean, hovered = false) => {
     clearTimeout(sideLeaves)
+    // Over the page, it opens under an unpinned bar that is down, which stays as long as the panel does.
+    if (!v || !sidebarOpen) topbar.classList.toggle('held', v && barFolds && (sideFloats || small.matches) && topbar.getBoundingClientRect().top > -1)
     sidebarOpen = v
     sideHovered = v && hovered
     if (!sideFloats) void setItem('sidebar-open', v)
@@ -7962,6 +7965,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     peersBtn.setAttribute('aria-expanded', String(sidebarOpen)) // the drawer's state, for a screen reader
   }
   applySidebar()
+  small.addEventListener('change', () => topbar.classList.remove('held'))
 
   const topbar = el('header', { class: 'topbar' }, [
     el('h1', { class: 'brand', text: 'urletc' }), // i18n-ignore product name

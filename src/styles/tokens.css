@@ -816,17 +816,13 @@ label.row > span {
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
-/* Unpinned: the bar folds up to a strip with a line to point at or tap. It shows while it is pointed at,
-   holds the keyboard's focus or has its menu open, and the page goes down by as much, so that nothing of
-   it is covered. It is moved and keeps its size: a new one would lay out the chat and every picture again.
-   A mouse that only crosses the strip on its way to the browser's own tabs, or that goes a little too far
-   on its way to what is under it, does not bring it down, and one that slips off for a moment does not
-   lose it. A tap leaves :hover behind, so for a finger it is .peek alone. */
+/* Unpinned: the bar folds up to a strip with a line to point at or tap, and comes down over the page, of
+   which nothing moves. It shows while it is pointed at, holds the keyboard's focus, has its menu open or
+   the panel under it (.held). A mouse that only crosses the strip on its way to the browser's own tabs, or
+   that goes a little too far on its way to what is under it, does not bring it down, and one that slips
+   off for a moment does not lose it. A tap leaves :hover behind, so for a finger it is .peek alone. */
 :root.bar-folds {
   --topbar-h: 8px;
-}
-:root.bar-folds .app-shell {
-  overflow: clip;
 }
 @media (hover: none) {
   :root.bar-folds {
@@ -847,7 +843,7 @@ label.row > span {
     background-color 0.15s calc(0.2s + var(--up) * 0.1s),
     border-color 0.15s calc(0.2s + var(--up) * 0.1s);
 }
-:root.bar-folds .topbar:not(:root:not(.touch-input) .topbar:hover, .peek, .keys, :has(input:focus, [aria-expanded='true']:not(.roster-toggle))) {
+:root.bar-folds .topbar:not(:root:not(.touch-input) .topbar:hover, .peek, .keys, .held, :has(input:focus, [aria-expanded='true']:not(.roster-toggle))) {
   --up: 1;
   background: var(--bg);
   border-color: var(--border);
@@ -856,7 +852,7 @@ label.row > span {
   opacity: calc(1 - var(--up));
   transition: opacity 0.1s calc(0.2s + var(--up) * 0.1s);
 }
-:root.bar-folds .topbar:not(:root:not(.touch-input) .topbar:hover, .peek, .keys) > * {
+:root.bar-folds .topbar:not(:root:not(.touch-input) .topbar:hover, .peek, .keys, .held) > * {
   pointer-events: none;
 }
 :root.bar-folds .topbar::after {
@@ -871,15 +867,6 @@ label.row > span {
   opacity: var(--up);
   transition: opacity 0.1s calc(0.2s + var(--up) * 0.1s);
 }
-:root.bar-folds .topbar ~ * {
-  position: relative;
-  top: calc(var(--bar-h) - var(--topbar-h));
-  transition: top 0.15s 0.2s;
-}
-:root.bar-folds .topbar:not(:root:not(.touch-input) .topbar:hover, .peek, .keys, :has(input:focus, [aria-expanded='true']:not(.roster-toggle))) ~ * {
-  top: 0;
-  transition-delay: 0.3s;
-}
 /* What the bar would say: trouble, rooms off, or news of the people. */
 :root.bar-folds .topbar:has(.status-chip:is(.danger, .warn, .off), .roster-toggle.news)::after {
   background: var(--warn);
@@ -893,7 +880,6 @@ label.row > span {
 @media (prefers-reduced-motion: reduce) {
   :root.bar-folds .topbar,
   :root.bar-folds .topbar > *,
-  :root.bar-folds .topbar ~ *,
   :root.bar-folds .topbar::after {
     transition-duration: 0s;
   }
@@ -932,13 +918,11 @@ label.row > span {
 .body.side-collapsed {
   grid-template-columns: minmax(0, 1fr);
 }
-/* Unpinned, it lies over the page as the drawer of a small one does. It leaves the bar its place also
-   where that is folded up: the bar came down over its first line, and nothing in it moves as the bar goes. */
+/* Unpinned, it lies over the page as the drawer of a small one does. */
 .body.side-floats > .sidebar {
   position: fixed;
-  top: calc(var(--bar-h) + var(--rail-h));
+  top: calc(var(--topbar-h) + var(--rail-h));
   background: var(--surface-2);
-  border-top: 1px solid var(--border-strong);
   border-inline-start-color: var(--border-strong);
   right: 0;
   bottom: 0;
@@ -1022,6 +1006,34 @@ label.row > span {
     width: min(84vw, 320px);
     z-index: var(--z-drawer);
     box-shadow: var(--shadow);
+  }
+}
+/* With the bar unpinned a panel that lies over the page has the whole height and covers the end of the bar.
+   Called from the bar it opens under it, and the bar waits until it is gone: it would cover the panel's
+   first line, or leave a gap above it, or move the panel under the mouse. */
+:root.bar-folds .app-shell:not(:has(> .topbar.held)) > .body.side-floats > .sidebar {
+  top: 0;
+  z-index: calc(var(--z-drawer) + 2);
+}
+:root.bar-folds .app-shell:has(> .topbar.held) > .body.side-floats > .sidebar {
+  top: var(--bar-h);
+}
+@media (max-width: 820px) {
+  :root.bar-folds .app-shell:not(:has(> .topbar.held)) > .body > .sidebar {
+    top: 0;
+    z-index: calc(var(--z-drawer) + 2);
+  }
+  :root.bar-folds .app-shell:has(> .topbar.held) > .body > .sidebar {
+    top: var(--bar-h);
+  }
+}
+/* Beside the page it has the whole height too, and the bar ends at it, where the bar has room for that. */
+@media (min-width: 1240px) {
+  :root.bar-folds .app-shell:has(> .body:not(.side-collapsed)) > .topbar {
+    right: var(--sidebar-w);
+  }
+  :root.bar-folds .body:not(.side-collapsed) > .sidebar {
+    margin-top: calc(-1 * var(--topbar-h));
   }
 }
 

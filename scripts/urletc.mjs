@@ -1122,12 +1122,39 @@ async function rendezvous() {
   return trystero
 }
 
-function joinShellRoom(joinRoom, PC, d) {
+// How long a connection outlives its room: until the last bytes are on the wire. Trystero's own two
+// minutes are for another room of the same app, and each room here is an app of its own. A program
+// back in its room within them found such a connection still there, and the two could stay connected
+// without ever greeting each other.
+const LAST_BYTES_MS = 300
+
+export function joinShellRoom(joinRoom, PC, d) {
   const room = joinRoom(
-    { appId: `${APP_ID}/${d.roomId}`, password: d.password, relayConfig: { urls: core.TERM_RELAYS }, rtcConfig: { iceServers: core.STUN_SERVERS }, rtcPolyfill: PC },
+    {
+      appId: `${APP_ID}/${d.roomId}`,
+      password: d.password,
+      relayConfig: { urls: core.TERM_RELAYS },
+      rtcConfig: { iceServers: core.STUN_SERVERS },
+      rtcPolyfill: PC,
+      _test_only_sharedPeerIdleMs: LAST_BYTES_MS,
+    },
     d.roomId,
   )
-  return { room, roomId: d.roomId, psk: d.psk, th: room.makeAction('th'), tf: room.makeAction('tf') }
+  return {
+    room,
+    roomId: d.roomId,
+    psk: d.psk,
+    th: room.makeAction('th'),
+    tf: room.makeAction('tf'),
+    /** Leaves once the goodbyes had time to be read, and is back when the room's connections are
+     *  closed: the same room can be joined again then. They stay open until it has left, because a
+     *  room still in place offers another to a page that lost its own, and that one ends with it. */
+    async leave() {
+      if (Object.keys(room.getPeers()).length) await sleep(600)
+      await Promise.race([room.leave().catch(() => {}), sleep(2000)])
+      await sleep(LAST_BYTES_MS + 100)
+    },
+  }
 }
 
 /** Whether the other end of a connection is on this computer: ICE settled on an address of its own.
@@ -1701,9 +1728,10 @@ async function agent(o) {
     const pc = p.room.room.getPeers()[p.peerId]
     // Its page would take the closed connection for a good one for 10 s, and find this computer
     // again only then.
-    if (pc && !p.channel && why !== 'disconnected') void p.room.th.send({ t: 'bye' }, { target: p.peerId }).catch(() => {})
-    // What is queued for the device leaves first.
-    void p.q.then(() => setTimeout(() => pc?.close(), p.channel ? 500 : 200))
+    const stays = () => current === p.room && !ending
+    if (pc && !p.channel && why !== 'disconnected' && stays()) void p.room.th.send({ t: 'bye' }, { target: p.peerId }).catch(() => {})
+    // What is queued for the device leaves first. A room that is left closes its own (joinShellRoom).
+    void p.q.then(() => setTimeout(() => stays() && pc?.close(), p.channel ? 500 : 200))
     p.unask?.(why)
     p.unask = p.held = null
     if (p.pw && p.channel && !p.opened && NO_KEY.has(why)) wrongPassword(p)
@@ -2497,8 +2525,7 @@ async function agent(o) {
   async function leaveRoom(r) {
     if (WIN) win.coolHelper()
     for (const p of [...peers.values()]) if (p.room.room === r.room) drop(p, 'room left')
-    if (Object.keys(r.room.getPeers()).length) await sleep(600)
-    await r.room.leave().catch(() => {})
+    await r.leave()
   }
   /** Leaves a room and, while one is wanted, joins the one for the current code, one switch at
    *  a time. `current` is empty from here on, so no device connects to the old room meanwhile. */
@@ -2779,8 +2806,7 @@ async function agent(o) {
     endAll(BYE.stopped)
     endAdmin()
     if (WIN) win.coolHelper()
-    await Promise.all([answers.end(), sleep(600)])
-    await current?.room.leave().catch(() => {})
+    await Promise.all([answers.end(), current?.leave()])
     for (let i = 0; i < 10 && work.size; i++) await Promise.race([Promise.allSettled([...work]), sleep(60_000)])
     stopControl()
     tray?.close()

@@ -10,12 +10,14 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
 import { answersOverAll } from '../src/p2p/relay-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
 import { ASK_MS, doorkeeper, MAX_QUESTIONS, REFUSED_MS } from './term-asks.mjs'
 import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
 import { questionTexts as linuxQuestion } from './term-linux.mjs'
+import { LocalSocket } from './term-room-peer.mjs'
 import { planCapture, soundApps, soundWant } from './term-sound.mjs'
 import { cleanWinEnv, execScript, OWN_RUN_LABEL, questionAnswer, questionArgs, questionTexts, splitOwnRun, taskPaths, traySource, windowsCommandLine, windowsRootEquivalence } from './term-win.mjs'
 import { detachedManifest, FILE_DESCRIPTION, peChecksum, peFacts, SEA_FUSE, tarEntry, unsignedPe } from './term-exe.mjs'
@@ -29,6 +31,7 @@ import {
   dropSequences,
   HOST_DROPPED,
   isYes,
+  joinShellRoom,
   oscFilter,
   parseArgs,
   persistenceDiff,
@@ -875,6 +878,34 @@ check('relays: the agent rendezvous on the same relays as the app', JSON.stringi
   sockets.b = again
   await hear(again, offer('o1'))
   check('relays: a later answer to the same offer takes the place of the first', got(again).join() === 'a2', got(again).join())
+}
+{
+  const native = globalThis.WebSocket
+  globalThis.WebSocket = LocalSocket
+  const [{ joinRoom }, { RTCPeerConnection }] = await Promise.all([import('trystero/nostr'), import('werift')])
+  const made = []
+  class Local extends RTCPeerConnection {
+    constructor(config) {
+      super({ ...config, iceServers: [] })
+      made.push(this)
+    }
+  }
+  let config
+  const join = () => joinShellRoom((c, id) => joinRoom((config = c), id), Local, { roomId: 'check', password: 'check' })
+  const met = (r) => new Promise((done) => (setTimeout(done, 20_000, ''), (r.room.onPeerJoin = done)))
+  const echo = (r, to) => new Promise((done) => (setTimeout(done, 5_000, ''), (r.th.onMessage = done), r.th.send('hello', { target: to })))
+  const first = join()
+  const { appId, password, relayConfig } = config
+  const other = new Worker(new URL('./term-room-peer.mjs', import.meta.url), { workerData: { room: 'check', config: { appId, password, relayConfig } } })
+  const id = await met(first)
+  const before = made.filter((pc) => pc.connectionState === 'connected').length
+  await first.leave()
+  const open = made.filter((pc) => pc.connectionState !== 'closed').map((pc) => pc.connectionState)
+  check('rooms: no connection outlives the room it was made for', !!id && before === 1 && !open.length, json({ id, before, open }))
+  const again = join()
+  check('rooms: joined again at once, the one that was there is met and heard', (await met(again)) === id && (await echo(again, id)) === 'hello')
+  await Promise.all([again.leave(), other.terminate()])
+  globalThis.WebSocket = native
 }
 const stun = /const STUN_SERVERS: RTCIceServer\[\] = (\[[^\n]*\])/.exec(session)?.[1]
 check('relays: and gather from the same STUN servers', !!stun && core.STUN_SERVERS.every((s) => stun.includes(s.urls)))

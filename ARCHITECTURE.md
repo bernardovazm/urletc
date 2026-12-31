@@ -968,6 +968,17 @@ soon as it runs again. After 14 s of sleep two pages heard each other again 0.9 
 13 s without the program the control of its screen was back in 1.6 s; before, neither came back
 within 100 s.
 
+In the terminal program a connection ends with its room. Trystero keeps one for two minutes after
+its room is left, for another room of the same app id, and here each room is an app id of its own. A
+program back in the room it had just left, as after a change of its settings, found such a
+connection still there, and the two could stay connected without ever greeting each other. It now
+closes them 0.3 s after leaving, when its last bytes are out, before it joins again (`joinShellRoom`
+in `scripts/urletc.mjs`). Of the rounds of turning terminal access on and off and asking for the
+screen, one in two to six never connected before, and none of 158 after. The page leaves Trystero's
+two minutes as they are: closing at once there did not help against an older program, and one round
+in twenty then took 10 to 16 s, since the page met the room again in the 0.1 s Trystero needs to
+leave it and waited for that connection to fail.
+
 The pool ends with the last room left. The refresh button leaves the rooms, closes every
 connection and joins again, while the room a computer of the room answers in
 (`src/term/shells.ts`) is left on its own and can end after that, so that the pool stayed.

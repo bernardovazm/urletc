@@ -22,8 +22,6 @@ const MAX_BACKLOG = 1024 * 1024
 const HANDSHAKE_MS = 15_000
 const ID = /^[\w-]{1,40}$/
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-
 /**
  * @param {object} o
  * @param {{code: string, name: string, password: string | null, ai: boolean, access: boolean}} o.cfg the agent's settings, read as they are at each use
@@ -68,7 +66,8 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
       forget(p, id, ours ? 'ended' : 'left')
     }
     const pc = p.room.room.getPeers()[p.id]
-    void p.sent.then(() => setTimeout(() => pc?.close(), p.channel ? 500 : 0))
+    // A room that is left closes its own (joinShellRoom in urletc.mjs).
+    void p.sent.then(() => setTimeout(() => current === p.room && pc?.close(), p.channel ? 500 : 0))
   }
 
   function send(p, type, body) {
@@ -304,8 +303,7 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
     current = null
     if (!old) return
     for (const p of [...peers.values()]) drop(p, bye, true)
-    if (Object.keys(old.room.getPeers()).length) await sleep(600)
-    await old.room.leave().catch(() => {})
+    await old.leave()
   }
 
   return {

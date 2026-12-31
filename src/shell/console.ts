@@ -7818,7 +7818,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   else if (!stageView && !logView) void getItem<unknown[]>('direct').then((had) => (had?.length ? withDirect(() => renderRoster()) : undefined))
   // Unpinned it lies over the page while it is pointed at or was pressed for, and what is watched has its
   // width the rest of the time.
-  let sideFloats = (await getItem<boolean>('side-floats')) ?? false
+  let sideFloats = !stageView && ((await getItem<boolean>('side-floats')) ?? false)
   let sidebarOpen = !sideFloats && ((await getItem<boolean>('sidebar-open')) ?? false)
   let sideHovered = false // open for as long as the mouse is on it
   let sideLeaves = 0
@@ -7835,7 +7835,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       sideFloats = !sideFloats
       void setItem('side-floats', sideFloats)
       setSidebarOpen(true, sideFloats && sidebar.matches(':hover'))
-      if (sideFloats) toast(tr('Point at the people button to see this panel again, or press it'), 5000)
+      if (sideFloats) toast(matchMedia('(hover: none)').matches ? tr('Tap the right edge to see this panel again') : tr('Point at the right edge to see this panel again'), 5000)
     },
     'icon sm side-pin',
   )
@@ -7868,7 +7868,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // roster a complementary one, so a screen reader can jump between them.
   const center = el('main', { class: 'center' }, [tilesRegion, feed, captionsEl, composerWrap])
   if (!stageView) await followWidth()
-  const bodyEl = el('div', { class: 'body' }, [center, sidebar])
+  // What it leaves of itself at the right edge while it is unpinned, as the folded bar does at the top. The
+  // people button does the same for the keyboard and a screen reader.
+  const sideEdge = el('div', { class: 'side-edge', 'aria-hidden': 'true' })
+  const bodyEl = el('div', { class: 'body' }, [center, sideEdge, sidebar])
   // Pressed while the mouse alone keeps it open, it stays.
   const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen || sideHovered), 'icon roster-toggle', tr('Show / hide devices & people'))
   for (const x of [peersBtn, sidebar]) {
@@ -7878,6 +7881,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     })
     x.addEventListener('pointerleave', sideLeft)
   }
+  // A mouse that only crosses the edge, on its way to another screen or with something in hand, brings nothing.
+  let sideComes = 0
+  sideEdge.addEventListener('pointerenter', (e) => {
+    if (e.pointerType === 'mouse' && !e.buttons) sideComes = window.setTimeout(() => setSidebarOpen(true, true), 150)
+  })
+  sideEdge.addEventListener('pointerleave', () => (clearTimeout(sideComes), sideLeft())) // the panel under the mouse takes that back
+  // A press there keeps it, also one that comes when the panel already lies over the strip.
+  const sideKept = () => {
+    clearTimeout(sideComes)
+    setSidebarOpen(true)
+  }
+  sideEdge.addEventListener('click', sideKept)
+  sidebar.addEventListener('click', (e) => sideFloats && sideHovered && e.clientX >= sideEdge.getBoundingClientRect().left && sideKept())
   document.addEventListener(
     'pointerdown',
     (e) => {

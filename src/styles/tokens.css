@@ -919,6 +919,49 @@ label.row > span {
   z-index: var(--z-drawer);
   width: var(--sidebar-w);
 }
+/* The way back to it: a strip of its own at the edge, beside the scrollbar of the page and not over it. */
+.side-edge {
+  display: none;
+}
+@media (min-width: 821px) {
+  .body.side-floats {
+    grid-template-columns: minmax(0, 1fr) 8px;
+  }
+  .body.side-floats > .side-edge {
+    display: grid;
+    align-items: center;
+    justify-items: center;
+    cursor: pointer;
+  }
+  .side-edge::after {
+    content: '';
+    width: 3px;
+    height: 2.5rem;
+    border-radius: 2px;
+    background: var(--border-strong);
+  }
+  .app-shell:has(.roster-toggle.news) .side-edge::after {
+    background: var(--warn);
+  }
+  .body.side-floats > .sidebar.open {
+    animation: side-in 0.15s;
+  }
+}
+@media (min-width: 821px) and (hover: none) {
+  .body.side-floats {
+    grid-template-columns: minmax(0, 1fr) 16px;
+  }
+}
+@keyframes side-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .body.side-floats > .sidebar.open {
+    animation: none;
+  }
+}
 .side-pin {
   color: var(--fg-mute);
 }

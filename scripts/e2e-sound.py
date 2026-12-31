@@ -166,7 +166,7 @@ try:
         check('with no program the share has the sound of the browser', poll(lambda: tile(ana).count() == 1, CONNECT, ana) and poll(lambda: hears(ana) == 'browser', 20, ana), str(ana.levels))
         # Another screen in its place, which is another picture and another sound in what the viewer has.
         WHAT = "() => { const v = document.querySelector('.stage-tile.kind-screen video'); return [v.srcObject.id, v.srcObject.getTracks().length, v.videoWidth] }"
-        change = cleo.locator('.topbar button.screen-change')
+        change = cleo.locator('.tiles-head button.stage-change')
         was, streams = ana.evaluate(WHAT), cleo.evaluate("window.__was.length")
         cleo.evaluate('window.__width = 960, window.__tone = 440')
         change.click()

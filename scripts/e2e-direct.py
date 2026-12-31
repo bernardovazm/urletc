@@ -448,7 +448,7 @@ def heard(browser):
     wide = lambda pg: pg.evaluate("[...document.querySelectorAll('video')].map((v) => [v.srcObject?.id, v.videoWidth / v.videoHeight > 1.5]).filter((x) => x[0])")
     was = wide(cid)
     me.evaluate('window.__width = 960')
-    me.locator('.topbar button.screen-change').click()
+    me.locator('.tiles-head button.stage-change').click()
     check('another screen takes its place in the same picture', poll(lambda: wide(cid) == [[was[0][0], False]], 20, cid) and not me.evaluate("[...document.querySelectorAll('.own-screen')].length > 1"), str((was, wide(cid), sizes(cid))))
     fay = person(browser, 'fay', COVER_OFF)
     poll(lambda: private(fay, 'moss').count(), CONNECT, fay)

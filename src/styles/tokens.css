@@ -2331,11 +2331,22 @@ button.gen-value:hover {
   margin: 0.5rem auto 0;
   padding: 0 1.1rem;
 }
+/* What is shared from here stands on the left, and how the stage is seen on the right. */
+.stage-share {
+  margin-inline-end: 0.6rem;
+}
+.stage-layouts {
+  margin-inline-end: 0.6rem;
+}
+/* With one picture there is nothing to arrange, and no number to give unless it is put away. */
+.tiles-region.one :is(.stage-layouts, .tile-pin),
+.tiles-region.one:not(.tiles-collapsed) .stage-count {
+  display: none;
+}
 /* The source count is the only elastic thing in the head, so it is what gives way when
-   the controls grow. Matched as "the label that is not the spacer and not the control
-   group" rather than by position, so reordering the head does not move the rule. Without
-   it the count wraps to a second line and doubles the head's height. */
-.tiles-head > span:not(.spacer):not(.row) {
+   the controls grow. Without it the count wraps to a second line and doubles the head's
+   height. */
+.stage-count {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2727,10 +2738,6 @@ video.tile {
   min-height: 28px;
   font-size: 0.78rem;
 }
-.tile-bar button.on {
-  background: var(--surface-2);
-  border-color: var(--border-strong);
-}
 .tile-bar .share-sound.off {
   color: var(--warn);
   border-color: var(--warn);
@@ -2754,11 +2761,9 @@ video.tile {
   color: var(--danger);
   border-color: var(--danger);
 }
-/* A spotlight thumbnail is a quarter of the stage, too narrow for the mode picker and the
-   main switch: those stay on the large tile, stop and sound stay everywhere. */
-.stage.layout-spotlight .stage-tile.own-screen:not(.spot) .share-mode-label,
-.stage.layout-spotlight .stage-tile.own-screen:not(.spot) .share-main,
-.stage.layout-spotlight .stage-tile.own-screen:not(.spot) .share-add {
+/* A spotlight thumbnail is a quarter of the stage, too narrow for the mode picker: that stays
+   on the large tile, stop and sound stay everywhere. */
+.stage.layout-spotlight .stage-tile.own-screen:not(.spot) .share-mode-label {
   display: none;
 }
 .menu.stop-menu,
@@ -2916,7 +2921,7 @@ video.tile {
   justify-content: center;
   gap: 0.4rem 0.8rem;
   width: min(var(--maxw), 100%);
-  margin: 0 auto 0.4rem;
+  margin: 0.4rem auto;
   padding: 0.4rem 0.7rem;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -4676,8 +4681,8 @@ input.log-link-input {
     padding: 0 0.4rem;
     gap: 0.25rem;
   }
-  .tiles-head button.stage-add {
-    display: none;
+  .tiles-head {
+    flex-wrap: wrap;
   }
   .topbar button.icon {
     min-width: 32px;

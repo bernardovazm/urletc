@@ -2445,16 +2445,16 @@ tool, game or history. There is one message box and one feed, for whoever is con
   camera or muting the one that is live, and Stop only while something is shared. The live
   microphone's icon fills with its loudness (`shell/mic-level.ts`), measured here on the track
   being sent, and its audio context is closed while the microphone is muted. Several screens
-  can be shared at once (a game table and a music tab). While one is live the top bar offers Change
-  screen, which puts another one in its place in the same stream (`swapTrack` in `session.ts`), so for
-  viewers it is the same picture with something else in it; the stage head offers Add screen, and
-  with several live the top bar reads "Sharing 2 screens" and asks which to
-  stop, each entry named by number, surface and sound. Each of your own screens carries a bar
-  under the picture: the surface (tab, window, entire screen), whether sound was captured and
-  a switch that sends silence on that track ("Viewers hear it" / "Muted for viewers"), an
-  Optimize for choice ("What a shared picture is asked to be" below), what the viewer with the
-  least gets now, "Large here" for this stage only, add,
-  and stop. Same-kind sources from one sender are numbered from 1 on every stage once there
+  can be shared at once (a game table and a music tab). The stage head has Change screen, which puts
+  another one in its place in the same stream (`swapTrack` in `session.ts`), so for viewers it is the
+  same picture with something else in it, and Add screen. With several live Change screen asks which,
+  and the top bar reads "Sharing 2 screens" and asks which to stop, each entry named by number, surface
+  and sound. Each action is in one place: a private call, which is on no stage, has its Change screen in
+  the top bar. The layouts and the source count show from two sources on. Each of your own screens
+  carries a bar under the picture: the surface (tab, window, entire screen), stop, whether sound was
+  captured and a switch that sends silence on that track ("Viewers hear it" / "Muted for viewers"), an
+  Optimize for choice ("What a shared picture is asked to be" below) and what the viewer with the
+  least gets now. Same-kind sources from one sender are numbered from 1 on every stage once there
   are two, and a remote screen that carries sound says so on its nameplate. Expanded Focus keeps the
   other sources in a rail beside the main one (under it on a portrait screen) instead of below
   the fold. The wheel over a picture, a pinch where it fills the window, or `+`, `-`, `0` and the

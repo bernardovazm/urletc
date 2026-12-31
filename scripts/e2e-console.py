@@ -2138,14 +2138,9 @@ with sync_playwright() as p:
         tcol = page.locator('.tiles-head button[title*="Collapse"]')
         check('tiles region has a collapse toggle', tcol.count() == 1)
         # stage controls live in the head row, next to the source count
-        check('stage head reports a source count',
-              'source' in page.locator('.tiles-head .muted').inner_text())
-        # the layouts are single glyphs (a 28px icon button cannot hold a word), so the
-        # word lives in the tooltip / accessible name and that is what is asserted
-        check('stage head offers the three layouts',
-              page.locator('.tiles-head button[title^="Grid:"]').count() == 1
-              and page.locator('.tiles-head button[title^="Focus:"]').count() == 1
-              and page.locator('.tiles-head button[title^="Solo:"]').count() == 1)
+        check('with one source the stage head has nothing to arrange and no number to give',
+              page.locator('.tiles-head .stage-layouts button').count() == 3 and not page.locator('.tiles-head .stage-layouts').is_visible()
+              and not page.locator('.tiles-head .stage-count').is_visible() and not page.locator('.tiles .stage-tile .tile-pin').is_visible())
         exp = page.locator('.tiles-head button[title*="Expand the stage"]')
         check('stage has an expand-to-window toggle', exp.count() == 1)
         exp.click()
@@ -2328,7 +2323,7 @@ with sync_playwright() as p:
       const bar = t && t.querySelector(':scope > .tile-foot, .tile-media > .tile-foot');
       const ctl = bar && bar.querySelector('.tile-ctl');
       const name = bar && bar.querySelector('.tile-name');
-      const bs = ctl ? [...ctl.querySelectorAll('button:not(.hidden)')] : [];
+      const bs = ctl ? [...ctl.querySelectorAll('button')].filter(b => b.offsetParent) : [];
       const box = e => e.getBoundingClientRect();
       return { bar: !!bar, ctl: !!ctl,
         nameLeft: !!name && !!ctl && box(name).left < box(ctl).left,
@@ -5680,14 +5675,15 @@ with sync_playwright() as p:
     }''')
     TOP_SCREEN.click()
     poll(lambda: spg.locator('.tiles .stage-tile.kind-screen').count() == 1, 10)
-    TOP_CHANGE = spg.locator('.topbar button.screen-change')
-    check('while a screen is shared the top bar offers another one in its place',
-          TOP_CHANGE.is_visible() and TOP_CHANGE.inner_text() == 'Change screen', '%d visible=%s' % (TOP_CHANGE.count(), TOP_CHANGE.count() and TOP_CHANGE.is_visible()))
+    TOP_CHANGE, TOP_ADD, LAYOUTS = (spg.locator(f'.tiles-head {x}') for x in ('button.stage-change', 'button.stage-add', '.stage-layouts'))
+    check('while a screen is shared the stage head offers another one in its place, and one beside it',
+          TOP_CHANGE.is_visible() and TOP_CHANGE.inner_text() == 'Change screen' and TOP_ADD.is_visible(), '%d visible=%s' % (TOP_CHANGE.count(), TOP_CHANGE.count() and TOP_CHANGE.is_visible()))
+    check('and nothing else on the page does', all(spg.locator('button:visible').filter(has_text=x).count() == 1 for x in ('Change screen', 'Add screen'))
+          and spg.locator('button:visible').filter(has_text='Share my screen').count() == 0, str(spg.locator('button:visible').all_inner_texts()))
+    check('alone it has no layouts to choose', not LAYOUTS.is_visible())
     own_bar = spg.locator('.stage-tile.own-screen .tile-bar').first
     check('your own screen has its controls in a bar under the picture, visible without hover',
-          own_bar.is_visible() and own_bar.locator('button.share-stop').is_visible() and own_bar.locator('button.share-add').is_visible())
-    TOP_ADD = spg.locator('.tiles-head button.stage-add')
-    check('the stage head offers to add a screen too', TOP_ADD.is_visible())
+          own_bar.is_visible() and own_bar.locator('button.share-stop').is_visible() and own_bar.locator('select.share-mode').is_visible())
     TOP_ADD.click()
     two = poll(lambda: spg.locator('.tiles .stage-tile.kind-screen').count() == 2, 10)
     check('Add screen starts a second share beside the first', bool(two),
@@ -5698,7 +5694,16 @@ with sync_playwright() as p:
           f"{TOP_SCREEN.inner_text()!r} haspopup={TOP_SCREEN.get_attribute('aria-haspopup')!r}")
     stops = spg.eval_on_selector_all('.stage-tile.own-screen button.share-stop', 'els => els.map(e => e.title)')
     # Numbered from 1 once there are two: a lone "screen" beside "screen 2" read as the only one.
-    check('with two of them each is changed from its own bar', not TOP_CHANGE.is_visible() and spg.locator('.stage-tile.own-screen button.share-change').count() == 2)
+    check('with two there are layouts to choose', LAYOUTS.is_visible() and '2 sources' in spg.locator('.tiles-head .stage-count').inner_text())
+    if two:
+        TOP_CHANGE.click()
+        which = spg.locator('.menu.stop-menu')
+        check('and Change screen asks which of them', bool(poll(lambda: which.is_visible(), 3)) and [x.split(' ·')[0] for x in which.locator('button').all_inner_texts()] == ['Screen 1', 'Screen 2'],
+              ' | '.join(which.locator('button').all_inner_texts()))
+        pictures = "() => [...document.querySelectorAll('.stage-tile.own-screen video')].map((v) => v.srcObject.getVideoTracks()[0].id)"
+        shown = spg.evaluate(pictures)
+        which.locator('button').first.click()
+        check('and changes that one alone', bool(poll(lambda: [a == b for a, b in zip(shown, spg.evaluate(pictures))] == [False, True], 10)), str((shown, spg.evaluate(pictures))))
     check('two screens from one person carry two numbered names',
           len(set(stops)) == 2 and any(t.endswith(' 1') for t in stops) and any(t.endswith(' 2') for t in stops), str(stops))
     if two:

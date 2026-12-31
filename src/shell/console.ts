@@ -22,7 +22,6 @@ import {
   AudioLines,
   BotMessageSquare,
   CaptionsOff,
-  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -741,13 +740,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const allTools: HTMLElement = button([icon(Wrench), tr('See the tools')], () => openTools('', allTools, true), 'ghost')
   /** The name and the room, to change where they are read. Filled in once both exist. */
   const startWho = el('div', { class: 'row start-who' })
+  const startShare = button([icon(ScreenShare), tr('Share my screen')], () => startScreen(), 'primary')
   const empty = el('div', { class: 'empty' }, [
     el('div', { class: 'big', text: 'urletc' }),
     ...(p2pReady && !logView
       ? [
           startWho,
           el('div', { class: 'row empty-start' }, [
-            ...(sharesFirst ? [button([icon(ScreenShare), tr('Share my screen')], () => startScreen(), 'primary')] : []),
+            ...(sharesFirst ? [startShare] : []),
             button([icon(RadioTower), tr('Join with a code')], () => askCode(), sharesFirst ? 'ghost' : 'primary'),
             allTools,
           ]),
@@ -1494,7 +1494,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     setLabel(tilesCollapseBtn, icon(on ? ChevronUp : ChevronDown))
     tilesCollapseBtn.setAttribute('aria-expanded', String(!on))
   }
-  const stageCount = el('span', { class: 'muted small', text: tr('Streams') })
+  const stageCount = el('span', { class: 'muted small stage-count', text: tr('Streams') })
   const tilesHead = el('div', { class: 'tiles-head' }, [stageCount, el('span', { class: 'spacer' }), tilesCollapseBtn])
   const tilesRegion = el('div', { class: 'tiles-region' }, [tilesHead, tiles])
   setTilesCollapsed(false)
@@ -2770,7 +2770,18 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     tr('Expand the stage to fill the window'),
   )
   expandBtn.setAttribute('aria-label', tr('Expand the stage to fill the window'))
-  tilesHead.insertBefore(el('span', { class: 'row tight' }, [...layoutEls.map((x) => x.el), chatBtn, expandBtn]), tilesCollapseBtn)
+  tilesHead.insertBefore(
+    el('span', { class: 'row tight stage-view-ctl' }, [
+      el(
+        'span',
+        { class: 'row tight stage-layouts' },
+        layoutEls.map((x) => x.el),
+      ),
+      chatBtn,
+      expandBtn,
+    ]),
+    tilesCollapseBtn,
+  )
 
   /** A screen share arriving is the one event that re-aims the stage: it pins the source
    *  and expands the stage, but only while nothing is pinned, so a spotlight the user
@@ -2794,6 +2805,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   function updateStageHead(): void {
     const n = stageTiles.filter((t) => t.hasVideo).length
     stageCount.textContent = n ? trp(n, '{n} source', '{n} sources') : tr('Streams')
+    // One picture has nothing to be arranged beside.
+    tilesRegion.classList.toggle('one', n === 1)
     // .on is the visible pressed state; aria-pressed is the same fact for a screen
     // reader, which cannot see a background change and now has no word to read either.
     for (const x of layoutEls) {
@@ -3042,17 +3055,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // Ahead of the others, apart from them and gone in full screen (tokens.css): at the end of the
       // row it was where the hand goes to leave full screen.
       const leave =
-        opts.peerId === null
-          ? // Per-source stop: unpublish() is otherwise only reachable through "stop everything",
-            // so dropping just the screen while sharing cam + screen is impossible.
-            named(
-              button(icon(CircleStop), () => unpublish(opts.stream), 'icon sm tile-leave'),
-              () => tr('Stop sharing {label}', { label: tile.label }),
-            )
-          : named(
-              button(icon(X), () => removeStageTile(tile), 'icon sm tile-leave'),
-              () => tr('Remove {label} from the stage (they keep sending; re-appears if they restart)', { label: tile.label }),
-            )
+        opts.peerId === null && opts.kind === 'screen'
+          ? null // in the bar under it (shareBar)
+          : opts.peerId === null
+            ? // Per-source stop: unpublish() is otherwise only reachable through "stop everything",
+              // so dropping just the screen while sharing cam + screen is impossible.
+              named(
+                button(icon(CircleStop), () => unpublish(opts.stream), 'icon sm tile-leave'),
+                () => tr('Stop sharing {label}', { label: tile.label }),
+              )
+            : named(
+                button(icon(X), () => removeStageTile(tile), 'icon sm tile-leave'),
+                () => tr('Remove {label} from the stage (they keep sending; re-appears if they restart)', { label: tile.label }),
+              )
       const zoomBtn = button(
         '',
         () => {
@@ -3081,9 +3096,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       }
       ctl.append(
         zoomBtn, // before the others, which stay where they are when it goes
-        leave,
+        ...(leave ? [leave] : []),
         named(
-          button(icon(Pin), () => toggleSpot(tile.id), 'icon sm'),
+          button(icon(Pin), () => toggleSpot(tile.id), 'icon sm tile-pin'),
           () => tr('Spotlight {label}', { label: tile.label }),
         ),
       )
@@ -3242,10 +3257,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     max: tr('Maximum quality'),
   }
 
-  /** The control bar under one of your own screens: which surface it is and whether it
-   *  carries sound, sound on or off for the room, what to optimize for, main on this stage,
-   *  add another screen, stop this one. None of it needs the far end to cooperate: the
-   *  sound switch sends silence on the same track, and the mode is a capture setting. */
+  /** The control bar under one of your own screens: which surface it is, stop, sound on or off
+   *  for the room and what to optimize for. What changes or adds a screen is in the stage's
+   *  head. None of it needs the far end to cooperate: the sound switch sends silence on the
+   *  same track, and the mode is a capture setting. */
   function shareBar(tile: StageTile, relabelers: Array<() => void>): HTMLElement {
     const stream = tile.stream
     const video = () => stream.getVideoTracks()[0] // another one once the screen was changed
@@ -3356,24 +3371,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         : ''
     }, 2000)
 
-    // "Large here": it changes this screen's own stage only, which "Main" did not say.
-    const main = button(tr('Large here'), () => toggleSpot(tile.id), 'ghost small share-main')
-    const syncMain = () => {
-      if (!stageTiles.includes(tile)) return void stageSubs.delete(syncMain)
-      const on = spotId === tile.id
-      setLabel(main, on ? [tr('Large here'), icon(Check)] : tr('Large here'))
-      main.classList.toggle('on', on)
-      main.setAttribute('aria-pressed', String(on))
-      main.title = on
-        ? tr('{label} is shown large on your screen only. Press to show all sources alike.', { label: tile.label })
-        : tr('Show {label} large on your screen only. Viewers arrange their own.', { label: tile.label })
-    }
-    stageSubs.add(syncMain)
-    relabelers.push(syncMain)
-
-    const change = button(tr('Change screen'), () => void changeScreen(stream), 'ghost small share-change', CHANGE_TITLE)
-    if (madeByTool.has(stream)) change.classList.add('hidden')
-    const add = button(tr('Add screen'), () => void startMedia('screen'), 'ghost small share-add', tr('Share another screen, window or tab alongside this one'))
     const stop = button(tr('Stop'), () => unpublish(stream), 'ghost small share-stop')
     relabelers.push(() => {
       stop.title = tr('Stop sharing {label}', { label: tile.label })
@@ -3394,16 +3391,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     syncHands()
     return el('div', { class: 'tile-bar', role: 'group', 'aria-label': tr('Screen share controls') }, [
       name,
+      stop,
       hands,
       takeBack,
       sound,
       el('label', { class: 'share-mode-label small muted' }, [el('span', { text: tr('Optimize for') }), mode]),
       rate,
-      el('span', { class: 'spacer' }),
-      main,
-      change,
-      add,
-      stop,
     ])
   }
 
@@ -4570,9 +4563,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     else if (live.length > 1) openStopMenu(anchor ?? screenBtn)
     else shareScreen()
   }
-  function openStopMenu(anchor: HTMLElement): void {
-    const live = localScreens()
-    const menu = el('div', { class: 'menu stop-menu', role: 'menu', 'aria-label': tr('Stop sharing') })
+  /** A list of the screens shared, to do something to one of them, and `more` after a line. */
+  function screenMenu(
+    anchor: HTMLElement,
+    name: string,
+    live: MediaStream[],
+    entry: (st: MediaStream, tile?: StageTile) => { text: string; title: string; act: () => void },
+    more?: { text: string; act: () => void },
+  ): void {
+    const menu = el('div', { class: 'menu stop-menu', role: 'menu', 'aria-label': name })
     const close = () => {
       menu.remove()
       anchor.setAttribute('aria-expanded', 'false')
@@ -4580,7 +4579,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       document.removeEventListener('keydown', onKey, true)
     }
     const outside = (e: Event) => {
-      if (!menu.contains(e.target as Node) && e.target !== anchor) close()
+      if (!menu.contains(e.target as Node) && !anchor.contains(e.target as Node)) close()
     }
     // A menu's keys: arrows and Home/End move between the entries, Escape closes it onto its
     // button, and Tab leaves it from that button.
@@ -4597,28 +4596,42 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         anchor.focus()
       }
     }
-    // Each entry names the surface and whether it carries sound, the two things that tell a
-    // game table from a music tab, so the wrong one is not ended mid-session.
     const item = (label: string, act: () => void, title?: string) => {
       const b = button(label, () => (close(), act()), 'ghost menu-item', title)
       b.setAttribute('role', 'menuitem')
       return b
     }
     for (const st of live) {
-      const tile = stageTiles.find((t) => t.peerId === null && t.stream === st)
-      const label = tile?.label ?? tr('screen')
-      menu.append(item(tr('Stop {name}', { name: shareName(tile ? sourceOrdinal(tile) : 0, st) }), () => unpublish(st), tr('Stop sharing {label}', { label })))
+      const x = entry(
+        st,
+        stageTiles.find((t) => t.peerId === null && t.stream === st),
+      )
+      menu.append(item(x.text, x.act, x.title))
     }
-    menu.append(
-      el('hr', { class: 'menu-sep' }),
-      item(tr('Stop all screens'), () => live.forEach(unpublish)),
-    )
+    if (more) menu.append(el('hr', { class: 'menu-sep' }), item(more.text, more.act))
     document.body.append(menu)
     placeMenu(menu, anchor.getBoundingClientRect())
     anchor.setAttribute('aria-expanded', 'true')
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('keydown', onKey, true)
     ;(menu.querySelector('button') as HTMLElement | null)?.focus()
+  }
+  // Each entry names the surface and whether it carries sound, the two things that tell a
+  // game table from a music tab, so the wrong one is not ended mid-session.
+  const nameInMenu = (st: MediaStream, tile?: StageTile) => shareName(tile ? sourceOrdinal(tile) : 0, st)
+  function openStopMenu(anchor: HTMLElement): void {
+    const live = localScreens()
+    screenMenu(
+      anchor,
+      tr('Stop sharing'),
+      live,
+      (st, tile) => ({
+        text: tr('Stop {name}', { name: nameInMenu(st, tile) }),
+        title: tr('Stop sharing {label}', { label: tile?.label ?? tr('screen') }),
+        act: () => unpublish(st),
+      }),
+      { text: tr('Stop all screens'), act: () => live.forEach(unpublish) },
+    )
   }
   // The same label on the bar and in Tools, icon included: the share icon to start, the
   // crossed one while pressing it stops something. The text sits in its own span so a narrow
@@ -4639,16 +4652,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   const screenBtn = button(screenLabel(), () => toggleScreen(screenBtn), 'ghost tool-pin screen-share', screenTitle())
   screenBtn.dataset.tool = SCREEN_ENTRY
-  // Beside it while one screen is live, as most people share one at a time. Of several each has its own in
-  // the bar under it.
-  const screenChangeBtn = button(
-    [icon(Replace), el('span', { class: 'lbl', text: tr('Change screen') })],
-    () => (direct?.shows()?.has('screen') ? direct.changeScreen() : void changeScreen(localScreens()[0])),
-    'ghost screen-change hidden',
+  // In the stage's head: another screen in the place of one, and another beside it.
+  const changeable = () => localScreens().filter((st) => !madeByTool.has(st))
+  const stageChangeBtn = button(
+    tr('Change screen'),
+    () => {
+      const live = changeable()
+      if (live.length < 2) return void (live[0] && void changeScreen(live[0]))
+      screenMenu(stageChangeBtn, tr('Change screen'), live, (st, tile) => ({ text: nameInMenu(st, tile), title: CHANGE_TITLE, act: () => void changeScreen(st) }))
+    },
+    'ghost small stage-change',
     CHANGE_TITLE,
   )
-  const stageAddBtn = button(tr('Add screen'), () => void startMedia('screen'), 'ghost small stage-add hidden', tr('Share another screen, window or tab alongside the current one'))
-  tilesHead.insertBefore(stageAddBtn, tilesHead.querySelector('.row.tight'))
+  const stageAddBtn = button(tr('Add screen'), () => void startMedia('screen'), 'ghost small stage-add', tr('Share another screen, window or tab alongside the current one'))
+  const stageShare = el('span', { class: 'row tight stage-share hidden' }, [stageChangeBtn, stageAddBtn])
+  tilesHead.prepend(stageShare)
+  // A screen shown in a private call is on no stage here, so its button is beside the one that stops it.
+  const callChangeBtn = button([icon(Replace), el('span', { class: 'lbl', text: tr('Change screen') })], () => direct?.changeScreen(), 'ghost screen-change hidden', CHANGE_TITLE)
   function syncScreenBtn(): void {
     const on = localScreens().length > 0
     const pressed = on || !!direct?.shows()?.has('screen')
@@ -4662,11 +4682,19 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     }
     screenBtn.setAttribute('aria-pressed', String(pressed))
     screenBtn.classList.toggle('on', pressed)
-    const one = localScreens().length + (direct?.shows()?.has('screen') ? 1 : 0) === 1 && !madeByTool.has(localScreens()[0])
-    screenChangeBtn.classList.toggle('hidden', !one || !screenBtn.isConnected)
-    stageAddBtn.classList.toggle('hidden', !on || !screenCapture || !!stageView)
-    if (screenBtn.isConnected && screenChangeBtn.parentElement !== screenBtn.parentElement) screenBtn.after(screenChangeBtn)
-    if (!screenBtn.isConnected) screenChangeBtn.remove()
+    startShare.classList.toggle('hidden', pressed)
+    stageShare.classList.toggle('hidden', !on || !screenCapture || !!stageView)
+    const several = changeable().length > 1
+    stageChangeBtn.classList.toggle('hidden', !changeable().length)
+    if (several) stageChangeBtn.setAttribute('aria-haspopup', 'menu')
+    else {
+      stageChangeBtn.removeAttribute('aria-haspopup')
+      stageChangeBtn.removeAttribute('aria-expanded')
+    }
+    setLabel(stageChangeBtn, several ? [tr('Change screen'), icon(ChevronDown)] : tr('Change screen'))
+    callChangeBtn.classList.toggle('hidden', on || !direct?.shows()?.has('screen'))
+    if (screenBtn.isConnected && callChangeBtn.parentElement !== screenBtn.parentElement) screenBtn.after(callChangeBtn)
+    if (!screenBtn.isConnected) callChangeBtn.remove()
   }
 
   // Connect as a launcher entry, for the same reason: it opens a dialog rather than a card,

@@ -150,6 +150,18 @@ let policyFixed = false
 // and that restart gathers from the new list; a younger one goes out with what it gathered.
 const EXTMAP = /^a=extmap:(\d+)\S* (\S+).*\r?\n/gm
 const openConnections = new Set<RTCPeerConnection>()
+let still: MediaStreamTrack | null = null
+/** One for all connections: without a stream it shows nowhere on the other side. */
+function stillPicture(): MediaStreamTrack | null {
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 2
+    canvas.getContext('2d') // Firefox captures no canvas without one
+    return (still ??= canvas.captureStream(0).getVideoTracks()[0])
+  } catch {
+    return null
+  }
+}
 let trackedPc: typeof RTCPeerConnection | undefined
 /** Built on first use: a browser with WebRTC disabled has no RTCPeerConnection to extend,
  *  and must still load this module and fail where a room is joined, as before. */
@@ -266,10 +278,25 @@ function trackedPeerConnection(): typeof RTCPeerConnection | undefined {
       if (description.type === 'offer') sdp = sdp.replace(EXTMAP, (line, id: string, uri: string) => ((this.extensions.get(id) ?? uri) === uri ? line : ''))
       const known = this.sounds()
       await this.whole(super.setRemoteDescription({ type: description.type, sdp: opusLines(sdp, (params, mid) => sendAs(params, known.includes(mid))) }))
+      if (description.type === 'offer') await this.keepOpen()
       // A sound this side has not offered yet goes out in a section of the other side's offer, and
       // which one shows only once that is set. One answer can then settle everything, and leave the
       // sound of a share going out as speech: an offer of this side's own puts it right.
       if (description.type === 'offer' && this.sounds().some((mid) => !known.includes(mid))) void this.offerOnceSettled()
+    }
+    // A viewer keeps its own direction of a picture's section open, with a picture that never changes in it
+    // and so sends nothing. Closed, the section goes idle when the share ends. Once every section with a
+    // picture is idle, a browser that sends none (Chromium 149, 159 and 161, Firefox) no longer answers what
+    // comes in the next one: no report of what arrived, no request for what was lost. Chromium's sender
+    // takes that for a dead link, lowers its estimate by a fifth each second down to 30 kbit/s and stays
+    // there. The first share on a connection was sharp and the next one a thumbnail, until one of the two
+    // loaded its page again. For Chromium an open direction is enough, Firefox needs the picture.
+    private async keepOpen(): Promise<void> {
+      for (const t of this.getTransceivers()) {
+        if (t.receiver.track.kind !== 'video' || t.direction !== 'recvonly' || t.currentDirection !== null) continue
+        t.direction = 'sendrecv'
+        await t.sender.replaceTrack(stillPicture()).catch(() => {})
+      }
     }
     private async offerOnceSettled(): Promise<void> {
       while (this.signalingState !== 'stable') {

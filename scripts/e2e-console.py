@@ -8749,6 +8749,39 @@ with sync_playwright() as p:
     thctx_a.close()
     thctx_b.close()
 
+    # --- the second share on a connection ---
+    # A viewer that sent nothing itself stopped answering once a first share had ended, and the sender
+    # then took the link for dead. It answers a dozen times a second, or once.
+    AGAIN = 'x' + os.urandom(3).hex()
+    ag_ctx = [browser.new_context(viewport={'width': 900, 'height': 800}) for _ in range(2)]
+    ag = []
+    for _c in ag_ctx:
+        _c.add_init_script(FAKE_SCREEN + COVER_OFF + '''
+          window.__pcs = []
+          window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); window.__pcs.push(this) } }''')
+        ag.append(_c.new_page())
+        ag[-1].goto(f'{BASE}/#/join/{AGAIN}')
+        ag[-1].wait_for_selector('.composer', timeout=30000)
+    check('second share: the two contexts reach each other', bool(poll(lambda: all('connected' in (q.locator('.topbar .badge').inner_text() or '') for q in ag), 150)))
+    ag_answers = lambda: ag[0].evaluate("""async () => { let n = 0
+      for (const c of window.__pcs) if (c.connectionState === 'connected') (await c.getStats()).forEach((r) => { if (r.type === 'transport') n += r.packetsReceived })
+      return n }""")
+    ag_rates, ag_tiles = [], []
+    for _n in range(3):
+        ag[0].locator('.topbar button.screen-share').click()
+        ag_tiles.append(bool(poll(lambda: ag[1].locator('.stage-tile.kind-screen').count() == 1, 20)))
+        ag[0].wait_for_timeout(2000)
+        ag_was = ag_answers()
+        ag[0].wait_for_timeout(4000)
+        ag_rates.append((ag_answers() - ag_was) / 4)
+        ag[0].locator('.topbar button.screen-share').click()
+        ag_tiles.append(bool(poll(lambda: ag[1].locator('.stage-tile').count() == 0, 20)))
+    ag_live = ag[0].evaluate("window.__pcs.filter((c) => c.connectionState === 'connected').map((c) => c.getTransceivers().filter((t) => t.receiver.track.kind === 'video').length)")
+    check('second share: each arrives and goes, on the connection there was', all(ag_tiles) and max(ag_live) == 3, str((ag_tiles, ag_live)))
+    check('second share: the viewer goes on answering', all(x > 5 for x in ag_rates), str(ag_rates))
+    for _c in ag_ctx:
+        _c.close()
+
     # --- two devices start a source at the same moment, over a slow link ---
     # Each offers its own before the other's arrives, and one of the two has to take its offer
     # back. Everything sent between them is held for as long as that takes to happen every time.

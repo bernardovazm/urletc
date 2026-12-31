@@ -2497,6 +2497,15 @@ tool, game or history. There is one message box and one feed, for whoever is con
     takes half a minute to grow back, so it is told to keep its size until then.
   - Capture asks for 60 frames up front: `applyConstraints` cannot raise it on a share with sound.
     A game in exclusive fullscreen may hand Windows no picture at all; borderless works.
+  - A viewer keeps its own direction of a picture's section open, with a 2x2 picture in it that never
+    changes and sends nothing (`keepOpen` in `session.ts`). Otherwise the section is idle once the share
+    ends, and a browser that sends no picture itself answers about once a second in the next share on that
+    connection instead of 11 to 20 times. Chromium's sender then lowers its estimate from 5 Mb/s to
+    30 kbit/s within half a minute and does not raise it again, which is a picture 320 wide until one side
+    loads its page anew. Measured 2026-12-31 with Chromium 159 and Firefox as sender and viewer in turn.
+    Closing the idle section (`transceiver.stop()`) helps too, but a pair with Firefox then broke when
+    both started at once; sending the next share in the same section left Chromium with a track that
+    stays muted after an offer taken back. The viewer's page has to be on this version, the sender's not.
 - **Covered video:** a room link shown on a stream lets anyone watching join and share onto the
   stage being broadcast, so video from a device that is neither one of your paired devices
   nor verified by safety number arrives blurred and muted, with its name and a Show button

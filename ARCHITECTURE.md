@@ -908,6 +908,18 @@ file of the device. `watch-core.ts` has the links, the messages and the offers, 
   stay words. So do the ones that only change the emote beside them. With reduced motion asked for, the
   still pictures are shown. The services learn the channel and the viewer's address, and a switch in
   Settings (`chat-emotes`) keeps them out. Kick's chat is its own page, where nothing can be added.
+- **Emotes in messages**, of a room and private ones (`src/shell/emotes.ts`): a message goes out and is
+  kept as text, and each page draws the names it knows, so one that has this off, or an older one, shows
+  the word. About 190 usual names of Twitch, 7TV, BetterTTV and FrankerFaceZ are written out in
+  `emote-names.ts`, so only the pictures of those used are asked for. A sender cannot say where a picture
+  is: that would have every reader's browser call an address of the sender's choice. What the services
+  list for everybody would not do as it is: 7TV's wore red hats in December 2026, and among the most used
+  are ordinary words and crude ones. Emotes of a Twitch channel whose chat is open on the page are known
+  too. A name that is also a word of a language takes a colon on each side (`:Clap:`), which for a
+  channel's is every name without a capital inside it. The word stays in the message, unseen, for copying
+  and for screen readers, and a picture that does not load gives way to it. A message has at most 50, since
+  hundreds of moving ones slow every page of the room. A colon and two letters in the message box list the
+  names that begin with them, over the box; Enter takes one, and Escape puts the list away.
 - **The frames** need `credentialless` in a page isolated as this one is (10), which also gives them
   no cookies of the site: no account, no history. Firefox has no such frames and shows a link to the
   video in their place. `Referrer-Policy: no-referrer` holds for the page, while the frame sends

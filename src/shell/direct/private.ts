@@ -8,6 +8,7 @@ import { locale, t, tp } from '../../core/i18n'
 import { noteUse } from '../../core/report'
 import type { DirectSignal, FileOffer, ReceivedFile } from '../../p2p/session'
 import { icon } from '../icons'
+import { drawEmotes } from '../emotes'
 import { linked } from '../links'
 import { previewsFor } from '../previews'
 import { button, el, setLabel, toast, waitingText } from '../ui'
@@ -234,7 +235,9 @@ export async function mountPrivate(host: DirectHost, before: Who[]): Promise<Dir
     const out: (Node | string)[] = [line]
     if (!n.mine && who.twin(key)) out.push(el('div', { class: 'small direct-twin', text: TWIN() }))
     if (n.size === undefined) {
-      out.push(el('div', { class: 'bubble' }, linked(n.text)))
+      const bubble = el('div', { class: 'bubble' }, linked(n.text))
+      void drawEmotes(bubble, (draw) => host.keepEnd(draw))
+      out.push(bubble)
       if (host.previews()) out.push(...previewsFor(n.text, (make) => (n.mine ? make() : host.picture(key, nameOf(key), make))))
     } else {
       const f = opened.get(n.id)

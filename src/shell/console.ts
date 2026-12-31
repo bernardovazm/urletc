@@ -162,6 +162,7 @@ import { openMic, warmMic, type MicLine, type MicOptions } from './mic'
 import { micFill, micLevel } from './mic-level'
 import { micSettings } from './mic-settings'
 import { zoomable } from './zoom'
+import { drawEmotes, emoteList } from './emotes'
 import { icon, namedIcon, type IconNode } from './icons'
 
 type Tier = 'personal' | 'nearby' | 'code' | 'presence'
@@ -2035,6 +2036,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const sayingOf = (node: HTMLElement, m: Pick<ChatMessage, 'text' | 'by'>, who: string, when?: Node, cover?: (make: () => HTMLElement) => HTMLElement): HTMLElement[] => {
     const head = [el('span', { class: 'said-by', text: who }), ...(when ? [when] : [])]
     const bubble = el('div', { class: 'bubble' }, linked(m.text))
+    if (!m.by) void drawEmotes(bubble, keepBottom)
     if (!m.by) return [el('div', { class: 'who' }, head), bubble, ...(cover ? previewsFor(m.text, cover) : [])]
     cardTexts.set(node, () => m.text)
     const first = el('span', { class: 'ai-first' })
@@ -5512,6 +5514,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   // The list opens as soon as "/" is typed and narrows with each letter.
   ta.addEventListener('input', () => {
+    emotes.typed()
     autosize()
     syncSend()
     boxHolds()
@@ -5522,7 +5525,13 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     } else if (typedLauncher) closeLauncher()
   })
   ta.addEventListener('blur', () => setTimeout(() => typedLauncher && !launcher?.contains(document.activeElement) && document.hasFocus() && closeLauncher()))
+  const emotes = emoteList(
+    ta,
+    () => composer.getBoundingClientRect(),
+    () => aiOpen && !writeFor().length,
+  )
   ta.addEventListener('keydown', (e) => {
+    if (emotes.key(e)) return
     if (e.key === 'ArrowDown' && typedLauncher) {
       e.preventDefault()
       launcher?.querySelector<HTMLElement>('.tool-open')?.focus()

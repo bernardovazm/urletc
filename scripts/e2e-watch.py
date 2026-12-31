@@ -85,7 +85,7 @@ def person(browser, name, init='', new=False, **kind):
                 'betterttv.net/3/cached/users/twitch/1': {'channelEmotes': [{'id': 'gone', 'code': 'Lost', 'animated': False}], 'sharedEmotes': []},
                 'frankerfacez.com/v1/set/global': {'default_sets': [3], 'sets': {'3': {'emoticons': [{'id': 9, 'name': 'YooHoo', 'urls': {'1': 'x', '2': 'x'}}]}}},
                 '7tv.io/v3/emote-sets/global': seven(('01A', 'RainTime', 256), ('01L', 'Lewd', 1 << 16)),
-                '7tv.io/v3/users/twitch/1': {'emote_set': seven(('01B', 'YooHoo', 0))}}
+                '7tv.io/v3/users/twitch/1': {'emote_set': seven(('01B', 'YooHoo', 0), ('01N', 'No', 0))}}
         hit = next((v for k, v in said.items() if u.endswith(k)), None)
         r.fulfill(status=200 if hit else 404, headers={'access-control-allow-origin': '*'}, json=hit or {'message': 'user not found'})
     ctx.route(re.compile(r'^https://([\w-]+\.)?(7tv\.(io|app)|betterttv\.net|frankerfacez\.com)/'), emotes)
@@ -416,6 +416,74 @@ def offers(browser):
     check('one that ended before its card was ready leaves no card, and the cursor where it was', bool(opening) and fay.locator('details.card[data-tool="watch"]').count() == 0 and fay.evaluate("document.activeElement?.matches('.composer textarea')"), str((bool(opening), fay.locator('details.card[data-tool="watch"]').count())))
 
 
+def emotes(browser):
+    """Emotes in the messages of a room, and the list that finds them."""
+    me, ana = two(browser, 'delete HTMLIFrameElement.prototype.credentialless')
+    ana.context.route('**/emote/556604/**', lambda r: r.fulfill(status=404))
+    box = me.locator('.composer textarea')
+    write = lambda text: (box.fill(text), box.press('Enter'))
+    said = lambda pg, text: pg.locator('.msg .bubble').filter(has_text=text).last
+    pics = lambda at: at.locator('.emote img').evaluate_all('(all) => all.map((i) => [i.title, new URL(i.src).host + new URL(i.src).pathname, i.naturalWidth])')
+    first = 'well played KEKW KEKW, Clap :Clap: https://example.com/KEKW catJAM'
+    write(first)
+    want = [['KEKW', 'cdn.frankerfacez.com/emote/381875/1', 1], ['Clap', 'cdn.7tv.app/emote/01F6NE9AER000CKKT9BSDYGT0J/1x.webp', 1], ['catJAM', 'cdn.7tv.app/emote/01F6MQ33FG000FFJ97ZB8MWV52/1x.webp', 1]]
+    for pg, whose in ((me, 'their writer'), (ana, 'the others')):
+        check(f'the emotes in a message are pictures for {whose}, and words beside a comma, in an address or of a language stay', poll(lambda: said(pg, 'well played').count() and pics(said(pg, 'well played')) == want, 20, pg),
+              str(said(pg, 'well played').count() and pics(said(pg, 'well played'))))
+    at = said(ana, 'well played')
+    check('copied or read out the message is what was written', at.text_content() == first and at.evaluate('(b) => { const r = document.createRange(), s = getSelection(); r.selectNodeContents(b); s.removeAllRanges(); s.addRange(r); return s.toString() }') == first, at.text_content())
+    check('no list is asked for, only the pictures', ana.asked and all('//cdn.' in u for u in ana.asked), str(ana.asked))
+    write('gone PogO here')
+    check('one whose picture is gone is its word', poll(lambda: said(ana, 'gone').count() and said(ana, 'gone').locator('img').count() == 0, 15, ana) and said(ana, 'gone').inner_text() == 'gone PogO here', said(ana, 'gone').inner_text())
+    write('many ' + 'KEKW ' * 60)
+    check('a message has at most fifty', poll(lambda: said(ana, 'many').count() and said(ana, 'many').locator('img').count() == 50, 15, ana) and said(ana, 'many').text_content().count('KEKW') == 60, str(said(ana, 'many').locator('img').count()))
+
+    # --- the list ---
+    found = me.locator('.emote-list [role=option]')
+    names = lambda: found.evaluate_all('(all) => all.map((x) => x.dataset.name)')
+    typed = lambda text: (box.fill(''), box.press_sequentially(text))
+    count = me.locator('.msg').count()
+    typed('so :sad')
+    check('a colon and the start of a name list the emotes with it', poll(lambda: names()[:1] == ['Sadge'] and 'peepoSad' in names(), 5, me), str(names()))
+    lb = me.locator('.emote-list').bounding_box()
+    check('over the message box', lb['y'] > 0 and lb['y'] + lb['height'] <= me.locator('.composer').bounding_box()['y'], str(lb))
+    box.press('ArrowDown')
+    second = names()[1]
+    check('the keyboard goes through them, and a screen reader is told', found.nth(1).get_attribute('aria-selected') == 'true' and box.get_attribute('aria-activedescendant') == found.nth(1).get_attribute('id'))
+    box.press('Enter')
+    check('Enter takes the one marked and sends nothing', box.input_value() == f'so {second} ' and found.count() == 0 and me.locator('.msg').count() == count, repr(box.input_value()))
+    box.press_sequentially('and :clap')
+    found.filter(has_text='Clap').first.click()
+    check('a press too, with its colons where a language has the word', box.input_value().endswith(' and peepoClap ') or box.input_value().endswith(' and :Clap: '), repr(box.input_value()))
+    typed(':cla')
+    box.press('Escape')
+    box.press('Enter')
+    check('put away with Escape, Enter sends what was typed', poll(lambda: said(me, ':cla').count() == 1, 5, me) and box.input_value() == '', repr(box.input_value()))
+    for text in ('at 10:30', ':D', ':PP', 'https://ex', 'a:sad'):
+        typed(text)
+        check(f'{text!r} asks for none', found.count() == 0, str(names()))
+
+    # --- those of a channel, and the switch ---
+    box.fill('')
+    write('before YooHoo')
+    start(me, 'https://www.twitch.tv/some_channel')
+    poll(lambda: len(me.chats) == 1 and any(x.startswith('JOIN') for x in me.chats[0].said), 10, me)
+    me.chats[0].send('@id=m1;display-name=Zoe; :zoe!zoe@zoe.tmi.twitch.tv PRIVMSG #some_channel :hello YooHoo\r\n')
+    poll(lambda: me.locator('.watch-chat-lines .emote img').count() == 1, 10, me)
+    write('after YooHoo No :No: Lewd')
+    check('the emotes of a channel whose chat is open are known too, a word of a language with its colons', poll(lambda: [x[0] for x in pics(said(me, 'after'))] == ['YooHoo', 'No'], 10, me) and said(me, 'before').locator('img').count() == 0,
+          str(pics(said(me, 'after'))))
+    act(me, 'Stop it for everyone').click()
+    write('later YooHoo')
+    check('and not once it is closed', poll(lambda: said(me, 'later').count() == 1, 5, me) and said(me, 'later').locator('img').count() == 0)
+    me.evaluate("window.dispatchEvent(new CustomEvent('wt:chat-emotes', { detail: false }))")
+    check('switched off, all are words again', me.locator('.msg img').count() == 0 and said(me, 'well played').inner_text() == first, said(me, 'well played').inner_text())
+    typed(':sad')
+    check('and none is offered', found.count() == 0)
+    me.evaluate("window.dispatchEvent(new CustomEvent('wt:chat-emotes', { detail: true }))")
+    check('and on again', poll(lambda: pics(said(me, 'well played')) == want, 5, me))
+
+
 def chat(browser):
     """The chat of a live channel on Twitch, whose server is a stand-in."""
     me, ana = two(browser, 'delete HTMLIFrameElement.prototype.credentialless')
@@ -578,7 +646,7 @@ def back(browser):
     check('nobody of another room is shown it', tiles(me).count() == 0, str(refs(me)))
 
 
-PARTS = {'step': step, 'several': several, 'steer': steer, 'rest': rest, 'offers': offers, 'chat': chat, 'fit': fit, 'back': back}
+PARTS = {'step': step, 'several': several, 'steer': steer, 'rest': rest, 'offers': offers, 'chat': chat, 'emotes': emotes, 'fit': fit, 'back': back}
 with sync_playwright() as p:
     for part in sys.argv[1:] or PARTS:
         # Each has a browser of its own, so that any of them can run alone.

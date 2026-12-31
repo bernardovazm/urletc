@@ -20,6 +20,7 @@ awake. The relays the letters are left on are fakes.
 import base64
 import os
 import random
+import re
 import signal
 import subprocess
 import sys
@@ -147,6 +148,7 @@ def person(browser, name, init='', path=None, nearby=False, **kind):
     ctx = browser.new_context(**{'viewport': {'width': 1280, 'height': 860}, 'locale': 'en-US', 'permissions': ['clipboard-read', 'clipboard-write'], **kind})
     ctx.add_init_script(f'(() => {{{PCS}{init}}})()')
     relays.attach(ctx, name)
+    ctx.route(re.compile(r'^https://cdn\.frankerfacez\.com/'), lambda r: r.fulfill(status=200, content_type='image/png', body=DOT))
     return enter(ctx, name, path, nearby)
 
 
@@ -280,6 +282,8 @@ def messages(browser):
     look_away(ana, False)
     check('looked at, it is read', poll(lambda: ana.locator('.unread').count() == 0, 5, ana))
     check('nobody was disconnected there by its coming', apart(ana) == [] and not bar(ana).is_visible())
+    write(me, 'psst KEKW')
+    check('an emote in one is a picture', poll(lambda: cards(ana, 'psst').locator('.bubble .emote img').count() == 1, 20, ana) and cards(ana, 'psst').locator('.bubble').text_content() == 'psst KEKW')
     write(ana, 'secret-two')
     ask = ana.locator('.to-ask')
     check('what may be the answer is not sent to everyone without a question', poll(ask.is_visible, 5, ana) and 'private, with moss' in ask.inner_text() and box(ana).input_value() == 'secret-two', bar(ana).inner_text())

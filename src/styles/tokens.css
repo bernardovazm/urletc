@@ -1654,18 +1654,28 @@ iframe.watch-chat {
 .watch-chat-lines b[style] {
   color: oklch(from var(--name) var(--name-light) min(c, 0.17) h);
 }
-.watch-chat-lines .emote {
+.emote {
   position: relative;
 }
-.watch-chat-lines img {
+.emote > img {
   height: 28px;
   max-width: 100%;
   margin: -4px 0;
   object-fit: contain;
   vertical-align: middle;
 }
+/* The word a picture stands for, which copying the message or a screen reader takes. */
+.emote-name {
+  display: inline-block;
+  width: 1px; /* copying passes over one with none */
+  height: 1em;
+  margin-inline-end: -1px;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: middle;
+}
 /* One that belongs on top of the emote before it. */
-.watch-chat-lines .emote > img + img {
+.emote > .over {
   position: absolute;
   top: 50%;
   left: 50%;
@@ -3546,6 +3556,26 @@ pre {
   min-width: 200px;
   max-height: 60vh;
   overflow: auto;
+}
+.menu.emote-list {
+  position: fixed;
+}
+.emote-list > div {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  height: 36px;
+  padding: 0 0.5rem;
+  cursor: pointer;
+}
+.emote-list > div[aria-selected='true'] {
+  background: var(--border-strong);
+}
+.emote-list img {
+  flex: none;
+  width: 44px;
+  height: 28px;
+  object-fit: contain;
 }
 .menu button {
   width: 100%;

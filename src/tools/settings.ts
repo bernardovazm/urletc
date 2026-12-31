@@ -410,7 +410,11 @@ const tool: ToolModule = {
         ]),
         el('label', { class: 'row small' }, [
           ceChk,
-          el('span', { text: t('Show emotes of 7TV, BetterTTV and FrankerFaceZ in the chat of a Twitch channel. Those sites then see which channel it is.') }),
+          el('span', {
+            text: t(
+              'Show emotes of Twitch, 7TV, BetterTTV and FrankerFaceZ in messages and in the chat of a Twitch channel. The pictures come from those sites, which then see which channel it is. Type : and two letters to find one.',
+            ),
+          }),
         ]),
         el('label', { class: 'row small' }, [cpChk, el('span', { text: t('Hide the first picture of anyone new until I press Show.') })]),
         el('label', { class: 'row small' }, [

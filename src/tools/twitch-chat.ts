@@ -3,13 +3,12 @@
 
 import { t } from '../core/i18n'
 import { getItem } from '../core/store'
-import { linked } from '../shell/links'
 import { button, el, waitingText } from '../shell/ui'
+import { inLine, ofChannels, picture, sourceOf, twitchSource, type Piece } from './emote-pictures'
 import { heardOf, partsOf, withAdded, type Added, type Heard } from './twitch-chat-core'
 import { addedEmotes } from './twitch-emotes'
 
 const SERVER = 'wss://irc-ws.chat.twitch.tv:443'
-const PICTURES = 'https://static-cdn.jtvnw.net/emoticons/v2'
 const KEEP = 150 // lines, on the screen and waiting
 const DRAW_MS = 250 // a busy channel writes dozens a second
 const AGAIN_MS = [2_000, 5_000, 15_000, 60_000]
@@ -19,42 +18,21 @@ const NEAR_END = 24
 
 type Line = Extract<Heard, { t: 'says' }>
 
-const isCalm = matchMedia('(prefers-reduced-motion: reduce)')
-
-function picture(name: string, [src, twice]: [string, string?], ofTwitch = false): HTMLElement {
-  const img = el('img', {
-    ...(ofTwitch ? { crossorigin: 'anonymous' } : {}), // BetterTTV's server does not say who may read its pictures
-    referrerpolicy: 'no-referrer',
-    decoding: 'async',
-    alt: name,
-    title: name,
-    ...(twice ? { srcset: `${src} 1x, ${twice} 2x` } : {}),
-    src,
-  })
-  img.addEventListener('error', () => img.replaceWith(name))
-  return img
-}
-function emote(id: string, name: string): HTMLElement {
-  const src = (size: string) => `${PICTURES}/${id}/${isCalm.matches ? 'static' : 'default'}/dark/${size}`
-  return picture(name, [src('1.0'), src('2.0')], true)
-}
-
-type Part = string | Added | { id: string; name: string }
 function lineOf(x: Line, added: Map<string, Added>): HTMLElement {
   const who = el('b', { text: x.name })
   if (x.color) who.style.setProperty('--name', x.color)
-  const said: (Node | string)[] = []
-  let last: HTMLElement | null = null // the emote just before, for one that lies over it
-  for (const p of partsOf(x.text, x.emotes).flatMap((p): Part[] => (typeof p === 'string' ? withAdded(p, added) : [p]))) {
-    if (typeof p === 'string') {
-      if (p.trim()) last = null
-      said.push(...linked(p))
-      continue
-    }
-    const img = 'id' in p ? emote(p.id, p.name) : picture(p.name, (isCalm.matches && p.still) || p.src)
-    if (last && 'over' in p) last.append(img)
-    else said.push((last = el('span', { class: 'emote' }, [img])))
+  const shown = (name: string, src: [string, string?], more?: { [k: string]: string }) => {
+    const img = picture(name, src, more)
+    img.addEventListener('error', () => img.replaceWith(name))
+    return [img]
   }
+  const said = inLine(
+    partsOf(x.text, x.emotes).flatMap((p): Piece[] =>
+      typeof p === 'string'
+        ? withAdded(p, added).map((q) => (typeof q === 'string' ? q : { nodes: shown(q.name, sourceOf(q), { class: q.over ? 'over' : '' }), over: q.over }))
+        : [{ nodes: shown(p.name, twitchSource(p.id), { crossorigin: 'anonymous' }) }],
+    ),
+  )
   return el('p', { 'data-id': x.id, 'data-user': x.user }, [el('bdi', {}, [who]), x.action ? ' ' : ': ', el('bdi', {}, said)])
 }
 
@@ -89,13 +67,19 @@ export function twitchChat(channel: string): { node: HTMLElement; close(): void 
     }
     if (!held) down()
   }
+  // In the messages of the room too, while this chat is here.
+  const know = (all: Map<string, Added>) => {
+    ofChannels.delete(added)
+    added = all
+    if (all.size) ofChannels.add(all)
+  }
   let asked: object | null = null
   const add = () => {
     if (!isAdding || !room || asked) return
     const mine = (asked = {})
     addedEmotes(room, (all, fresh) => {
       if (closed || asked !== mine) return
-      added = all
+      know(all)
       redraw(new Set(fresh.map((x) => x.name)))
     })
   }
@@ -104,7 +88,7 @@ export function twitchChat(channel: string): { node: HTMLElement; close(): void 
     if (on) return add()
     asked = null
     if (added.size) {
-      added = new Map()
+      know(new Map())
       redraw()
     }
   }
@@ -215,6 +199,7 @@ export function twitchChat(channel: string): { node: HTMLElement; close(): void 
     node,
     close() {
       closed = true
+      ofChannels.delete(added)
       clearTimeout(again)
       clearTimeout(quiet)
       clearTimeout(drawing)

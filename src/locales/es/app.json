@@ -171,7 +171,7 @@
   "Open what others start in Watch together by itself. Each browser loads it from YouTube, Twitch or Kick.": "Abrir solo lo que otros empiezan en \"Ver juntos\". Cada navegador lo carga de YouTube, Twitch o Kick.",
   "the whole page": "toda la página",
   "Width of the messages:": "Ancho de los mensajes:",
-  "Show emotes of 7TV, BetterTTV and FrankerFaceZ in the chat of a Twitch channel. Those sites then see which channel it is.": "Mostrar emotes de 7TV, BetterTTV y FrankerFaceZ en el chat de un canal de Twitch. Esos sitios ven entonces de qué canal se trata.",
+  "Show emotes of Twitch, 7TV, BetterTTV and FrankerFaceZ in messages and in the chat of a Twitch channel. The pictures come from those sites, which then see which channel it is. Type : and two letters to find one.": "Mostrar emotes de Twitch, 7TV, BetterTTV y FrankerFaceZ en los mensajes y en el chat de un canal de Twitch. Las imágenes vienen de esos sitios, que entonces ven qué canal es. Escribe : y dos letras para encontrar uno.",
   "Show what links to YouTube, X, Spotify and Twitch lead to, and pictures from GIPHY, Tenor, Imgur and Discord. This browser loads them from there.": "Mostrar lo que hay en los enlaces de YouTube, X, Spotify y Twitch, y las imágenes de GIPHY, Tenor, Imgur y Discord. Este navegador lo carga todo desde allí.",
   "normal": "normal",
   "wide": "amplio"

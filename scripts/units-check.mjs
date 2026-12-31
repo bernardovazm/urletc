@@ -1695,6 +1695,7 @@ check(
   const site = JSON.parse(/<script type="application\/ld\+json">([^<]+)</.exec(page)?.[1] ?? '{}')
   const found = [site.url, /<loc>([^<]+)</.exec(file('public/sitemap.xml'))?.[1], /^Sitemap: (\S+)sitemap\.xml$/m.exec(file('public/robots.txt'))?.[1]]
   check('search engines: page, site name, sitemap and robots.txt give one address', !!home && found.every((u) => u === home) && site.name === 'urletc', JSON.stringify([home, ...found]))
+  check('search engines: Google can tell whose site it is', /<meta name="google-site-verification" content="[\w-]{43}"/.test(page))
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

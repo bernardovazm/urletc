@@ -247,7 +247,8 @@ serve({
     else d.setAttribute('data-assistant-markdown-root', '')
     return add('assistant').appendChild(d)
   },
-  busy: (b) => send.toggleAttribute('data-stop-generating', b),
+  // The same button stops a reply, with nothing in the box.
+  busy: (b) => { send.toggleAttribute('data-stop-generating', b); send.disabled = !b && !box.value },
   later: (el, fn) => { const o = new ResizeObserver(() => { o.disconnect(); fn() }); o.observe(log) },
   dialog: () => { const d = document.body.appendChild(document.createElement('dialog')); d.textContent = 'Log in or sign up'; d.showModal() },
   sheet: () => {
@@ -506,7 +507,8 @@ with sync_playwright() as p:
         page.fill(BOX, text)
         page.press(BOX, 'Enter')
         page.wait_for_timeout(100)
-        poll(lambda: not busy(page) and (page.locator('.ai-assistant').count() >= answers or page.locator('.ai-error').count()), 25, page)
+        if not poll(lambda: not busy(page) and (page.locator('.ai-assistant').count() >= answers or page.locator('.ai-error').count()), 25, page):
+            print(f'{"::warning title=e2e-ai-site::" if os.environ.get("GITHUB_ACTIONS") else ""}no answer to {text!r} in 25 s: {page.locator(".ai-turn").all_inner_texts()[-2:]!r}, {page.locator(".ai-assistant").count()} of {answers}')
 
     ask('What is here?', 1)
     first = page.locator('.ai-assistant').last
@@ -535,9 +537,9 @@ with sync_playwright() as p:
           streamed and poll(lambda: not busy(page), 5, page) and '(stopped)' in page.locator('.ai-assistant').last.inner_text()
           and poll(lambda: chat[0].evaluate("document.querySelector('mat-icon').getAttribute('fonticon')") == 'arrow_upward', 5, page))
 
-    ask('box-after', 9)
+    ask('box-after', 4)
     covered = chat[0].evaluate("!!document.querySelector('[role=dialog]')")
-    ask('And after it?', 11)
+    ask('And after it?', 5)
     check('gemini: a box over the page is closed by its X, found by its place and sign, and the same chat goes on',
           covered and chat[0].evaluate("!document.querySelector('[role=dialog]') && sheets === 1 && !window.agreed") and len(sites('gemini.google.com')) == 1
           and not page.locator('.ai-error').count(), str((covered, chat[0].evaluate('sheets'), page.locator('.ai-error').all_inner_texts())))
@@ -1073,6 +1075,19 @@ with sync_playwright() as p:
               str((began, again, page.locator('.ai-assistant').last.inner_text()[:80], page.locator('.ai-error').all_inner_texts())))
         ask('And after that?', n + 4)
         check('errors: and the next question goes on in that chat', 'Answer 2.' in page.locator('.ai-assistant').last.inner_text(), str(page.locator('.ai-error').all_inner_texts()))
+        # A browser whose graphics process hangs draws nothing, and still calls the page shown.
+        procs = subprocess.run(['ps', '-ww', '-eo', 'pid,args'], capture_output=True, text=True).stdout.splitlines()
+        graphics = [int(x.split()[0]) for x in procs if '--type=gpu-process' in x and home in x]
+        for x in graphics:
+            os.kill(x, signal.SIGSTOP)
+        try:
+            ask('Without a frame', n + 5)
+            drawn = page.locator('.ai-assistant').last.inner_text()
+        finally:
+            for x in graphics:
+                os.kill(x, signal.SIGCONT)
+        check("computer: an answer comes also while the browser there draws nothing", graphics and 'Answer 3.' in drawn and not busy(page), str((graphics, drawn, page.locator('.ai-error').all_inner_texts())))
+        poll(lambda: not busy(page), 60, page)
         page.locator('.ai-bar button[aria-label="New chat"]').click()  # Gemini's answer holds a command for another system
         poll(lambda: page.locator('.ai-turn').count() == 0, 5, page)
 

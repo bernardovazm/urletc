@@ -754,7 +754,9 @@ is read.
   (`xOf` in `site.js`). At most twice for a question in one chat: one that comes back after that is
   reported too. A hidden tab gets no animation frames or resize notices and one timer run a second,
   and both sites wait on those to draw: `awake.js` runs all three on the worker's ticks, in that tab
-  only. Measured 2026-12-22 in Chromium 159, signed out, with the chat tab hidden: a first question
+  only. It does so too once a frame is a second late in a tab that counts as shown: while the
+  browser's graphics process hangs nothing is drawn, no page is told, and an answer waited as long as
+  that took. Measured 2026-12-22 in Chromium 159, signed out, with the chat tab hidden: a first question
   of 24,000 characters is answered in 12 to 18 s on either site, later ones in about 4 s on Gemini
   and 3 to 15 s on ChatGPT, which takes as long for those with its tab shown.
   `scripts/e2e-ai-site.py` runs it, and the answering computer, in full Chromium against stand-ins

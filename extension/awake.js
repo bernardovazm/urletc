@@ -2,10 +2,13 @@
 // MARK and a number for the chat, background.js) and nowhere else. A hidden tab gets no animation frames and no resize notices, and
 // its timers run once a second. Both sites wait on those to draw a reply: measured
 // 2026-12-22, Gemini drew nothing without frames, ChatGPT nothing without resize notices.
-// While the tab is hidden, all three run on the background worker's ticks (site.js) instead.
+// While the tab is hidden, all three run on the background worker's ticks (site.js) instead. So
+// they do while it counts as shown and is not drawn: a browser whose graphics process hangs says
+// nothing of it to the page.
 ;(() => {
   const MARK = '#urletc='
   const KEY = 'urletc-tab' // sessionStorage: this tab only, kept across its reloads
+  const FRAME_MS = 1_000 // a frame that takes longer is not coming
   if (location.hash.startsWith(MARK)) {
     sessionStorage.setItem(KEY, location.hash.slice(MARK.length))
     history.replaceState(history.state, '', location.pathname + location.search)
@@ -121,8 +124,15 @@
     }
   }
 
+  let due = 0 // when the frame asked for at an earlier tick is late, until it comes
+  const drawn = () => {
+    if (due) return performance.now() < due
+    due = performance.now() + FRAME_MS
+    nativeFrame(() => (due = 0))
+    return true
+  }
   document.addEventListener('urletc-tick', () => {
-    if (!document.hidden) return
+    if (!document.hidden && drawn()) return
     runTimers()
     runFrames()
     for (const o of [...resizes]) o.look()

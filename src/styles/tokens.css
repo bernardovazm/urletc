@@ -977,7 +977,8 @@ label.row > span {
   }
   .body.side-floats .side-names {
     display: flex;
-    margin-block-start: 0.8rem;
+    flex-wrap: nowrap;
+    padding: 0.6rem 0.95rem;
     color: var(--fg-mute);
   }
 }
@@ -1115,16 +1116,6 @@ label.row > span {
    flexible track whatever else is hidden. */
 .center > .tiles-region {
   grid-row: 1;
-}
-/* A card with more in it than the column shows well takes the page's width. The rest of the feed stays as
-   wide as it was. */
-.feed-inner:has(> .spread) {
-  max-width: 2400px;
-}
-.feed-inner:has(> .spread) > :not(.spread) {
-  align-self: center;
-  width: 100%;
-  max-width: var(--maxw);
 }
 .center > .feed {
   grid-row: 2;
@@ -1611,51 +1602,47 @@ details.card > .card-body {
   align-items: center;
   margin-top: 0.5rem;
 }
-/* Watch together: the players of the videos' sites, or of a file, each with its line under it. A frame
-   that is moved in the page loads anew, so where a tile stands is for the grid alone. */
-.watch {
-  container-type: inline-size;
-}
-.watch-main {
-  display: grid;
-  gap: 12px;
-}
-/* How many stand side by side, and how tall one may be to be in sight, is worked out in watch.ts. */
+/* Watch together: each player with a line under it. They stand on the stage (further down), but for what
+   is none: a file of this device and the words in place of a player are in the card. */
+.watch-main,
 .watch-tiles {
   display: grid;
-  grid-template-columns: repeat(var(--cols, 1), minmax(0, var(--col, 1fr)));
   gap: 12px;
-  align-items: start;
-  align-content: start;
-  justify-content: center;
-  min-width: 0;
 }
 .watch-tile {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  container: watch-tile / inline-size;
 }
-.watch-tile.big {
-  grid-column: 1 / -1;
-  order: -1;
-  justify-self: center;
+.watch-screen {
   width: 100%;
-  max-width: calc(var(--tall) * 16 / 9);
+  min-height: 0;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+/* In a small picture the page of its site is shown smaller, and keeps its controls (watch-core.ts, zoomOf). */
+.watch-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  zoom: var(--zoom, 1);
 }
 .watch-foot {
   display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  padding-top: 4px;
-}
-.watch-about {
-  flex: 1;
-  min-width: 0;
+  flex: none;
+  gap: 4px 8px;
+  align-items: center;
+  min-height: 32px;
+  line-height: 28px;
 }
 .watch-name {
   display: flex;
+  flex: 0 1 auto;
   gap: 8px;
   align-items: baseline;
-  min-height: 28px;
-  line-height: 28px;
+  min-width: 0;
 }
 .watch-name > :first-child {
   min-width: 0;
@@ -1667,8 +1654,45 @@ details.card > .card-body {
 .watch-name > .muted {
   flex: none;
 }
-.watch-about > button {
-  margin-top: 8px;
+.watch-says {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.watch-foot > button {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 28px;
+  padding-block: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.watch-ctl {
+  flex: none;
+  margin-inline-start: auto;
+}
+.watch-tiles .watch-foot {
+  flex-wrap: wrap;
+}
+.watch-tiles .watch-says {
+  flex-basis: 100%;
+  order: 1;
+  line-height: inherit;
+  white-space: normal;
+}
+@container watch-tile (max-width: 30rem) {
+  .stage .watch-says,
+  .stage .watch-name > .muted {
+    display: none;
+  }
+}
+@container watch-tile (max-width: 20rem) {
+  .stage .watch-anew {
+    display: none;
+  }
 }
 .watch-foot button[aria-pressed='true'] {
   color: var(--fg);
@@ -1697,24 +1721,13 @@ details.card > .card-body {
   flex: 1 1 14rem;
   min-width: 0;
 }
-.watch-frame {
-  display: block;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  background: #000;
-  border: 0;
-}
-/* Twitch plays by itself only in 400 by 300 or more (dev.twitch.tv/docs/embed/video-and-clips), and a
-   tile is that wide wherever the page is. */
-@container (min-width: 25rem) {
-  .watch-frame[src^='https://player.twitch.tv/'] {
-    min-height: 300px;
-  }
+.watch-screen:has(> .watch-none) {
+  aspect-ratio: auto;
 }
 .watch-none {
   display: grid;
   place-items: center;
-  aspect-ratio: 16 / 9;
+  min-height: 8rem;
   margin: 0;
   padding: 16px;
   background: var(--surface-2);
@@ -1730,8 +1743,7 @@ details.card > .card-body {
   overflow: hidden;
 }
 .watch-chat-lines {
-  /* What the player, the bars and the message box leave, so that the newest line is in sight. */
-  height: clamp(10rem, 100dvh - min(26rem, 56.25vw) - 18rem, 24rem);
+  height: clamp(10rem, 100dvh - 24rem, 24rem);
   padding: 8px 12px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1746,33 +1758,7 @@ iframe.watch-chat {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  height: clamp(16rem, 100dvh - min(26rem, 56.25vw) - 17rem, 26rem);
   background: #0b0e0f; /* until the site's own page is there */
-}
-/* Beside the players it is as tall as they are, and stays in sight along them. */
-@container (min-width: 60rem) {
-  .watch-main:has(> .watch-side:not(.hidden)) {
-    grid-template-columns: minmax(0, 1fr) 20rem;
-  }
-  .watch-side:not(.hidden) {
-    position: sticky;
-    top: 0;
-    display: flex;
-    flex-direction: column;
-    min-height: 16rem;
-    max-height: max(16rem, var(--room, 100dvh - 14rem));
-    contain: size;
-  }
-  .watch-chat {
-    flex: 1;
-    min-height: 0;
-  }
-  iframe.watch-chat {
-    height: auto;
-  }
-  .watch-chat-lines {
-    height: 100%;
-  }
 }
 /* People choose the colour of their name there; how light it is follows the theme, or some could not
    be read. */
@@ -2542,6 +2528,9 @@ button.gen-value:hover {
   align-items: center;
   gap: 0.25rem;
 }
+.row.tight.hidden {
+  display: none;
+}
 /* the active stage layout reads as pressed */
 button.icon.on {
   background: var(--surface-2);
@@ -2582,6 +2571,7 @@ button.icon.on {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  scrollbar-gutter: auto; /* that of the feed is not beside it */
 }
 /* A wide window keeps the chat beside an expanded stage: the feed and a one-line message
    box in a column on the right, so people watching a shared table keep reading and writing
@@ -2736,6 +2726,254 @@ button.icon.on {
 }
 :root.stage-max .stage.layout-grid .stage-tile.own-screen .tile-media {
   flex: 1 1 auto;
+}
+
+/* Several that are all to be in sight (console.ts, arrange): each has two columns of half its width, and
+   under its picture the line of a player. */
+.tiles.stage.layout-grid.wall {
+  grid-template-columns: repeat(calc(2 * var(--cols)), calc((var(--tall) * 16 / 9 - 8px) / 2));
+  grid-auto-rows: calc(var(--tall) + 32px);
+  gap: 8px;
+  justify-content: center;
+  align-content: safe center;
+}
+.stage.wall > .stage-tile {
+  min-height: 0;
+}
+.stage.wall .watch-screen {
+  height: var(--tall);
+}
+.stage.wall :is(.stage-tile:not(.own-screen) video.tile, .tile-media, .tile-media video.tile) {
+  height: 100%;
+  aspect-ratio: auto;
+  object-fit: contain;
+}
+.stage.wall .tile-media {
+  flex: 1 1 auto;
+}
+.tiles-region.one .stage.layout-grid:has(> .watch-tile) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.tiles-region.one .watch-larger {
+  display: none;
+}
+/* Out of sight a player keeps a size: in a page below its least (watch-core.ts, LEAST) Kick turns the sound on. */
+.stage.layout-solo > .watch-tile:not(.spot),
+.tiles-region.tiles-collapsed .watch-tile {
+  display: flex;
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 50rem;
+  height: auto;
+  visibility: hidden;
+}
+.tiles-region.tiles-collapsed .tiles:has(> .watch-tile) {
+  display: contents;
+}
+.tiles-region.tiles-collapsed .stage-tile:not(.watch-tile) {
+  display: none;
+}
+/* In the feed a player is whole in what the stage may take of the window. */
+:root:not(.stage-max) .stage:not(.wall) .watch-screen {
+  max-height: calc(46vh - 3.5rem);
+}
+@media (orientation: portrait) {
+  :root:not(.stage-max) .stage:not(.wall) .watch-screen {
+    max-height: calc(58vh - 3.5rem);
+  }
+}
+/* Alone, or the large one, it has the window the stage has. */
+:root.stage-max :is(.tiles-region.one .stage, .stage:not(.layout-grid)) > .watch-tile:is(.spot, :only-child) {
+  justify-content: center;
+  height: 100%;
+}
+/* With others in a rail beside it, it starts where they do. */
+:root.stage-max .stage.layout-spotlight:has(> .stage-tile:not(.spot)) > .watch-tile.spot {
+  justify-content: flex-start;
+}
+:root.stage-max :is(.tiles-region.one .stage, .stage:not(.layout-grid)) > .watch-tile:is(.spot, :only-child) > .watch-screen {
+  flex: 1;
+  max-height: 56.25cqw;
+  aspect-ratio: auto;
+}
+/* One alone has its line in the head of the stage, where there is room, and the picture what that saves. */
+@media (min-width: 1000px) {
+  .tiles-region.one:has(.watch-tile):not(.tiles-collapsed) {
+    display: grid;
+    grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr) auto;
+    column-gap: 16px;
+    padding-inline: max(1.1rem, (100% - var(--maxw)) / 2);
+    container-type: inline-size;
+  }
+  .tiles-region.one:not(.tiles-collapsed) :is(.stage, .watch-tile):has(.watch-screen),
+  .tiles-region.one:not(.tiles-collapsed) .watch-tile {
+    display: contents;
+  }
+  .tiles-region.one:has(.watch-tile):not(.tiles-collapsed) > .tiles-head {
+    grid-area: 1 / 2;
+    width: auto;
+    margin: 4px 0;
+    padding: 0;
+  }
+  .tiles-region.one:has(.watch-tile):not(.tiles-collapsed) > .stage-invite {
+    grid-area: 2 / 1 / 3 / 3;
+  }
+  .tiles-region.one:not(.tiles-collapsed) .watch-foot {
+    grid-area: 1 / 1;
+  }
+  .tiles-region.one:not(.tiles-collapsed) .watch-screen {
+    grid-area: 3 / 1 / 4 / 3;
+    align-self: center;
+  }
+  :root.stage-max .tiles-region.one:has(.watch-tile):not(.tiles-collapsed) {
+    padding-inline: 8px;
+    padding-bottom: 8px;
+  }
+  :root.stage-max .tiles-region.one:not(.tiles-collapsed) .watch-screen {
+    height: 100%;
+    max-height: 56.25cqw;
+    aspect-ratio: auto;
+  }
+}
+/* The chat of a channel, beside the stage in a wide window and under it in a narrow one. */
+.stage-side {
+  display: none;
+}
+:root.side-on .stage-side {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px;
+}
+.stage-side > .watch-side {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.stage-side .watch-chat {
+  flex: 1;
+  min-height: 0;
+}
+.stage-side .watch-chat-lines {
+  height: 100%;
+}
+@media not all and (min-width: 1000px) {
+  :root.side-on .center {
+    grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  }
+  :root.side-on .center > .stage-side {
+    grid-row: 2;
+  }
+  :root.side-on .center > .feed {
+    grid-row: 3;
+  }
+  :root.side-on .center > .captions-row {
+    grid-row: 4;
+  }
+  :root.side-on .center > .composer-wrap {
+    grid-row: 5;
+  }
+  @media (hover: hover) {
+    :root.side-on .center > .feed {
+      grid-row: 3 / span 3;
+    }
+  }
+}
+@media (min-width: 1000px) {
+  :root.side-on:not(.stage-max) .center {
+    grid-template-columns: minmax(0, 1fr) minmax(0, calc(var(--maxw) + 2.2rem)) 20rem minmax(0, 1fr);
+  }
+  :root.side-on:not(.stage-max) .center > .tiles-region {
+    grid-column: 2;
+  }
+  :root.side-on:not(.stage-max) .center > .stage-side {
+    grid-area: 1 / 3;
+    padding: 8px 1.1rem 0 0;
+    contain: size;
+  }
+  :root.side-on:not(.stage-max) .center > :is(.feed, .captions-row, .composer-wrap) {
+    grid-column: 1 / -1;
+  }
+}
+/* Beside the expanded stage it shares the column of the messages. */
+@media (min-width: 1000px) and (min-aspect-ratio: 5/4) {
+  :root.stage-max.side-on .center {
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr) auto;
+  }
+  :root.stage-max.side-on .center > .tiles-region {
+    grid-row: 1 / span 3;
+  }
+  :root.stage-max.side-on .center > .stage-side {
+    grid-area: 1 / 2;
+    padding-bottom: 0;
+    border-left: 1px solid var(--border);
+  }
+  :root.stage-max.side-on .center > .feed {
+    grid-row: 2;
+  }
+  @media (hover: hover) {
+    :root.stage-max.side-on .center > .feed {
+      grid-row: 2 / span 2;
+    }
+  }
+  :root.stage-max.side-on .center > .composer-wrap {
+    grid-row: 3;
+  }
+  :root.stage-max.side-on.chat-off .center {
+    grid-template-columns: minmax(0, 1fr) clamp(280px, 26vw, 380px);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  :root.stage-max.side-on.chat-off .center > .tiles-region {
+    grid-row: 1;
+  }
+  :root.stage-max.side-on.chat-off .center > .stage-side {
+    grid-row: 1 / span 2;
+    padding-bottom: 8px;
+  }
+  :root.stage-max.side-on.chat-off .center > .composer-wrap {
+    grid-row: 2;
+  }
+}
+/* A window the stage has to itself: the chat beside the picture, or under it where it is upright. */
+@media not all and (min-width: 1000px) and (min-aspect-ratio: 5/4) {
+  :root.stage-max.side-on .center {
+    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) clamp(200px, 36vw, 20rem);
+  }
+  :root.stage-max.side-on .center > .stage-side {
+    grid-area: 1 / 2;
+  }
+  :root.stage-max.side-on .center > .composer-wrap {
+    grid-row: 2;
+  }
+  @media (orientation: portrait) {
+    :root.stage-max.side-on .center {
+      grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+    }
+    :root.stage-max.side-on .center > .stage-side {
+      grid-area: 2 / 1;
+    }
+    :root.stage-max.side-on .center > .composer-wrap {
+      grid-row: 3;
+    }
+    :root.stage-max.side-on .tiles.stage {
+      flex: none;
+      max-height: 60vh;
+    }
+    :root.stage-max.side-on .stage > .watch-tile {
+      height: auto;
+    }
+    :root.stage-max.side-on .tiles-region .watch-tile > .watch-screen {
+      flex: none;
+      height: auto;
+      aspect-ratio: 16 / 9;
+    }
+    :root.stage-max.side-on .tiles-region .stage.wall > .watch-tile > .watch-screen {
+      height: var(--tall);
+    }
+  }
 }
 
 /* the stage: VDO.ninja-style multi-source layouts (grid / spotlight / solo) */

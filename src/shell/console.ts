@@ -129,6 +129,7 @@ import {
   sweepOffers,
   takeWanted,
   want,
+  wallOf,
   wantedNow,
   wasClosed,
   whatOf,
@@ -1515,12 +1516,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   )
   function setTilesCollapsed(on: boolean): void {
     tilesRegion.classList.toggle('tiles-collapsed', on)
+    syncSide()
     setLabel(tilesCollapseBtn, icon(on ? ChevronUp : ChevronDown))
     tilesCollapseBtn.setAttribute('aria-expanded', String(!on))
   }
   const stageCount = el('span', { class: 'muted small stage-count', text: tr('Streams') })
   const tilesHead = el('div', { class: 'tiles-head' }, [stageCount, el('span', { class: 'spacer' }), tilesCollapseBtn])
   const tilesRegion = el('div', { class: 'tiles-region' }, [tilesHead, tiles])
+  const stageSide = el('div', { class: 'stage-side' })
+  let sideWanted = false
+  const syncSide = () => document.documentElement.classList.toggle('side-on', sideWanted && !tilesRegion.classList.contains('tiles-collapsed'))
   setTilesCollapsed(false)
 
   // ---------- roster ----------
@@ -2649,6 +2654,10 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     control?: Control // this device has the mouse and keyboard of what is shown, or asks for them
   }
   const stageTiles: StageTile[] = []
+  /** What a tool plays there, which is no stream of anybody: the players of Watch together. */
+  const placed: Array<{ id: string; wrap: HTMLElement }> = []
+  /** All that is to be seen on the stage. */
+  const onStage = (): Array<{ id: string; wrap: HTMLElement }> => [...stageTiles.filter((t) => t.hasVideo), ...placed]
   let stageLayout: StageLayout = 'grid'
   let spotId: string | null = null
   const stageSubs = new Set<() => void>()
@@ -2695,8 +2704,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  the first video tile. Normalizes a stale `spotId` (pinned source gone) to null.
    *  Read by both renderStage (DOM) and the studio controller's sources() (state). */
   function effectiveSpot(): string | null {
-    const vids = stageTiles.filter((t) => t.hasVideo)
-    if (spotId && !vids.some((t) => t.id === spotId)) spotId = null
+    const vids = onStage()
+    if (spotId && !vids.some((t) => t.id === spotId)) {
+      spotId = null
+      if (placed.length) stageLayout = 'grid' // the large one ended, and of the rest none was chosen
+    }
     return spotId ?? (stageLayout !== 'grid' ? (vids[0]?.id ?? null) : null)
   }
 
@@ -2741,6 +2753,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // The class and the button that names it are set together: an arriving screen share
   // also expands the stage, and a class toggled behind the button's back leaves it
   // offering "Expand" on an already expanded stage.
+  const CHAT_BESIDE = matchMedia('(min-width: 1000px) and (min-aspect-ratio: 5/4)') // the query of tokens.css
   function setStageMax(on: boolean): void {
     document.documentElement.classList.toggle('stage-max', on)
     // The collapsed state outlives the tiles: it stays on the region after a share ends, so
@@ -2755,6 +2768,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     expandBtn.setAttribute('aria-label', title)
     chatMissed = 0
     syncChatBtn()
+    arrange()
   }
   const stageMaxOn = () => document.documentElement.classList.contains('stage-max')
   // The chat column beside an expanded stage can be put away (tokens.css, .chat-off), and stays
@@ -2791,6 +2805,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     () => {
       setStageMax(!stageMaxOn())
       autoMaxBy = null // pressing it by hand takes the state over, in both directions
+      if (placed.length && CHAT_BESIDE.matches) void setItem('players-max', (playersMax = stageMaxOn()))
     },
     'ghost small stage-expand',
     tr('Expand the stage to fill the window'),
@@ -2822,14 +2837,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     toggleSpot(tile.id)
     // Only where the chat stays beside the expanded stage (the same query as in tokens.css).
     // On a phone it hid the messages for a picture hardly larger than in the feed.
-    if (stageView || stageMaxOn() || !matchMedia('(min-width: 1000px) and (min-aspect-ratio: 5/4)').matches) return
+    if (stageView || stageMaxOn() || !CHAT_BESIDE.matches) return
     setStageMax(true)
     autoMaxBy = tile.id
   }
 
   /** Reflect source count and the active layout in the head. */
   function updateStageHead(): void {
-    const n = stageTiles.filter((t) => t.hasVideo).length
+    const n = onStage().length
     stageCount.textContent = n ? trp(n, '{n} source', '{n} sources') : tr('Streams')
     // One picture has nothing to be arranged beside.
     tilesRegion.classList.toggle('one', n === 1)
@@ -2846,12 +2861,35 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   function renderStage() {
     const effSpot = effectiveSpot()
     tiles.className = `tiles stage layout-${stageLayout}`
-    for (const t of stageTiles) {
-      if (!t.hasVideo) continue
-      t.wrap.classList.toggle('spot', t.id === effSpot)
-    }
+    for (const t of onStage()) t.wrap.classList.toggle('spot', t.id === effSpot)
+    arrange()
   }
+  /** How large each of several is, so that all are in sight with the least room left empty: in a grid that
+   *  fills the window, and wherever a player is, which has to be seen whole for its own controls. */
+  function arrange(): void {
+    const all = onStage()
+    const wall = stageLayout === 'grid' && all.length > 1 && (placed.length > 0 || stageMaxOn())
+    tiles.classList.toggle('wall', wall)
+    if (!wall) return all.forEach((x) => x.wrap.style.removeProperty('grid-column'))
+    const { paddingLeft, paddingRight, paddingTop, paddingBottom, maxHeight } = getComputedStyle(tiles)
+    const width = tiles.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)
+    const height = (stageMaxOn() ? tiles.clientHeight : parseFloat(maxHeight)) - parseFloat(paddingTop) - parseFloat(paddingBottom)
+    if (!(width > 0) || !(height > 0)) return // put away, or not laid out yet
+    const { cols, tall } = wallOf(all.length, width, height, STAGE_BAR, STAGE_GAP)
+    tiles.style.setProperty('--tall', `${tall}px`)
+    tiles.style.setProperty('--cols', String(cols))
+    // Each takes two columns of half its width, so that a last row with fewer of them stands in the middle.
+    const last = Math.floor((all.length - 1) / cols) * cols
+    const empty = cols - (all.length - last)
+    all.forEach((x, i) => (x.wrap.style.gridColumn = i === last && empty ? `${empty + 1} / span 2` : 'span 2'))
+  }
+  const STAGE_BAR = 32 // the line under a player, and the bar under a screen of one's own, as in tokens.css
+  const STAGE_GAP = 8
+  new ResizeObserver(() => arrange()).observe(tiles)
+  window.addEventListener('resize', () => arrange()) // what it may take in the feed is a part of the window
 
+  /** A covered screen never took the stage, so it cannot hold it either. */
+  const holdsStage = (t: StageTile) => t.kind === 'screen' && t.hasVideo && !coveredMedia.has(t.media)
   function removeStageTile(tile: StageTile) {
     tile.control?.close()
     // Stop an in-progress recording first. Splicing the tile out otherwise orphans the
@@ -2875,19 +2913,51 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     // holds the stage. `autoMaxBy` is null once the control has been pressed by hand, so
     // a share ending never undoes a state the user set.
     if (autoMaxBy === tile.id) {
-      // A covered screen never took the stage, so it cannot hold it either.
-      autoMaxBy = stageTiles.find((t) => t.kind === 'screen' && t.hasVideo && !coveredMedia.has(t.media))?.id ?? null
+      autoMaxBy = stageTiles.find(holdsStage)?.id ?? placed[0]?.id ?? null
       if (!autoMaxBy) setStageMax(false)
     }
-    // With no video left there is nothing to expand, and the tiles region, which the
-    // stage-max rule keeps displayed, would hold the stage column with an empty head. This
-    // also ends an expansion made by hand.
-    if (stageMaxOn() && !stageTiles.some((t) => t.hasVideo)) {
-      setStageMax(false)
-      autoMaxBy = null
-    }
+    endEmptyStage()
     notifyStage()
     renderRoster()
+  }
+  /** With no video left there is nothing to expand, and the tiles region, which the stage-max rule keeps
+   *  displayed, would hold the stage column with an empty head. This also ends an expansion made by hand. */
+  function endEmptyStage(): void {
+    if (!stageMaxOn() || onStage().length) return
+    setStageMax(false)
+    autoMaxBy = null
+  }
+  let places = 0
+  let playersMax = (await getItem<boolean>('players-max')) ?? true // how the stage was left for players
+  /** A player comes as a shared screen does, and takes the window where the messages stay beside it. Several
+   *  of them stand side by side, so none is pinned. One that somebody else adds to what is on the stage
+   *  leaves it as large as it is, or put away. */
+  function place(wrap: HTMLElement, asked: boolean): () => void {
+    const id = `player-${++places}`
+    const first = !onStage().length
+    if (first) {
+      stageLayout = 'grid'
+      spotId = null
+    }
+    placed.push({ id, wrap })
+    wrap.classList.add('stage-tile')
+    tiles.append(wrap)
+    if (first || asked) setTilesCollapsed(false)
+    if ((first || asked) && playersMax && !stageView && !stageMaxOn() && CHAT_BESIDE.matches) {
+      if (chatOff() && (ta.value.trim() || document.activeElement === ta)) setChatOff(false, false)
+      setStageMax(true)
+      autoMaxBy = id
+    }
+    notifyStage()
+    return () => {
+      const i = placed.findIndex((x) => x.id === id)
+      if (i < 0) return
+      placed.splice(i, 1)
+      wrap.remove()
+      if (autoMaxBy === id) autoMaxBy = placed[0]?.id ?? stageTiles.find(holdsStage)?.id ?? null
+      endEmptyStage()
+      notifyStage()
+    }
   }
 
   /** A source's name: the sender's name as this device's roster has it, or this device's
@@ -5923,8 +5993,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     if ([...watchTabs.values()].some((keys) => keys.includes(keyOf(o)))) return false
     openedWatch = openedWatch.filter((at) => Date.now() - at < 60_000)
     if (openedWatch.length >= MAX_OPENED) return false
-    // Nowhere to be seen, or a new card below what is being read.
-    if (!feed.offsetHeight || (!here.length && !atBottom && follows())) return false
+    // Nowhere to be seen, or a new card below what is being read. Beside others it is on the stage.
+    if (!here.length && (!feed.offsetHeight || (!atBottom && follows()))) return false
     return !(navigator as { connection?: { saveData?: boolean } }).connection?.saveData
   }
   let watchLoading = false
@@ -8033,7 +8103,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   ])
   // Landmarks: the bar is the banner, the stage, feed and composer the main region, the
   // roster a complementary one, so a screen reader can jump between them.
-  const center = el('main', { class: 'center' }, [tilesRegion, feed, captionsRow, composerWrap])
+  const center = el('main', { class: 'center' }, [tilesRegion, stageSide, feed, captionsRow, composerWrap])
   if (!stageView) await followWidth()
   // What it leaves of itself on the right while it is unpinned, as the folded bar does at the top. The
   // people button does the same for the keyboard and a screen reader.
@@ -8257,6 +8327,29 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     },
     spotlight(id) {
       toggleSpot(id)
+    },
+    place,
+    pinned: (node) => placed.some((x) => x.wrap === node && x.id === spotId),
+    pin(node, on) {
+      const at = placed.find((x) => x.wrap === node)
+      if (!at || (spotId === at.id) === on) return
+      if (on) return toggleSpot(at.id)
+      spotId = null
+      setStageLayout('grid')
+    },
+    beside(node) {
+      stageSide.append(node)
+      const show = (on: boolean) => {
+        sideWanted = on
+        syncSide()
+      }
+      return {
+        show,
+        leave() {
+          node.remove()
+          show(false)
+        },
+      }
     },
     toggleRecord(id) {
       const tile = stageTiles.find((t) => t.id === id)

@@ -6,7 +6,7 @@
 // page. The other two offer nothing a page may use that way, so there everybody presses play alone.
 
 import { Maximize2, MessageSquare, Plus, RotateCw, X } from 'lucide'
-import { t } from '../core/i18n'
+import { locale, t } from '../core/i18n'
 import { noteUse } from '../core/report'
 import { getItem, removeItem, setItem } from '../core/store'
 import { eachSession, getAllSessions } from '../p2p/session'
@@ -45,8 +45,8 @@ import {
   takeWanted,
   tellPlaying,
   videosOf,
-  wallOf,
   whatOf,
+  zoomOf,
   type Kept,
   type Offer,
   type One,
@@ -203,6 +203,8 @@ interface Tile {
   /** Null for a file. */
   v: Video | null
   node: HTMLElement
+  /** Takes it off the stage, where it stands on that. */
+  leave?(): void
   /** Started here. `at` goes on by the clock where the player says nothing: in a browser with no frame, a
    *  site that tells a page nothing, or before it plays. */
   mine?: { id: string; all: boolean; at: Place & { heard: number } }
@@ -220,20 +222,23 @@ interface Tile {
   moved?: (byHand: boolean) => void
   player: Player | null
   stop: HTMLElement
-  larger: HTMLElement
   draw(): void
   end?(): void
 }
 
 const tool: ToolModule = {
   async activate(container: HTMLElement, ctx: ToolContext) {
-    let withChat = (await getItem<boolean>('watch-chat').catch(() => undefined)) ?? true
-    let wide = (await getItem<boolean>('watch-wide').catch(() => undefined)) ?? false // one alone, over the width of the page
+    // Where it goes under the player it takes half of the messages, so there it waits to be asked for.
+    let withChat = (await getItem<boolean>('watch-chat').catch(() => undefined)) ?? matchMedia('(min-width: 1000px)').matches
     const local: Array<() => void> = []
     cleanups.set(container, local)
+    // The players are on the stage, as a shared screen is. What is none, a file that goes out as a screen or
+    // the words in place of a player, stays in the card.
+    const stage = framesPlay() ? getStudio() : null
     const grid = el('div', { class: 'watch-tiles' })
     const chatName = el('div', { class: 'muted small watch-chat-name' })
     const side = el('div', { class: 'watch-side hidden' }, [chatName])
+    const beside = stage?.beside(side)
     const line = el('div', { class: 'muted small watch-line', role: 'status' })
     const offered = el('div', { class: 'stack' })
     const box = el('input', {
@@ -248,7 +253,6 @@ const tool: ToolModule = {
     const pick = el('input', { type: 'file', accept: 'video/*,.mkv', class: 'hidden' }) as HTMLInputElement
 
     const tiles: Tile[] = []
-    let big: Tile | null = null
     let chat: { of: Tile; ui: { node: HTMLElement; close(): void } } | null = null
     let adding = false // the form shows beside what plays
     let stopped = '' // what somebody just stopped, while nothing else is here
@@ -257,16 +261,18 @@ const tool: ToolModule = {
     const drawAll = () => {
       for (const x of tiles) x.draw()
       const some = tiles.length > 0
-      main.classList.toggle('hidden', !some)
-      container.closest('.feed-item')?.classList.toggle('spread', tiles.length > 1 || (some && wide))
+      main.classList.toggle('hidden', !grid.childElementCount)
       form.classList.toggle('hidden', (some && !adding) || tiles.length >= MAX_PLAYERS)
       more.classList.toggle('hidden', !some || tiles.length >= MAX_PLAYERS)
       more.setAttribute('aria-expanded', String(adding))
       side.classList.toggle('hidden', !chat)
+      beside?.show(!!chat)
       chatName.textContent = chat?.of.v?.ref ?? ''
-      chatName.classList.toggle('hidden', tiles.filter(chats).length < 2)
+      chatName.classList.toggle('hidden', !stage && tiles.filter(chats).length < 2)
       const nobody = tiles.some((x) => x.mine) && !sessions().some((s) => s.roster().some((p) => p.ready))
+      const onStage = tiles.filter((x) => x.leave && x.v)
       const says = [
+        onStage.length ? t('Playing: {names}.', { names: new Intl.ListFormat(locale(), { type: 'conjunction' }).format(onStage.map((x) => whatOf(x.v!))) }) : '',
         nobody ? t('Nobody is here with you yet. Whoever joins gets it too.') : '',
         tiles.filter((x) => x.player).length > 1 ? t('Only the first one starts with sound. Each player has its own volume.') : '',
         some ? '' : stopped,
@@ -275,53 +281,9 @@ const tool: ToolModule = {
         .join(' ')
       write(line, says)
       drawOffers()
-      fit()
     }
-    const setBig = (x: Tile | null) => {
-      big = x
-      for (const y of tiles) y.node.classList.toggle('big', y === x)
-    }
-    /** One of several takes the width of the card, one alone that of the page. */
-    const enlarge = (x: Tile) => {
-      if (tiles.length > 1) setBig(big === x ? null : x)
-      else {
-        wide = !wide
-        void setItem('watch-wide', wide)
-      }
-      drawAll()
-      x.node.scrollIntoView({ block: 'nearest' })
-    }
+    if (stage) local.push(stage.onChange(() => tiles.forEach((x) => x.draw())))
 
-    // ---------- as large as there is room for ----------
-    const feed = container.closest<HTMLElement>('.feed')
-    const AROUND = 136 // of the card besides its players: its title, what is below them and the space around it
-    const UNDER = 40 // the line under each
-    let room = 0
-    let fitted = ''
-    const fit = () => {
-      if (!feed?.clientHeight || !grid.clientWidth) return
-      const { paddingLeft, paddingRight, scrollPaddingBottom } = getComputedStyle(feed)
-      const tall = feed.clientHeight - (parseFloat(scrollPaddingBottom) || 0) - AROUND // the message box lies over the rest
-      // The message box grows line by line, and what is watched does not follow each of them.
-      if (Math.abs(tall - room) > 100) room = tall
-      const width = grid.clientWidth
-      const wall = wallOf(big ? 1 : tiles.length, width, room, UNDER)
-      const cols = big ? wallOf(tiles.length - 1, width, 0, UNDER).cols : wall.cols
-      const widest = feed.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)
-      const column = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--maxw'))
-      for (const x of tiles) x.larger.classList.toggle('hidden', tiles.length > 1 ? !big && cols < 2 : widest < column + 40)
-      const now = `${cols} ${wall.tall} ${!!big} ${room}`
-      if (now === fitted) return
-      fitted = now
-      grid.style.setProperty('--cols', String(cols))
-      grid.style.setProperty('--col', big ? '1fr' : `${Math.ceil((wall.tall * 16) / 9)}px`)
-      grid.style.setProperty('--tall', `${wall.tall}px`)
-      container.style.setProperty('--room', `${room}px`)
-    }
-    const sized = new ResizeObserver(fit)
-    for (const x of [feed, feed?.parentElement?.querySelector(':scope > .composer-wrap')]) if (x) sized.observe(x)
-    sized.observe(grid)
-    local.push(() => sized.disconnect())
     const close = (x: Tile, byHand = true) => {
       const at = tiles.indexOf(x)
       if (at < 0) return
@@ -330,6 +292,7 @@ const tool: ToolModule = {
       playing.delete(x.key)
       x.player?.close()
       x.end?.()
+      x.leave?.()
       x.node.remove()
       if (x.mine) {
         say({ t: 'watch-end', id: x.mine.id })
@@ -339,7 +302,6 @@ const tool: ToolModule = {
         noteClosed(x.theirs.id)
         if (!x.ended) noteRefused(x.theirs.from)
       }
-      if (big === x || tiles.length < 2) setBig(null)
       if (!tiles.length) adding = false
       if (chat?.of === x) setChat(tiles.find(chats) ?? null)
       drawAll()
@@ -348,7 +310,7 @@ const tool: ToolModule = {
     }
     const link = (href: string, text: string, title: string) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', text, title })
     /** Puts one in the card. `fill` gives what is shown of it, once the tile is there to be asked. */
-    const put = (from: Pick<Tile, 'key' | 'v' | 'mine' | 'theirs' | 'who' | 'by'>, name: string, fill: (x: Tile) => HTMLElement): Tile => {
+    const put = (from: Pick<Tile, 'key' | 'v' | 'mine' | 'theirs' | 'who' | 'by'>, name: string, fill: (x: Tile) => HTMLElement, asked = true): Tile => {
       const { v } = from
       const site = v ? SITES[v.site].name : ''
       const called = v ? link(pageOf(v), name, t('Open it on {site}', { site })) : el('span', { text: name })
@@ -362,8 +324,8 @@ const tool: ToolModule = {
         },
         'primary small',
       )
-      const larger = button(icon(Maximize2), () => enlarge(x), 'icon sm quiet', t('Show it larger'))
-      const anew = v && framesPlay() ? button(icon(RotateCw), () => reload(x), 'icon sm quiet', t('Load the player again')) : null
+      const larger = button(icon(Maximize2), () => stage?.pin(x.node, !stage.pinned(x.node)), 'icon sm quiet watch-larger', t('Show it larger'))
+      const anew = v && framesPlay() ? button(icon(RotateCw), () => reload(x), 'icon sm quiet watch-anew', t('Load the player again')) : null
       const talk = button(
         icon(MessageSquare),
         () => {
@@ -389,13 +351,13 @@ const tool: ToolModule = {
         steered: 0,
         player: null,
         stop,
-        larger,
         draw() {
           if (x.theirs) x.who = nameOf(x.theirs.from) ?? x.who
           write(says, saysOf(x))
+          says.title = says.textContent
           write(back, t('Back in step with {name}', { name: x.who }))
           back.classList.toggle('hidden', !x.alone || !!x.ended)
-          larger.setAttribute('aria-pressed', String(tiles.length > 1 ? big === x : wide))
+          larger.setAttribute('aria-pressed', String(!!stage?.pinned(x.node)))
           talk.classList.toggle('hidden', !chats(x))
           talk.setAttribute('aria-pressed', String(chat?.of === x))
         },
@@ -403,18 +365,25 @@ const tool: ToolModule = {
       tiles.push(x)
       playing.set(x.key, v)
       stopped = ''
+      const screen = el('div', { class: 'watch-screen' }, [fill(x)])
       x.node.append(
-        fill(x),
+        screen,
         el('div', { class: 'watch-foot' }, [
-          el('div', { class: 'watch-about' }, [
-            el('div', { class: 'watch-name' }, [called, ...(v && name !== site ? [el('span', { class: 'muted small', text: site })] : [])]),
-            says,
-            back,
-          ]),
-          el('div', { class: 'row tight' }, [larger, talk, ...(talks ? [talks] : []), ...(anew ? [anew] : []), stop]),
+          el('div', { class: 'watch-name' }, [called, ...(v && name !== site ? [el('span', { class: 'muted small', text: site })] : [])]),
+          says,
+          back,
+          el('div', { class: 'row tight watch-ctl' }, [...(v && stage ? [larger] : []), talk, ...(talks ? [talks] : []), ...(anew ? [anew] : []), stop]),
         ]),
       )
-      grid.append(x.node)
+      if (v && stage) {
+        const sized = new ResizeObserver(() => screen.style.setProperty('--zoom', String(zoomOf(v.site, screen.clientWidth, screen.clientHeight))))
+        sized.observe(screen)
+        const off = stage.place(x.node, asked)
+        x.leave = () => {
+          sized.disconnect()
+          off()
+        }
+      } else grid.append(x.node)
       if (withChat && !chat && chats(x)) setChat(x)
       drawAll()
       tellPlaying()
@@ -460,9 +429,9 @@ const tool: ToolModule = {
         x.theirs && !x.alone && !x.ended
           ? { on: x.theirs.on, pos: placeNow(x.theirs), rate: x.theirs.rate }
           : (was.now() ?? (x.mine ? { ...x.mine.at, pos: placeNow(x.mine.at) } : { on: true, pos: 0, rate: 1 }))
-      const spot = was.node.nextSibling
+      const screen = was.node.parentElement
       was.close()
-      x.node.insertBefore(play(x, x.v?.live ? { on: true, pos: 0, rate: 1 } : at, x.moved), spot)
+      screen?.append(play(x, x.v?.live ? { on: true, pos: 0, rate: 1 } : at, x.moved))
     }
     const titleOf = (v: Video) => (v.live ? v.ref : SITES[v.site].name)
 
@@ -600,10 +569,7 @@ const tool: ToolModule = {
     const join = (o: Offer, byItself = false) => {
       const key = keyOf(o)
       const had = tiles.find((x) => x.key === key)
-      if (had) {
-        if (!byItself) had.node.scrollIntoView({ block: 'nearest' })
-        return
-      }
+      if (had) return
       const same = tiles.filter((x) => x.v && sameVideo(x.v, o))
       if (same.some((x) => !x.alone && !x.ended)) return byItself ? undefined : ctx.toast(t('That one is already here'))
       // Whoever started it is back with it, or this one went its own way.
@@ -611,20 +577,23 @@ const tool: ToolModule = {
       if (tiles.length >= MAX_PLAYERS) return byItself ? undefined : FULL()
       noteUse('watch/join')
       noteClosed(o.id, false)
-      const x = put({ key, v: o, who: nameOf(o.from) ?? t('peer'), by: peerOf(o.from)?.pubKeyHex, theirs: o }, titleOf(o), (x) =>
-        play(x, { on: o.on, pos: placeNow(o), rate: o.rate }, (byHand) => {
-          if (!byHand || !x.theirs || x.alone || x.ended) return
-          const is = x.player?.now()
-          // A phone pauses what it does not show, which is no wish for the others.
-          if (x.theirs.all && is && !document.hidden) {
-            x.steered = Date.now()
-            return say({ t: 'watch-do', id: x.theirs.id, on: is.on, pos: Math.max(0, is.pos), rate: is.rate }, x.theirs.from)
-          }
-          x.alone = true
-          drawAll()
-        }),
+      put(
+        { key, v: o, who: nameOf(o.from) ?? t('peer'), by: peerOf(o.from)?.pubKeyHex, theirs: o },
+        titleOf(o),
+        (x) =>
+          play(x, { on: o.on, pos: placeNow(o), rate: o.rate }, (byHand) => {
+            if (!byHand || !x.theirs || x.alone || x.ended) return
+            const is = x.player?.now()
+            // A phone pauses what it does not show, which is no wish for the others.
+            if (x.theirs.all && is && !document.hidden) {
+              x.steered = Date.now()
+              return say({ t: 'watch-do', id: x.theirs.id, on: is.on, pos: Math.max(0, is.pos), rate: is.rate }, x.theirs.from)
+            }
+            x.alone = true
+            drawAll()
+          }),
+        !byItself,
       )
-      if (!byItself) x.node.scrollIntoView({ block: 'nearest' })
     }
     let drawn = ''
     const drawOffers = () => {
@@ -725,6 +694,7 @@ const tool: ToolModule = {
       chat?.ui.close()
       chat = null
       for (const x of [...tiles]) close(x)
+      beside?.leave()
       clearInterval(keeping)
       keep()
       letGo?.()
@@ -762,7 +732,7 @@ const tool: ToolModule = {
       },
       'ghost small watch-more',
     )
-    const main = el('div', { class: 'watch-main hidden' }, [grid, side])
+    const main = el('div', { class: 'watch-main hidden' }, [grid, ...(stage ? [] : [side])])
     container.classList.add('watch')
     container.append(offered, main, line, more, form)
     // Asked for again under Tools, with the card open already.

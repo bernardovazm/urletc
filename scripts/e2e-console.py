@@ -9857,7 +9857,7 @@ with sync_playwright() as p:
     _of_side = ofpg.locator('.sidebar button.offline-toggle')
     check('go offline: the roster has a Go offline switch, and no public-list switch beside it',
           bool(poll(lambda: _of_side.is_visible(), 3)) and _of_side.get_attribute('aria-label') == 'Go offline'
-          and ofpg.locator('.sidebar input[type=checkbox]').count() == 0)
+          and ofpg.locator('.sidebar input[type=checkbox]:not(.side-names input)').count() == 0)
     # The chip opens the roster at a press, and Enter held a moment longer presses nothing in it.
     ofpg.locator('.topbar button.roster-toggle').click()
     _of_status.focus()

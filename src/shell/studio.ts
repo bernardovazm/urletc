@@ -51,6 +51,16 @@ export interface StudioController {
   setLayout(l: StageLayout): void
   spotlight(id: string): void
   toggleRecord(id: string): void
+  /** Puts what a tool plays on the stage, among what is shared, and gives the way to take it off. It stays
+   *  where it was put until then, since a frame that is moved in the page loads anew. `asked`: by a press
+   *  here, which brings a stage that was put away back. */
+  place(node: HTMLElement, asked: boolean): () => void
+  /** Whether that one is the large one of several. */
+  pinned(node: HTMLElement): boolean
+  /** Makes it that, or all of them the same size again. */
+  pin(node: HTMLElement, on: boolean): void
+  /** What stands beside the stage, over the messages: the chat of a channel. `hidden` takes it away. */
+  beside(node: HTMLElement): { show(on: boolean): void; leave(): void }
   /** #/stage/<code> link for an OBS browser source, or null when no code room is active. */
   stageLink(): string | null
   /** Subscribe to source/layout changes; returns an unsubscribe fn. */

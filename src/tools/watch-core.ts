@@ -128,7 +128,7 @@ export const pageOf = (v: Video): string =>
 /** The chat of a live channel where only its own site can show it: a page that can be framed too. */
 export const chatPageOf = (v: Video): string | null => (v.live && v.site === 'kick' ? `https://kick.com/popout/${v.ref}/chat` : null)
 
-/** How `n` players stand in `width` by `height`, so that all of them are in sight and as large as can be:
+/** How `n` pictures stand in `width` by `height`, so that all of them are in sight and as large as can be:
  *  how many side by side, and how tall one may be. `under` is what each has below it. */
 export function wallOf(n: number, width: number, height: number, under: number, gap = 12): { cols: number; tall: number } {
   const most = Math.max(1, Math.min(n, Math.floor((width + gap) / (LEAST_W + gap))))
@@ -140,12 +140,18 @@ export function wallOf(n: number, width: number, height: number, under: number, 
     if (tall > best.tall + 1) best = { cols, tall }
   }
   // With no room for all of them they go below what is seen, no smaller than can be watched.
-  if (best.tall < LEAST_H) best = { cols: most, tall: Math.max(LEAST_H, height - under) }
+  if (best.tall < LEAST_H) best = { cols: most, tall: Math.min((((width - gap * (most - 1)) / most) * 9) / 16, Math.max(LEAST_H, height - under)) }
   return { cols: best.cols, tall: Math.floor(best.tall) }
 }
-/** Twitch plays by itself only in 400 by 300 or more (dev.twitch.tv/docs/embed/video-and-clips). */
-const LEAST_W = 400
-const LEAST_H = 180
+const LEAST_W = 240
+const LEAST_H = 135
+/** The least a page of each site is given, whatever the size of its picture here: it is shown smaller then.
+ *  Kick's has no sound control in a frame of 640 pixels or less, and a muted one starts to talk there
+ *  (measured 2027-01-01; at 800 it has). Twitch's plays by itself only in 400 by 300 or more
+ *  (dev.twitch.tv/docs/embed/video-and-clips). */
+const LEAST: Record<Site, [width: number, height: number]> = { youtube: [400, 225], twitch: [534, 300], kick: [800, 450] }
+/** By how much the page of a player is made smaller in a picture of this size. */
+export const zoomOf = (site: Site, width: number, height: number): number => (width > 0 && height > 0 ? Math.min(1, width / LEAST[site][0], height / LEAST[site][1]) : 1)
 
 // ---------- over the room ----------
 export const EVERY_MS = 4_000

@@ -860,19 +860,28 @@ file of the device. `watch-core.ts` has the links, the messages and the offers, 
 - **It opens for everyone in the room** (`opensItself` in `src/shell/console.ts`), each in players of
   their own, so the site learns the address of each. A line with a button comes instead, and nothing
   of the site is loaded before the press, where it was turned off (`watch-opens` in Settings); from
-  another device of the same person; in a private call; with the messages hidden, or read further up
-  when there is no card yet; with the browser saving data; in a browser that cannot show the player;
+  another device of the same person; in a private call; with the messages hidden or read further up,
+  while nothing plays here yet; with the browser saving data; in a browser that cannot show the player;
   when the same video or channel plays here already, or the same one in another tab of this browser;
   past six in the card or eight within a minute;
   and when this one was closed in this tab, which `sessionStorage` keeps over a reload. Whoever
   closes one is not shown the next of the same person by itself for a minute. A tab in the
   background opens it once it is looked at, so nothing starts to talk there.
-- **One card holds up to six players.** With more than one it takes the width of the page, unless a
-  width was chosen (6). `wallOf` picks the columns that give the largest picture that is whole in the
-  feed as it is now; Twitch does not start by itself in less than 400 by 300, so with no room for that
-  they go on below. The first alone starts with sound. A tile is made larger by the grid it stands in,
-  since a frame that is moved in the page loads anew; a single one takes the width and height of the
-  feed. One chat shows at a time, beside the players from 60rem on.
+- **The players are on the stage** (6), up to six at once, among what is shared, with its layouts and
+  its Shrink; the card in the feed has the form, and says what plays. The first one takes the window as
+  a shared screen does, where the messages stay beside it, unless the stage was last shrunk with a
+  player on it (`players-max`). One that somebody else adds to a stage leaves it as it is, shrunk or
+  put away. `place` in `studio.ts` puts a tile there once, and layouts only change the grid around it,
+  since a frame that is moved in the page loads anew. `wallOf` picks the columns that give the largest
+  pictures which are all in sight, each with a line of 32 px under it; one alone has that line in the
+  head of the stage. The first alone starts with sound. One chat shows at a time, in the column of the
+  messages, or under the stage in a window narrower than 1000 px, where it waits to be asked for. A file
+  and the link in place of a player stay in the card.
+- **The page of a player is never smaller than its controls need** (`LEAST` in `watch-core.ts`): in a
+  smaller picture it is drawn at that size and scaled down with `zoom`. Kick's player has no sound
+  control in a frame of 640 px or less, and a muted one turned its sound on when it got that small
+  (measured 2027-01-01; at 800 px it has one). Out of sight, in Solo or with the stage put away, players
+  keep their size for the same reason. Twitch does not start by itself in less than 400 by 300.
 - **After a reload or a return** what this page had started opens again at its place, in the same room
   and within 12 hours (`watch-mine`). What somebody closed does not. Whoever
   followed it goes on with it, as the page that is back has the same device and video.

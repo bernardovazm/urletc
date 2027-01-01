@@ -46,6 +46,7 @@ const {
   tasksOf,
   helperRules,
   wallOf,
+  zoomOf,
   keptOf,
   heardOf,
   emotesOf,
@@ -1658,6 +1659,7 @@ check(
   const again = (x, room = 'r', now = 2_000_000) => keptOf(x, room, now).map((o) => o.ref).join()
   check('watch: what was open comes back, and nothing that is no video', again(kept) === 'jNQXAC9IVRw', JSON.stringify(keptOf(kept, 'r', 2_000_000)))
   check('watch: not in another room, nor a day later, nor from garbage', !again(kept, 's') && !again(kept, 'r', 1_000_000 + 13 * 3_600_000) && !again(null) && !again({ room: 'r', at: 'x', all: {} }))
+  check('watch: the page of a player is no smaller than its controls need', zoomOf('kick', 320, 180) === 0.4 && zoomOf('kick', 1280, 720) === 1 && zoomOf('kick', 1000, 300) === 300 / 450 && zoomOf('twitch', 267, 150) === 0.5 && zoomOf('kick', 0, 0) === 1)
   check('watch: with no room they go on below, large enough to watch', wallOf(6, 420, 500, 40).cols === 1 && wallOf(6, 420, 500, 40).tall >= 180, JSON.stringify(wallOf(6, 420, 500, 40)))
 }
 

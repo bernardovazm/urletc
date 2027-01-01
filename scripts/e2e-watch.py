@@ -10,7 +10,8 @@ where everybody may, one press moves all; the end is told and closes it for the 
 that just left leaves theirs going; several play at once, the first alone with sound, six at most; a
 file goes to the room as a shared screen and ends with it; a browser that keeps other sites' frames
 out gets a link; the chat of a Twitch channel shows beside its player as text, without what its
-moderators took out, and that of Kick as its own page; what is watched is in sight whole; and what a
+moderators took out, and that of Kick as its own page; what is watched takes the stage as a shared screen
+does, in sight whole at any size, in a page of its site that is never too small for its controls; and what a
 page played is there again when it comes back.
 """
 import base64
@@ -132,7 +133,7 @@ frame = lambda pg: next((f for f in pg.frames if 'youtube-nocookie' in f.url), N
 # A frame is there before its page has run.
 at = lambda pg: frame(pg).evaluate("typeof on === 'undefined' ? [null, -99] : [on, now()]") if frame(pg) else [None, -99]
 offer = lambda pg: pg.locator('.feed-item .sys', has_text='is watching')
-status = lambda pg: ' | '.join(pg.locator('.watch-says, .watch-line').all_inner_texts())
+status = lambda pg: ' | '.join(pg.locator('.watch-says, .watch-line').all_text_contents()) # a narrow tile has no room for it
 act = lambda pg, name: pg.locator(f'button:has-text("{name}"), button[title^="{name}"]').first
 tiles = lambda pg: pg.locator('iframe.watch-frame')
 refs = lambda pg: [re.search(r'(?:channel=|embed/|video=v|kick\.com/)([\w-]+)', u).group(1) for u in tiles(pg).evaluate_all('(all) => all.map((f) => f.src)')]
@@ -154,6 +155,16 @@ def open_tool(pg):
     if not box.is_visible():
         act(pg, 'Add another').click()
     box.wait_for(timeout=5000)
+
+
+boxes = lambda pg: pg.locator('.watch-tile').evaluate_all('(all) => all.map((n) => { const a = n.querySelector(".watch-screen").getBoundingClientRect(), b = n.querySelector(".watch-foot").getBoundingClientRect(); return { x: a.x, y: Math.min(a.y, b.y), width: a.width, height: a.height, right: a.right, bottom: Math.max(a.bottom, b.bottom) } })')
+
+
+def in_sight(pg, n):
+    """All of `n` players are whole on the stage, none of them over another."""
+    all_, s = boxes(pg), pg.locator('.tiles-region').bounding_box()
+    apart = all(a['right'] <= b['x'] + 1 or b['right'] <= a['x'] + 1 or a['bottom'] <= b['y'] + 1 or b['bottom'] <= a['y'] + 1 for i, a in enumerate(all_) for b in all_[:i])
+    return len(all_) == n and apart and all(b['width'] > 200 and b['x'] >= s['x'] - 1 and b['right'] <= s['x'] + s['width'] + 1 and b['y'] >= s['y'] - 1 and b['bottom'] <= s['y'] + s['height'] + 1 for b in all_)
 
 
 def start(pg, link, everyone=False):
@@ -236,19 +247,19 @@ def several(browser):
     check('five links at once are five players', poll(lambda: refs(me) == channels, 15, me), str(refs(me)))
     check('and so for the others, with no press', poll(lambda: refs(ana) == channels and len(ana.loads) == 5, 20, ana) and offer(ana).count() == 0, str((ana.loads, offer(ana).count())))
     check('the first alone starts with sound', all(['muted=true' in u for u in x.loads] == [False, True, True, True, True] for x in (me, ana)) and 'Only the first one starts with sound' in status(ana), str(ana.loads))
-    size = lambda pg: tiles(pg).evaluate_all('(all) => all.map((f) => [f.clientWidth, f.clientHeight])')
-    room = lambda pg, sel: pg.locator(sel).bounding_box()['width']
-    check('each as large as Twitch wants it to start by itself, over the width of the page', all(w >= 400 and h >= 300 for w, h in size(ana)) and size(ana)[0][0] < 600 and room(ana, '.feed-item.spread') > room(ana, '.composer') + 100 and room(ana, '.composer') <= 760, str((size(ana), room(ana, '.feed-item.spread'), room(ana, '.composer'))))
+    size = lambda pg: [f.evaluate('[innerWidth, innerHeight]') for f in pg.frames if 'player.twitch' in f.url]
+    check('each page as large as Twitch wants it to start by itself', len(size(ana)) == 5 and all(w >= 400 and h >= 300 for w, h in size(ana)), str(size(ana)))
+    check('on the stage, all in sight', poll(lambda: in_sight(ana, 5), 5, ana), str(boxes(ana)))
     check('one card holds them', ana.locator('details.card[data-tool="watch"]').count() == 1 and me.locator('details.card[data-tool="watch"]').count() == 1)
     check('with the chat of one of them', ana.locator('.watch-chat').count() == 1 and len(ana.chats) == 1 and 'JOIN #channel_a' in ana.chats[0].said and ana.locator('.watch-chat-name').inner_text() == 'channel_a')
     tile = lambda pg, i: pg.locator('.watch-tile').nth(i)
     tile(ana, 2).locator('.watch-talk').click()
     check('another one with a press', poll(lambda: len(ana.chats) == 2 and 'JOIN #channel_c' in ana.chats[1].said, 5, ana) and ana.locator('.watch-chat').count() == 1 and ana.locator('.watch-chat-name').inner_text() == 'channel_c')
-    wide = lambda i: tile(ana, i).evaluate('(n) => n.getBoundingClientRect().width / n.parentElement.getBoundingClientRect().width')
+    wide = lambda i: boxes(ana)[i]['width']
     act(tile(ana, 1), 'Show it larger').click()
-    check('one is shown larger, with no frame loaded anew', wide(1) > 0.95 and wide(0) < 0.6 and tile(ana, 1).bounding_box()['y'] < tile(ana, 0).bounding_box()['y'] and len(ana.loads) == 5, str((wide(1), wide(0), len(ana.loads))))
+    check('one is shown larger with the rest beside it, and no frame loaded anew', poll(lambda: wide(1) > 3 * wide(0) and boxes(ana)[0]['x'] > boxes(ana)[1]['x'] + wide(1), 5, ana) and len(ana.loads) == 5, str((boxes(ana), len(ana.loads))))
     act(tile(ana, 1), 'Show it larger').click()
-    check('and like the rest again', wide(1) < 0.6)
+    check('and like the rest again', poll(lambda: abs(wide(1) - wide(0)) < 2 and in_sight(ana, 5), 5, ana), str(boxes(ana)))
     act(tile(ana, 3), 'Stop watching').click()
     ana.wait_for_timeout(9000)
     check('one closed by hand stays closed, with a button to come back', refs(ana) == ['channel_a', 'channel_b', 'channel_c', 'channel_e'] and 'channel_d (Twitch)' in ana.locator('.watch').inner_text() and len(refs(me)) == 5, str(refs(ana)))
@@ -380,8 +391,7 @@ def offers(browser):
         dan.press('.composer textarea', 'Enter')
     act(offer(dan), 'Watch along').click()
     check('pressed, it plays in step, and the line goes', together(me, dan, True, secs=20) and offer(dan).count() == 0, str((at(me), at(dan))))
-    seen = lambda pg: tiles(pg).evaluate("(f) => { const a = f.getBoundingClientRect(), b = f.closest('.feed').getBoundingClientRect(); return a.top >= b.top - 1 && a.bottom <= document.querySelector('.composer-wrap').getBoundingClientRect().top + 1 }")
-    check('in view, however long the feed is', poll(lambda: seen(dan), 5, dan))
+    check('in view, however long the feed is', poll(lambda: in_sight(dan, 1), 5, dan), str(boxes(dan)))
     act(ana, 'Stop watching').click()
     ana.wait_for_timeout(9000)
     check('closed by hand it stays closed, with a button to come back', tiles(ana).count() == 0 and len(ana.loads) == 1 and act(ana, 'Watch along').is_visible(), str(ana.loads))
@@ -571,37 +581,58 @@ def chat(browser):
 
 
 def fit(browser):
-    """What is watched is in sight whole, and as large as there is room for."""
+    """What is watched takes the stage, whole and as large as there is room for."""
     me, ana = two(browser)
+    me.locator('.topbar button.roster-toggle').click() # the list of people would lie over a narrow page
     me.set_viewport_size({'width': 1919, 'height': 910})
     box = lambda sel, n=0: me.locator(sel).nth(n).bounding_box()
-
-    def inside(n=1):
-        f, c = box('.feed'), me.locator('.watch-tile')
-        me.locator('details.card[data-tool="watch"]').evaluate("(n) => n.scrollIntoView({ block: 'nearest' })")
-        all_ = [c.nth(i).bounding_box() for i in range(c.count())]
-        return len(all_) == n and all(b['y'] >= f['y'] - 1 and b['y'] + b['height'] <= box('.composer-wrap')['y'] + 1 for b in all_)
+    expanded = lambda pg: pg.evaluate("document.documentElement.classList.contains('stage-max')")
+    inner = lambda site: next((f.evaluate('[innerWidth, innerHeight]') for f in me.frames if site in f.url), None)
     start(me, 'https://www.twitch.tv/some_channel')
-    larger = me.locator('button[title="Show it larger"]')
-    check('one alone is in sight whole, with a button to make it larger', poll(lambda: inside() and larger.is_visible() and larger.get_attribute('aria-pressed') == 'false', 10, me), str((box('.watch-tile'), box('.feed'))))
-    was = box('iframe.watch-frame')
-    larger.click()
-    check('larger, it is still in sight whole', poll(lambda: inside() and box('iframe.watch-frame')['height'] > was['height'] * 1.3 and larger.get_attribute('aria-pressed') == 'true', 5, me), str((was, box('iframe.watch-frame'), box('.feed'))))
-    now, side = box('iframe.watch-frame'), box('.watch-side')
-    check('in its own shape, with its chat beside it and as tall', abs(now['width'] / now['height'] - 16 / 9) < 0.03 and side['x'] > now['x'] + now['width'] and abs(side['height'] - box('.watch-tile')['height']) < 3, str((now, side)))
-    check('and nothing of it is loaded anew', len(me.loads) == 1, str(me.loads))
+    check('one alone takes the window, as a shared screen does', poll(lambda: expanded(me) and in_sight(me, 1) and box('.watch-screen')['height'] > 760, 10, me), str((boxes(me), box('.tiles-region'))))
+    now, side, feed = box('.watch-screen'), box('.stage-side'), box('.feed')
+    check('with its chat beside it, over the messages', side['x'] >= now['x'] + now['width'] - 1 and abs(side['x'] - feed['x']) < 2 and side['y'] + side['height'] <= feed['y'] + 1 and side['height'] > 300 and feed['height'] > 200, str((now, side, feed)))
+    check('and nothing twice: no layouts for one, and no screen to add', not me.locator('.stage-layouts').is_visible() and not me.locator('.stage-share').is_visible() and not me.locator('.watch-larger').is_visible())
+    act(me, 'Hide chat').click()
+    check('with the messages away the chat of the channel has the column', poll(lambda: not me.locator('.feed').is_visible() and box('.stage-side')['height'] > 800, 5, me) and box('.watch-screen')['width'] == now['width'], str(box('.stage-side')))
+    act(me, 'Show chat').click()
+    me.locator('.watch-talk').click()
+    check('with that away, the messages have it', poll(lambda: not me.locator('.stage-side').is_visible() and box('.feed')['height'] > 700, 5, me), str(box('.feed')))
+    me.locator('.watch-talk').click()
     me.fill('.composer textarea', 'a\nb\nc')
     me.wait_for_timeout(300)
-    check('a line more in the message box does not move it', box('iframe.watch-frame')['height'] == now['height'], str(box('iframe.watch-frame')))
+    check('a line more in the message box does not move it', box('.watch-screen') == now, str(box('.watch-screen')))
     me.fill('.composer textarea', '')
     me.set_viewport_size({'width': 1400, 'height': 640})
-    check('a smaller window makes it smaller', poll(lambda: inside() and box('iframe.watch-frame')['height'] < now['height'] - 100, 5, me), str((box('.watch-tile'), box('.feed'))))
+    check('a smaller window makes it smaller', poll(lambda: in_sight(me, 1) and box('.watch-screen')['height'] < now['height'] - 100, 5, me), str((boxes(me), box('.tiles-region'))))
+    act(me, 'Shrink').click()
+    check('shrunk, it is whole above the messages', poll(lambda: not expanded(me) and in_sight(me, 1) and box('.feed')['y'] >= boxes(me)[0]['bottom'] - 1 and box('.feed')['height'] > 150, 5, me), str((boxes(me), box('.feed'))))
+    act(me, 'Collapse').click()
+    check('put away, its chat goes too and the messages have the window', poll(lambda: not me.locator('.stage-side').is_visible() and box('.feed')['height'] > 450, 5, me), str(box('.feed')))
+    act(me, 'Collapse').click()
+    start(me, 'https://kick.com/some-channel')
+    check('left so, the next one does not take the window', poll(lambda: in_sight(me, 2), 8, me) and not expanded(me), str(boxes(me)))
+    small = boxes(me)[1]
+    check('in a small picture the page of Kick is as large as its sound control needs', small['width'] < 640 and poll(lambda: inner('player.kick.com')[0] >= 800 and inner('player.kick.com')[1] >= 449, 5, me), str((small, inner('player.kick.com'))))
+    for what in ('Solo', 'Collapse'):
+        act(me, what).click()
+        me.wait_for_timeout(400)
+        check(f'and stays so where it is not seen ({what})', not me.locator('.watch-tile').nth(1).locator('.watch-name').is_visible() and inner('player.kick.com')[0] >= 800 and me.evaluate('document.documentElement.scrollWidth <= innerWidth'), str(inner('player.kick.com')))
+    start(ana, 'https://www.twitch.tv/their_channel')
+    check('one that somebody else adds leaves a stage that was put away as it is', poll(lambda: len(me.loads) == 3, 15, me) and not me.locator('.watch-name').first.is_visible() and me.locator('.stage-count').inner_text() == '3 sources', str(me.loads))
+    act(ana.locator('.watch-tile').nth(2), 'Stop it for everyone').click()
+    poll(lambda: me.locator('.watch-tile').count() == 2, 8, me)
+    me.loads.pop(), ana.loads.pop()
+    act(me, 'Collapse').click()
+    act(me, 'Grid').click()
+    act(me, 'Expand').click()
     me.set_viewport_size({'width': 1919, 'height': 1000})
     for n in (2, 3, 4):
         start(me, f'https://www.youtube.com/watch?v=abcdefghij{n}')
-        check(f'{n} at once are all in sight', poll(lambda: inside(n), 8, me), str(([me.locator('.watch-tile').nth(i).bounding_box() for i in range(n)], box('.feed'))))
+        check(f'{n + 1} at once are all in sight', poll(lambda: in_sight(me, n + 1), 8, me), str((boxes(me), box('.tiles-region'))))
+    check('none of it was loaded anew', len(me.loads) == 5 and poll(lambda: len(ana.loads) == 5, 15, ana), str((me.loads, ana.loads)))
     act(me, 'Load the player again').click()
-    check('a player that died is loaded again, alone', poll(lambda: sum('some_channel' in u for u in me.loads) == 2, 5, me) and len(me.loads) == 5 and len(refs(me)) == 4, str(me.loads))
+    check('a player that died is loaded again, alone', poll(lambda: sum('channel=some_channel' in u for u in me.loads) == 2, 5, me) and len(me.loads) == 6 and len(refs(me)) == 5, str(me.loads))
     # Between the old frame and the new one there is none.
     of_second = lambda js: next((f.evaluate(f"typeof on === 'undefined' ? null : {js}") for f in me.frames if 'abcdefghij2' in f.url), None)
     there = lambda: of_second('now()') or -99
@@ -609,10 +640,22 @@ def fit(browser):
     check('a video plays before it is skipped', poll(lambda: of_second('on'), 10, me))
     of_second('set(true, 500)')
     me.wait_for_timeout(1000)
-    me.locator('.watch-tile').nth(1).locator('button[title="Load the player again"]').click()
+    me.locator('.watch-tile').nth(2).locator('button[title="Load the player again"]').click()
     check('and a video goes on where it was', poll(lambda: 495 < there() < 520, 10, me), str(there()))
+    # A screen that somebody shares is the large one, and the players are the wall again after it.
+    clip = {'name': 'clip.webm', 'mimeType': 'video/webm', 'buffer': base64.b64decode(ana.evaluate(CLIP))}
+    open_tool(ana)
+    ana.locator('input[type=file][accept^="video"]').set_input_files(clip)
+    spot = me.locator('.stage-tile.kind-screen.spot')
+    check('a screen shared meanwhile is the large one, beside them', poll(lambda: spot.count() == 1 and spot.bounding_box()['width'] > 3 * boxes(me)[0]['width'], 30, me) and me.locator('.watch-tile').count() == 5, str(boxes(me)))
+    check('and after it they are as they were', poll(lambda: me.locator('.stage-tile.kind-screen').count() == 0 and in_sight(me, 5), 20, me) and len(me.loads) == 7, str((boxes(me), len(me.loads))))
     me.set_viewport_size({'width': 390, 'height': 800})
-    check('on a phone there is no larger one', poll(lambda: not larger.first.is_visible(), 5, me))
+    me.locator('.tiles-head .stage-expand').click()
+    check('on a phone each has the width of it', poll(lambda: not expanded(me) and boxes(me)[0]['width'] > 300 and me.evaluate('document.documentElement.scrollWidth <= innerWidth'), 5, me), str(boxes(me)))
+    for _ in range(5):
+        act(me, 'Stop it for everyone').click()
+    check('with the last one closed the stage is gone', poll(lambda: not me.locator('.tiles-region').is_visible() and not me.locator('.stage-side').is_visible() and not expanded(me), 5, me))
+    check('for the others too', poll(lambda: ana.locator('.watch-tile iframe').count() == 0 and not expanded(ana), 10, ana))
 
 
 def back(browser):

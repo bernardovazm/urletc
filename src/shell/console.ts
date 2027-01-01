@@ -425,12 +425,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // than answered here: see offerPresence.
   const mountJoin = JOIN_PATH.exec(location.hash.replace(/^#/, ''))
   const invitedToPresence = !!mountJoin && joinFlags(mountJoin[2]).presence
+  // Opened by its bare address, or in the room this browser was in already: nobody sent it. The room is
+  // asked for here, before a join stores another one.
+  const roomBefore = getItem<string>('join-code').then(
+    (x) => normalizeJoinCode(x ?? ''),
+    () => '',
+  )
+  const bareAddress = /^#?\/?$/.test(location.hash)
   // The code room a "private" link named. Video from that room's code tier then shows without
   // a cover (needsCover), the way a call shows its video to whoever was invited to it. Only
   // that tier of that one room: nearby, the public list and any other room keep the cover.
   // It lives in the address bar, written from this state like p=1, so a reload keeps it and
   // the room link copied here passes it on.
   const cameBy = mountJoin ?? tabCode
+  const cameAlone = async () => (cameBy ? normalizeJoinCode(cameBy[1]) === (await roomBefore) : bareAddress)
   let privateCode = cameBy && joinFlags(cameBy[2]).private ? normalizeJoinCode(cameBy[1]) : ''
   const privateRoomOpen = () => !!codeLabel && codeLabel === privateCode
   const stageRoute = /^#\/stage\/([A-Za-z0-9-]{2,64})$/.exec(location.hash)
@@ -766,6 +774,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   /** The name and the room, to change where they are read. Filled in once both exist. */
   const startWho = el('div', { class: 'row start-who' })
   const startShare = button([icon(ScreenShare), tr('Share my screen')], () => startScreen(), 'primary')
+  /** The public list, for whoever came by themselves. Filled in by syncList. */
+  const startList = el('div', { class: 'start-list hidden' })
   const empty = el('div', { class: 'empty' }, [
     el('div', { class: 'big', text: 'urletc' }),
     ...(p2pReady && !logView
@@ -776,6 +786,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
             button([icon(RadioTower), tr('Join with a code')], () => askCode(), sharesFirst ? 'ghost' : 'primary'),
             allTools,
           ]),
+          startList,
         ]
       : []),
   ])
@@ -1621,7 +1632,9 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   let callElsewhere = false // another tab of this browser is in a private call
   let screenElsewhere = false // another tab of it shares a screen
   let listOffer: HTMLElement | null = null // the public list, offered to whoever waits alone (offerList)
+  let syncList = () => {} // what is said of the public list, once there is something to say
   const updateStatus = () => {
+    syncList()
     // Somebody came, or the list is on by now.
     if (listOffer && !refreshing && !isAlone()) {
       takeOff(listOffer)
@@ -2008,7 +2021,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       const rows = merged.filter((x) => x.tier === tier)
       // Whoever is in it is listed as disconnected: "Waiting for someone" would be false.
       if (!rows.length && [...cutPeers().values()].some((x) => x.tier === tier)) continue
-      const group = el('details', { class: 'pgroup' }) as HTMLDetailsElement
+      const group = el('details', { class: `pgroup ${tier}` }) as HTMLDetailsElement
       group.open = groupOpen[tier]
       group.addEventListener('toggle', () => {
         groupOpen[tier] = group.open
@@ -6599,20 +6612,101 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     !presenceWanted &&
     !withComputer.has(codeLabel) &&
     !(rosters.get('code') ?? []).some((p) => p.pubKeyHex !== ownKeyHex && !(rosters.get('personal') ?? []).some((x) => x.pubKeyHex === p.pubKeyHex))
-  const offerList = () => {
-    if (listOffered || !isAlone()) return
-    listOffered = true
-    const over = () => {
-      if (listOffer) takeOff(listOffer)
-      listOffer = null
+  /** Who sees what is said before the press, and one answer is for both places that ask. */
+  const listQuestion = (first: string, over: () => void) => {
+    const answer = () => {
+      startListDue = false
       void setItem('list-offered', true)
+      over()
     }
-    listOffer = el('div', { class: 'sys list-offer' }, [
-      el('span', { text: `${tr('Nobody has come yet. On the public list, others who use urletc see your name and can invite you, and you them.')} ` }),
-      button(tr('Go on the list'), () => (over(), setPresence(true)), 'ghost small', tr('Join the public list, so other users can see you and invite you to connect')),
-      button(tr('Not now'), over, 'ghost small', tr('Stay invisible to other users')),
-    ])
+    const says = relayOnly
+      ? tr('On the public list, others who use urletc see your name and can invite you, and you them.')
+      : tr('On the public list, others who use urletc see your name and IP address and can invite you, and you them.')
+    return [
+      el('span', { text: `${first} ${says} ` }),
+      button(tr('Go on the list'), () => (answer(), setPresence(true)), 'ghost small', tr('Join the public list, so other users can see you and invite you to connect')),
+      button(tr('Not now'), answer, 'ghost small', tr('Stay invisible to other users')),
+    ]
+  }
+  const offerList = () => {
+    // Nor while the start screen asks it.
+    if (listOffered || !isAlone() || startList.offsetHeight) return
+    listOffered = true
+    listOffer = el(
+      'div',
+      { class: 'sys list-offer' },
+      listQuestion(tr('Nobody has come yet.'), () => {
+        if (listOffer) takeOff(listOffer)
+        listOffer = null
+      }),
+    )
     addCard(listOffer)
+  }
+  // On the start screen of whoever came by themselves: at once the first time, and else once whoever is in
+  // the room had time to connect. Until it is answered, or somebody was here.
+  let startListDue = false
+  void (async () => {
+    if (!p2pReady || stageView || logView || !(await cameAlone())) return
+    const answered = await Promise.all(['list-offered', 'presence-invite'].map((k) => getItem(k))).catch(() => [true])
+    if (answered.some((x) => (x ?? null) !== null)) return
+    window.setTimeout(
+      () => {
+        startListDue = true
+        syncList()
+      },
+      (await roomBefore) ? FOUND_MS : 0,
+    )
+  })()
+  /** The line that says the public list is on, with how many are there and the way off it. */
+  let listLine: { now: HTMLElement; who: HTMLElement; off: HTMLElement; looked: boolean } | null = null
+  syncList = () => {
+    if (refreshing) return
+    // Somebody else, in the room or nearby: not another tab, nor another device of theirs.
+    if (mergedPeers().some((x) => x.peer.ready && x.peer.pubKeyHex !== ownKeyHex && (x.tier === 'code' || x.tier === 'nearby'))) startListDue = false
+    const asks = startListDue && isAlone() && !memberRoom
+    if (asks && !startList.childElementCount)
+      startList.append(
+        ...listQuestion(tr('Nobody to try it with?'), () => {
+          const held = startList.contains(document.activeElement)
+          syncList()
+          if (held) allTools.focus()
+        }),
+      )
+    startList.classList.toggle('hidden', !asks)
+    if (!listLine) return
+    const { now, who, off, looked } = listLine
+    if (!presenceWanted || offline) {
+      listLine = null
+      for (const x of [now, who, off]) x.remove()
+      return
+    }
+    const there = (rosters.get('presence') ?? []).filter((p) => p.ready && p.pubKeyHex !== ownKeyHex && !apart.has(p.pubKeyHex))
+    const n = new Set(there.map((p) => p.pubKeyHex)).size
+    now.textContent = n ? trp(n, '{n} other is on it now.', '{n} others are on it now.') : looked ? tr('No one else has joined it.') : ''
+    who.classList.toggle('hidden', !n || (sidebarOpen && !sideHovered))
+  }
+  const sayListOn = () => {
+    if (listLine?.off.isConnected) return
+    const line = sys(tr('Public list on: you see who else joined it, and they see you. No messages, files or media cross this list.')).firstElementChild!
+    const seeWho = () => {
+      groupOpen.presence = true
+      setSidebarOpen(true)
+      renderRoster()
+      peersBox.querySelector<HTMLElement>('.pgroup.presence > summary')?.focus()
+    }
+    const mine = {
+      now: el('span'),
+      who: button(tr('See who'), seeWho, 'ghost small'),
+      off: button(tr('Leave the list'), () => setPresence(false), 'ghost small', tr('Stay invisible to other users')),
+      looked: false,
+    }
+    listLine = mine
+    line.append(el('div', { class: 'list-now' }, [mine.now, mine.who, mine.off]))
+    syncList()
+    window.setTimeout(() => {
+      mine.looked = true
+      syncList()
+    }, FOUND_MS)
   }
   /** Somebody is to come to this room: its link was copied, or it is theirs. */
   function waitFor(): void {
@@ -8055,6 +8149,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     sideHovered = v && hovered
     if (!sideFloats) void setItem('sidebar-open', v)
     applySidebar()
+    syncList()
   }
   const sidePin = button(
     icon(Pin),
@@ -8763,7 +8858,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         void leaveTier('presence')
         return
       }
-      sys(tr('Public list on: you see who else joined it, and they see you. No messages, files or media cross this list.'))
+      sayListOn()
     }
   }
   /**
@@ -8825,6 +8920,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   if (!stageView && !logView) startOccasions((line, onRemove) => void addCard(line, onRemove))
   window.addEventListener('wt:presence', (e) => {
     presenceWanted = !!(e as CustomEvent).detail
+    syncList()
     syncCodeUrl() // the address bar is the invite, so it carries the current opt-in
     const has = sessions.get('presence')
     if (presenceWanted && offline) sys(tr('Public list on. Rooms are off, so you join it once they are back on.'))

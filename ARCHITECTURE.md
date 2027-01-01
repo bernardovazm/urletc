@@ -1225,8 +1225,16 @@ tiers that all derive the room name client-side (implemented in `src/p2p/discove
      reloading or reopening the link cannot ask forever, and both answers close it.
    - *Offered to whoever waits alone* in a code room (`offerList`): 3 minutes after its link or code
      was copied or came from somebody, or 8 s after a second press of the reload button within 5
-     minutes. It says that others see the name, goes when somebody arrives, and once answered comes
-     back only for the button. Not in a room with a computer that runs urletc.
+     minutes. It goes when somebody arrives, and once answered comes back only for the button. Not in
+     a room with a computer that runs urletc.
+   - *Offered on the start screen* to whoever came by themselves: the bare address, or the room this
+     browser was in before. Somebody who was sent a link came to meet the sender, and is not asked
+     there. At once on a first visit, otherwise after 8 s, the time the others of the room need to
+     connect. It is the same question (`listQuestion`), with one answer for both places, and the two
+     never show together. It names what is seen before the press: the name, and the IP address unless
+     relay only is on, since joining opens a connection to everyone on the list.
+   - *The line that says it is on* counts who else is there as they come and go, opens the panel at
+     them, and has the way off the list.
    - *Roster:* a stranger's row leads with the first 6 hex of their identity-key fingerprint,
      which they cannot choose, and demotes the self-asserted name, so a stranger cannot copy
      a paired device's display name and pass for it. Ordered last in `TIER_ORDER`, so

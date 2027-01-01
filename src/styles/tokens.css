@@ -3352,6 +3352,29 @@ video.tile {
 .empty-start {
   justify-content: center;
 }
+/* A question under the buttons, quieter than they are. */
+.start-list {
+  max-width: 30rem;
+  margin: 1.5rem auto 0;
+  font-size: 0.82rem;
+  text-wrap: pretty;
+}
+.start-list > span {
+  display: block;
+  margin-bottom: 0.4rem;
+}
+.start-list > button + button,
+.list-offer > button + button {
+  margin-inline-start: 0.4rem;
+}
+/* How many are on the public list and the way off it, under the line that says it is on. */
+.list-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem 0.6rem;
+}
 /* The name and the room of the start screen: dashed like the code in the top bar, which is what may
    be changed or copied here. */
 .start-who {

@@ -7864,9 +7864,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   let sidebarOpen = !sideFloats && ((await getItem<boolean>('sidebar-open')) ?? false)
   let sideHovered = false // open for as long as the mouse is on it
   let sideLeaves = 0
+  let sideDone = false // closed by a press where the mouse would bring it again
   const small = matchMedia('(max-width: 820px)')
-  const setSidebarOpen = (v: boolean, hovered = false) => {
+  const sideStays = () => {
     clearTimeout(sideLeaves)
+    sideLeaves = 0
+  }
+  const setSidebarOpen = (v: boolean, hovered = false) => {
+    sideStays()
+    sideDone = !v && sidebar.matches(':hover')
     // Over the page, it opens under an unpinned bar that is down, which stays as long as the panel does.
     if (!v || !sidebarOpen) topbar.classList.toggle('held', v && barFolds && (sideFloats || small.matches) && topbar.getBoundingClientRect().top > -1)
     sidebarOpen = v
@@ -7880,15 +7886,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       sideFloats = !sideFloats
       void setItem('side-floats', sideFloats)
       setSidebarOpen(true, sideFloats && sidebar.matches(':hover'))
-      if (sideFloats)
-        toast(matchMedia('(hover: none)').matches ? tr('Tap the right edge to see this panel again') : tr('Point at the line on the right to see this panel again'), 5000)
+      if (sideFloats) toast(matchMedia('(hover: none)').matches ? tr('Tap the right edge to see this panel again') : tr('Point near the right edge to see this panel again'), 5000)
     },
     'icon sm side-pin',
   )
   /** A dialog or a menu it opened, or a name being typed in it, is no way out of it. */
   const sideBusy = () => !!document.querySelector('.menu, .modal') || (sidebar.contains(document.activeElement) && document.activeElement!.matches('input'))
   const sideLeft = () => {
-    clearTimeout(sideLeaves)
+    sideStays()
     if (sideFloats && sideHovered) sideLeaves = window.setTimeout(() => (sideBusy() ? sideLeft() : setSidebarOpen(false)), 400)
   }
   // On the way back where rooms are off, and otherwise on no button that a second press would set off.
@@ -7917,25 +7922,59 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // What it leaves of itself on the right while it is unpinned, as the folded bar does at the top. The
   // people button does the same for the keyboard and a screen reader.
   const sideEdge = el('div', { class: 'side-edge', 'aria-hidden': 'true' })
-  const bodyEl = el('div', { class: 'body' }, [center, el('div', { class: 'side-rail' }, [sideEdge]), sidebar])
+  const sideRail = el('div', { class: 'side-rail' }, [sideEdge])
+  const bodyEl = el('div', { class: 'body' }, [center, sideRail, sidebar])
   // Pressed while the mouse alone keeps it open, it stays.
   const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen || sideHovered), 'icon roster-toggle', tr('Show / hide devices & people'))
   for (const x of [peersBtn, sidebar]) {
     x.addEventListener('pointerenter', (e) => {
-      clearTimeout(sideLeaves)
+      sideStays()
       if (sideFloats && !sidebarOpen && e.pointerType === 'mouse') setSidebarOpen(true, true)
     })
     x.addEventListener('pointerleave', sideLeft)
   }
-  // A mouse that only crosses the edge, on its way to another screen or with something in hand, brings nothing.
+  // The mouse brings it from anywhere along the right of the page, once it rests there or has been there for a
+  // moment. One that only crosses, on its way to the scrollbar or another screen or with something in hand,
+  // brings nothing. Followed over the page rather than on an element of its own, which would take the presses
+  // and the wheel from what it lies over.
+  const SIDE_MARGIN = 88 // px of the page's empty margin
+  const SIDE_EDGE = 24 // px of whatever is shown there
   let sideComes = 0
-  sideEdge.addEventListener('pointerenter', (e) => {
-    if (e.pointerType === 'mouse' && !e.buttons) sideComes = window.setTimeout(() => setSidebarOpen(true, true), 150)
-  })
-  sideEdge.addEventListener('pointerleave', () => (clearTimeout(sideComes), sideLeft())) // the panel under the mouse takes that back
-  // A press there keeps it, also one that comes when the panel already lies over the strip.
-  const sideKept = () => {
+  let sideNear = 0 // since when the mouse is there
+  const besideEdge = (e: PointerEvent) => {
+    const on = e.target as Element
+    const line = sideEdge.getBoundingClientRect()
+    const from = line.right - e.clientX
+    if (from < 0) return e.clientX < sideRail.getBoundingClientRect().right && !(on === feed && feed.scrollHeight > feed.clientHeight) // the scrollbar
+    if (from <= SIDE_EDGE) return !on.closest('button, a, input, select, textarea')
+    return from <= SIDE_MARGIN && !on.closest('.feed-item, .composer, .tiles-region, .captions-row > *')
+  }
+  const sidePassed = () => {
     clearTimeout(sideComes)
+    sideNear = 0
+  }
+  bodyEl.addEventListener('pointermove', (e) => {
+    if (!sideFloats || small.matches || e.pointerType !== 'mouse') return
+    if (sidebarOpen) {
+      // Brought and left within one move, the panel never had the mouse on it.
+      if (sideHovered && !sideLeaves && !sidebar.contains(e.target as Node)) sideLeft()
+      return
+    }
+    const beside = besideEdge(e)
+    if (!beside) sideDone = false
+    if (!beside || sideDone || e.buttons) return sidePassed()
+    clearTimeout(sideComes)
+    sideNear ||= performance.now()
+    sideComes = window.setTimeout(() => (sidePassed(), setSidebarOpen(true, true)), Math.max(0, Math.min(100, sideNear + 350 - performance.now())))
+  })
+  bodyEl.addEventListener('pointerleave', () => {
+    sideDone = false
+    sidePassed()
+    sideLeft()
+  })
+  // A press on the line keeps it, also one that comes when the panel already lies over it.
+  const sideKept = () => {
+    sidePassed()
     setSidebarOpen(true)
   }
   sideEdge.addEventListener('click', sideKept)

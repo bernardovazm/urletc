@@ -931,7 +931,8 @@ label.row > span {
 }
 /* The way back to it: a line inside the scrollbar, which has the edge of the window to itself, in the empty
    margin of the page. The rail has the chat's own gutter, so the line keeps clear of a scrollbar of any
-   width; only the line and a little around it take the mouse. */
+   width; only the line and a little around it take a press. The mouse alone brings the panel from anywhere
+   along that side (console.ts). */
 .side-rail {
   display: none;
 }
@@ -953,8 +954,8 @@ label.row > span {
     display: grid;
     align-items: center;
     justify-items: center;
-    width: 8px;
-    height: min(8rem, 100%);
+    width: 12px;
+    height: min(16rem, 100%);
     cursor: pointer;
     pointer-events: auto;
   }
@@ -974,7 +975,7 @@ label.row > span {
 }
 @media (min-width: 821px) and (hover: none) {
   .side-edge {
-    width: 16px;
+    width: 24px;
   }
 }
 @keyframes side-in {

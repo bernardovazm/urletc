@@ -2581,10 +2581,14 @@ tool, game or history. There is one message box and one feed, for whoever is con
 - **The room code** in the top bar is changed where it stands, with the pencil beside it: Enter moves to
   the new room, Escape or leaving the field keeps the old one.
 - **The panel of devices and people** can be unpinned too (`side-floats`): it then lies over the page
-  while the mouse is on it or on its button, or after a press on that button until one elsewhere. A line
-  beside the scrollbar does what the button does, once the mouse has rested there for 150 ms with no
-  button held, and takes the warning colour with news of somebody, as the dot on the button. It stands in
-  the empty margin of the page: at the edge itself it had the place where a hand looks for the scrollbar.
+  while the mouse is on it or on its button, or after a press on that button until one elsewhere. The right
+  side of the page does what the button does, from the scrollbar 88 px into the empty margin and 24 px over
+  anything else shown there but a control: once the mouse rests for 100 ms or has been there for 350, with no
+  button held, so that one on its way to the scrollbar brings nothing. The page's own mouse events are
+  followed for that (`besideEdge` in `console.ts`), since an element lying there would take the wheel and the
+  presses. The line in the middle says where it is, keeps the panel when pressed, and takes the warning
+  colour with news of somebody, as the dot on the button. The scrollbar brings nothing: a hand that goes
+  there wants to drag it.
 - **The top bar** can be unpinned (`bar-folds`): it slides away and comes back while the mouse is at
   the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. It lies
   over the page, of which nothing moves. The panel has the whole height then: beside the page the bar ends

@@ -924,7 +924,9 @@ def letters(browser):
     check('until it is taken back', poll(lambda: len(left()) == 2 and cards(me, 'said too soon').count() == 0, 10, me), str(len(left())))
     sent = ' '.join(t for (_, url, t) in relays.frames)
     keys = [me.evaluate(KEY), cid.evaluate(KEY)]
-    check('no relay is told a word of it, who it is from or the room', all(keys) and not any(x in sent for x in ('at nine', 'blue one', 'moss', 'ana"', code, *keys)), str([x for x in ('at nine', 'blue one', 'moss', 'ana"', code, *keys) if x in sent]))
+    # A name counts as a word of its own: four small letters in a row also turn up by chance in what is encrypted.
+    told = [m for x in ('at nine', 'blue one', code, *keys) for m in re.finditer(re.escape(x), sent)] + list(re.finditer(r'(?<![\w+/=-])(moss|ana|cid)(?![\w+/=-])', sent))
+    check('no relay is told a word of it, who it is from or the room', all(keys) and not told, str([sent[max(0, m.start() - 30):m.end() + 30] for m in told[:4]]))
     check('nor that two are of one person', len({e['pubkey'] for e in left()}) == 2)
 
     was, code = code, 'e3' + code[2:]

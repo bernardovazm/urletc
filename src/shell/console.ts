@@ -198,6 +198,7 @@ const HISTORY_TIERS: Tier[] = ['personal', 'code']
  *  on a busy network. A connection that authenticated and then broke is reported on every
  *  tier in BROADCAST_TIERS. */
 const UNREACHABLE_TIERS: Tier[] = ['personal', 'code']
+const SIDE_NAMES = 6 // people named beside the page
 const MAX_FAILURES = 8 // broken connections remembered at once
 const HISTORY_KEY = 'history:v1'
 const HISTORY_MAX = 500 // records kept on this device
@@ -525,14 +526,23 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     for (const k of now) if (!arrivedKeys.has(k)) markActivity()
     arrivedKeys = now
   }
+  /** Who is connected, beside the page while the panel of people is put away. */
+  const sideWho = el('div', { class: 'side-who', 'aria-hidden': 'true' })
   /** The tab says who is connected, as it is read while another one is in front. */
   const nameTab = () => {
-    const names = new Map(
-      mergedPeers()
-        .filter((x) => x.peer.ready && BROADCAST_TIERS.includes(x.tier))
-        .map((x) => [x.peer.pubKeyHex, x.peer.name]),
+    if (stageView) return
+    const ready = offline ? [] : mergedPeers().filter((x) => x.peer.ready)
+    const names = [...new Map(ready.filter((x) => BROADCAST_TIERS.includes(x.tier)).map((x) => [x.peer.pubKeyHex, x.peer.name])).values()]
+    const listed = ready.filter((x) => x.tier === 'presence').length
+    titlePeople(names)
+    const line = (text: string, dot = '') => el('div', {}, [el('span', { text }), ...(dot ? [el('i', { class: `dot ${dot}` })] : [])])
+    // Not on a screen that others are watching, as the panel folds its list then.
+    if (!ready.length || watched()) return sideWho.replaceChildren()
+    sideWho.replaceChildren(
+      ...names.slice(0, SIDE_NAMES).map((x) => line(x, 'ok')),
+      ...(names.length > SIDE_NAMES ? [line(`+${names.length - SIDE_NAMES}`)] : []),
+      ...(listed ? [line(trp(listed, '{n} on the public list', '{n} on the public list'), 'seen')] : []),
     )
-    if (!stageView) titlePeople(offline ? [] : [...names.values()])
   }
   const isPresent = (peerId: string) => mergedPeers().some((x) => x.peer.peerId === peerId)
   /** Whether a tier that carries media still reaches this peer. Inbound media is taken only
@@ -3821,6 +3831,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   let shown = false
   const screenSeen = () => {
     shown = showing()
+    nameTab()
     holdScreen(shown)
     if (!direct) return
     direct.redraw()
@@ -7997,6 +8008,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     setSidebarOpen(true)
     ;(offline ? sideOffline : sideTitle).focus()
   })
+  const sideNamesChk = el('input', { type: 'checkbox' }) as HTMLInputElement
+  sideNamesChk.checked = (await getItem<boolean>('side-names')) ?? true
+  const showNames = () => sideWho.classList.toggle('hidden', !sideNamesChk.checked)
+  sideNamesChk.addEventListener('change', () => {
+    showNames()
+    void setItem('side-names', sideNamesChk.checked)
+  })
+  showNames()
+  const sideNames = el('label', { class: 'row small side-names' }, [sideNamesChk, el('span', { text: tr('Show who is connected while this panel is closed') })])
   const refreshBtn = button(icon(RefreshCw), () => (pressedAgain(), void refreshRooms()), 'icon sm refresh-rooms', tr('Find everyone again: rejoin every room'))
   const sidebar = el('aside', { class: 'sidebar', 'aria-label': tr('Devices & people') }, [
     el('div', { class: 'side-head' }, [
@@ -8009,6 +8029,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     ]),
     sideTools,
     peersBox,
+    sideNames,
   ])
   // Landmarks: the bar is the banner, the stage, feed and composer the main region, the
   // roster a complementary one, so a screen reader can jump between them.
@@ -8018,7 +8039,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   // people button does the same for the keyboard and a screen reader.
   const sideEdge = el('div', { class: 'side-edge', 'aria-hidden': 'true' })
   const sideRail = el('div', { class: 'side-rail' }, [sideEdge])
-  const bodyEl = el('div', { class: 'body' }, [center, sideRail, sidebar])
+  const bodyEl = el('div', { class: 'body' }, [center, sideRail, sideWho, sidebar])
   // Pressed while the mouse alone keeps it open, it stays.
   const peersBtn = button(icon(Users), () => setSidebarOpen(!sidebarOpen || sideHovered), 'icon roster-toggle', tr('Show / hide devices & people'))
   for (const x of [peersBtn, sidebar]) {

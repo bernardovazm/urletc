@@ -929,6 +929,68 @@ label.row > span {
   z-index: var(--z-drawer);
   width: var(--sidebar-w);
 }
+/* Who is connected, in the empty margin beside the message box while the panel is put away. Names where they
+   fit, the dots alone where they do not, and nothing where the page leaves no margin. */
+.side-who,
+.side-names {
+  display: none;
+}
+@media (min-width: 821px) {
+  .body.side-floats > .side-who:not(.hidden) {
+    position: absolute;
+    right: var(--direct-w, 0);
+    bottom: 0.9rem;
+    display: grid;
+    justify-items: end;
+    gap: 0.3rem;
+    box-sizing: border-box;
+    width: calc((100% - var(--direct-w, 0px) - var(--maxw) - 2.2rem) / 2);
+    padding-inline: 1rem 1.4rem;
+    overflow: hidden;
+    scrollbar-gutter: stable;
+    container-type: inline-size;
+    pointer-events: none;
+    color: var(--fg-mute);
+    font-size: 0.75rem;
+  }
+  :root.stage-max .body > .side-who:not(.hidden) {
+    display: none;
+  }
+  .side-who > div {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .side-who span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .side-who .dot {
+    width: 6px;
+    height: 6px;
+  }
+  .side-who .dot.seen {
+    box-shadow: inset 0 0 0 1.5px var(--ok);
+  }
+  .body.side-floats .side-names {
+    display: flex;
+    margin-block-start: 0.8rem;
+    color: var(--fg-mute);
+  }
+}
+@container (max-width: 4rem) {
+  .side-who span {
+    display: none;
+  }
+}
+@container (max-width: 0.5rem) {
+  .side-who > div {
+    display: none;
+  }
+}
 /* The way back to it: a line inside the scrollbar, which has the edge of the window to itself, in the empty
    margin of the page. The rail has the chat's own gutter, so the line keeps clear of a scrollbar of any
    width; only the line and a little around it take a press. The mouse alone brings the panel from anywhere

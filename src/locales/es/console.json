@@ -465,6 +465,11 @@
   "Tools": "Herramientas",
   "Devices & people": "Dispositivos y personas",
   "Hide this panel": "Ocultar este panel",
+  "Show who is connected while this panel is closed": "Mostrar quién está conectado con este panel cerrado",
+  "{n} on the public list": {
+    "one": "{n} en la lista pública",
+    "other": "{n} en la lista pública"
+  },
   "Show / hide devices & people": "Mostrar / ocultar dispositivos y personas",
   "{kind} {n}": "{kind} {n}",
   "Show this source on the stage before recording it": "Muestra esta fuente en la escena antes de grabarla",

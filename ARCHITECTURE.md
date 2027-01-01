@@ -2593,6 +2593,10 @@ tool, game or history. There is one message box and one feed, for whoever is con
   presses. The line in the middle says where it is, keeps the panel when pressed, and takes the warning
   colour with news of somebody, as the dot on the button. The scrollbar brings nothing: a hand that goes
   there wants to drag it.
+- **Who is connected** is named in the empty margin beside the message box while that panel is unpinned and
+  put away (`.side-who`): six names at most, and how many are on the public list, whose names are anybody's
+  words. It takes no press, leaves only the dots where names do not fit, is empty on a screen that others
+  watch, and has its switch at the foot of the panel (`side-names`).
 - **Special days** (`src/shell/occasions.ts`) have a line in the chat with a button, which sends emojis over
   this page alone for a few seconds. Nothing of it goes to the room, since an animation that others can
   start is one they can start over and over on a screen that is being shared. The line is there from

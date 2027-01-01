@@ -12,3 +12,9 @@ const again = () => {
 // turn does. Chromium gives a sheet that failed the same as an empty one, so a value of tokens.css is looked for.
 if (!getComputedStyle(document.documentElement).getPropertyValue('--bar-h')) again()
 addEventListener('error', (e) => e.target.type === 'module' && again(), true)
+// Whoever has been here knows what the site is: the tab has only its name, and who is connected (src/shell/attention.ts).
+try {
+  if (localStorage.getItem('wt-known')) document.title = 'urletc'
+} catch {
+  // Storage is off: the title stays as it is.
+}

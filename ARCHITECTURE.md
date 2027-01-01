@@ -2589,6 +2589,10 @@ tool, game or history. There is one message box and one feed, for whoever is con
   presses. The line in the middle says where it is, keeps the panel when pressed, and takes the warning
   colour with news of somebody, as the dot on the button. The scrollbar brings nothing: a hand that goes
   there wants to drag it.
+- **The title of the tab** is the sentence of `index.html` at a first visit, as a search engine reads it. After
+  that `public/start.js` leaves the name alone, and `src/shell/attention.ts` puts the people connected in front
+  of it, two by name, and in front of them the count of what came while another tab was open. It never has
+  the room code, since a tab strip is seen by whoever watches a shared window.
 - **The top bar** can be unpinned (`bar-folds`): it slides away and comes back while the mouse is at
   the top edge, on a tap there, while Tab has put the focus in it or a menu of it is open. It lies
   over the page, of which nothing moves. The panel has the whole height then: beside the page the bar ends

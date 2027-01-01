@@ -4810,6 +4810,8 @@ with sync_playwright() as p:
         base_title = pg_b.title()
         base_icon = icon_href(pg_b)
         check('the tab title carries no mark while the tab is in front', title_count(pg_b) == 0, base_title)
+        name_a = pg_a.locator('.sidebar input[aria-label="This device name"]').first.input_value()
+        check('the tab title says who is connected', base_title.startswith(name_a) and base_title.endswith(' · urletc') and pg_b.locator('button.code-chip').inner_text().strip() not in base_title, str((base_title, name_a)))
 
         pg_b.evaluate('() => window.__background(true)')
         pg_a.locator('.composer textarea').fill('background one')
@@ -4849,7 +4851,7 @@ with sync_playwright() as p:
         check('the title marks again after an earlier mark was cleared',
               bool(poll(lambda: title_count(pg_b) >= 1, 10)), pg_b.title())
         pg_b.evaluate('() => window.__background(false)')
-        check('coming back restores the exact title index.html shipped', pg_b.title() == base_title, pg_b.title())
+        check('coming back restores the title as it was', pg_b.title() == base_title, pg_b.title())
         check('coming back restores the original favicon', icon_href(pg_b) == base_icon, str(icon_href(pg_b)))
 
     ctx_a.close()
@@ -4908,7 +4910,6 @@ with sync_playwright() as p:
     # things it missed. Backgrounded before anything else, and before the code room is even
     # joined: with warm relays the handshake lands in the first couple of seconds, and a
     # peer that arrives while the tab is in front is correctly not marked.
-    sh_base_title = sh_b.title()
     sh_b.evaluate('() => window.__background(true)')
     # Nearby is the other way a peer can arrive, and leaving it on makes the source of a
     # mark ambiguous. The wait is for the listener: mountConsole registers it past an await,
@@ -4940,8 +4941,8 @@ with sync_playwright() as p:
               bool(arrived) and bool(poll(lambda: title_count(sh_b) > before_share, 15)),
               f'{before_share} then {title_count(sh_b)}')
         sh_b.evaluate('() => window.__background(false)')
-        check('the backgrounded receiver restores its title on return',
-              sh_b.title() == sh_base_title, sh_b.title())
+        sh_name = sh_a.locator('input[aria-label="This device name"]').first.input_value()
+        check('the backgrounded receiver has no mark on return, and the title says who is there', sh_b.title() == f'{sh_name} · urletc', str((sh_b.title(), sh_name)))
         check('sharing your own screen expands the stage', theater(sh_a))
         # The screen's video track is not a camera: "Turn your camera off" on a screen share
         # blanked the screen for every viewer.
@@ -10627,6 +10628,7 @@ with sync_playwright() as p:
     werr = []
     wpg.on('pageerror', lambda e: werr.append(str(e)))
     wpg.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
+    w_title = wpg.title()
     wpg.wait_for_selector('.composer', timeout=30000)
     wd = lambda sel='.feed-inner': wpg.locator(sel).evaluate('(n) => { const r = n.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.width)] }')
     w_first = wd()
@@ -10741,6 +10743,7 @@ with sync_playwright() as p:
     wpg.reload()
     wpg.wait_for_selector('.composer', timeout=30000)
     check('panel: it is so after a reload', not s_side.is_visible())
+    check('title: whoever has been here reads the name alone in the tab', re.fullmatch(r'(.+ · )?urletc', wpg.title()) and 'share your screen' in w_title, str((w_title, wpg.title())))
     s_btn.click()
     s_pin.click()
     s_mid()

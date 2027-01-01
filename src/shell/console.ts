@@ -100,7 +100,7 @@ import type {
 import { markSound, sentRates, setShareMode, shareMode, type ShareMode } from '../p2p/uplink'
 import type { Control } from '../term/control'
 import { setTransientGuard } from '../tools/close-guard'
-import { markActivity } from './attention'
+import { markActivity, titlePeople } from './attention'
 import type { CaptionsHandle } from './captions'
 import { streamed, worked } from './coffee'
 import { createContext } from './context'
@@ -523,6 +523,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     )
     for (const k of now) if (!arrivedKeys.has(k)) markActivity()
     arrivedKeys = now
+  }
+  /** The tab says who is connected, as it is read while another one is in front. */
+  const nameTab = () => {
+    const names = new Map(
+      mergedPeers()
+        .filter((x) => x.peer.ready && BROADCAST_TIERS.includes(x.tier))
+        .map((x) => [x.peer.pubKeyHex, x.peer.name]),
+    )
+    if (!stageView) titlePeople(offline ? [] : [...names.values()])
   }
   const isPresent = (peerId: string) => mergedPeers().some((x) => x.peer.peerId === peerId)
   /** Whether a tier that carries media still reaches this peer. Inbound media is taken only
@@ -1939,6 +1948,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   const groupOpen: Record<Tier, boolean> = { personal: true, nearby: true, code: true, presence: true }
   const ROSTER_FOCUSABLE = 'summary, button, input, select'
   const renderRoster = () => {
+    nameTab()
     // The roster is rebuilt on every roster and transport event, which threw keyboard focus
     // back to the page whenever a peer's state changed. The focused control's position is
     // restored after the rebuild: the order is stable unless a peer joins or leaves.

@@ -14,7 +14,7 @@ import { Worker } from 'node:worker_threads'
 import { carriesKeyLink, carriesTermLink, maskKeyLinks } from '../src/core/key-links.ts'
 import { answersOverAll } from '../src/p2p/relay-core.mjs'
 import * as core from '../src/p2p/term-core.mjs'
-import { ASK_MS, doorkeeper, MAX_QUESTIONS, REFUSED_MS } from './term-asks.mjs'
+import { ALLOW_AFTER_MS, ASK_MS, AWAY_MS, doorkeeper, MAX_QUESTIONS, REFUSED_MS } from './term-asks.mjs'
 import { bundleTermAgent, TERM_AGENT } from './term-bundle.mjs'
 import { questionTexts as linuxQuestion } from './term-linux.mjs'
 import { LocalSocket } from './term-room-peer.mjs'
@@ -533,9 +533,10 @@ check(
       /* the next one */
     }
   check(
-    'files: agent.json is made on first use, tied to this machine, with a key, terminal access on, ask off, no password, no idle turn-off, the AI chat answered and no room',
-    Object.keys(c1).join() === 'v,machine,name,noLan,allowRoot,access,control,ask,password,idle,ai,key' &&
-      c1.ask === false &&
+    'files: agent.json is made on first use, tied to this machine, with a key, terminal access on, ask on, no password, no idle turn-off, the AI chat answered and no room',
+    Object.keys(c1).join() === 'v,machine,name,noLan,allowRoot,access,control,ask,askSince,password,idle,ai,key' &&
+      c1.ask === true &&
+      c1.askSince === 2 &&
       c1.password === null &&
       c1.idle === 0 &&
       c1.ai === true &&
@@ -599,7 +600,8 @@ check(
   check(
     'files: agent.json of the earlier version keeps its key, name and options; its room and password are dropped and no room is set',
     on.status === 0 &&
-      Object.keys(c4).join() === 'v,machine,name,noLan,allowRoot,access,control,ask,password,idle,ai,key' &&
+      Object.keys(c4).join() === 'v,machine,name,noLan,allowRoot,access,control,ask,askSince,password,idle,ai,key' &&
+      c4.ask === true &&
       c4.password === null &&
       c4.v === 3 &&
       c4.key === c1.key &&
@@ -622,6 +624,14 @@ check(
     c6.noLan === false && !('lan' in c6) && !('hideLan' in c6) && c7.noLan === true,
     JSON.stringify([c6.noLan, c6.lan, c6.hideLan, c7.noLan]),
   )
+  // Before asking was the default, agent.json held the ask: false nobody chose; one saved since then stays.
+  writeFileSync(file, JSON.stringify({ ...c4, ask: false, askSince: undefined }))
+  cli(['access', 'on'])
+  const c8 = JSON.parse(readFileSync(file, 'utf8'))
+  writeFileSync(file, JSON.stringify({ ...c4, ask: false, askSince: 2 }))
+  cli(['access', 'on'])
+  const c9 = JSON.parse(readFileSync(file, 'utf8'))
+  check('files: an ask: false from before asking was the default is on again; one turned off since stays off', c8.ask === true && c8.askSince === 2 && c9.ask === false && c9.key === c4.key, JSON.stringify([c8.ask, c8.askSince, c9.ask]))
   writeFileSync(file, JSON.stringify({ ...c3, machine: 'another-computer', lan: true }))
   cli(['access', 'off'])
   const c5 = JSON.parse(readFileSync(file, 'utf8'))
@@ -1204,7 +1214,12 @@ check('exe: a manifest that already has windowsSettings, or none to extend, is r
   const door = doorkeeper({
     perDevice: 2,
     now: () => clock,
-    later: (fn, ms) => void timers.push({ fn, at: clock + ms }),
+    later: (fn, ms) => {
+      const t = { fn, at: clock + ms }
+      timers.push(t)
+      return t
+    },
+    cancel: (t) => void (timers = timers.filter((x) => x !== t)),
     show: (q) => log.push(`show ${q.code}${q.ai ? ' ai' : ''}`),
     hide: (q) => log.push(`hide ${q.code}`),
     locked: () => log.push('locked'),
@@ -1222,6 +1237,11 @@ check('exe: a manifest that already has windowsSettings, or none to extend, is r
     const heard = []
     return { heard, back: door.ask(dev, `c${dev}`, ai, (why) => heard.push(why)) }
   }
+  /** A yes, once Allow could be pressed. */
+  const yes = (code, kind) => {
+    pass_(ALLOW_AFTER_MS)
+    return door.answer(code, true, kind)
+  }
   const fresh = () => {
     door.forget()
     pass_(10 * 60_000)
@@ -1230,13 +1250,13 @@ check('exe: a manifest that already has windowsSettings, or none to extend, is r
   }
 
   let a = ask('1', true)
-  let refusal = door.answer('C1', true, true)
+  let refusal = yes('C1', true)
   check('door: a yes to the AI chat lets that through, and no terminal', !refusal && a.heard.join() === '' && a.heard.length === 1 && door.allows('1', true) && !door.allows('1') && json(log) === json(['show c1 ai', 'hide c1']), json([refusal, a.heard, log]))
   const soon = ask('1').heard.join()
   pass_(3_001)
   a = ask('1')
   check('door: the terminal is not asked for in the moment after, when a second click would land on it', soon === 'chat first' && !a.heard.length, json([soon, a.heard]))
-  refusal = door.answer('c1', true, true)
+  refusal = yes('c1', true)
   check('door: the terminal is a question of its own, which a yes meant for the AI chat does not answer', refusal.includes('asking for the terminal now') && !a.heard.length && !door.allows('1') && door.open().length === 1, refusal)
   door.answer('c1', true)
   check('door: a yes to the terminal covers both', a.heard.join() === '' && door.allows('1') && door.allows('1', true))
@@ -1289,9 +1309,9 @@ check('exe: a manifest that already has windowsSettings, or none to extend, is r
 
   fresh()
   ask('h')
-  door.answer('ch', true)
+  yes('ch')
   ask('i', true)
-  door.answer('ci', true, true)
+  yes('ci', true)
   const open = [ask('j', true)]
   door.forget(false)
   check('door: with terminal access off a yes to the AI chat stands, and a yes to the terminal is gone', door.allows('i', true) && !door.allows('h', true) && !door.allows('h') && !open[0].heard.length && door.open().length === 1)
@@ -1312,6 +1332,43 @@ check('exe: a manifest that already has windowsSettings, or none to extend, is r
   door.forget()
   a.back()
   check('door: when the room or the password changes, open questions end in the same moment', a.heard.join() === 'ended' && !door.open().length && !ask('f', true).heard.length)
+
+  fresh()
+  a = ask('p', 'control')
+  const early = door.answer('cp', true)
+  check('door: a yes sooner than Allow could be pressed is none, and the question stays', early.startsWith('Too soon') && !a.heard.length && door.open().length === 1, early)
+  const other = ask('p', 'sound')
+  check('door: a request of another kind waits on no question of its device', other.heard.join() === 'busy' && door.open().length === 1)
+  refusal = yes('cp', 'terminal')
+  check('door: nor does a yes meant for another kind answer it', refusal.includes('asking for the mouse and keyboard now') && door.open().length === 1, refusal)
+  door.answer('cp', true, 'control')
+  check('door: a yes covers what it was asked about and nothing else', a.heard.join() === '' && door.allows('p', 'control') && !door.allows('p') && !door.allows('p', 'sound') && !door.allows('p', 'ai'))
+  a = ask('p')
+  check('door: the terminal is asked about then', !a.heard.length && door.open().length === 1 && door.open()[0].kind === 'terminal')
+  yes('cp')
+  door.forgetKind('control')
+  check('door: turning screen control off forgets that alone', door.allows('p') && !door.allows('p', 'control'))
+
+  fresh()
+  door.here('s')
+  ask('s')
+  yes('cs')
+  door.away('s')
+  pass_(AWAY_MS - 1)
+  door.here('s')
+  pass_(AWAY_MS)
+  const stayed = door.allows('s')
+  door.here('s')
+  door.away('s')
+  pass_(AWAY_MS)
+  check('door: a device back within two minutes keeps its yes; one with a connection left keeps it too', stayed && door.allows('s'))
+  door.away('s')
+  pass_(AWAY_MS)
+  check('door: gone from every room for two minutes, it is asked about again', !door.allows('s'))
+  ask('u')
+  yes('cu')
+  pass_(AWAY_MS)
+  check('door: nor does a yes given after its device left outlast it', !door.allows('u'))
 }
 
 console.log(`\n=== term: ${pass} passed, ${fail} failed ===`)

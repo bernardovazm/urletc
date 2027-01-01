@@ -25,8 +25,10 @@ on this runner's account and shows nothing else: the tray runs with its icon win
 window is visible; the Run value urletc of another file is taken over; access off (run then
 exits 255) and on, and room changes through `room -` and `start --room`, all saved and kept
 across restarts; a start with nothing to change opens the Details window, with the agent id and
-relays, and its X hides it; with ask on, a device's run opens the tray's question with Deny and
-Allow while the tray stays up, and Allow lets it in; status exits 3 with no agent; a WM_CLOSE to
+relays, and its X hides it; a new install asks before each use; with ask on, a device's run opens
+the tray's question, which takes no focus, says the account could do anything, and has Deny and an
+Allow that counts down from 3 and takes no press until then, while the tray stays up, and Allow
+lets it in; status exits 3 with no agent; a WM_CLOSE to
 the icon's hidden window and taskkill without /F end the tray and the agent; the audit log names
 no room code. A fresh start
 takes the room of an <origin>/#/shell/<code> link on the clipboard, while an ordinary #/join/
@@ -370,6 +372,37 @@ def run_key_snapshot(own):
 def cli(*args, env, stdin=b'', timeout=150):
     """The single file under Node, as bytes: the clients and the commands that talk to an agent."""
     return subprocess.run([NODE, AGENT, *args], cwd=WORK, env=env, input=stdin, capture_output=True, timeout=timeout)
+
+
+def ask_off(env):
+    """Asking is on by default: turned off for the checks about something else."""
+    r = cli('ask', 'off', env=env, timeout=90)
+    return r.returncode == 0 and saved_config(env).get('ask') is False
+
+
+def press_allow(hwnd):
+    """The question window `hwnd`: its texts, Allow's text at first and whether it was off then,
+    whether a press then left the window up, and Allow's text once on, when it is pressed."""
+    parts = child_texts(hwnd)
+    allow = [h for h, t in parts if t.startswith('Allow')]
+    got = {'parts': [t for _, t in parts], 'ok': len(allow) == 1, 'focus': user32.GetForegroundWindow() == hwnd}
+    if not got['ok']:
+        return got
+    b = allow[0]
+    got['first'] = next(t for h, t in parts if h == b)
+    got['was_off'] = not user32.IsWindowEnabled(b)
+    user32.PostMessageW(b, 0x00F5, 0, 0)  # BM_CLICK while it counts down
+    time.sleep(0.5)
+    got['still'] = bool(user32.IsWindowVisible(hwnd))
+    wait_for(lambda: user32.IsWindowEnabled(b), 10)
+    got['came'] = next((t for h, t in child_texts(hwnd) if h == b), '')
+    user32.PostMessageW(b, 0x00F5, 0, 0)
+    return got
+
+
+def counted_down(got):
+    """Allow showed its seconds and took no press until it came on as Allow, and the window took no focus."""
+    return bool(got.get('was_off') and re.fullmatch(r'Allow \([123]\)', got.get('first', '')) and got.get('still') and got.get('came') == 'Allow' and not got.get('focus'))
 
 
 def run(link, command, wait=0, timeout=150):
@@ -798,14 +831,15 @@ def suite(label, argv, own, own_label):
     print(f'  [{label}] agent up in {time.time() - t0:.1f} s', flush=True)
     st, v, text = status(env)
     check(
-        f'{label}: status prints the room, name, terminal access, ask first (off by default), link, agent id and version',
-        st == 0 and v['room'] == code.upper() and bool(v['name']) and v['access'] == 'on' and v['ask'] == 'off' and v['link'] == link_of(code, v['agent'])
+        f'{label}: status prints the room, name, terminal access, ask first (on by default), link, agent id and version',
+        st == 0 and v['room'] == code.upper() and bool(v['name']) and v['access'] == 'on' and v['ask'] == 'on' and v['link'] == link_of(code, v['agent'])
         and re.fullmatch(r'[0-9a-f]{7}', v['version']) is not None,
         text[-500:],
     )
     saved = saved_config(env)
     check(f"{label}: agent.json is tied to this computer's MachineGuid", saved.get('machine') == machine_guid(), str(saved.get('machine')))
     check(f"{label}: agent's --room applies to that run only", saved.get('v') == 3 and 'code' not in saved, config_text(saved)[-300:])
+    check(f'{label}: ask off, for the checks that follow', ask_off(env))
     link = v['link']
 
     t1 = time.time()
@@ -923,6 +957,8 @@ def tray_suite():
         f'{apid} {seen} | {j["raw"]}',
     )
     check('tray: the Run value urletc of another file now starts this exe', runs_exe(run_value()), f'{run_value()!r}')
+    check('tray: a new install asks before each use', v['ask'] == 'on', text[-300:])
+    check('tray: ask off, for the checks that follow', ask_off(env))
 
     rc, out, err = run(v['link'], "Write-Output 'tray-by-id'")
     check('tray: run from the CLI reaches it by agent id', rc == 0 and out.strip() == 'tray-by-id', f'{rc} {out!r} {err[-300:]!r}')
@@ -1000,24 +1036,22 @@ def tray_suite():
     runner = threading.Thread(target=lambda: asked.update(r=run(link_of(code3, s['agent']), "Write-Output 'allowed'")), daemon=True)
     runner.start()
     question_windows = wait_for(lambda: [w for w in shown(pid) if w[2] == 'urletc'], 90) or []
-    parts = child_texts(question_windows[0][0]) if question_windows else []
-    allow = [h for h, t in parts if t == 'Allow']
+    got = press_allow(question_windows[0][0]) if question_windows else {'ok': False, 'parts': []}
+    parts = got['parts']
     check(
-        'tray: a device asking opens one question with Deny and Allow, and the tray stays up',
-        len(question_windows) == 1 and len(allow) == 1 and any(t == 'Deny' for _, t in parts) and tray_pids(env) == [pid],
-        f'{question_windows} {[t for _, t in parts]} {tray_pids(env)} {shown(pid)}',
+        'tray: a device asking opens one question with Deny and Allow, saying the account could do anything, and the tray stays up',
+        len(question_windows) == 1 and got['ok'] and 'Deny' in parts and any('could do anything that account can' in t for t in parts) and tray_pids(env) == [pid],
+        f'{question_windows} {parts} {tray_pids(env)} {shown(pid)}',
     )
-    if allow:
-        # Disabled for its first moment, when a click meant for what was under it would land on it.
-        wait_for(lambda: user32.IsWindowEnabled(allow[0]), 10)
-        user32.PostMessageW(allow[0], 0x00F5, 0, 0)  # BM_CLICK
+    # A click or key meant for what was under it would otherwise land on Allow.
+    check('tray: the question takes no focus, and Allow counts down from 3 seconds, taking no press until then', counted_down(got), str(got))
     runner.join(150)
     rc, out, err = asked.get('r', (-1, '', 'run did not end'))
     shown_as = re.search(r'shows there as (\w+)', err)
     check(
         "tray: Allow lets the run in, the question named the device by the code its run printed, and closes",
-        rc == 0 and out.strip() == 'allowed' and bool(shown_as) and any(shown_as.group(1) in t for _, t in parts) and not [w for w in shown(pid) if w[2] == 'urletc'],
-        f'{rc} {out!r} {err[-300:]!r} {[t for _, t in parts]}',
+        rc == 0 and out.strip() == 'allowed' and bool(shown_as) and any(shown_as.group(1) in t for t in parts) and not [w for w in shown(pid) if w[2] == 'urletc'],
+        f'{rc} {out!r} {err[-300:]!r} {parts}',
     )
     r = cli('ask', 'off', env=env, timeout=90)
     check('tray: ask off turns it off again', r.returncode == 0 and saved_config(env).get('ask') is False, f'{r.returncode} {(r.stdout + r.stderr)[-300:]!r}')
@@ -1105,6 +1139,7 @@ def ai_suite():
             return [int(x) for x in out.split()]
 
         rc, out = start('--room', code, '--lan', '--allow-root', env=env)
+        ask_off(env)
         _, _, text = status(env)
         check(f'ai: status says {name} answers the AI chat, and it is not started before a question', rc == 0 and f'answered through {name}' in text and not browsers(), f'{rc} {out[-200:]!r} | {text[-400:]!r}')
         t0 = time.time()
@@ -1122,17 +1157,13 @@ def ai_suite():
             asker.start()
             tray = tray_pids(env)
             question = wait_for(lambda: [w for w in shown(*tray) if w[2] == 'urletc'], 90) or []
-            parts = child_texts(question[0][0]) if question else []
-            allow = [h for h, t in parts if t == 'Allow']
-            if allow:
-                wait_for(lambda: user32.IsWindowEnabled(allow[0]), 10)
-                user32.PostMessageW(allow[0], 0x00F5, 0, 0)  # BM_CLICK
+            got = press_allow(question[0][0]) if question else {'ok': False, 'parts': []}
             asker.join(200)
             events, said = answered.get('r', ([], 'no answer'))
             check(
                 'ai: asking first, a window here names the AI chat and no terminal, and Allow answers the question that waited',
-                len(allow) == 1 and any('ask the AI chat' in t and 'does not open the terminal' in t for _, t in parts) and [e.get('ev') for e in events] == ['state', 'wait', 'allowed', 'error'],
-                f'{[t for _, t in parts]} {said}',
+                got['ok'] and counted_down(got) and any('ask the AI chat' in t and 'does not open the terminal' in t for t in got['parts']) and [e.get('ev') for e in events] == ['state', 'wait', 'allowed', 'error'],
+                f'{got} {said}',
             )
             cli('ask', 'off', env=env, timeout=90)
         # Cleared and started anew: Windows deletes no file a browser still holds.
@@ -1167,6 +1198,7 @@ def clipboard_suite():
         held == link and rc == 0 and st == 0 and v['room'] == code.upper() and saved_config(env).get('code') == code,
         f'{held!r} {rc} {out[-300:]!r} | {text[-300:]!r}',
     )
+    ask_off(env)
     rc, out, err = run(v['link'], "Write-Output 'from-clipboard'")
     check('clipboard: and the agent answers in that room', rc == 0 and out.strip() == 'from-clipboard', f'{rc} {out!r} {err[-300:]!r}')
     check('clipboard: start writes no Run value urletc where there was none', run_value() is None, f'{run_value()!r}')
@@ -1217,6 +1249,7 @@ def join_suite():
         f"{w['typed']} {w['clicked']} {w['visible']} {joined} {config_text(saved_config(env))[-200:]}",
     )
     _, v, _ = status(env)
+    ask_off(env)
     rc, out, err = run(v['link'], "Write-Output 'joined'")
     check('join: and the agent answers in that room', rc == 0 and out.strip() == 'joined', f'{rc} {out!r} {err[-300:]!r}')
     r = cli('stop', env=env, timeout=60)
@@ -1292,7 +1325,8 @@ def upgrade_suite():
         f'{was["agent"]} | {text[-300:]!r} | {config_text(saved)[-200:]}',
     )
     check('upgrade: the Run value the earlier version wrote now starts this exe', runs_exe(run_value()), f'{run_value()!r}')
-    check('upgrade: the new agent does not ask first, as nothing in the earlier agent.json turned that on', v['ask'] == 'off', text[-300:])
+    check('upgrade: the new agent asks before each use, as the earlier agent.json predates that default', v['ask'] == 'on', text[-300:])
+    check('upgrade: ask off, for the check that follows', ask_off(env))
     rc, out, err = run(v['link'], "Write-Output 'upgraded'")
     check('upgrade: and the new agent answers in that room', rc == 0 and out.strip() == 'upgraded', f'{rc} {out!r} {err[-300:]!r}')
     cli('stop', env=env, timeout=60)

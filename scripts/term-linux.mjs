@@ -22,6 +22,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { inflateSync } from 'node:zlib'
 import { sessionBus, sessionSockets, v } from './term-dbus.mjs'
+import { ALLOW_AFTER_MS } from './term-asks.mjs'
 import { TEXTS, fill, linuxLang, question } from './term-texts.mjs'
 
 // ---------- the desktop session ----------
@@ -520,7 +521,8 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
     const toggle = (name, on) => () => onLine([name, on ? '0' : '1'])
     return [
       ...[...asks].flatMap(([device, a]) => [
-        { id: a.id, label: fill(a.ai ? t.AllowDeviceAi : t.AllowDevice, device), press: () => answer(device, true) },
+        // Not before the question has been there ALLOW_AFTER_MS: it opens over what is being clicked.
+        { id: a.id, label: fill(a.ai ? t.AllowDeviceAi : t.AllowDevice, device), off: !a.ready, press: () => answer(device, true) },
         { id: a.id + 1, label: fill(t.DenyDevice, device), press: () => answer(device, false) },
       ]),
       ...(asks.size ? [{ id: 90, line: true }] : []),
@@ -529,7 +531,13 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
       { id: 3, label: t.Details, press: () => onLine(['details', '1']) },
       { id: 4, line: true },
       { id: 5, label: t.TerminalAccess, check: access, press: toggle('access', access) },
-      { id: 6, label: s?.askForced ? t.AskForcedItem : t.AskBefore, check: s?.ask ?? false, press: toggle('ask', s?.ask) },
+      {
+        id: 6,
+        label: s?.askForced ? t.AskForcedItem : t.AskBefore,
+        check: s?.ask ?? false,
+        asks: !!s?.ask,
+        press: () => (s?.ask ? confirm(t.AskOffConfirm, 'ask off', () => onLine(['ask', '0'])) : onLine(['ask', '1'])),
+      },
       {
         id: 7,
         label: t.Password,
@@ -692,13 +700,13 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
   )
   const picture = frames.reduce((a, b) => (b.width > a.width ? b : a))
   /** Shows `text`; resolves to the notice's id, or 0 where nothing shows notices. */
-  async function notice(text, actions = [], urgent = false) {
+  async function notice(text, actions = [], urgent = false, replaces = 0) {
     const caps = await can
     if (!caps || ended) return 0
     const body = caps.includes('body-markup') ? text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]) : text
     const { width, height, rgba } = picture
     const hints = { urgency: v('y', urgent ? 2 : 1), 'desktop-entry': v('s', 'urletc'), 'image-data': v('(iiibiiay)', [width, height, width * 4, true, 8, 4, rgba]) }
-    return notify(bus, ['urletc', 0, '', 'urletc', body, actions, hints, urgent ? 0 : -1]).then(
+    return notify(bus, ['urletc', replaces, '', 'urletc', body, actions, hints, urgent ? 0 : -1]).then(
       ([id]) => id,
       (e) => (failed(e), 0),
     )
@@ -717,12 +725,13 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
 
   // ----- a device waiting to be allowed -----
   let nextAsk = 100
-  /** The person's answer: from the notice, the menu or a window. */
+  /** The person's answer: from the notice, the menu or a window. A yes before Allow was offered is
+   *  none; the agent would refuse it too. */
   function answer(device, yes) {
-    if (!asks.has(device)) return
-    const { ai } = asks.get(device)
+    const a = asks.get(device)
+    if (!a || (yes && !a.ready)) return
     forget(device)
-    onLine(['allow', device, yes ? '1' : '0', ...(ai ? ['ai'] : [])])
+    onLine(['allow', device, yes ? '1' : '0', a.kind])
   }
   const unnotice = (id) => void notifier(bus, 'CloseNotification', 'u', [id]).catch(() => {})
   function forget(device) {
@@ -734,19 +743,34 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
     if (a.notice) unnotice(a.notice)
     refresh()
   }
-  /** `ai`: about the AI chat and not the terminal. */
-  async function askAbout(device, account, ai) {
+  /** `kind`: what a yes would let it use, terminal, control, sound or ai. Allow is offered once the
+   *  question has been there ALLOW_AFTER_MS: the notice gets it then, and a window answered yes
+   *  sooner comes back once that time is up, as the yes was likely a click meant for something else. */
+  async function askAbout(device, account, kind) {
     if (asks.has(device)) return
-    const a = { id: (nextAsk += 2), ai, notice: 0, window: null, over: false }
+    const ai = kind === 'ai'
+    const a = { id: (nextAsk += 2), ai, kind, ready: false, at: Date.now(), notice: 0, window: null, over: false }
     asks.set(device, a)
     refresh()
-    const text = fill(ai ? t.AskAiPrompt : t.AskPrompt, device, account)
-    if ((await can)?.includes('actions')) a.notice = await notice(text, ['allow', t.Allow, 'deny', t.Deny], true)
+    const text = fill({ ai: t.AskAiPrompt, control: t.AskHandsPrompt, sound: t.AskSoundPrompt }[kind] ?? t.AskPrompt, device, account)
+    const buttons = (await can)?.includes('actions')
+    if (buttons) a.notice = await notice(`${text}\n${fill(t.AllowSoon, ALLOW_AFTER_MS / 1000)}`, ['deny', t.Deny], true)
+    setTimeout(async () => {
+      a.ready = true
+      refresh()
+      if (a.notice && !a.over) a.notice = (await notice(text, ['allow', t.Allow, 'deny', t.Deny], true, a.notice)) || a.notice
+      if (a.notice && a.over) unnotice(a.notice)
+    }, ALLOW_AFTER_MS)
     if (a.notice && a.over) unnotice(a.notice)
     if (a.notice || a.over) return
-    a.window = windows(childEnv, dir)?.question(text, t.Allow, t.Deny) ?? null
-    const said = await a.window?.answer
-    if (!a.over && (said === 'yes' || said === 'no')) answer(device, said === 'yes')
+    for (;;) {
+      a.window = windows(childEnv, dir)?.question(text, t.Allow, t.Deny) ?? null
+      const said = await a.window?.answer
+      if (a.over || (said !== 'yes' && said !== 'no')) return
+      if (said === 'no' || a.ready) return answer(device, said === 'yes')
+      await new Promise((r) => setTimeout(r, a.at + ALLOW_AFTER_MS - Date.now()))
+      if (a.over) return
+    }
   }
 
   // ----- what the agent says -----
@@ -775,7 +799,7 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
       if (what === 'refused') return notice(t.NotifyRefused)
       return problem(a === 'access' ? t.TerminalAccess : a === 'autostart' ? t.StartWithComputer : t.ErrorSetting, reason(b))
     },
-    ask: ([device, account, what]) => askAbout(device, account, what === 'ai'),
+    ask: ([device, account, what]) => askAbout(device, account, ['control', 'sound', 'ai'].includes(what) ? what : 'terminal'),
     unask: ([device]) => forget(device),
     join: ([why, text]) => join(why === 'bad' ? t.NotARoom : why === 'failed' ? reason(text) : ''),
     rename: ([why]) => why === 'bad' && rename(t.BadName),

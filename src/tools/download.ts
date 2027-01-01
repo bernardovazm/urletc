@@ -13,9 +13,9 @@ import { copyButton, el } from '../shell/ui'
 // when it first starts, so a double-clicked exe needs no room typed in. Linux, and Windows
 // with Node, get the single file the build serves from this origin (scripts/term-bundle.mjs),
 // whose SHA-256 and commit this card states, and a command with the room's code; on a Linux
-// desktop that command also puts it in the applications menu. Asking before each device
-// connects, a password and turning off when unused are all off by default; the card says where
-// they are set: its icon's menu, or the commands, all there is on a computer with no desktop.
+// desktop that command also puts it in the applications menu. It asks the person there before
+// each use by a device; a password and turning off when unused are off by default. The card says
+// where they are set: its icon's menu, or the commands, all there is on a computer with no desktop.
 // scripts/e2e-term.py downloads that file through this card and checks every command here
 // against the program's own usage.
 
@@ -28,7 +28,7 @@ const RELEASE = `${REPO}/releases/latest`
 
 const COMMANDS: [() => string, string][] = [
   [() => t('Its room, name, options and link, who is connected and who is waiting:'), `node ${AGENT} status`],
-  [() => t('Ask you before each device connects:'), `node ${AGENT} ask on`],
+  [() => t('Ask you before each use again, if that was turned off:'), `node ${AGENT} ask on`],
   [() => t('Let in a device that is waiting, by the code its tab shows:'), `node ${AGENT} allow <device>`],
   [() => t('Require a password, which it shows:'), `node ${AGENT} password on`],
   [() => t('Turn terminal access off after 15 minutes unused:'), `node ${AGENT} idle 15`],
@@ -65,12 +65,10 @@ const heading = (text: string): HTMLElement => el('p', { class: 'term-for', text
 
 const OPTIONS: Record<'icon' | 'commands', () => string> = {
   icon: () =>
-    t(
-      "Anyone in this room can use its terminal, mouse and keyboard. Its icon's menu can make it ask you before each device connects, require a password or turn itself off when unused.",
-    ),
+    t("Before a device in this room uses its terminal, mouse and keyboard, it asks you on screen. Its icon's menu can also require a password or turn it off when unused."),
   commands: () =>
     t(
-      "Anyone in this room can use its terminal. Its icon's menu, or the commands under More options, can make it ask you before each device connects, require a password or turn itself off when unused.",
+      "Before a device in this room uses its terminal, it asks you on screen. Its icon's menu, or the commands under More options, can also require a password or turn it off when unused.",
     ),
 }
 
@@ -247,8 +245,8 @@ function render(container: HTMLElement, ctx: ToolContext, code: string | null): 
     el('p', {
       class: 'term-warn small',
       text: code
-        ? t("Anyone in this room can use that computer's terminal while terminal access is on there, and on Windows its mouse and keyboard while screen control is.")
-        : t("Anyone in its room can use that computer's terminal while terminal access is on there, and on Windows its mouse and keyboard while screen control is."),
+        ? t("Anyone in this room can ask to use that computer's terminal, and on Windows its mouse and keyboard; someone there allows each use unless asking was turned off.")
+        : t("Anyone in its room can ask to use that computer's terminal, and on Windows its mouse and keyboard; someone there allows each use unless asking was turned off."),
     }),
   )
 }

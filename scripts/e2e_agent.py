@@ -56,6 +56,8 @@ class Computer:
             'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'SHELL': '/bin/bash', 'LANG': 'C.UTF-8', 'HOME': self.work, 'URLETC_ORIGIN': BASE,
             'URLETC_NS': namespace(), 'URLETC_TERM_HOME': os.path.join(self.work, 'state'), 'URLETC_TERM_CONTROL_FILE': self.wrote,
         }
+        # Asking is on by default; the suites turn it on where asking is what they check.
+        self.cli('ask', 'off')
         self.start()
 
     def start(self):

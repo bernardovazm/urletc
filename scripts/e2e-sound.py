@@ -16,6 +16,7 @@ the sound starts; and the end of the share ends the capture.
 """
 import json
 import re
+import time
 from playwright.sync_api import sync_playwright
 from e2e_agent import CONNECT, MONITOR, STANDS, Computer, check, page_of, poll, report, share
 
@@ -226,6 +227,7 @@ try:
         press("Share this computer's sound")
         waits = poll(lambda: re.search(r'Allow device (\w{8})', says()), CONNECT, sharer)
         check('asking: it waits, and names this device', waits, says())
+        time.sleep(3)  # a yes counts 3 s after the question (ALLOW_AFTER_MS)
         desk.cli('allow', waits.group(1).lower() if waits else '')
         check('viewer: allowed, a share without sound gets it', poll(lambda: hears(ana) == 'program', 30, ana), str(getattr(ana, 'levels', None)))
         check('viewer: with its mute button', 'sound' in tile(ana).locator('.tile-name').inner_text() and tile(ana).locator('.tile-mute').evaluate("b => !b.classList.contains('hidden')"))

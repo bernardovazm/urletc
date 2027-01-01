@@ -238,6 +238,7 @@ const reasons = (t: (text: string) => string) => [
   t('Terminal access is off on that computer.'),
   t('Screen control is off on that computer.'),
   t('The administrator terminal was turned off on that computer.'),
+  t("That computer's terminal became an administrator one while this device waited: open it again to be asked about that."),
   t('That computer moved to another room.'),
   t("That computer's password changed."),
   t('Too many wrong passwords. Try again in a minute.'),

@@ -1446,9 +1446,9 @@ which needs nothing installed. On either desktop it has an icon with a menu. Whi
 with terminal access on, it sits in the shell room derived from one app room's join code and
 shows under that room's Tools > Shells. Any device holding the code can list the room's computers
 and ask to use one's terminal as the account running urletc, or, on Windows, its mouse and keyboard
-while its screen is shared (screen control, a switch of its own). Approving each device key once per
-agent run, a generated password and an idle switch are options, all off by default; the access
-switch cuts everyone off. The other end is the app at `#/shell` (`src/term/view.ts` with xterm 6)
+while its screen is shared (screen control, a switch of its own). Each use waits for a yes from the
+person at the computer, on by default; a generated password and an idle switch are options, off
+by default; the access switch cuts everyone off. The other end is the app at `#/shell` (`src/term/view.ts` with xterm 6)
 or the same program's `connect` and `run`. The agent joins a Trystero room on the app's
 rendezvous relays with werift as its RTCPeerConnection. Nothing in between sees the terminal:
 signalling is SDP sealed with a password derived from the code and frames are sealed again inside
@@ -1474,12 +1474,13 @@ the shell room derivation, the password key, the handshake transcripts and the f
   on Linux it gives the single file with Node, its SHA-256 and commit (`virtual:term-agent`) and
   `node urletc.mjs --room <code>`, which puts it in the panel and the applications menu. Without
   a room it says to join or create one first, or that urletc asks for the link or code when it
-  starts. One line says anyone in the room can use its terminal and that its icon menu, or the
-  commands under More options, can make it ask before each device connects, require a password or
-  turn itself off when unused. More options holds the prompt-free `curl.exe` download of the exe,
+  starts. One line says it asks on screen before a device in the room uses its terminal (on
+  Windows also its mouse and keyboard), and that its icon menu, or the commands under More options,
+  can also require a password or turn it off when unused. More options holds the prompt-free `curl.exe` download of the exe,
   the Node way on Windows, the curl lines for the single file (`curl.exe` on Windows, where
   PowerShell 5.1 aliases `curl` to Invoke-WebRequest), the commands and the warning that while
-  terminal access is on anyone in this room can ask to use that computer's terminal. On a device
+  terminal access is on anyone in this room can ask to use that computer's terminal, each use
+  allowed there unless asking was turned off. On a device
   that is neither Linux nor Windows it shows both ways and says the program belongs on the
   computer to reach. Its last line says a link on the command line is visible to other users of
   the computer and stays in shell history, so connect and run read it from standard input or
@@ -1573,7 +1574,7 @@ the shell room derivation, the password key, the handshake transcripts and the f
   standard output or error closes (`run … | head`) it ends the command and exits 141.
 - **State.** Under `%LOCALAPPDATA%\urletc\term` or `$XDG_STATE_HOME/urletc/term`
   (`URLETC_TERM_HOME` replaces it for tests): directory 0700, files 0600, set again on every write.
-  `agent.json` is v3 `{v, machine, code, name, noLan, allowRoot, access, ask, password, idle, key}`,
+  `agent.json` is v3 `{v, machine, code, name, noLan, allowRoot, access, ask, askSince, password, idle, key}`,
   `key` being the agent's Ed25519 private key (PKCS#8). A file from the earlier version keeps
   machine, name, allowRoot and key, so pins and the control pipe's name stay; its room and
   password reach nothing now and are dropped, `code` is unset, and the settings it lacked take
@@ -1611,12 +1612,12 @@ the shell room derivation, the password key, the handshake transcripts and the f
   4090, some US$2,000 rented, and is done once for every room, since the salt is fixed. Codes typed
   by hand are weaker. `normCode` takes 1 to 32 characters, since the app makes a room of any
   code and older app rooms have 6; in a room whose code is under 8 characters (`weakCode`) the
-  agent asks before each device unless a password is set, and `status` and the tray say why.
+  agent asks even with asking turned off, unless a password is set, and `status` and the tray say why.
   Turning that off, on the computer itself, counts for that room alone (`askOffIn` holds its code),
   so a move to another short code asks again. A computer's name comes from the host name, lowercased, other characters made dashes, cut to 32
   (`defaultName`, "computer" when nothing is left), and is announced in every hello, so it carries
   no secret. Holding the code lets a device list the room's computers under Tools > Shells and ask to
-  open them; with ask on, the person at the computer allows each device key first, as below. Every
+  open them; with ask on, the person at the computer allows each use first, as below. Every
   device is named by
   a device code, the first 8 hex of SHA-256 of its key, which the tab and `connect` show and which
   `status`, the tray and the audit log list, so the two ends can be compared.
@@ -1638,25 +1639,41 @@ the shell room derivation, the password key, the handshake transcripts and the f
   confirmation before Open. A link with a 16-hex agent id admits only that key. The list follows
   room changes and leaves the shell room when the card closes, and follows the device's
   relay-only and Rooms off settings.
-- **Ask before a connection.** Ask is off by default (`ASK_DEFAULT`), like the password and the
-  idle turn-off, so until one is on the join code is the only key. With ask on, before the device's first
-  shell or command its first frame opens and the agent sends WAIT, holds the frame and asks the
-  person at the computer. That device key stays allowed until access turns off, the room or the
-  password changes, or the agent stops; a reloaded tab reattaches without another question. A
-  question to the AI chat asks too, in words of its own, and its yes is for that alone, so it
-  outlives terminal access: the terminal is another question, while a yes to the terminal covers
-  the chat, which can do less.
-  Both kinds share one map, one limit and one count of refusals (`scripts/term-asks.mjs`), or
-  going from one room to the other would double the windows. The answer carries the kind it was
-  given to, and no terminal is asked about while an AI chat question is open or within 3 s of its
-  end, so that a yes meant for the one does not land on the other: that device gets BYE `Someone at
-  that computer is being asked about the AI chat first. Try again in a moment.` The question waits
-  120 s, at most 3 are open, and one whose devices all left is withdrawn. On Windows the tray shows a topmost dialog `Device 86DA36FB wants to use this computer's terminal
-  as <account>. Allow?` with Allow and Deny, Allow disabled for the first 1.2 s and never the default; on a Linux desktop a
-  notice asks the same, and the icon's menu has both answers too; an agent with no icon sends a
-  notify-send, `urletc: device xxxx wants this computer's terminal. Run: urletc allow xxxx`.
-  `status` lists each question with the command that answers it, `urletc allow|deny <device>`;
-  `allow <device> ai`, for an AI chat question, is refused when the terminal is what is asked for.
+- **Ask before each use.** Ask is on by default (`ASK_DEFAULT`). An agent.json saved before that
+  default has no `askSince` and reads ask as on, once; CONFIG_VERSION stays 3, so an older exe
+  reading the file keeps its key. A device's first request of each kind waits: RESIZE or EXEC for
+  the terminal, CONTROL for the mouse and keyboard, SOUND for the computer's sound and, in the
+  answers room, ASK for the AI chat. The agent sends WAIT, holds the frame and asks the person at
+  the computer about that kind by name. What the device types while the question is open is
+  dropped: kept, it would run the moment the yes came, before anyone there saw it. A yes lets that
+  device key into that kind alone (the terminal also covers the AI chat, which can do less) while
+  the device is connected to any room of this computer and for `AWAY_MS` (2 min) after it left, so
+  a reloaded tab reattaches without another question and one that comes back later is asked again.
+  It also ends when that kind is turned off, the room or the password changes, the administrator
+  terminal comes on, or the agent stops. A device has one question open at a time, about one kind;
+  a request of another kind meanwhile gets BYE `busy`, so a yes never lets in what the question did
+  not name. Both rooms share one doorkeeper (`scripts/term-asks.mjs`), one limit and one count of
+  refusals, or going from one room to the other would double the windows, and no terminal is asked
+  about while an AI chat question is open or within 3 s of its end, so that a yes meant for the one
+  does not land on the other: that device gets BYE `Someone at that computer is being asked about
+  the AI chat first. Try again in a moment.` The question waits 120 s, at most 3 are open, and one
+  whose devices all left is withdrawn.
+  A yes counts only `ALLOW_AFTER_MS` (3 s) after the question was put, whoever gives it, since each
+  question opens over whatever is being clicked or typed: sooner, the agent answers `Too soon: allow
+  device xxxx once the question has been there 3 seconds.` and the question stays. On Windows the
+  tray shows a topmost dialog that takes no focus (ShowWithoutActivation, SW_SHOWNOACTIVATE), so
+  keys typed elsewhere do not reach it, with the question for its kind, such as `Device 86DA36FB
+  wants to use this computer's terminal as <account>. It could do anything that account can.
+  Allow?`, Deny as the default and Allow disabled while it counts down, `Allow (3)` to `Allow (1)`.
+  On a Linux desktop a notice first offers Deny and `Allow comes in 3 seconds.`, then is replaced in
+  place by one with Allow and Deny; the icon's menu holds both answers, Allow greyed until then, and
+  a window answered Yes sooner comes back when the time is up. An agent with no icon sends a
+  notify-send, `urletc: device xxxx wants this computer's terminal as <account>. Run: urletc allow
+  xxxx terminal`. The answer names the kind, and a yes for another one is refused (`Device xxxx is
+  asking for the terminal now, not for the AI chat.`). `status` lists each question with the
+  command that answers it. Unchecking asking in the icon's menu takes a Yes to `Stop asking? Anyone
+  with this room's code could then use this computer without a question: its terminal and, while
+  its screen is shared, its mouse and keyboard.`
   Deny sends
   BYE `Someone at that computer said no.`, no answer sends `Nobody at that computer answered.`,
   and a fourth question gets BYE `busy`. Turning ask off lets the waiting devices through. A
@@ -1675,8 +1692,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   device never opens a frame while a password is set counts as a wrong password; 5 in 10 minutes
   refuse every join for 60 s, with a tray balloon and an audit line, never the password. A device
   that guesses wrong hears nothing, since BYE needs the key; `password off` drops it.
-- **Terminal access and screen control** are switched each on its own, and a yes to a device covers what
-  was on when it was asked: turning the other one on asks about devices again. With one of them off its
+- **Terminal access and screen control** are switched each on its own and asked about each on its own;
+  turning one off forgets the yeses to it. With one of them off its
   requests get BYE and what is open of it ends, while the other goes on; with both off the agent leaves
   the room. A file from before the split reads screen control as terminal access was. The hello says
   both (`sh`, and `ctl`: 0 cannot, 1 on, 2 turned off), so the list of Shells shows a computer whose
@@ -1692,7 +1709,7 @@ the shell room derivation, the password key, the handshake transcripts and the f
 - **Changing the room, access and password.** A room change (op `room`, also the tray's Change
   room…), `access off` and a password change each send BYE first (room: `That computer moved to
   another room.`; password: `That computer's password changed.`), end every shell and command and
-  drop the allowed device keys (`access off` only those allowed into the terminal) before the new
+  drop the allowed device keys (`access off` only their yes to the terminal) before the new
   value is saved. The room is left and joined again
   only after the kills, one change at a time, so a process those shells started cannot read the new
   code or password or ask the control channel, and no rejoin opens the old room during the kills.
@@ -1768,8 +1785,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   holds its lock. `connect` and `run` make one per process.
 - **Shells.** Nothing is spawned on join: the device's first frame after STATE decides, RESIZE
   starting or reattaching its shell, EXEC running one command and CONTROL taking the mouse and
-  keyboard; with ask on that frame is held
-  until someone allows the key and WAIT tells the device. Anything else, or nothing within 15 s,
+  keyboard; with ask on that frame is held, WAIT tells the device and what it types is dropped
+  until someone allows that use. Anything else, or nothing within 15 s,
   drops the connection. A shell is one per device key, on a pseudo-terminal of its own (Linux:
   util-linux `script(1)` running `$SHELL -l` in a session of its own; Windows: `powershell.exe` on
   its own pseudo console and job object), in the home folder, with an allow-listed environment
@@ -1825,7 +1842,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
     pixels. The person's own mouse goes first: a cursor that is not where the helper put it holds
     input back until it has been still for 1 s. After 1.5 s without a frame, at quit and when its
     agent dies it lets go of every key and button. Windows of urletc's own icon take no press or key
-    from it, so a device cannot answer its own question. Windows gives no process input to the lock
+    from it, so a device cannot press Allow on its own question; typing `urletc allow` in a console it
+    opens would still answer one, which is why that question says it could do anything the account can. Windows gives no process input to the lock
     screen, a UAC question or a window of a higher integrity level; the viewer reads which.
   - *One at a time.* A second device gets BYE. A balloon, a line in the icon's menu, `status` and a
     bar on the sharing page name the device that has it, and both the menu and the page end it, the
@@ -1857,7 +1875,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   The urletc on that computer captures it without some programs, and its track takes the place of the
   browser's. It is a fourth kind of request, SOUND, under the same password, question and idle clock,
   and taken from a page on the same computer alone (`here` above), since a room's other devices have
-  no use for what a computer plays that nobody shares.
+  no use for what a computer plays that nobody shares; a request from elsewhere is refused before any
+  question.
   - *What is captured.* Windows' process loopback (build 19041 on) hears one process with its
     children, or everything but that. `planCapture` in `scripts/term-sound.mjs` asks for everything
     but the one program left out, and with more of them for each program that has an audio session,
@@ -1892,7 +1911,9 @@ the shell room derivation, the password key, the handshake transcripts and the f
   the `runas` verb, so Windows asks the person there, once, and shells and commands opened after that
   run in it. It lasts until it is turned off, terminal access is, the room changes or urletc ends, and is
   never saved, so no start brings it back by itself. Devices are asked about again when it comes on, with
-  the word administrator in the question, and `status` and the menu show it. UAC keeps the process apart
+  the word administrator in the question; one waiting on a terminal question then gets BYE `That
+  computer's terminal became an administrator one while this device waited: open it again to be
+  asked about that.` `status` and the menu show it. UAC keeps the process apart
   from the agent, so the two speak over a named pipe with a random name, on which the helper checks
   that the agent's process is at the other end, and the agent takes one waiting connection at a time.
   The elevated PowerShell compiles the helper only if its source has the SHA-256 it was started with,
@@ -2080,9 +2101,10 @@ the shell room derivation, the password key, the handshake transcripts and the f
   `show` (a balloon with the state), `details` (agent id, relays open of all, the route
   interface's IPv4, whether STUN gave a public address, whether local addresses are shared,
   connections tried, connected and failed with the last failure's time, devices waiting; its
-  first field opens the window), `ask <device> <account> [ai]` and `unask <device>`; the tray sends
+  first field opens the window), `ask <device> <account> <kind>` (terminal, control, sound or ai)
+  and `unask <device>`; the tray sends
   `ready`, `access 0|1`, `room <code>`, `autostart 0|1`, `ai`, `quit`, `ask 0|1`, `password
-  on|off|new`, `idle <minutes>`, `name <name>`, `allow <code> 0|1 [ai]` and `details`, every 2 s while
+  on|off|new`, `idle <minutes>`, `name <name>`, `allow <code> 0|1 <kind>` and `details`, every 2 s while
   the Details window is open. Details lists the state and those counts with a hint when no relay
   answers, access is off, or devices found the computer and none connected; a start with nothing
   to change on a running agent (a second launch of the exe) opens it, and one that changes
@@ -2091,8 +2113,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   menu holds a disabled header `Room <CODE> · <name>` (or `No room`), `Details…`, `Open room in browser`,
   `Terminal access`
   (checked), `Open the terminal as administrator` (Windows), `Screen control` (Windows, checked),
-  `Ask before each connection` (unchecked by default; checked and marked
-  `(short room code)` where a short code turned it on), a `Password` submenu with `Require a password`,
+  `Ask before each connection` (checked by default, marked `(short room code)` where a short code
+  turns it on, and unchecked only after a Yes), a `Password` submenu with `Require a password`,
   `Show password…` and `New password…` behind a confirmation, a `Turn off when idle` submenu
   with `After 15 minutes`, `After 1 hour`, `After 4 hours` and `Never`, `Rename…`, `Copy link`,
   `Change room…`, `Start with Windows` (checked) and `Quit`. The Join window ("Join a room",
@@ -2100,11 +2122,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   "That is not a room link or code.") and the Rename window ("Name this computer", "Devices in
   the room see it by this name.", Rename) appear only on request; `Show password…` opens a small
   window with the password in a
-  read-only large monospace TextBox, Copy and Close. The approval dialog is topmost with a warning
-  icon, `Device <CODE> wants to use this computer's terminal as <account>. Allow?`, Allow and Deny
-  with no default focus on Allow, or `Device <CODE> wants to ask the AI chat through this computer.
-  … This does not open the terminal. Allow?`; its answer is `allow <code> 0|1`, with `ai` after it
-  for the second, and `unask` closes a withdrawn
+  read-only large monospace TextBox, Copy and Close. The approval dialog is described under Ask
+  before each use; its answer is `allow <code> 0|1 <kind>`, closing it is a no, and `unask` closes a withdrawn
   or timed-out question. Balloons give `Device <CODE> opened a terminal on this computer.` once
   per device per 10 minutes, `Changed while <devices> was connected: <items>`, `Terminal access
   turned off after <n> unused.`, `Several wrong passwords for this computer.`, and errors. Every
@@ -2139,7 +2158,7 @@ the shell room derivation, the password key, the handshake transcripts and the f
   opens the menu on a left click. It answers `Activate`, which MATE calls on every left click,
   with that window, and leaves the method out of what it says it has, since Ubuntu then waits for
   a second click before it opens the menu. Notices go to `org.freedesktop.Notifications`. A
-  device waiting to be allowed is one that stays, with Allow and Deny. Any program on the bus can
+  device waiting to be allowed is one that stays, with Deny and then Allow. Any program on the bus can
   send the signal such a button sends, so an answer counts only from the service that shows the
   notices and for the notice shown, and since do not disturb can swallow it the menu holds both
   answers for as long as the device waits. Where notices have no buttons, a window asks instead.
@@ -2171,8 +2190,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
 - **Measured.** `run -- hostname` against an agent on the same Linux host over the real relays
   took 3.1 to 3.7 s from starting the client to its exit (Node 24; Node start-up, PBKDF2,
   rendezvous, WebRTC and the persistence baseline included); PBKDF2 alone is about 0.1 s. A device
-  that died was noticed after about 11 s. `scripts/term-check.mjs` (190 checks, no network),
-  `scripts/linux-check.mjs` (104 checks: the program on a session bus of its own, with stand-ins
+  that died was noticed after about 11 s. `scripts/term-check.mjs` (203 checks, no network),
+  `scripts/linux-check.mjs` (112 checks: the program on a session bus of its own, with stand-ins
   for the panel, the notices and the windows), `scripts/e2e-term.py`, `scripts/e2e-control.py` and
   `scripts/e2e-sound.py` run in `e2e.sh`; the CI's
   windows job runs `scripts/e2e-windows.py` on windows-latest against the served file and the

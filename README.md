@@ -53,10 +53,10 @@ Live: [urletc.vercel.app](https://urletc.vercel.app)
   `node scripts/urletc-room.mjs` lets a shell read and post.
 - Terminal access: urletc on Windows (urletc.exe from GitHub releases) or Linux
   (`node urletc.mjs`), an icon with a menu on either, joins the room's shell room, opened
-  from Tools > Shells. Options, off by default: asking before each device, a password and
-  idle turn-off; codes under 8 characters ask unless a password is set or asking is turned off
-  for that room; it asks before starting on an administrator/root-equivalent account. See
-  ARCHITECTURE 5.8.
+  from Tools > Shells. Each use by a device (terminal, mouse and keyboard, the computer's
+  sound, the AI chat) waits for Allow on that computer, which counts down 3 s; a yes ends 2
+  minutes after the device leaves. A password and idle turn-off are options, off by default; it
+  asks before starting on an administrator/root-equivalent account. See ARCHITECTURE 5.8.
 - Screen control: Control on a shared screen takes the mouse and keyboard of that computer, if it
   runs urletc on Windows, under the same rules as its terminal and with a switch of its own; its own
   mouse goes first.

@@ -179,6 +179,7 @@ try:
         chat.click()
         bob.keyboard.type('please ')
         n = len(lines())
+        time.sleep(3)  # a yes counts 3 s after the question (ALLOW_AFTER_MS)
         cli('allow', waits.group(1).lower() if waits else '')
         check('asking: allowed, it starts', poll(lambda: said(bob) == 'You control desk', 20, bob), said(bob))
         bob.keyboard.type('allow')

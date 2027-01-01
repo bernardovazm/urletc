@@ -295,6 +295,7 @@
   "Terminal access is off on that computer.": "El acceso a la terminal está desactivado en esa computadora.",
   "Screen control is off on that computer.": "El control de la pantalla está desactivado en esa computadora.",
   "The administrator terminal was turned off on that computer.": "Se desactivó la terminal de administrador en esa computadora.",
+  "That computer's terminal became an administrator one while this device waited: open it again to be asked about that.": "La terminal de esa computadora pasó a ser de administrador mientras este dispositivo esperaba: ábrela de nuevo para que te pregunten por eso.",
   "That computer moved to another room.": "Esa computadora pasó a otra sala.",
   "That computer's password changed.": "Cambió la contraseña de esa computadora.",
   "Too many wrong passwords. Try again in a minute.": "Demasiadas contraseñas incorrectas. Inténtalo de nuevo en un minuto.",

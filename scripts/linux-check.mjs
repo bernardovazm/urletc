@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { bundleTermAgent } from './term-bundle.mjs'
 import { decode, encode, marshal, sessionBus, sessionSockets, unmarshal, v } from './term-dbus.mjs'
 import { ask, desktop, desktopEntry, drawIcon, execArg, OWN_RUN_LABEL, pngPixels, questionTexts, startTray, windows } from './term-linux.mjs'
+import { ALLOW_AFTER_MS } from './term-asks.mjs'
 import { csTexts, linuxLang, TEXTS } from './term-texts.mjs'
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url))
@@ -83,11 +84,18 @@ async function notices(caps = ['actions', 'body', 'body-markup']) {
   const bus = await sessionBus(BUS_ENV)
   const shown = []
   const closed = []
+  const replaced = []
   const at = '/org/freedesktop/Notifications'
   bus.export(at, NOTICES, {
     methods: {
       GetCapabilities: ['', 'as', () => caps],
-      Notify: ['susssasa{sv}i', 'u', (app, replaces, icon, title, body, actions, hints, timeout) => shown.push({ title, body, actions, hints, timeout })],
+      Notify: ['susssasa{sv}i', 'u', (app, replaces, icon, title, body, actions, hints, timeout) => {
+        const x = { title, body, actions, hints, timeout }
+        if (!shown[replaces - 1]) return shown.push(x)
+        shown[replaces - 1] = x
+        replaced.push(replaces)
+        return replaces
+      }],
       CloseNotification: ['u', '', (id) => void closed.push(id)],
     },
   })
@@ -95,6 +103,7 @@ async function notices(caps = ['actions', 'body', 'body-markup']) {
   return {
     shown,
     closed,
+    replaced,
     press: (id, action) => bus.signal(at, NOTICES, 'ActionInvoked', 'us', [id, action]),
     dismiss: (id) => bus.signal(at, NOTICES, 'NotificationClosed', 'uu', [id, 2]),
     close: () => (bus.close(), bus.closed),
@@ -369,6 +378,17 @@ try {
   w = await called()
   w?.answer(0)
   check('windows: turning the password off takes a Yes', !!w?.text.includes('Turn the password off?') && (await said('password off')) === true, w)
+  tray.send(state({ ask: '1' }))
+  await me.press(it, 'Ask before each connection')
+  w = await called()
+  const unchanged = lines.length
+  w?.answer(1)
+  await sleep(200)
+  check('windows: turning asking off asks first, saying what it opens, No the default and it changes nothing', w?.args[0] === '--question' && w.args.includes('--default-cancel') && w.text.includes('Stop asking?') && w.text.includes('mouse and keyboard') && lines.length === unchanged, [w, lines.slice(unchanged)])
+  await me.press(it, 'Ask before each connection')
+  w = await called()
+  w?.answer(0)
+  check('windows: and its Yes turns it off', (await said('ask 0')) === true)
   tray.send(['details', '1', 'agentid', '2', '3', '192.0.2.7', '1', '1', '4', '3', '1', '10:30', 'AB12CD34', '1234567'])
   w = await called()
   check(
@@ -445,13 +465,24 @@ try {
   // ---------- a device waiting ----------
   tray.send(['ask', 'AB12CD34', 'zoe'])
   const n = await until(() => service.shown.at(-1)?.actions.length && service.shown.at(-1))
-  check(
-    'ask: a notice that stays, with Allow and Deny, and both in the menu',
-    n?.body.includes('Device AB12CD34 wants to use') && n.actions.join() === 'allow,Allow,deny,Deny' && n.hints.urgency === 2 && n.timeout === 0 && (await me.labels(it)).slice(0, 3).join() === 'Allow AB12CD34,Deny AB12CD34,-',
-    [n?.body, n?.actions, await me.labels(it)],
-  )
   const id = service.shown.length
   const answers = () => lines.filter((x) => x.startsWith('allow'))
+  const enabled = async (label) => (await me.find(it, label))?.enabled !== false
+  check(
+    'ask: a notice that stays, at first with Deny alone and when Allow comes, and Allow greyed in the menu',
+    n?.body.includes('Device AB12CD34 wants to use') && n.body.includes('It could do anything that account can.') && n.body.endsWith('Allow comes in 3 seconds.') && n.actions.join() === 'deny,Deny' && n.hints.urgency === 2 && n.timeout === 0 && (await me.labels(it)).slice(0, 3).join() === 'Allow AB12CD34,Deny AB12CD34,-' && !(await enabled('Allow AB12CD34')),
+    [n?.body, n?.actions, await me.labels(it)],
+  )
+  await me.press(it, 'Allow AB12CD34')
+  service.press(id, 'allow')
+  await sleep(300)
+  check('ask: Allow before it is offered, from the menu or the notice, allows nobody', !answers().length, answers())
+  await until(() => service.shown[id - 1].actions.length === 4, 5)
+  check(
+    'ask: once the question has been there 3 seconds, the same notice offers Allow and the menu takes it',
+    service.shown[id - 1].actions.join() === 'allow,Allow,deny,Deny' && !service.shown[id - 1].body.includes('Allow comes') && service.replaced.includes(id) && (await enabled('Allow AB12CD34')),
+    [service.shown[id - 1], service.replaced],
+  )
   me.bus.signal('/org/freedesktop/Notifications', NOTICES, 'ActionInvoked', 'us', [id, 'allow'])
   service.press(id, 'default')
   service.dismiss(id)
@@ -459,12 +490,12 @@ try {
   await sleep(300)
   check('ask: another program, a click on the notice, closing it or another notice allow nobody', !answers().length, answers())
   service.press(id, 'allow')
-  check('ask: Allow on the notice allows the device', (await said('allow AB12CD34 1')) === true, answers())
+  check('ask: Allow on the notice allows the device, for the terminal', (await said('allow AB12CD34 1 terminal')) === true, answers())
   check('ask: answered, the question leaves the notice and the menu', !!(await until(() => service.closed.includes(id))) && !(await me.labels(it)).includes('Allow AB12CD34'))
   tray.send(['ask', 'EF56AB78', 'zoe'])
   await until(() => service.shown.length > id)
   await me.press(it, 'Deny EF56AB78')
-  check('ask: Deny in the menu refuses it', (await said('allow EF56AB78 0')) === true, answers())
+  check('ask: Deny in the menu refuses it at once', (await said('allow EF56AB78 0 terminal')) === true, answers())
   tray.send(['ask', '00AA11BB', 'zoe'])
   await until(async () => (await me.labels(it)).includes('Allow 00AA11BB'))
   tray.send(['unask', '00AA11BB'])
@@ -472,8 +503,18 @@ try {
   tray.send(['ask', 'CC11DD22', 'zoe', 'ai'])
   const chat = await until(() => service.shown.at(-1)?.body.includes('CC11DD22') && service.shown.at(-1))
   check('ask: one about the AI chat says so, and that it opens no terminal', chat?.body.includes('wants to ask the AI chat') && chat.body.includes('does not open the terminal') && !chat.body.includes('zoe'), chat?.body)
+  await until(() => enabled('Allow CC11DD22 to ask the AI chat'), 5)
   await me.press(it, 'Allow CC11DD22 to ask the AI chat')
   check('ask: and its answer carries what was asked', (await said('allow CC11DD22 1 ai')) === true, answers())
+  for (const [device, what, words] of [
+    ['DD33EE44', 'control', 'mouse and keyboard'],
+    ['EE44FF55', 'sound', 'sound'],
+  ]) {
+    tray.send(['ask', device, 'zoe', what])
+    const x = await until(() => service.shown.at(-1)?.body.includes(device) && service.shown.at(-1))
+    service.press(service.shown.indexOf(x) + 1, 'deny')
+    check(`ask: one about ${what} names it, and its answer too`, x?.body.includes(words) && !x.body.includes('terminal') && (await said(`allow ${device} 0 ${what}`)) === true, [x?.body, answers()])
+  }
 
   tray.send(['notify', 'changed', 'ab12cd34', ['~/.bashrc', OWN_RUN_LABEL, 'crontab\u001e'].join('\u001f')])
   await until(() => service.shown.at(-1).body.startsWith('Changed'))
@@ -532,7 +573,15 @@ try {
   tray.send(['ask', 'EF56AB78', 'zoe'])
   w = await called()
   w?.answer(1)
-  check('ask: No there refuses the device', (await said('allow EF56AB78 0')) === true, answers())
+  check('ask: No there refuses the device', (await said('allow EF56AB78 0 terminal')) === true, answers())
+  tray.send(['ask', '11223344', 'zoe'])
+  w = await called()
+  const askedAt = Date.now()
+  w?.answer(0)
+  w = await called()
+  check('ask: a Yes there sooner than 3 seconds allows nothing, and the window comes back once they are up', w?.args[0] === '--question' && Date.now() - askedAt >= ALLOW_AFTER_MS - 50 && !answers().some((x) => x.includes('11223344')), [w?.args, answers()])
+  w?.answer(0)
+  check('ask: a Yes then allows', (await said('allow 11223344 1 terminal')) === true, answers())
   tray.send(['notify', 'error', 'access', `Terminal access stays off: sudo works`])
   await until(() => service.shown.at(-1)?.body.includes('falhou'))
   check('notices: a reason the agent words in English comes in the language of the desktop', service.shown.at(-1)?.body === `Acesso ao terminal falhou: ${TEXTS.pt.StaysOff}`, service.shown.at(-1))

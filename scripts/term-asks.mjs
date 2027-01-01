@@ -1,12 +1,22 @@
-// Who may use this computer, asked of the person at it: one question per device key, about the
-// terminal or about the AI chat only. The tray, a desktop notification and `urletc allow` answer
-// it; nothing that comes from a room does. The agent (urletc.mjs) shows the questions and does
-// what a yes let through.
+// Who may use this computer, asked of the person at it: one question per device key at a time, about
+// one kind of use: the terminal (a shell or a command), the mouse and keyboard, the computer's sound,
+// or the AI chat. The tray, a desktop notification and `urletc allow` answer it; nothing that comes
+// from a room does. The agent (urletc.mjs) shows the questions and does what a yes let through.
 //
-// A yes to the terminal covers the AI chat, which can do less. A yes to the AI chat covers nothing
-// else: a terminal asked for later is a question of its own.
+// A yes covers the kind it was given to. The terminal also covers the AI chat, which can do less;
+// nothing else covers another kind, so the question names what would happen. A yes lasts while its
+// device is here: AWAY_MS after it left, or left every room of this computer, it is asked about anew.
 
 export const ASK_MS = 120_000 // a question nobody answers in this time is a no
+/** A yes counts only this long after the question was put: it opens over whatever is being clicked
+ *  or typed, and the windows count these seconds down on Allow. */
+export const ALLOW_AFTER_MS = 3_000
+/** A device gone this long is asked about again: a reloaded page comes back within it, and a shell
+ *  waits as long for its device (LINGER_MS in urletc.mjs). */
+export const AWAY_MS = 2 * 60_000
+export const KINDS = ['terminal', 'control', 'sound', 'ai']
+/** `true` was the AI chat and `false` the terminal before there were other kinds. */
+const kindOf = (k) => (k === true ? 'ai' : KINDS.includes(k) ? k : 'terminal')
 export const MAX_QUESTIONS = 3
 // A device refused is not asked about again for REFUSED_MS, and after ASK_TRIES questions
 // refused or left unanswered in ASK_WINDOW_MS no device is: each question is a window over
@@ -18,22 +28,26 @@ const ASK_WINDOW_MS = 10 * 60_000
  *  open where the person was about to press Allow. */
 const SWAP_MS = 3_000
 const AUDIT_MS = 60_000 // a device turned away again and again is written down once in this time
+const WHAT = { terminal: 'the terminal', control: 'the mouse and keyboard', sound: "the computer's sound", ai: 'the AI chat' }
 
 /**
  * @param {object} o
- * @param {(q: {code: string, ai: boolean}) => void} o.show puts a question before the person
- * @param {(q: {code: string, ai: boolean}) => void} o.hide takes it away again
+ * @param {(q: {code: string, kind: string, ai: boolean}) => void} o.show puts a question before the person
+ * @param {(q: {code: string, kind: string, ai: boolean}) => void} o.hide takes it away again
  * @param {() => void} o.locked every new device is refused from now on, for REFUSED_MS
  * @param {() => void} o.changed the questions open are other ones
  * @param {(event: string, data: object) => void} o.audit
  * @param {number} o.perDevice requests of one device that wait on one question
  * @param {() => number} [o.now]
  * @param {(fn: () => void, ms: number) => any} [o.later]
+ * @param {(t: any) => void} [o.cancel]
  */
-export function doorkeeper({ show, hide, locked, changed, audit, perDevice, now = Date.now, later = setTimeout }) {
-  const allowed = new Set() // device keys let into the terminal
-  const allowedAi = new Set() // and those let into the AI chat alone
-  /** @type {Map<string, {dev: string, code: string, ai: boolean, waiters: Set<(why: string) => void>, timer: any}>} */
+export function doorkeeper({ show, hide, locked, changed, audit, perDevice, now = Date.now, later = setTimeout, cancel = clearTimeout }) {
+  /** @type {Map<string, Set<string>>} the kinds each device key was let into */
+  const allowed = new Map()
+  const present = new Map() // connections of each device key, in any room of this computer
+  const leaving = new Map() // device keys gone from all of them, and the timer that forgets their yes
+  /** @type {Map<string, {dev: string, code: string, kind: string, ai: boolean, at: number, waiters: Set<(why: string) => void>, timer: any}>} */
   const questions = new Map()
   const refused = new Map() // device keys refused lately, and until when
   let lately = [] // questions not answered with a yes
@@ -41,9 +55,27 @@ export function doorkeeper({ show, hide, locked, changed, audit, perDevice, now 
   let aiEnded = -Infinity
   const noted = new Map() // when a device turned away was last written down
 
+  function startLeaving(dev) {
+    if (!allowed.has(dev) || leaving.has(dev)) return
+    leaving.set(
+      dev,
+      later(() => {
+        leaving.delete(dev)
+        allowed.delete(dev)
+        changed()
+      }, AWAY_MS),
+    )
+  }
+  const grant = (dev, kind) => allowed.set(dev, new Set([...(allowed.get(dev) ?? []), kind]))
+  const revoke = (kinds) => {
+    for (const [dev, set] of allowed) {
+      for (const k of kinds) set.delete(k)
+      if (!set.size) allowed.delete(dev)
+    }
+  }
   function close(q) {
     questions.delete(q.dev)
-    clearTimeout(q.timer)
+    cancel(q.timer)
     if (q.ai) aiEnded = now()
     hide(q)
   }
@@ -73,7 +105,11 @@ export function doorkeeper({ show, hide, locked, changed, audit, perDevice, now 
     audit(yes ? 'allow' : 'deny', { device: q.code, ...(q.ai ? { ai: true } : {}), ...(why ? { why } : {}) })
     if (yes) {
       lately = []
-      if (!why) (q.ai ? allowedAi : allowed).add(q.dev)
+      if (!why) {
+        grant(q.dev, q.kind)
+        // Its device went before the answer came: the yes goes as if it had left after it.
+        if (!present.has(q.dev)) startLeaving(q.dev)
+      }
     } else if (why !== 'ended') noteRefusal(q.dev, why)
     for (const settle of [...q.waiters]) settle(yes ? '' : why || 'denied')
     q.waiters.clear()
@@ -87,18 +123,25 @@ export function doorkeeper({ show, hide, locked, changed, audit, perDevice, now 
   }
 
   return {
-    /** Whether somebody here let that device into the terminal or, with `ai`, into the AI chat. */
-    allows: (dev, ai = false) => allowed.has(dev) || (ai && allowedAi.has(dev)),
+    /** Whether somebody here let that device into `kind`; the terminal covers the AI chat. */
+    allows(dev, kind) {
+      const set = allowed.get(dev)
+      const k = kindOf(kind)
+      return !!set && (set.has(k) || (k === 'ai' && set.has('terminal')))
+    },
     /**
-     * Asks about a device, whose `code` is what the person sees. `settle` hears once: '' for yes,
-     * else 'denied', 'no answer', 'busy', 'ended' or, for a terminal, 'chat first' while the AI chat
-     * is what is asked about. Returns how to take the request back, with the reason, or nothing
-     * when it was refused with no question.
+     * Asks about a device, whose `code` is what the person sees, for `kind`. `settle` hears once: ''
+     * for yes, else 'denied', 'no answer', 'busy', 'ended' or, for a terminal, 'chat first' while the
+     * AI chat is what is asked about. Returns how to take the request back, with the reason, or
+     * nothing when it was refused with no question.
      */
-    ask(dev, code, ai, settle) {
+    ask(dev, code, kind, settle) {
+      const k = kindOf(kind)
+      const ai = k === 'ai'
       let q = questions.get(dev)
       if (!ai && (now() - aiEnded < SWAP_MS || [...questions.values()].some((x) => x.ai))) return void settle('chat first')
-      if (q && q.waiters.size >= perDevice) return void settle('busy')
+      // A request of another kind waits on no question: a yes would let in what was not named.
+      if (q && (q.waiters.size >= perDevice || (q.kind !== k && !(ai && q.kind === 'terminal')))) return void settle('busy')
       if (!q) {
         const t = now()
         if (Math.max(lockedUntil, refused.get(dev) ?? 0) > t) {
@@ -110,7 +153,7 @@ export function doorkeeper({ show, hide, locked, changed, audit, perDevice, now 
           turnedAway('busy', dev, code)
           return void settle('busy')
         }
-        const made = { dev, code, ai, waiters: new Set(), timer: null }
+        const made = { dev, code, kind: k, ai, at: t, waiters: new Set(), timer: null }
         made.timer = later(() => decide(made, false, 'no answer'), ASK_MS)
         questions.set(dev, made)
         q = made
@@ -128,15 +171,31 @@ export function doorkeeper({ show, hide, locked, changed, audit, perDevice, now 
       }
     },
     /** The person's answer about the device shown as `code`; why it could not be taken, or ''.
-     *  `ai` is what they were asked: a yes to the AI chat is none to the terminal. */
-    answer(code, yes, ai = false) {
+     *  `kind` is what they were asked, when the answer says: a yes to the AI chat is none to the
+     *  terminal. A yes sooner than ALLOW_AFTER_MS after the question is taken for none. */
+    answer(code, yes, kind = '') {
       const shown = String(code ?? '').toLowerCase()
       const q = [...questions.values()].find((x) => x.code === shown)
       if (!q) return `No device ${shown.slice(0, 16)} is waiting to be allowed.`
-      // Said for the AI chat, or read off a line about it, it is no yes to a terminal.
-      if (ai && yes && !q.ai) return `Device ${shown} is asking for the terminal now, not for the AI chat.`
+      const k = kind === true ? 'ai' : kind === false ? '' : String(kind ?? '')
+      // Said for another kind, or read off a line about one, it is no yes to this one.
+      if (k && yes && k !== q.kind) return `Device ${shown} is asking for ${WHAT[q.kind]} now, not for ${WHAT[kindOf(k)]}.`
+      if (yes && now() - q.at < ALLOW_AFTER_MS) return `Too soon: allow device ${shown} once the question has been there ${ALLOW_AFTER_MS / 1000} seconds.`
       decide(q, yes)
       return ''
+    },
+    /** A connection of that device, in any room of this computer, came. */
+    here(dev) {
+      present.set(dev, (present.get(dev) ?? 0) + 1)
+      cancel(leaving.get(dev))
+      leaving.delete(dev)
+    },
+    /** One went; with none left its yes goes after AWAY_MS. */
+    away(dev) {
+      const n = (present.get(dev) ?? 1) - 1
+      if (n > 0) return void present.set(dev, n)
+      present.delete(dev)
+      startLeaving(dev)
     },
     /** Asking was turned off: who waits goes through, as a new device would now. */
     letAll(why) {
@@ -145,19 +204,21 @@ export function doorkeeper({ show, hide, locked, changed, audit, perDevice, now 
     /** What they were allowed into is gone: nobody is allowed, asked about or refused any more.
      *  Without `ai` that is the terminal, and what concerns the AI chat stays, refusals too. */
     forget(ai = true) {
-      allowed.clear()
-      if (ai) allowedAi.clear()
+      revoke(ai ? KINDS : KINDS.filter((k) => k !== 'ai'))
       for (const q of [...questions.values()]) if (ai || !q.ai) decide(q, false, 'ended')
       if (ai) forgetRefusals()
     },
-    forgetAi: () => allowedAi.clear(),
-    /** More is on now than they were allowed into: those not using it now are asked about again. */
-    forgetAllowed: () => allowed.clear(),
+    forgetAi: () => revoke(['ai']),
+    /** Turned off: whoever was let into it is asked about again once it is back on. */
+    forgetKind: (kind) => revoke([kindOf(kind)]),
+    /** The terminal can do more now (as administrator): those let into it are asked about again. */
+    forgetAllowed: () => revoke(['terminal']),
     forgetRefusals,
-    /** The questions open: {code, ai}. */
-    open: () => [...questions.values()].map(({ code, ai }) => ({ code, ai })),
+    /** The questions open: {code, kind, ai}. */
+    open: () => [...questions.values()].map(({ code, kind, ai }) => ({ code, kind, ai })),
     end() {
-      for (const q of questions.values()) clearTimeout(q.timer)
+      for (const q of questions.values()) cancel(q.timer)
+      for (const t of leaving.values()) cancel(t)
     },
   }
 }

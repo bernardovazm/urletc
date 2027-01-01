@@ -60,6 +60,8 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
     if (bye) send(p, core.F.BYE, { reason: bye })
     p.gone = true
     clearTimeout(p.timer)
+    if (p.here_) door.away(p.here_)
+    p.here_ = ''
     if (peers.get(p.id) === p) peers.delete(p.id)
     for (const [id, q] of p.asks) {
       if (q.running) browser.left(q.key)
@@ -146,6 +148,8 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
       drop(idle, '', true)
     }
     Object.assign(p, { channel, dev, code })
+    door.here(dev)
+    p.here_ = dev
     send(p, core.F.STATE, { name: cfg.name, device: code, os, agent: keys.id, over: true })
     // Its first frame shows it holds the key.
     p.timer = setTimeout(() => drop(p), HANDSHAKE_MS)

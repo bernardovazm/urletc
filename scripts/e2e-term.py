@@ -14,11 +14,11 @@ under this build's namespace (VITE_RENDEZVOUS_NS), which every process is given 
 Asserted: the card names the room, its commands are ones the program's usage takes, the Linux
 file is the served one with the SHA-256 it states, the Windows download copies the room's
 #/shell link on the click (Windows, and the Windows section of another system), and it says
-anyone in the room can use the program's terminal and where asking first, a password and
+it asks before a device in the room uses the program's terminal, and where a password and
 turning off when unused are turned on; on an account that can
 become root without a password, start asks for the room on a terminal, then "Start anyway?
-[y/N]", n exits 4 and y saves allowRoot, and without a terminal it refuses; a fresh agent does
-not ask first, has no password and never turns off on its own; with ask on, Tools > Shells
+[y/N]", n exits 4 and y saves allowRoot, and without a terminal it refuses; a fresh agent asks
+first, has no password and never turns off on its own; with ask on, Tools > Shells
 lists the room's computers with name, OS, code and Asks first; Open in a tab of its own waits,
 saying how the device shows on the computer, until `allow` lets it in, `deny` ends it with its
 reason, and `run` waits the same way; a device once allowed reattaches without a new question;
@@ -653,13 +653,13 @@ try:
         text = card.inner_text()
         check('card: on Linux it says the program joins this room and where it is then', 'Run it. It joins this room, shows an icon in the panel and adds itself to the applications menu.' in text, text[:400])
         check(
-            "card: the warning line says what terminal access gives the room",
-            "Anyone in this room can use that computer's terminal while terminal access is on there, and on Windows its mouse and keyboard while screen control is." in text,
+            "card: the warning line says what terminal access gives the room, and who allows it",
+            "Anyone in this room can ask to use that computer's terminal, and on Windows its mouse and keyboard; someone there allows each use unless asking was turned off." in text,
             text[-300:],
         )
         check(
-            'card: on Linux it says anyone in the room can use it and that its commands turn on asking, a password or turning off',
-            "Anyone in this room can use its terminal. Its icon's menu, or the commands under More options, can make it ask you before each device connects, require a password or turn itself off when unused." in text,
+            'card: on Linux it says it asks before a device uses it, and that its commands turn on a password or turning off',
+            "Before a device in this room uses its terminal, it asks you on screen. Its icon's menu, or the commands under More options, can also require a password or turn it off when unused." in text,
             text[:600],
         )
         check('card: on Linux it asks for nothing else and offers no Windows program', not card.locator('.term-elsewhere').count() and not card.locator('a.term-exe').count())
@@ -724,8 +724,8 @@ try:
         check('card: and it says the exe joins this room and where its icon goes', 'Open it. It joins this room and sits in the notification area.' in win['text'], win['text'][:400])
         check('card: and it names the SmartScreen prompt and the buttons that get past it', all(w in win['text'] for w in ('Windows protected your PC', 'More info', 'Run anyway')), win['text'][:300])
         check(
-            "card: and that anyone in the room can use it, and its icon's menu turns on asking, a password or turning off",
-            "Anyone in this room can use its terminal, mouse and keyboard. Its icon's menu can make it ask you before each device connects, require a password or turn itself off when unused." in win['text'],
+            "card: and that it asks before a device uses it, and its icon's menu turns on a password or turning off",
+            "Before a device in this room uses its terminal, mouse and keyboard, it asks you on screen. Its icon's menu can also require a password or turn it off when unused." in win['text'],
             win['text'][:600],
         )
         check(
@@ -815,14 +815,14 @@ try:
         check(
             'status: room from a bare code, name, terminal access on, link by agent id, and nobody connected',
             st.returncode == 0 and vb['room'] == CODE.upper() and vb['name'] == 'bravo-pc' and vb['access'] == 'on' and vb['link'] == link(CODE, id_b) and id_b != id_a
-            and 'none connected' in st.stdout and f"anyone in this room can use this computer's terminal as {user}." in st.stdout,
+            and 'none connected' in st.stdout and f"anyone in this room can ask to use this computer's terminal as {user}." in st.stdout,
             st.stdout + st.stderr,
         )
         check('agent: its --room applies to that run only', 'code' not in json.load(open(os.path.join(ENV_B['URLETC_TERM_HOME'], 'agent.json'))))
         ans = control_status(ENV_B)
         check(
-            'options: by default it does not ask first, has no password and never turns off on its own',
-            ans.get('ask') is False and ans.get('password') is None and ans.get('idle') == 0 and not ans.get('waiting'),
+            'options: by default it asks first, has no password and never turns off on its own',
+            ans.get('ask') is True and ans.get('password') is None and ans.get('idle') == 0 and not ans.get('waiting'),
             str(ans)[:300],
         )
         ons = [cli('ask', 'on', env=env) for env in (ENV_A, ENV_B)]
@@ -852,9 +852,16 @@ try:
         check("shells: Copy link copies that computer's link by agent id", bool(wait_for(lambda: link(CODE, id_b) in d1.evaluate('window.__copied'), 10)), str(d1.evaluate('window.__copied')))
         t1 = open_from(shells, id_a, d1.context)
         code1 = wait_for(lambda: waiting_as(t1, 'alpha-pc'), CONNECT_TIMEOUT)
+        # At once, as a click meant for something else would come.
+        early = cli('allow', code1, env=ENV_A) if code1 else None
         check('ask: Open on a computer that asks first says who has to allow it and how this device shows there', bool(code1), f'{status(t1)} | {note(t1)}')
         check('ask: the agent lists that device as waiting', bool(code1) and bool(wait_for(lambda: waiting(ENV_A) == [code1], 15)), str(control_status(ENV_A).get('waiting')))
-        # As the tab shows it, in capitals.
+        check('ask: a yes sooner than 3 seconds after the question is refused, and the question stays',
+              bool(early) and early.returncode != 0 and 'Too soon' in early.stdout + early.stderr and waiting(ENV_A) == [code1], early and f'{early.returncode} {early.stdout}{early.stderr}')
+        # Kept, it would run the moment the yes came, before anyone there saw it.
+        type_in(t1, 'echo EARLY-$((2*3))')
+        # As the tab shows it, in capitals, once the question has been there 3 s (ALLOW_AFTER_MS).
+        time.sleep(3)
         r = cli('allow', code1.upper(), env=ENV_A)
         check(
             'ask: allow, given the code as the tab shows it, lets the device in and the tab gets its terminal',
@@ -865,6 +872,7 @@ try:
         check('browser: the address bar keeps only #/shell', t1.evaluate('location.hash') == '#/shell', t1.evaluate('location.hash'))
         type_in(t1, 'echo SUM-$((6*7))')
         check('browser: typed input runs and its output comes back', bool(wait_for(lambda: 'SUM-42' in screen(t1), 15)), screen(t1)[-300:])
+        check('ask: what was typed while the question was open never ran', 'EARLY-6' not in screen(t1), screen(t1)[-300:])
         type_in(t1, 'printf "[%s|%s|%s|%s|%s]\\n" "$SSH_AUTH_SOCK" "$DISPLAY" "$FAKE_API_TOKEN" "$TERM" "$PWD"')
         check('browser: the shell starts at home, with no ssh-agent, display or token variables', bool(wait_for(lambda: f"[|||xterm-256color|{ENV_A['HOME']}]" in screen(t1), 10)), screen(t1)[-300:])
         check(
@@ -901,6 +909,7 @@ try:
             bool(code_r) and bool(wait_for(lambda: code_r in ask_run.err().lower() and 'bravo-pc' in ask_run.err(), 10)),
             f'{code_r} {ask_run.err()[-300:]!r}',
         )
+        time.sleep(3)
         r = cli('allow', code_r, env=ENV_B) if code_r else None
         rc, out, err = ask_run.result(60)
         check('ask: once allowed the command runs and run exits 0', bool(r) and r.returncode == 0 and rc == 0 and ''.join(line for _, line in out).strip() == 'ALLOWED', f'{rc} {out} {err[-300:]}')
@@ -1062,7 +1071,9 @@ globalThis.WebSocket = class extends Real {
 }
 ''')
         refusing = {'NODE_OPTIONS': f'--import file://{refuse}', 'E2E_REFUSED': refused}
-        ref = Agent({**computer('r'), **refusing}, '--room', CODE_F, '--name', 'relay-pc', '--lan', '--allow-root')
+        env_r = {**computer('r'), **refusing}
+        cli('ask', 'off', env=env_r)  # on by default; this part is about the relays
+        ref = Agent(env_r, '--room', CODE_F, '--name', 'relay-pc', '--lan', '--allow-root')
         t0 = time.time()
         r = cli('run', '-', '--lan', '--', 'echo MET', env={**CLIENT, **refusing}, stdin=link(CODE_F, 'relay-pc') + '\n')
         took = time.time() - t0
@@ -1082,6 +1093,7 @@ globalThis.WebSocket = class extends Real {
         t1.close()
 
         # ---------- a second agent takes a pinned name ----------
+        cli('ask', 'off', env=ENV_C)
         c = Agent(ENV_C, '--room', JOIN, '--name', 'alpha-pc', '--lan', '--allow-root')
         id_c = info(cli('status', env=ENV_C).stdout)['agent']
         three = wait_for(lambda: (lambda x: x if x and len(x) == 3 else None)(rows(shells)), CONNECT_TIMEOUT)
@@ -1403,6 +1415,7 @@ globalThis.WebSocket = class extends Real {
         # ---------- turning itself off when unused ----------
         # 2 minutes of 3 s each. A command running holds terminal access on past that; once it
         # ends the clock restarts and access turns off.
+        cli('ask', 'off', env=ENV_D)
         dl = Agent(ENV_D, '--room', CODE_I, '--name', 'delta-pc', '--lan', '--allow-root')
         id_d = info(cli('status', env=ENV_D).stdout)['agent']
         held_run = spawn('run', '-', '--lan', '--', 'sleep 14; echo IDLE-DONE', stdin=link(CODE_I, id_d) + '\n')

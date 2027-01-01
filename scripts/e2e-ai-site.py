@@ -990,7 +990,7 @@ with sync_playwright() as p:
             page.fill(BOX, text)
             page.press(BOX, 'Enter')
             here = lambda: re.findall(r'Waiting for someone at desk to allow this device\. It shows there as (\w{8})', page.locator('.feed').inner_text())
-            there = lambda: re.findall(r'Asking about\s+(\w{8}) \(AI chat only\)', cli('status').stdout)
+            there = lambda: re.findall(r'Asking about\s+(\w{8}) for the AI chat:', cli('status').stdout)
             poll(here, 40, page)
             return [''.join(here()[-1:]).lower(), ''.join(there())]
         seen = waiting('Anyone there?')
@@ -1097,13 +1097,14 @@ with sync_playwright() as p:
         # Asking first, once more: a yes is for what was asked.
         cli('ask', 'on')
         seen = waiting('Which system?')
+        time.sleep(3)  # a yes counts 3 s after the question (ALLOW_AFTER_MS)
         said = cli('allow', seen[1], 'ai').stdout
         done = poll(lambda: page.locator('.ai-assistant .ai-cmd').count() > 0 and not busy(page), 60, page)
         check('computer: allowed there, the question that waited is answered', done and 'to use the AI chat, and nothing else,' in said, str((seen, said, page.locator('.ai-error').all_inner_texts())))
         page.wait_for_timeout(3000)  # no terminal is asked for right after a yes to the AI chat
         page.locator('.ai-run').last.click()
-        poll(lambda: re.search(r'Asking about\s+\w{8}:', cli('status').stdout), 40, page)
-        shell = re.findall(r'Asking about\s+(\w{8}):', cli('status').stdout)
+        poll(lambda: re.search(r'Asking about\s+\w{8} for the terminal:', cli('status').stdout), 40, page)
+        shell = re.findall(r'Asking about\s+(\w{8}) for the terminal:', cli('status').stdout)
         wrong = cli('allow', seen[1], 'ai')
         check('computer: its command is asked about again, as the terminal it needs', shell == [seen[1]] and wrong.returncode == 1 and 'asking for the terminal now' in wrong.stderr + wrong.stdout,
               str((shell, wrong.stdout, wrong.stderr)))
@@ -1381,6 +1382,7 @@ with sync_playwright() as p:
         home2 = os.path.join(home, 'lab')
         os.mkdir(home2)
         env2 = {**env, 'HOME': home2, 'URLETC_TERM_HOME': os.path.join(home2, 'state')}
+        cli('ask', 'off', env=env2)  # on by default; this part is about which computer answers
         run2 = up('lab', env2)
         both = poll(lambda: page.locator('.ai-computer option', has_text='lab').count() == 1, 90, page)
         poll(lambda: pg2.locator('.ai-computer option', has_text='lab').count() == 1, 90, pg2)

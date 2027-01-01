@@ -17,10 +17,11 @@
 //           <last failure HH:MM, or empty> <devices waiting for an answer> <version>
 //   notify opened <DEVICE> | control <DEVICE> | changed <devices> <items> | idle <minutes> | wrongpw | refused
 //          | error <access|control|admin|setting|autostart|room> <detail>
-//   ask <DEVICE> <account> <ai|terminal|control: that alone, or empty for the last two>
+//   ask <DEVICE> <account> <terminal|control|sound|ai: what a yes would let it use>
 //   unask <DEVICE> | join [bad | failed <detail>] | rename [bad] | show
 //   elevate <program> <arguments>: has Windows start it as administrator
-// The tray answers ready, access, control, admin, elevated, ask, password, idle, name, room, allow,
+// The tray answers ready, access, control, admin, elevated, ask, password, idle, name, room,
+// allow <DEVICE> <1|0> <what was asked>,
 // autostart, details (asking for one, 1 to open the window), stop-control and quit. The state is in the menu, the tooltip, the
 // icon's badge and balloons; the Details, Join, Rename and Show password windows and the approval dialogs only
 // appear on request. Its process takes an AppUserModelID of its own, so the taskbar shows these
@@ -214,21 +215,37 @@ public static class UrletcTray
     }
 
     // The approval dialog for one device. A Form rather than a MessageBox so `unask` can close
-    // it, and so the default focus can be kept off Allow.
+    // it, and so the default focus can be kept off Allow. It opens over whatever is being clicked
+    // or typed, so it takes no keys until it is clicked, and Allow counts down before it takes a
+    // click (ALLOW_AFTER_MS in scripts/term-asks.mjs, which refuses a yes sooner than that too).
     sealed class AskForm : Form
     {
         public readonly string Code;
         public bool Silent;
-        /// <summary>Allow takes no click before this: the window opens over whatever is being
-        /// clicked or typed.</summary>
-        const int SettleMs = 1200;
-        readonly bool ai;
+        const int WaitSeconds = 3;
+        readonly string what;
         Button deny;
 
-        public AskForm(string code, string account, string what)
+        // On top of every window, and not made the active one: keys being typed stay where they go.
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams p = base.CreateParams;
+                p.ExStyle |= 0x8; // WS_EX_TOPMOST
+                return p;
+            }
+        }
+
+        public AskForm(string code, string account, string kind)
         {
             Code = code;
-            ai = what == "ai";
+            what = kind == "ai" || kind == "control" || kind == "sound" ? kind : "terminal";
             Text = L.Title;
             Icon = (Icon)SystemIcons.Warning.Clone();
             Font = SystemFonts.MessageBoxFont;
@@ -239,19 +256,33 @@ public static class UrletcTray
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             Padding = new Padding(12);
-            TopMost = true;
 
             int em = Font.Height;
             TableLayoutPanel grid = NewGrid();
-            if (!ai && what != "control" && AsAdmin()) account += " (" + L.Administrator + ")";
-            grid.Controls.Add(Line(string.Format(ai ? L.AskAiPrompt : what == "terminal" ? L.AskPrompt : what == "control" ? L.AskHandsPrompt : L.AskControlPrompt, code, account), em));
+            if (what == "terminal" && AsAdmin()) account += " (" + L.Administrator + ")";
+            string prompt = what == "ai" ? L.AskAiPrompt : what == "control" ? L.AskHandsPrompt : what == "sound" ? L.AskSoundPrompt : L.AskPrompt;
+            grid.Controls.Add(Line(string.Format(prompt, code, account), em));
             FlowLayoutPanel buttons = NewButtons();
             deny = AddButton(buttons, L.Deny, em, AnswerNo);
-            Button allow = AddButton(buttons, L.Allow, em, AnswerYes);
+            Button allow = AddButton(buttons, string.Format(L.AllowIn, WaitSeconds), em, AnswerYes);
             allow.Enabled = false;
+            // As wide as its countdown, so the buttons stay where they are while it runs.
+            allow.MinimumSize = new Size(Math.Max(em * 5, allow.PreferredSize.Width), 0);
+            int left = WaitSeconds;
             System.Windows.Forms.Timer settle = new System.Windows.Forms.Timer();
-            settle.Interval = SettleMs;
-            settle.Tick += delegate { settle.Stop(); allow.Enabled = true; };
+            settle.Interval = 1000;
+            settle.Tick += delegate
+            {
+                left--;
+                if (left > 0)
+                {
+                    allow.Text = string.Format(L.AllowIn, left);
+                    return;
+                }
+                settle.Stop();
+                allow.Text = L.Allow;
+                allow.Enabled = true;
+            };
             Shown += delegate { settle.Start(); };
             deny.TabIndex = 0;
             grid.Controls.Add(buttons);
@@ -274,11 +305,6 @@ public static class UrletcTray
             };
         }
 
-        public void FocusDeny()
-        {
-            deny.Focus();
-        }
-
         void AnswerYes()
         {
             Answer(true);
@@ -294,7 +320,7 @@ public static class UrletcTray
             if (Silent) return;
             Silent = true;
             // With what was asked: a yes to the AI chat is none to the terminal.
-            Say("allow\t" + Code + "\t" + (yes ? "1" : "0") + (ai ? "\tai" : ""));
+            Say("allow\t" + Code + "\t" + (yes ? "1" : "0") + "\t" + what);
             Close();
         }
     }
@@ -613,7 +639,11 @@ public static class UrletcTray
         adminItem = new ToolStripMenuItem(L.TerminalAdmin, null, delegate { Say("admin\t" + (adminItem.Checked ? "0" : "1")); });
         adminItem.Visible = false;
         controlItem = new ToolStripMenuItem(L.ScreenControl, null, delegate { Say("control\t" + (controlItem.Checked ? "0" : "1")); });
-        askItem = new ToolStripMenuItem(L.AskBefore, null, delegate { Say("ask\t" + (askItem.Checked ? "0" : "1")); });
+        askItem = new ToolStripMenuItem(L.AskBefore, null, delegate
+        {
+            if (!askItem.Checked) Say("ask\t1");
+            else if (Confirm(L.AskOffConfirm)) Say("ask\t0");
+        });
 
         requirePassword = new ToolStripMenuItem(L.RequirePassword, null, delegate
         {
@@ -737,8 +767,9 @@ public static class UrletcTray
         AskForm form = new AskForm(code, account, what);
         asks.Add(code, form);
         UpdateIcon();
-        Reveal(form);
-        form.FocusDeny();
+        form.Show();
+        // As Reveal does, without making it the active window.
+        if (!IsWindowVisible(form.Handle)) ShowWindow(form.Handle, 4); // SW_SHOWNOACTIVATE
     }
 
     static void Unask(string code)

@@ -4684,7 +4684,9 @@ with sync_playwright() as p:
         if landed:
             # A truncated transfer produces a card with a broken <img>, so the assertion
             # is on the decoded pixels: matching dimensions mean every chunk was
-            # decrypted and reassembled in order.
+            # decrypted and reassembled in order. Put in by the press on Show just before, it may still
+            # be loading: a truncated one ends loading too, with no size.
+            poll(lambda: pg_b.locator('.card img.preview').last.evaluate('e => e.complete'), 20)
             dims = pg_b.locator('.card img.preview').last.evaluate(
                 'e => ({w: e.naturalWidth, h: e.naturalHeight, done: e.complete})')
             check('the received image decodes to the bytes that were sent',

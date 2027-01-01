@@ -153,6 +153,7 @@ import { linked } from './links'
 import { previewsFor, setPreviews } from './previews'
 import { followWidth } from './width'
 import { addCode, chooseHidden, codesHidden, followChoice, textOf } from './codes'
+import { startOccasions } from './occasions'
 import { readSites } from './open-link'
 import type { BoxDictation } from '../dictate/box'
 import type { Direct } from './direct/private'
@@ -8655,6 +8656,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     await setItem('presence-invite', left - 1)
     offerPresence()
   })()
+  if (!stageView && !logView) startOccasions((line, onRemove) => void addCard(line, onRemove))
   window.addEventListener('wt:presence', (e) => {
     presenceWanted = !!(e as CustomEvent).detail
     syncCodeUrl() // the address bar is the invite, so it carries the current opt-in

@@ -2589,6 +2589,11 @@ tool, game or history. There is one message box and one feed, for whoever is con
   presses. The line in the middle says where it is, keeps the panel when pressed, and takes the warning
   colour with news of somebody, as the dot on the button. The scrollbar brings nothing: a hand that goes
   there wants to drag it.
+- **Special days** (`src/shell/occasions.ts`) have a line in the chat with a button, which sends emojis over
+  this page alone for a few seconds. Nothing of it goes to the room, since an animation that others can
+  start is one they can start over and over on a screen that is being shared. The line is there from
+  midnight of this device's own clock until it is pressed or taken off. A page driven by a test has none
+  (`navigator.webdriver`): the suites count what is in the feed.
 - **The title of the tab** is the sentence of `index.html` at a first visit, as a search engine reads it. After
   that `public/start.js` leaves the name alone, and `src/shell/attention.ts` puts the people connected in front
   of it, two by name, and in front of them the count of what came while another tab was open. It never has

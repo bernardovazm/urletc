@@ -3,6 +3,7 @@ TTS, collapsible cards + sidebar groups, feed deletion (mouse plus real taps in 
 context), the visual-viewport keyboard inset, code chip, theme, connect modal,
 every text tool driven with real input, and the service worker precache install."""
 import base64
+import datetime
 import glob
 import hashlib
 import http.server
@@ -10775,6 +10776,50 @@ with sync_playwright() as p:
     check('code: on a phone nothing in the bar is pushed out', wpg.evaluate('document.documentElement.scrollWidth <= innerWidth'))
     check('no page error with any of it', not werr, '; '.join(werr)[:300])
     wctx.close()
+
+    # --- a line on a special day ---
+    # A page that is driven by a test has none, or every count of the feed would be off on that day.
+    def special(at, **opts):
+        ctx = browser.new_context(viewport={'width': 1280, 'height': 800}, **opts)
+        ctx.add_init_script("Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => false })")
+        pg = ctx.new_page()
+        pg.on('pageerror', lambda e: oerr.append(str(e)))
+        pg.clock.install(time=at)
+        pg.goto(BASE)
+        pg.wait_for_selector('.composer', timeout=30000)
+        pg.wait_for_timeout(1000)
+        return pg
+    oerr = []
+    o_line = lambda pg: pg.locator('.feed .occasion')
+    o_air = lambda pg: pg.locator('.celebration > span')
+    opg = special(datetime.datetime(2026, 12, 31, 23, 58))
+    check('special day: nothing is said the day before', o_line(opg).count() == 0)
+    opg.clock.fast_forward('03:00')
+    o_came = poll_page(opg, lambda: o_line(opg).count() == 1, 10)
+    check('special day: a page left open says it at midnight, and the start screen stays', bool(o_came) and 'Happy New Year!' in o_line(opg).inner_text() and opg.locator('.feed .empty').is_visible(), str(o_line(opg).all_inner_texts()))
+    check('special day: nothing moves before it is asked to', o_air(opg).count() == 0)
+    opg.locator('.occasion button', has_text='Celebrate').click()
+    opg.wait_for_timeout(900)
+    o_up = opg.evaluate("() => [...document.querySelectorAll('.celebration > span')].filter((x) => { const r = x.getBoundingClientRect(); return r.top < innerHeight - 20 && r.bottom > 0 }).length")
+    o_free = opg.evaluate("() => { for (let x = 20; x < innerWidth; x += 60) for (let y = 20; y < innerHeight; y += 60) if (document.elementFromPoint(x, y)?.closest('.celebration')) return false; return true }")
+    check('special day: the button sends emojis over the page, which take no press', o_up > 10 and o_free and opg.evaluate('document.documentElement.scrollHeight <= innerHeight'), str((o_up, o_free)))
+    for _ in range(6):
+        opg.locator('.occasion button').click()
+    check('special day: pressed again and again there are never too many', o_air(opg).count() <= 120, str(o_air(opg).count()))
+    check('special day: and they go by themselves', bool(poll_page(opg, lambda: opg.locator('.celebration').count() == 0, 12)))
+    opg.reload()
+    opg.wait_for_selector('.composer', timeout=30000)
+    opg.wait_for_timeout(1500)
+    check('special day: once celebrated, it is not said again', o_line(opg).count() == 0)
+    opg.context.close()
+    opg = special(datetime.datetime(2027, 1, 1, 10, 0), locale='pt-BR', reduced_motion='reduce')
+    check('special day: opened on the day, it is there, in the language of the page', 'Feliz Ano Novo!' in ' '.join(o_line(opg).all_inner_texts()), str(o_line(opg).all_inner_texts()))
+    opg.locator('.occasion button', has_text='Comemorar').click()
+    opg.wait_for_timeout(600)
+    o_still = [o_air(opg).evaluate_all('(all) => all.map((x) => Math.round(x.getBoundingClientRect().top))') for _ in range(2) if not opg.wait_for_timeout(200)]
+    check('special day: with less motion asked for the emojis stand still', o_still[0] == o_still[1] and len(o_still[0]) == 10, str(o_still))
+    opg.context.close()
+    check('special day: no page error', not oerr, '; '.join(oerr)[:300])
 
     # --- what a link shows of itself ---
     # The sites are stubs. What the page may load from them is the policy of the build.

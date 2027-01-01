@@ -1955,6 +1955,19 @@ button.refresh-rooms.busy > .ico {
 .sys > .ico {
   margin-inline-end: 0.35rem;
 }
+/* What a special day brings when asked to (occasions.ts): over everything, and in the way of nothing. */
+.celebration {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-toast);
+  overflow: hidden;
+  pointer-events: none;
+}
+.celebration > span {
+  position: absolute;
+  line-height: 1;
+  will-change: transform, opacity;
+}
 .sys > time {
   margin-inline-start: 0.25rem;
   font-variant-numeric: tabular-nums;

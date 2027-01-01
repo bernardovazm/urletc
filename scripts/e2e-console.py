@@ -10859,21 +10859,27 @@ with sync_playwright() as p:
     o_up = opg.evaluate("() => [...document.querySelectorAll('.celebration > span')].filter((x) => { const r = x.getBoundingClientRect(); return r.top < innerHeight - 20 && r.bottom > 0 }).length")
     o_free = opg.evaluate("() => { for (let x = 20; x < innerWidth; x += 60) for (let y = 20; y < innerHeight; y += 60) if (document.elementFromPoint(x, y)?.closest('.celebration')) return false; return true }")
     check('special day: the button sends emojis over the page, which take no press', o_up > 10 and o_free and opg.evaluate('document.documentElement.scrollHeight <= innerHeight'), str((o_up, o_free)))
-    for _ in range(6):
+    o_first = o_air(opg).count()
+    for _ in range(14):
         opg.locator('.occasion button').click()
-    check('special day: pressed again and again there are never too many', o_air(opg).count() <= 120, str(o_air(opg).count()))
+    check('special day: pressed again and again each press adds some, and there are never too many', o_first < o_air(opg).count() <= 130, str((o_first, o_air(opg).count())))
     check('special day: and they go by themselves', bool(poll_page(opg, lambda: opg.locator('.celebration').count() == 0, 12)))
+    opg.reload()
+    o_line(opg).wait_for(timeout=30000)
+    opg.locator('.feed-item', has=opg.locator('.occasion')).locator('.del').first.evaluate('(b) => { b.click(); b.click() }')
+    opg.wait_for_timeout(300)
     opg.reload()
     opg.wait_for_selector('.composer', timeout=30000)
     opg.wait_for_timeout(1500)
-    check('special day: once celebrated, it is not said again', o_line(opg).count() == 0)
+    check('special day: taken off, it is not said again', o_line(opg).count() == 0)
     opg.context.close()
     opg = special(datetime.datetime(2027, 1, 1, 10, 0), locale='pt-BR', reduced_motion='reduce')
     check('special day: opened on the day, it is there, in the language of the page', 'Feliz Ano Novo!' in ' '.join(o_line(opg).all_inner_texts()), str(o_line(opg).all_inner_texts()))
     opg.locator('.occasion button', has_text='Comemorar').click()
-    opg.wait_for_timeout(600)
-    o_still = [o_air(opg).evaluate_all('(all) => all.map((x) => Math.round(x.getBoundingClientRect().top))') for _ in range(2) if not opg.wait_for_timeout(200)]
-    check('special day: with less motion asked for the emojis stand still', o_still[0] == o_still[1] and len(o_still[0]) == 10, str(o_still))
+    opg.wait_for_timeout(1700)
+    o_still = [o_air(opg).evaluate_all('(all) => all.map((x) => { const r = x.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom), +getComputedStyle(x).opacity] })') for _ in range(2) if not opg.wait_for_timeout(200)]
+    check('special day: with less motion asked for the emojis stand still, all in sight', o_still[0] == o_still[1] and len(o_still[0]) == 14 and all(x >= 0 and y >= 0 and right <= 1280 and bottom <= 800 and seen == 1 for x, y, right, bottom, seen in o_still[0]), str(o_still[:1]))
+    check('special day: and fade by themselves', bool(poll_page(opg, lambda: opg.locator('.celebration').count() == 0, 10)))
     opg.context.close()
     check('special day: no page error', not oerr, '; '.join(oerr)[:300])
 

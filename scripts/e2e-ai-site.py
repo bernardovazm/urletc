@@ -1221,6 +1221,17 @@ with sync_playwright() as p:
         page.locator('.ai-share').click()
         ask('Nobody here yet', 2)
         page.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+        # What is said of a computer is what is so now: this one was open, and is not any more.
+        warned = page.locator('.modal .warn-line')
+        opens = poll(lambda: 'desk' in warned.inner_text(), 30, page)
+        cli('access', 'off')
+        closed = poll(lambda: not warned.is_visible(), 30, page)
+        page.keyboard.press('Escape')
+        page.locator('.topbar button.tool-pin[data-tool="connect"]').click()
+        page.wait_for_timeout(4000)
+        check('connect: the invite warns of a computer only while its terminal is open', opens and closed and not warned.is_visible(), str((opens, closed, warned.all_inner_texts())))
+        cli('access', 'on')
+        poll(lambda: warned.is_visible(), 60, page)
         page.locator('.modal button', has_text='Show what is stored').click()
         check("stored: with nothing but the chat's own messages stored, it says that they are in its card",
               poll(lambda: page.locator('.toast', has_text="They are in the AI chat's card.").count() == 1, 3, page) and page.locator('.history-card').count() == 0, str(page.locator('.toast').all_inner_texts()))

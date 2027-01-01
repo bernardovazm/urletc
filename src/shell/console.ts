@@ -6993,29 +6993,39 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     return b
   }
 
-  // Computers seen in a room whose terminal, or mouse and keyboard, is open to anyone holding the code
-  // (no password, no question). The link that invites to a call is that code, so it is said where it is copied.
-  const OPEN_COMPUTERS = 'open-computers'
-  const openComputers = new Map<string, string[]>(Object.entries((await getItem<Record<string, string[]>>(OPEN_COMPUTERS).catch(() => undefined)) ?? {}))
   window.addEventListener('wt:computers', (e) => {
-    const { code, open } = (e as CustomEvent<{ code: string; open: string[] }>).detail
-    withComputer.add(code)
+    withComputer.add((e as CustomEvent<{ code: string }>).detail.code)
     meetComputer()
-    if ((openComputers.get(code) ?? []).join() === open.join()) return
-    openComputers.delete(code)
-    if (open.length) openComputers.set(code, open)
-    void setItem(OPEN_COMPUTERS, Object.fromEntries([...openComputers].slice(-20))).catch(() => {})
   })
-  if (openComputers.size) meetComputer()
-  const openHere = (code: string): string[] => {
-    const names = openComputers.get(code)
-    return names?.length
-      ? [
-          tr('This link also lets people into {names} through urletc. To invite people, use a new code, or make urletc there ask first or require a password.', {
-            names: new Intl.ListFormat(locale(), { type: 'conjunction' }).format(names),
-          }),
-        ]
-      : []
+  void removeItem('open-computers').catch(() => {}) // of versions up to 2026-12-31, which went on warning of computers long gone
+  /** Tells `say` which computers in `code`'s room are open now to anyone holding the code, their terminal
+   *  or their mouse and keyboard (no password, no question), and '' once none is, until the returned stop.
+   *  The link that invites to a call is that code, so it is said where it is copied. Looking joins one
+   *  more room, which only a browser that has met such a computer does. */
+  const openComputers = (code: string, say: (text: string) => void): (() => void) => {
+    let over = false
+    let stop = () => {}
+    if (computerMet && !offline)
+      void import('../term/shells').then(
+        ({ watchShells }) => {
+          if (over) return
+          stop = watchShells(code, relayOnly, (list) => {
+            const names = list.filter((a) => (a.shell || a.control) && !a.pw && !a.ask).map((a) => a.name)
+            say(
+              names.length
+                ? tr('This link also lets people into {names} through urletc. To invite people, use a new code, or make urletc there ask first or require a password.', {
+                    names: new Intl.ListFormat(locale(), { type: 'conjunction' }).format(names),
+                  })
+                : '',
+            )
+          })
+        },
+        () => {},
+      )
+    return () => {
+      over = true
+      stop()
+    }
   }
 
   // ---------- connect modal ----------
@@ -7025,8 +7035,20 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const { box: content, close } = openModal(tr('Connect'), {
       cls: 'modal stack',
       returnTo,
-      onClose: () => window.removeEventListener('wt:presence', onPresence),
+      onClose: () => {
+        window.removeEventListener('wt:presence', onPresence)
+        looked.stop()
+      },
     })
+    // The dialog is drawn again at each change in it, and looks on in the same room.
+    const looked = { code: '', stop: () => {} }
+    const openLine = el('div', { class: 'small warn-line', role: 'status' })
+    const lookIn = (code: string) => {
+      if (looked.code === code) return
+      looked.stop()
+      openLine.textContent = ''
+      Object.assign(looked, { code, stop: code ? openComputers(code, (text) => (openLine.textContent = text)) : () => {} })
+    }
     const onPresence = (e: Event) => {
       const chk = content.querySelector<HTMLInputElement>('input.presence-chk')
       if (chk) chk.checked = !!(e as CustomEvent).detail
@@ -7034,6 +7056,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     window.addEventListener('wt:presence', onPresence)
 
     const render = async () => {
+      lookIn(offline ? '' : codeLabel)
       // The only Close used to be the last control, after a long scroll on a phone.
       content.replaceChildren(
         el('div', { class: 'row modal-head' }, [el('h4', { text: tr('Connect') }), el('span', { class: 'spacer' }), button(icon(X), close, 'icon sm', tr('Close'))]),
@@ -7166,7 +7189,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
             ),
           ]),
           inviteQr,
-          ...openHere(codeLabel).map((text) => el('div', { class: 'small warn-line', text })),
+          openLine,
         )
       } else {
         content.append(
@@ -7571,6 +7594,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     syncCodeUrl()
   }
   drawEye()
+  let linkLooked = () => {} // ends the look for computers of the last copy
   /** The room link, minted on demand. A code is created if there is not one yet, so the
    *  button always has something to hand over instead of being disabled on a fresh load. */
   const copyRoomLink = async () => {
@@ -7598,7 +7622,15 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const persistent = inPersistentRoom()
     await copyText(inviteLink(code), undefined, persistent ? tr('Member link copied. Anyone with it can read the whole history.') : tr('Room link copied'))
     waitFor()
-    for (const text of openHere(code)) sys(text, TriangleExclamationPoint)
+    linkLooked()
+    let said = false
+    const stop = openComputers(code, (text) => {
+      if (!text || said) return
+      said = true
+      sys(text, TriangleExclamationPoint)
+    })
+    const over = window.setTimeout(stop, 12_000)
+    linkLooked = () => (clearTimeout(over), stop())
   }
   const shareBtn = button(icon(LinkIcon), () => void copyRoomLink(), 'icon room-link', tr('Copy the room link to share'))
   const toolsBtn = hoverTools(

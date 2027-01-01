@@ -480,9 +480,8 @@ export function watchShells(
   const watch = w
   const sub: Sub = {
     onChange: (list) => {
-      // For the console, which says so where the room's link is copied.
-      if (list.length && kind === core.TERM_KIND)
-        window.dispatchEvent(new CustomEvent('wt:computers', { detail: { code, open: list.filter((a) => (a.shell || a.control) && !a.pw && !a.ask).map((a) => a.name) } }))
+      // For the console, which lists the tools for a computer once one was met.
+      if (list.length && kind === core.TERM_KIND) window.dispatchEvent(new CustomEvent('wt:computers', { detail: { code } }))
       onChange(list)
     },
     onError,

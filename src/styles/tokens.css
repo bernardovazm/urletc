@@ -2168,6 +2168,9 @@ button.refresh-rooms.busy > .ico {
 .warn-line {
   color: var(--warn);
 }
+.warn-line:empty {
+  display: none;
+}
 /* Connect's list of rooms joined before: code, an editable name, when, and the actions.
    The name field keeps a usable width and wraps to its own line on a phone rather than
    shrinking to a sliver beside the buttons. */

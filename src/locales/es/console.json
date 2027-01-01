@@ -567,6 +567,7 @@
   "Message {names}, or type / for tools": "Mensaje para {names}, o escribe / para herramientas",
   "No internet: {tier} connects once it is back.": "Sin internet: {tier} se conecta cuando vuelva.",
   "Nobody is in room {code} yet. Check the code with whoever sent it, or leave this page open for them.": "Todavía no hay nadie en la sala {code}. Confirma el código con quien lo envió, o deja esta página abierta para esperar.",
+  "Back to {code}": "Volver a {code}",
   "Joined room {code}. Whoever is in it shows up here in a few seconds.": "Entraste en la sala {code}. Quien esté en ella aparece aquí en unos segundos.",
   "Leave room": "Salir de la sala",
   "You left room {code}.": "Saliste de la sala {code}.",

@@ -2578,8 +2578,12 @@ tool, game or history. There is one message box and one feed, for whoever is con
   which sets `--maxw` for all that lines up with it and is kept in `feed-width`. At the first a card
   marked `.spread` takes the width of the page. It is not dragged, since an edge moved by accident has
   no way back to the exact width it had.
-- **The room code** in the top bar is changed where it stands, with the pencil beside it: Enter moves to
-  the new room, Escape or leaving the field keeps the old one.
+- **The room code** is changed where it stands: in the top bar with the pencil beside it, on the start
+  screen and in Connect. Enter moves to the new room, and so does a press elsewhere in the page or Tab, as
+  with the name; Escape keeps the old one. That is not read from `change` or `blur`, which also come when
+  the window is left to read the rest of a code, when the field goes off the page and when something else
+  takes the focus: half a code would be joined. The line that names the new room has a button back to the
+  one before. What is pressed to leave the field (copy the link, Send) waits for the room to be the new one.
 - **The panel of devices and people** can be unpinned too (`side-floats`): it then lies over the page
   while the mouse is on it or on its button, or after a press on that button until one elsewhere. The right
   side of the page does what the button does, from the scrollbar 88 px into the empty margin and 24 px over

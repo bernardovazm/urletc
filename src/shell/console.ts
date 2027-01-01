@@ -5412,6 +5412,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     ta.focus()
   }
   const send = (e?: Event): void => {
+    // Pressed while another room is being joined, it is for the people there.
+    if (switching) return void codeSwitch.then(() => send(e))
     if (!dictation?.on()) return sendNow(e)
     void dictation.finish().then((read) => (read ? sendNow(e) : toast(tr('The last words are still being written. Read them, then send.'), 5000)))
   }
@@ -6484,6 +6486,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  the first then took that session as its own, so the chip named one room while the
    *  device sat in another, or both stayed joined with the live media joinTier adds. */
   let codeSwitch: Promise<unknown> = Promise.resolve()
+  let switching = 0 // how many of them are not done
   // Set as soon as anything asks for a code room, so the boot pass that restores the stored
   // one cannot overtake an invite link whose switch is still on its way.
   let codeAsked = false
@@ -6550,7 +6553,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   function setCode(code: string | null): Promise<boolean> {
     if (code) codeAsked = true
-    const run = codeSwitch.then(() => switchCode(code))
+    switching++
+    const run = codeSwitch.then(() => switchCode(code)).finally(() => switching--)
     codeSwitch = run.catch(() => {})
     return run
   }
@@ -6873,9 +6877,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
 
   /** The room's code, to be changed where it shows: another one typed over it becomes the room with
-   *  `use`, on Enter or a button. The change event would join half a code: it also comes when the
-   *  window is left to read the rest of it, and when the field goes off the page. */
-  const codeField = (cls: string, joined: (code: string) => void): { field: HTMLInputElement; use: () => Promise<boolean> } => {
+   *  `use`, on Enter, a button, or `left`: the person went on elsewhere in the page. The change and blur
+   *  events would join half a code: they also come when the window is left to read the rest of it, when
+   *  the field goes off the page, and when something else takes the focus. */
+  const codeField = (cls: string, joined: (code: string, was: string) => void, left: () => void): { field: HTMLInputElement; use: () => Promise<boolean> } => {
+    let going = false
     const f = el('input', {
       type: 'text',
       class: cls,
@@ -6890,6 +6896,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     /** Whether it is the code of the room now. */
     const use = async () => {
       const code = normalizeJoinCode(f.value)
+      const was = going ? codeLabel : ''
+      going = false
       if (f.readOnly) return false
       if (code === codeLabel) return true
       if (code.length < 4) {
@@ -6900,16 +6908,52 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       f.readOnly = true // the old room is left before there is a new one, and the field stays meanwhile
       const moved = await setCode(code).finally(() => (f.readOnly = false))
       f.value = codeLabel.toUpperCase()
-      if (moved) joined(code)
+      if (moved) joined(code, was)
       return moved
     }
+    const within = (x: unknown) => x instanceof Node && (f.closest('label') ?? f).contains(x)
+    const go = () => {
+      stop()
+      if (!f.isConnected || f.readOnly) return
+      if (!normalizeJoinCode(f.value)) f.value = codeLabel.toUpperCase()
+      going = true
+      left()
+    }
+    // Text selected by dragging past the edge of the field ends in a click outside it, with the field in use.
+    const press = (e: Event) => e.isTrusted && !within(e.target) && document.activeElement !== f && go()
+    const tab = (e: KeyboardEvent) => e.key === 'Tab' && within(e.target) && setTimeout(() => !within(document.activeElement) && go())
+    const stop = () => {
+      document.removeEventListener('click', press, true)
+      document.removeEventListener('keydown', tab, true)
+    }
+    f.addEventListener('focus', () => {
+      document.addEventListener('click', press, true)
+      document.addEventListener('keydown', tab, true)
+    })
     return { field: f, use }
   }
-  const saidJoined = (code: string) => {
-    sys(tr('Joined room {code}. Whoever is in it shows up here in a few seconds.', { code: code.toUpperCase() }))
+  /** Adds the way back to the line about a room joined by leaving the field: its code can be half typed. */
+  let back: HTMLElement | null = null
+  const wayBack = (item: HTMLElement, was: string) => {
+    back?.remove() // one at a time, for the last change
+    back = null
+    if (!was) return
+    back = button(
+      tr('Back to {code}', { code: was.toUpperCase() }),
+      () => {
+        back?.remove()
+        void setCode(was).then((ok) => ok && saidJoined(was))
+      },
+      'ghost small',
+    )
+    item.firstElementChild?.append(' ', back)
+  }
+  const saidJoined = (code: string, was = '') => {
+    wayBack(sys(tr('Joined room {code}. Whoever is in it shows up here in a few seconds.', { code: code.toUpperCase() })), was)
     lookForOthers(code)
   }
-  const { field: startCode, use: useStartCode } = codeField('caps veil', saidJoined)
+  const { field: startCode, use: useStartCode } = codeField('caps veil', saidJoined, () => void joinTyped())
+  let joinTyped = async () => {}
   /** Join with a code: typed where this room's own stands. */
   const askCode = () => {
     if (!startCode.offsetParent) return void openConnect(toolsBtn)
@@ -6937,7 +6981,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       startCode.value = code.toUpperCase()
       fit(startCode)
     }
-    const joinTyped = async () => {
+    joinTyped = async () => {
       const done = useStartCode()
       typed(false)
       await done
@@ -7153,18 +7197,27 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         // already joined to this room (#/join/<code>, see the router).
         const invite = inviteLink(codeLabel)
         const inviteQr = el('div', { class: 'qr-box' })
-        const { field: mine, use: useMine } = codeField('code-big veil', (code) => {
-          sys(tr('Your join code is now {code}.', { code: code.toUpperCase() }))
-          void render()
-        })
+        const { field: mine, use: useMine } = codeField(
+          'code-big veil',
+          (code, was) => {
+            wayBack(sys(tr('Your join code is now {code}.', { code: code.toUpperCase() })), was)
+            void render()
+          },
+          () => void useMine(),
+        )
         mine.addEventListener('keydown', (e) => void (e.key === 'Enter' && useMine()))
         mine.setAttribute('aria-describedby', 'code-edit-hint')
         content.append(
           mine,
           el('div', { class: 'muted small', id: 'code-edit-hint', text: tr('Type your own code over it and press Enter.') }),
           el('div', { class: 'row' }, [
-            button(tr('Copy code'), () => (waitFor(), void copyText(codeLabel)), 'ghost', tr('Send it over any channel, then they type it on their device')),
-            button(tr('Copy invite link'), () => (waitFor(), void copyText(invite)), 'primary', tr('Zero typing for them: the link opens urletc already joined to your room')),
+            button(tr('Copy code'), () => (waitFor(), void codeSwitch.then(() => copyText(codeLabel))), 'ghost', tr('Send it over any channel, then they type it on their device')),
+            button(
+              tr('Copy invite link'),
+              () => (waitFor(), void codeSwitch.then(() => copyText(inviteLink(codeLabel)))),
+              'primary',
+              tr('Zero typing for them: the link opens urletc already joined to your room'),
+            ),
             qrButton(invite, tr('Invite link as a QR code'), () => inviteQr),
             button(
               tr('New random code'),
@@ -7553,11 +7606,11 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     },
     'icon sm quiet code-eye hidden',
   )
-  /** The code typed over where it stands. Enter joins; Escape and a press elsewhere leave it as it was. */
+  /** The code typed over where it stands. Enter and going on elsewhere join it; Escape leaves it as it was. */
   const codeEdit = button(
     icon(Pencil),
     () => {
-      const { field, use } = codeField('code-edit veil', saidJoined)
+      const { field, use } = codeField('code-edit veil', saidJoined, () => void use().then(() => over(false)))
       const fit = () => (field.size = Math.max(8, field.value.length))
       let closed = false // taken out, it loses the focus and gets here again
       const over = (focus: boolean) => {
@@ -7572,8 +7625,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         if (e.key === 'Escape') over(true)
         if (e.key === 'Enter') void use().then((done) => done && over(true))
       })
-      // The window is left to read the rest of a code, with the field still the one in use.
-      field.addEventListener('blur', () => !field.readOnly && document.hasFocus() && document.activeElement !== field && over(false))
       for (const x of [codeChip, codeEdit]) x.classList.add('gone')
       codeChip.before(field)
       fit()
@@ -7604,6 +7655,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       await copyText(location.href, undefined, tr('Read link copied'))
       return
     }
+    await codeSwitch // the press that left a code typed in a field is often this one
     let code = codeLabel
     if (!code) {
       // Held back, a minted code would only be queued, and replace the stored room once

@@ -1235,11 +1235,16 @@ tiers that all derive the room name client-side (implemented in `src/p2p/discove
      relay only is on, since joining opens a connection to everyone on the list.
    - *The line that says it is on* counts who else is there as they come and go, opens the panel at
      them, and has the way off the list.
-   - *Roster:* a stranger's row leads with the first 6 hex of their identity-key fingerprint,
-     which they cannot choose, and demotes the self-asserted name, so a stranger cannot copy
-     a paired device's display name and pass for it. Ordered last in `TIER_ORDER`, so
-     first-tier-wins dedupe always renders a device you can also reach privately under its
-     trusted tier.
+   - *Roster:* a stranger's row looks like the others, the initial and the name they chose, with
+     the first 6 hex of their identity-key fingerprint under it, which they cannot choose, and the
+     group named Public list, so a stranger who copies a paired device's display name still reads
+     as one. Ordered last in `TIER_ORDER`, so first-tier-wins dedupe always renders a device you can
+     also reach privately under its trusted tier.
+   - *Connect* sends the room's code as an invite, which the other side has to accept; nothing
+     else passes before. The room carries media, so while this device has its voice, camera or
+     screen live, or others are in the room, the first press only names what they would get and
+     whom they would meet, and a second one within 4 s sends it (`inviteOnce`). Accepting stops
+     the invitee's own sources before it joins.
    - *Scale, stated honestly:* one room is a full mesh, so this is sized for a small team and
      not a public population. It is deliberately not sharded or epoch-rotated: sharding needs
      a rendezvous bucket everyone probes first, and rotating the room name on a wall-clock
@@ -2632,7 +2637,12 @@ tool, game or history. There is one message box and one feed, for whoever is con
 - **Who is connected** is named in the empty margin beside the message box while that panel is unpinned and
   put away (`.side-who`): six names at most, and how many are on the public list, whose names are anybody's
   words. It takes no press, leaves only the dots where names do not fit, is empty on a screen that others
-  watch, and has its switch at the foot of the panel (`side-names`).
+  watch, and has its switch as an icon in the panel's head, shown while the panel is unpinned
+  (`side-names`). A name takes the colour of a live link while that device's voice is heard, and so does
+  the ring of its initial in the panel; the level is what its packets carry (RFC 6464, read with
+  `RTCRtpReceiver.getSynchronizationSources`), so nothing is decoded or analysed for it, and a voice
+  covered or muted here still shows that it talks. Beside the name, an icon for a screen or a camera of
+  it on the stage.
 - **Special days** (`src/shell/occasions.ts`) have a line in the chat with a button, which sends emojis over
   this page alone for a few seconds. Nothing of it goes to the room, since an animation that others can
   start is one they can start over and over on a screen that is being shared. The line is there from

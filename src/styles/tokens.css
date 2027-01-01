@@ -932,7 +932,7 @@ label.row > span {
 /* Who is connected, in the empty margin beside the message box while the panel is put away. Names where they
    fit, the dots alone where they do not, and nothing where the page leaves no margin. */
 .side-who,
-.side-names {
+.side-head .side-names {
   display: none;
 }
 @media (min-width: 821px) {
@@ -975,11 +975,18 @@ label.row > span {
   .side-who .dot.seen {
     box-shadow: inset 0 0 0 1.5px var(--ok);
   }
-  .body.side-floats .side-names {
-    display: flex;
-    flex-wrap: nowrap;
-    padding: 0.6rem 0.95rem;
-    color: var(--fg-mute);
+  .body.side-floats .side-head .side-names {
+    display: inline-flex;
+  }
+  .side-who .ico {
+    flex: none;
+  }
+  /* Talking, as a call shows it: the name takes the colour of a live link. */
+  .side-who > div.talking {
+    color: var(--ok);
+  }
+  .side-who > div.talking .dot {
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ok) 35%, transparent);
   }
 }
 @container (max-width: 4rem) {
@@ -2052,6 +2059,9 @@ button.refresh-rooms.busy > .ico {
 .peer:hover {
   background: var(--surface-2);
 }
+.peer .avatar.talking {
+  box-shadow: 0 0 0 2px var(--ok);
+}
 .peer .avatar {
   width: 28px;
   height: 28px;
@@ -2099,9 +2109,10 @@ button.refresh-rooms.busy > .ico {
   overflow-wrap: anywhere;
   line-height: 1.25;
 }
-/* presence rows lead with the unspoofable key fingerprint; the self-asserted name is
-   demoted so a stranger cannot dress up as one of your paired devices */
+/* A stranger on the public list: the name they typed, demoted, and under it the fingerprint of their
+   key, which they cannot choose, so they cannot dress up as one of your paired devices. */
 .peer .fp {
+  display: block;
   font-family: var(--mono);
   font-size: 0.78rem;
   color: var(--fg-dim);
@@ -2131,6 +2142,9 @@ button.refresh-rooms.busy > .ico {
 }
 .peer .connect {
   padding: 0.25rem 0.5rem;
+  min-width: 7em; /* as wide as Press again, so the row does not reflow at the first press */
+  justify-content: center;
+  text-align: center;
 }
 .peer .ctl {
   display: flex;

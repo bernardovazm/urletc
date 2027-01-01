@@ -105,15 +105,24 @@
   "No one else on this network.": "Nadie más en esta red.",
   "Waiting for someone with the code...": "Esperando a alguien con el código...",
   "No one else has joined it.": "Nadie más se ha unido a ella.",
-  "People who chose to be seen by anyone with urletc open. Others can be online too. Press ": "Quienes eligieron que los vea cualquiera con urletc abierto. Otros también pueden estar en línea. Presiona ",
+  "People who chose to be seen by anyone with urletc open. Nothing passes between you until one presses Connect and the other accepts.": "Personas que eligieron ser vistas por cualquiera con urletc abierto. Nada pasa entre ustedes hasta que uno pulse Conectar y el otro acepte.",
+  "Press again to invite {who}: if they accept, they get {what} and meet the {n} others here.": {
+    "one": "Pulsa de nuevo para invitar a {who}: si acepta, recibe {what} y conoce a la {n} persona más de aquí.",
+    "other": "Pulsa de nuevo para invitar a {who}: si acepta, recibe {what} y conoce a las {n} personas más de aquí."
+  },
+  "Press again to invite {who}: if they accept, they meet the {n} others here.": {
+    "one": "Pulsa de nuevo para invitar a {who}: si acepta, conoce a la {n} persona más de aquí.",
+    "other": "Pulsa de nuevo para invitar a {who}: si acepta, conoce a las {n} personas más de aquí."
+  },
+  "Press again to invite {who}: if they accept, they get {what}.": "Pulsa de nuevo para invitar a {who}: si acepta, recibe {what}.",
+  "Invite {who} to your room: they come in only if they accept": "Invitar a {who} a tu sala: solo entra si acepta",
+  "Name who is connected beside the page while this panel is closed": "Nombrar a quien está conectado junto a la página mientras este panel está cerrado",
   "Connect": "Conectar",
-  " on a row to connect before you can message.": " en una fila para conectarte antes de poder enviar mensajes.",
   "device {id}": "dispositivo {id}",
   "an unknown device": "un dispositivo desconocido",
   "Voice": "Voz",
   "Volume: {label}": "Volumen: {label}",
   "Cancel the invite to {who}": "Cancelar la invitación a {who}",
-  "Connect to {who}: send them your room code so you can message": "Conectarte con {who}: envíale tu código de sala para poder enviarse mensajes",
   "Verify {who} by comparing safety numbers": "Verificar a {who} comparando números de seguridad",
   "relay": "relé",
   "This link goes through the relay server and counts toward its monthly allowance.": "Este enlace pasa por el servidor de relé y cuenta para su límite mensual.",
@@ -465,7 +474,6 @@
   "Tools": "Herramientas",
   "Devices & people": "Dispositivos y personas",
   "Hide this panel": "Ocultar este panel",
-  "Show who is connected while this panel is closed": "Mostrar quién está conectado con este panel cerrado",
   "{n} on the public list": {
     "one": "{n} en la lista pública",
     "other": "{n} en la lista pública"

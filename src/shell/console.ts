@@ -42,6 +42,7 @@ import {
   MicOff,
   Minimize,
   Monitor,
+  PanelRightDashed,
   MonitorUp,
   MousePointerClick,
   PanelRightClose,
@@ -165,7 +166,7 @@ import { micFill, micLevel } from './mic-level'
 import { micSettings } from './mic-settings'
 import { zoomable } from './zoom'
 import { drawEmotes, emoteList } from './emotes'
-import { icon, namedIcon, type IconNode } from './icons'
+import { icon, type IconNode } from './icons'
 
 type Tier = 'personal' | 'nearby' | 'code' | 'presence'
 /** Sidebar group order. */
@@ -537,18 +538,47 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   /** Who is connected, beside the page while the panel of people is put away. */
   const sideWho = el('div', { class: 'side-who', 'aria-hidden': 'true' })
+  // A name lights up while that device's voice is heard, as in a call. The level comes from its packets
+  // (session audioLevels), so nothing here decodes or analyses a sound for it, and a voice covered or
+  // muted on this device still shows that it talks.
+  const TALK_LEVEL = 0.02 // about -34 dBov: a voice, above the hiss of a quiet room
+  const TALK_HOLD_MS = 450 // between words
+  const talkedAt = new Map<string, number>() // by identity key
+  let talking = new Set<string>()
+  const keyOfPeer = (peerId: string | null) => (peerId === null ? '' : (mergedPeers().find((x) => x.peer.peerId === peerId)?.peer.pubKeyHex ?? ''))
+  const talkMark = (key: string, cls = '') => ({ 'data-talk': key, class: [cls, talking.has(key) ? 'talking' : ''].filter(Boolean).join(' ') })
+  const listenTalk = () => {
+    const voices = stageTiles.filter((x) => x.peerId !== null && soundOfKind(x.kind) === 'voice' && x.stream.getAudioTracks().length > 0)
+    if (!voices.length && !talking.size) return
+    const levels = new Map<string, number>()
+    for (const s of sessions.values()) for (const [id, v] of s.audioLevels()) levels.set(id, Math.max(v, levels.get(id) ?? 0))
+    const now = Date.now()
+    for (const x of voices) if (x.stream.getAudioTracks().some((t) => (levels.get(t.id) ?? 0) >= TALK_LEVEL)) talkedAt.set(keyOfPeer(x.peerId), now)
+    for (const [k, at] of talkedAt) if (now - at >= TALK_HOLD_MS) talkedAt.delete(k)
+    const next = new Set([...talkedAt.keys()].filter(Boolean))
+    if (next.size === talking.size && [...next].every((k) => talking.has(k))) return
+    talking = next
+    for (const e of document.querySelectorAll<HTMLElement>('[data-talk]')) e.classList.toggle('talking', talking.has(e.dataset.talk ?? ''))
+  }
+  /** What a device shares that is on the stage here, as icons beside its name. */
+  const sharesOf = (key: string) => {
+    const kinds = new Set(stageTiles.filter((x) => x.peerId !== null && keyOfPeer(x.peerId) === key).map((x) => x.kind))
+    return [...(kinds.has('screen') ? [icon(Monitor, 'xs')] : []), ...(kinds.has('cam') ? [icon(Video, 'xs')] : [])]
+  }
   /** The tab says who is connected, as it is read while another one is in front. */
   const nameTab = () => {
     if (stageView) return
     const ready = offline ? [] : mergedPeers().filter((x) => x.peer.ready)
-    const names = [...new Map(ready.filter((x) => BROADCAST_TIERS.includes(x.tier)).map((x) => [x.peer.pubKeyHex, x.peer.name])).values()]
+    const people = [...new Map(ready.filter((x) => BROADCAST_TIERS.includes(x.tier)).map((x) => [x.peer.pubKeyHex, x.peer.name])).entries()]
+    const names = people.map(([, name]) => name)
     const listed = ready.filter((x) => x.tier === 'presence').length
     titlePeople(names)
-    const line = (text: string, dot = '') => el('div', {}, [el('span', { text }), ...(dot ? [el('i', { class: `dot ${dot}` })] : [])])
+    const line = (text: string, dot = '', key = '') =>
+      el('div', key ? talkMark(key) : {}, [el('span', { text }), ...(key ? sharesOf(key) : []), ...(dot ? [el('i', { class: `dot ${dot}` })] : [])])
     // Not on a screen that others are watching, as the panel folds its list then.
     if (!ready.length || watched()) return sideWho.replaceChildren()
     sideWho.replaceChildren(
-      ...names.slice(0, SIDE_NAMES).map((x) => line(x, 'ok')),
+      ...people.slice(0, SIDE_NAMES).map(([key, name]) => line(name, 'ok', key)),
       ...(names.length > SIDE_NAMES ? [line(`+${names.length - SIDE_NAMES}`)] : []),
       ...(listed ? [line(trp(listed, '{n} on the public list', '{n} on the public list'), 'seen')] : []),
     )
@@ -1699,11 +1729,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
    *  say it. Presence needs it: the rows look like connections while every one of them is a
    *  stranger you may ask to connect. */
   const TIER_NOTE: Partial<Record<Tier, () => (string | Node)[]>> = {
-    presence: () => [
-      tr('People who chose to be seen by anyone with urletc open. Others can be online too. Press '),
-      namedIcon(LinkIcon, tr('Connect')),
-      tr(' on a row to connect before you can message.'),
-    ],
+    presence: () => [tr('People who chose to be seen by anyone with urletc open. Nothing passes between you until one presses Connect and the other accepts.')],
   }
 
   /** How a peer is addressed in a control's accessible name. Every row renders the same
@@ -1759,6 +1785,32 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     armLink('')
     then()
     if (later) toast(tr('{who} has to connect to you too.', { who }))
+  }
+  /** An invitation brings a stranger into this room: while something is live, or others are here, it
+   *  takes a second press that says what they would get and whom they would meet. */
+  const inviteOnce = (press: string, p: RosterPeer, who: string) => {
+    const what = liveNow()
+    const n = new Set((rosters.get('code') ?? []).filter((x) => x.ready && x.pubKeyHex !== ownKeyHex).map((x) => x.pubKeyHex)).size
+    if ((what || n) && armedLink !== press) {
+      armLink(press)
+      return toast(
+        what && n
+          ? trp(
+              n,
+              'Press again to invite {who}: if they accept, they get {what} and meet the {n} other here.',
+              'Press again to invite {who}: if they accept, they get {what} and meet the {n} others here.',
+              { who, what },
+            )
+          : n
+            ? trp(n, 'Press again to invite {who}: if they accept, they meet the {n} other here.', 'Press again to invite {who}: if they accept, they meet the {n} others here.', {
+                who,
+              })
+            : tr('Press again to invite {who}: if they accept, they get {what}.', { who, what }),
+        5000,
+      )
+    }
+    armLink('')
+    void invitePeer(p)
   }
   const connect = (key: string) => {
     const only = boxFor()
@@ -1823,19 +1875,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const isVerified = verified.has(p.pubKeyHex)
     const ctl = el('div', { class: 'ctl' })
     const sounds = SOUNDS.filter((x) => soundsOf(p.peerId, x).length).map((x) => soundLine(p.peerId, x))
-    // The link button that answers "do I have to connect to these, and how". A presence peer
-    // is already WebRTC-connected and authenticated, which is how the fingerprint next to it
-    // is known; what it lacks is a room that carries traffic. This hands them one.
     const pending = pendingInvites.has(p.pubKeyHex)
-    // Not from a persistent room: the invite carries the room's code, and that live code is
-    // derived from the member secret. Its member link is shared on purpose, from Connect.
-    if (tier === 'presence' && p.ready && !(memberRoom && codeLabel === memberRoom.code)) {
-      ctl.append(
-        pending
-          ? button(icon(X), () => void cancelInvite(p), 'icon sm', tr('Cancel the invite to {who}', { who }))
-          : button(icon(LinkIcon), () => void invitePeer(p), 'icon sm', tr('Connect to {who}: send them your room code so you can message', { who })),
-      )
-    }
     if (p.direct && p.pubKeyHex !== ownKeyHex && !stageView) ctl.append(...(boxFor().length === 1 ? unreadOf(p.pubKeyHex) : [privateButton(p.pubKeyHex, who)]))
     if (p.ready && p.pubKeyHex && !isVerified) ctl.append(button(icon(ShieldCheck), () => verifyPeer(p), 'icon sm', tr('Verify {who} by comparing safety numbers', { who })))
     // Another tab of this browser stays, with some alone connected too.
@@ -1850,6 +1890,24 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
             : tr('Disconnect from {who}: neither of you gets anything of the other until you connect again', { who }),
         ),
       )
+    // On the public list nothing passes until one invites and the other accepts: Connect hands them a
+    // room that carries traffic. A presence peer is already WebRTC-connected and authenticated, which
+    // is how its fingerprint is known. Not from a persistent room: the invite carries the room's code,
+    // and that live code is derived from the member secret. Its member link is shared on purpose, from
+    // Connect.
+    if (tier === 'presence' && p.ready && !(memberRoom && codeLabel === memberRoom.code)) {
+      const press = `invite ${p.pubKeyHex}`
+      ctl.append(
+        pending
+          ? button(tr('Cancel'), () => void cancelInvite(p), 'ghost small connect', tr('Cancel the invite to {who}', { who }))
+          : button(
+              armedLink === press ? tr('Press again') : tr('Connect'),
+              () => inviteOnce(press, p, who),
+              `ghost small connect${armedLink === press ? ' armed' : ''}`,
+              tr('Invite {who} to your room: they come in only if they accept', { who }),
+            ),
+      )
+    }
     const [word, cls] = peerState(p, tier, pending)
     const said = PEER_STATE_WORDS[word]?.() ?? word
     const states = [
@@ -1858,17 +1916,16 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
         ? [el('span', { class: 'badge peer-relay', text: tr('relay'), title: tr('This link goes through the relay server and counts toward its monthly allowance.') })]
         : []),
     ]
-    // In the presence list a peer is a stranger, and `name` is whatever they typed, so
-    // a stranger could otherwise copy a paired device's name and its avatar initial and
-    // sit one group below it looking identical. There, lead with the short fingerprint
-    // of their identity key (which they cannot choose) and demote the claimed name.
+    // In the presence list a peer is a stranger, and `name` is whatever they typed, so a stranger could
+    // copy a paired device's name. Their group says where they are, and the short fingerprint of their
+    // identity key, which they cannot choose, follows the name.
     const anon = tier === 'presence' && !isVerified
     return el('div', { class: 'peer', 'data-key': p.pubKeyHex }, [
       el('span', { class: `dot${cls}`, role: 'img', 'aria-label': said, title: PEER_STATE_TITLES[word] ?? said }),
-      el('div', { class: 'avatar', text: anon ? '?' : (p.name.trim()[0] || '?').toUpperCase() }),
+      el('div', { text: (p.name.trim()[0] || '?').toUpperCase(), ...talkMark(p.pubKeyHex, 'avatar') }),
       el('div', { class: 'who' }, [
         anon
-          ? el('span', { class: 'name' }, [el('span', { class: 'fp', text: p.deviceId.slice(0, 6) }), el('span', { class: 'claimed', text: ` ${p.name.slice(0, 24)}` })])
+          ? el('span', { class: 'name' }, [el('span', { class: 'claimed', text: p.name.slice(0, 24) }), el('span', { class: 'fp', text: ` ${p.deviceId.slice(0, 6)}` })])
           : el('span', { class: 'name' }, [isVerified ? tr('{name} (verified)', { name: p.name }) : p.name, ...(p.link === 'few' ? [onlyMark()] : [])]),
         ...(states.length ? [el('div', { class: 'peer-states' }, states)] : []),
       ]),
@@ -2667,6 +2724,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     control?: Control // this device has the mouse and keyboard of what is shown, or asks for them
   }
   const stageTiles: StageTile[] = []
+  // Started here, where what it reads is there.
+  if (!stageView) window.setInterval(listenTalk, 150)
   /** What a tool plays there, which is no stream of anybody: the players of Watch together. */
   const placed: Array<{ id: string; wrap: HTMLElement }> = []
   /** All that is to be seen on the stage. */
@@ -2922,6 +2981,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     const i = stageTiles.indexOf(tile)
     if (i >= 0) stageTiles.splice(i, 1)
     relabelTiles() // "screen 2" becomes "screen" once the first one ends
+    nameTab()
     // Release an expansion that a screen share opened, unless another screen share still
     // holds the stage. `autoMaxBy` is null once the control has been pressed by hand, so
     // a share ending never undoes a state the user set.
@@ -3344,6 +3404,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     stageTiles.push(tile)
     tile.relabel() // after the push: the share bar's Main state reads the tile list
     relabelTiles()
+    nameTab()
     return tile
   }
 
@@ -8173,15 +8234,24 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     setSidebarOpen(true)
     ;(offline ? sideOffline : sideTitle).focus()
   })
-  const sideNamesChk = el('input', { type: 'checkbox' }) as HTMLInputElement
-  sideNamesChk.checked = (await getItem<boolean>('side-names')) ?? true
-  const showNames = () => sideWho.classList.toggle('hidden', !sideNamesChk.checked)
-  sideNamesChk.addEventListener('change', () => {
-    showNames()
-    void setItem('side-names', sideNamesChk.checked)
-  })
+  // Only while the panel is unpinned, when the names are there (tokens.css).
+  let namesOn = (await getItem<boolean>('side-names')) ?? true
+  const sideNames = button(
+    icon(PanelRightDashed),
+    () => {
+      namesOn = !namesOn
+      void setItem('side-names', namesOn)
+      showNames()
+    },
+    'icon sm side-names',
+    tr('Name who is connected beside the page while this panel is closed'),
+  )
+  const showNames = () => {
+    sideWho.classList.toggle('hidden', !namesOn)
+    sideNames.classList.toggle('on', namesOn)
+    sideNames.setAttribute('aria-pressed', String(namesOn))
+  }
   showNames()
-  const sideNames = el('label', { class: 'row small side-names' }, [sideNamesChk, el('span', { text: tr('Show who is connected while this panel is closed') })])
   const refreshBtn = button(icon(RefreshCw), () => (pressedAgain(), void refreshRooms()), 'icon sm refresh-rooms', tr('Find everyone again: rejoin every room'))
   const sidebar = el('aside', { class: 'sidebar', 'aria-label': tr('Devices & people') }, [
     el('div', { class: 'side-head' }, [
@@ -8189,12 +8259,12 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       el('span', { class: 'spacer' }),
       ...(p2pReady ? [sideOffline] : []),
       refreshBtn,
+      sideNames,
       sidePin,
       button(icon(PanelRightClose), () => setSidebarOpen(false), 'icon sm', tr('Hide this panel')),
     ]),
     sideTools,
     peersBox,
-    sideNames,
   ])
   // Landmarks: the bar is the banner, the stage, feed and composer the main region, the
   // roster a complementary one, so a screen reader can jump between them.

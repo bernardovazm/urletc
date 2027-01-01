@@ -6127,10 +6127,27 @@ with sync_playwright() as p:
     check('the invitee is sharing its camera',
           bool(poll(lambda: iv_b.locator('.tiles .stage-tile.kind-cam').count() == 1, 15)))
     iv_name_b = iv_b.locator('.sidebar input[aria-label="This device name"]').input_value()
-    iv_row = iv_a.locator('.sidebar .peer', has_text=iv_name_b).locator('button[title^="Connect to "]')
+    iv_row = iv_a.locator('.sidebar .peer', has_text=iv_name_b).locator('button.connect[title^="Invite "]')
     check('the inviter finds the invitee in the public list', bool(poll(lambda: iv_row.count() == 1, 150)),
           iv_a.locator('.sidebar').inner_text()[:240])
+    iv_peer = iv_a.locator('.sidebar .pgroup.presence .peer', has_text=iv_name_b)
+    iv_said = ' '.join(iv_peer.locator('.name').inner_text().split()) if iv_peer.count() == 1 else ''
+    check('public list: a row shows the initial and the name they chose, its fingerprint under it, and Connect',
+          iv_peer.count() == 1 and iv_peer.locator('.avatar').inner_text().strip() == iv_name_b.strip()[0].upper()
+          and iv_said.startswith(iv_name_b.strip()[:24]) and re.search(r' [0-9a-f]{6}$', iv_said) is not None and iv_row.inner_text().strip() == 'Connect',
+          iv_said)
     if iv_row.count() == 1:
+        # Live, an invitation would bring a stranger to what is shown: it takes a second press.
+        iv_a.locator('.composer .bar button[title^="Share your camera"]').click()
+        poll(lambda: iv_a.locator('.tiles .stage-tile.kind-cam').count() == 1, 15)
+        iv_row.click()
+        iv_warn = poll(lambda: iv_a.locator('.toast', has_text='Press again to invite').count() == 1, 5)
+        check('public list: with the camera on, Connect first says they would get it, and sends nothing',
+              bool(iv_warn) and 'your camera' in iv_a.locator('.toast', has_text='Press again to invite').inner_text() and iv_row.inner_text().strip() == 'Press again'
+              and not poll(lambda: iv_b.locator('.sys button', has_text='Connect to ').count() > 0, 3),
+              str(iv_a.locator('.toast').all_inner_texts()))
+        iv_a.locator('.stage-tile.kind-cam button[title^="Stop sharing "]').click()
+        poll(lambda: iv_a.locator('.tiles .stage-tile').count() == 0, 10)
         iv_row.click()
         iv_join = iv_b.locator('.sys button', has_text=f'Connect to {IV_A.upper()}')
         check('the invitee is asked to join', bool(poll(lambda: iv_join.count() == 1, 60)))
@@ -8172,10 +8189,10 @@ with sync_playwright() as p:
         presence_box(_pg).check()
     lg_name_p = pp.locator('.sidebar input[aria-label="This device name"]').input_value()
     lg_name_q = pq.locator('.sidebar input[aria-label="This device name"]').input_value()
-    lg_ctrl = poll(lambda: pq.locator('.sidebar .peer', has_text=lg_name_p).locator('button[title^="Connect to "]').count() == 1, 150)
+    lg_ctrl = poll(lambda: pq.locator('.sidebar .peer', has_text=lg_name_p).locator('button.connect[title^="Invite "]').count() == 1, 150)
     lg_seen = poll(lambda: pp.locator('.sidebar .peer', has_text=lg_name_q).count() >= 1, 30)
     check('room log: the public list offers no room-code invite from a persistent room',
-          lg_online and bool(lg_ctrl) and bool(lg_seen) and pp.locator('.sidebar .peer', has_text=lg_name_q).locator('button[title^="Connect to "]').count() == 0,
+          lg_online and bool(lg_ctrl) and bool(lg_seen) and pp.locator('.sidebar .peer', has_text=lg_name_q).locator('button.connect[title^="Invite "]').count() == 0,
           f'control={bool(lg_ctrl)} seen={bool(lg_seen)}')
 
     # Copy as text: the open room as plain text on the clipboard, with key links inside
@@ -9857,7 +9874,7 @@ with sync_playwright() as p:
     _of_side = ofpg.locator('.sidebar button.offline-toggle')
     check('go offline: the roster has a Go offline switch, and no public-list switch beside it',
           bool(poll(lambda: _of_side.is_visible(), 3)) and _of_side.get_attribute('aria-label') == 'Go offline'
-          and ofpg.locator('.sidebar input[type=checkbox]:not(.side-names input)').count() == 0)
+          and ofpg.locator('.sidebar input[type=checkbox]').count() == 0)
     # The chip opens the roster at a press, and Enter held a moment longer presses nothing in it.
     ofpg.locator('.topbar button.roster-toggle').click()
     _of_status.focus()
@@ -10703,7 +10720,8 @@ with sync_playwright() as p:
     wpg = wctx.new_page()
     werr = []
     wpg.on('pageerror', lambda e: werr.append(str(e)))
-    wpg.goto(f'{BASE}/#/join/x{os.urandom(3).hex()}')
+    w_at = f'{BASE}/#/join/x{os.urandom(3).hex()}'
+    wpg.goto(w_at)
     w_title = wpg.title()
     wpg.wait_for_selector('.composer', timeout=30000)
     wd = lambda sel='.feed-inner': wpg.locator(sel).evaluate('(n) => { const r = n.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.width)] }')
@@ -10832,7 +10850,7 @@ with sync_playwright() as p:
         pg.wait_for_selector('.composer', timeout=30000)
         pg.evaluate("(n) => { const i = document.querySelector('.sidebar input[aria-label=\"This device name\"]'); i.value = n; i.dispatchEvent(new Event('change')) }", name)
         return c, pg
-    n_ctx, n_pg = n_enter('ana at the sea', wpg.url)
+    n_ctx, n_pg = n_enter('ana at the sea', w_at)  # in that room: nearby gets no voice or camera
     check('beside: who is connected is named while the panel is away', bool(poll_page(wpg, lambda: 'ana at the sea' in n_said(), 60)), str(n_said()))
     n_box, n_words = n_who.bounding_box(), wpg.locator('.composer').bounding_box()
     n_text = n_who.locator('span', has_text='ana at the sea').bounding_box()
@@ -10849,20 +10867,31 @@ with sync_playwright() as p:
     check('beside: with no room for names there are none over the page', n_small[1] == 0, str(n_small))
     wpg.set_viewport_size({'width': 1600, 'height': 800})
     s_btn.click()
-    n_opt = wpg.locator('.sidebar .side-names input')
-    n_opt.uncheck()
+    n_opt = wpg.locator('.sidebar .side-head button.side-names')
+    check('beside: an icon in the head of the panel says they are named', n_opt.count() == 1 and n_opt.get_attribute('aria-pressed') == 'true' and n_opt.is_visible(),
+          str(n_opt.count() and n_opt.get_attribute('aria-pressed')))
+    n_opt.click()
     wpg.mouse.click(500, 300)
     s_shut()
-    check('beside: they can be turned off in the panel', not n_who.is_visible())
+    check('beside: they can be turned off in the panel', not n_who.is_visible() and n_opt.get_attribute('aria-pressed') == 'false')
     wpg.reload()
     wpg.wait_for_selector('.composer', timeout=30000)
     poll_page(wpg, lambda: '1 connected' in wpg.locator('.topbar').inner_text(), 60)
     check('beside: and stay off', not n_who.is_visible())
     s_btn.click()
-    n_opt.check()
+    n_opt.click()
     wpg.mouse.click(500, 300)
     s_shut()
     check('beside: and on again', bool(poll_page(wpg, lambda: 'ana at the sea' in n_said(), 30)), str(n_said()))
+    # As in a call, a name lights up while its voice is heard, and so does its initial in the panel.
+    n_pg.locator('.composer .bar button[title^="Share your microphone"]').click()
+    n_lit = "document.querySelector('.side-who > div.talking')?.textContent.includes('ana at the sea') && !!document.querySelector('.sidebar .peer .avatar.talking')"
+    check('beside: a name lights up while its voice is heard, and its initial in the panel', bool(poll_page(wpg, lambda: wpg.evaluate(n_lit), 30, 0.1)),
+          wpg.evaluate("document.querySelector('.side-who')?.outerHTML.slice(0, 300)"))
+    check('beside: and goes out between words', bool(poll_page(wpg, lambda: wpg.evaluate("!document.querySelector('.side-who > div.talking')"), 10, 0.1)))
+    n_pg.locator('.composer .bar button[title^="Share your camera"]').click()
+    n_cam = wpg.locator('.side-who > div', has_text='ana at the sea').locator('svg')
+    check('beside: what they share shows beside the name', bool(poll_page(wpg, lambda: n_cam.count() == 1, 30)), str(n_said()))
     n_ctx.close()
     check('beside: whoever leaves goes from there', bool(poll_page(wpg, lambda: 'ana at the sea' not in n_said(), 60)), str(n_said()))
     # A stranger on the public list is counted, and not named.

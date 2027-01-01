@@ -854,6 +854,9 @@ export interface RoomSession {
   addMedia(stream: MediaStream, meta?: unknown, only?: One): Promise<void>
   /** What `linkTo` answers changed. */
   relink(): void
+  /** How loud each audio track received is, 0 to 1 by track id, as its packets say (RFC 6464 levels,
+   *  read with nothing decoded); one with no packet in the last half second is left out. */
+  audioLevels(): Map<string, number>
   /** Sends `track` in the place of `old`, once the caller put it there in a published stream; with
    *  no `old`, beside what the stream has. */
   swapTrack(stream: MediaStream, old: MediaStreamTrack | undefined, track: MediaStreamTrack): void
@@ -2967,6 +2970,19 @@ export async function joinRoomSession(opts: {
       if (only) setTimeout(() => out.waiting.delete(only.peerId) && ev.onFileOver?.(fileId, false), ACCEPT_TTL_MS)
       const live = waits ? ids : await pushFile(fileId, out, ids)
       return recipients.filter(([peerId]) => live.includes(peerId)).map(([, st]) => st.info.pubKeyHex)
+    },
+
+    audioLevels() {
+      const out = new Map<string, number>()
+      // The timeline of RTCRtpSynchronizationSource.timestamp.
+      const now = performance.timeOrigin + performance.now()
+      for (const peerId of peers.keys())
+        for (const r of currentPc(peerId)?.getReceivers() ?? []) {
+          if (r.track?.kind !== 'audio' || typeof r.getSynchronizationSources !== 'function') continue
+          const heard = r.getSynchronizationSources().filter((x) => now - x.timestamp < 500 && typeof x.audioLevel === 'number')
+          if (heard.length) out.set(r.track.id, Math.max(...heard.map((x) => x.audioLevel ?? 0)))
+        }
+      return out
     },
 
     async addMedia(stream: MediaStream, meta?: unknown, only?: One) {

@@ -116,7 +116,7 @@
   },
   "Press again to invite {who}: if they accept, they get {what}.": "Pulsa de nuevo para invitar a {who}: si acepta, recibe {what}.",
   "Invite {who} to your room: they come in only if they accept": "Invitar a {who} a tu sala: solo entra si acepta",
-  "Name who is connected beside the page while this panel is closed": "Nombrar a quien está conectado junto a la página mientras este panel está cerrado",
+  "Name who is connected beside the page while Devices & people is closed": "Nombrar a quien está conectado junto a la página mientras Dispositivos y personas está cerrado",
   "Connect": "Conectar",
   "device {id}": "dispositivo {id}",
   "an unknown device": "un dispositivo desconocido",

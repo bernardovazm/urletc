@@ -2701,9 +2701,9 @@ tool, game or history. There is one message box and one feed, for whoever is con
 - **Who is connected** is named in the empty margin beside the message box while that panel is unpinned and
   put away (`.side-who`): six names at most, and how many are on the public list, whose names are anybody's
   words. It takes no press, leaves only the dots where names do not fit, is empty on a screen that others
-  watch, and has its switch as an icon in the panel's head, shown while the panel is unpinned
-  (`side-names`). A name takes the colour of a live link while that device's voice is heard, and so does
-  the ring of its initial in the panel; the level is what its packets carry (RFC 6464, read with
+  watch, and is on until switched off under This device in Connect (`side-names`). A name takes the
+  colour of a live link while that device's voice is heard, and so does the ring of its initial in the
+  panel; the level is what its packets carry (RFC 6464, read with
   `RTCRtpReceiver.getSynchronizationSources`), so nothing is decoded or analysed for it, and a voice
   covered or muted here still shows that it talks. Beside the name, an icon for a screen or a camera of
   it on the stage.

@@ -42,7 +42,6 @@ import {
   MicOff,
   Minimize,
   Monitor,
-  PanelRightDashed,
   MonitorUp,
   MousePointerClick,
   PanelRightClose,
@@ -538,6 +537,8 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
   }
   /** Who is connected, beside the page while the panel of people is put away. */
   const sideWho = el('div', { class: 'side-who', 'aria-hidden': 'true' })
+  let namesOn = true // switched in Connect
+  const showNames = () => sideWho.classList.toggle('hidden', !namesOn)
   // A name lights up while that device's voice is heard, as in a call. The level comes from its packets
   // (session audioLevels), so nothing here decodes or analyses a sound for it, and a voice covered or
   // muted on this device still shows that it talks.
@@ -7594,6 +7595,14 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       // "This device" is the name peers see. Renames propagate live to connected peers.
       // The same field is in the roster, so both are built by nameField().
       content.append(el('div', { class: 'group-label', text: tr('This device') }), nameField())
+      const namesChk = el('input', { type: 'checkbox', class: 'side-names-chk' }) as HTMLInputElement
+      namesChk.checked = namesOn
+      namesChk.addEventListener('change', () => {
+        namesOn = namesChk.checked
+        void setItem('side-names', namesOn)
+        showNames()
+      })
+      content.append(el('label', { class: 'row small' }, [namesChk, el('span', { text: tr('Name who is connected beside the page while Devices & people is closed') })]))
 
       // Nearby is automatic; just report state.
       const nearbyText =
@@ -8234,23 +8243,7 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
     setSidebarOpen(true)
     ;(offline ? sideOffline : sideTitle).focus()
   })
-  // Only while the panel is unpinned, when the names are there (tokens.css).
-  let namesOn = (await getItem<boolean>('side-names')) ?? true
-  const sideNames = button(
-    icon(PanelRightDashed),
-    () => {
-      namesOn = !namesOn
-      void setItem('side-names', namesOn)
-      showNames()
-    },
-    'icon sm side-names',
-    tr('Name who is connected beside the page while this panel is closed'),
-  )
-  const showNames = () => {
-    sideWho.classList.toggle('hidden', !namesOn)
-    sideNames.classList.toggle('on', namesOn)
-    sideNames.setAttribute('aria-pressed', String(namesOn))
-  }
+  namesOn = (await getItem<boolean>('side-names')) ?? true
   showNames()
   const refreshBtn = button(icon(RefreshCw), () => (pressedAgain(), void refreshRooms()), 'icon sm refresh-rooms', tr('Find everyone again: rejoin every room'))
   const sidebar = el('aside', { class: 'sidebar', 'aria-label': tr('Devices & people') }, [
@@ -8259,7 +8252,6 @@ export async function mountConsole(app: HTMLElement, caps: CryptoCaps): Promise<
       el('span', { class: 'spacer' }),
       ...(p2pReady ? [sideOffline] : []),
       refreshBtn,
-      sideNames,
       sidePin,
       button(icon(PanelRightClose), () => setSidebarOpen(false), 'icon sm', tr('Hide this panel')),
     ]),

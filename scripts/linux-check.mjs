@@ -41,6 +41,38 @@ const dir = (...f) => {
 }
 const CALLS = dir('calls')
 const BIN = dir('bin')
+// A program on the session bus apart from this one: `press <bus> <menu path> <label>` presses that
+// entry of an icon's menu; `notices` takes the notification service's name and answers Allow on
+// every question it is asked to show.
+const DEVICE = path.join(WORK, 'device.mjs')
+writeFileSync(
+  DEVICE,
+  `import { sessionBus, v } from ${JSON.stringify(path.join(SCRIPTS, 'term-dbus.mjs'))}
+const bus = await sessionBus()
+const [what, to, at, label] = process.argv.slice(2)
+if (what === 'press') {
+  const [, top] = await bus.call({ destination: to, path: at, interface: 'com.canonical.dbusmenu', member: 'GetLayout', signature: 'iias', body: [0, -1, []] })
+  const all = ([id, props, kids]) => [{ id, label: props.label }, ...kids.flatMap(all)]
+  const x = all(top).find((y) => y.label === label)
+  if (x) await bus.call({ destination: to, path: at, interface: 'com.canonical.dbusmenu', member: 'Event', signature: 'isvu', body: [x.id, 'clicked', v('i', 0), 0] })
+  console.log(x ? 'pressed' : 'no ' + label)
+  process.exit(0)
+}
+let n = 0
+bus.export('/org/freedesktop/Notifications', 'org.freedesktop.Notifications', {
+  methods: {
+    GetCapabilities: ['', 'as', () => ['actions', 'body']],
+    Notify: ['susssasa{sv}i', 'u', (app, replaces, icon, title, body, actions) => {
+      const id = replaces || ++n
+      if (actions.includes('allow')) setTimeout(() => (bus.signal('/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'ActionInvoked', 'us', [id, 'allow']), console.log('said allow')), 50)
+      return id
+    }],
+    CloseNotification: ['u', '', () => {}],
+  },
+})
+if (await bus.request('org.freedesktop.Notifications')) console.log('owned')
+`,
+)
 
 // ---------- a bus, a panel and a notification service ----------
 
@@ -268,7 +300,7 @@ try {
   const link = `https://example.org/#/shell/${code}/agentid`
   const room = `https://example.org/#/join/${code}`
   const password = 'abcd-efgh-jkmn'
-  const up = (env = {}) =>
+  const up = (env = {}, more = {}) =>
     startTray({
       dir: dir('tray'),
       icon,
@@ -276,6 +308,7 @@ try {
       open: async (url) => void pages.push(url),
       command: 'node urletc.mjs',
       env: { ...ENV, ...env },
+      ...more,
     })
   const state = (o = {}) => {
     const s = { code, name: 'my_pc', access: '1', link, autostart: '0', devices: '', ask: '0', password: '', idle: '0', askForced: '0', ai: '1', roomLink: room, ...o }
@@ -516,11 +549,56 @@ try {
     check(`ask: one about ${what} names it, and its answer too`, x?.body.includes(words) && !x.body.includes('terminal') && (await said(`allow ${device} 0 ${what}`)) === true, [x?.body, answers()])
   }
 
+  // ---------- a program a device's shell started, on the same bus ----------
+  // The bus daemon names the process behind each connection; the agent says which are a device's.
+  tray.close()
+  await tray.exited
+  bar.items.length = 0
+  const theirs = new Set()
+  tray = await up({}, { fromDevice: (pid) => theirs.has(pid) })
+  tray.send(state())
+  Object.assign(it, await until(() => bar.items[0]))
+  const device = (...args) => {
+    const child = spawn(process.execPath, [DEVICE, ...args], { env: { ...process.env, ...BUS_ENV }, stdio: ['ignore', 'pipe', 'inherit'] })
+    theirs.add(child.pid)
+    let out = ''
+    child.stdout.on('data', (b) => (out += b))
+    return { child, out: () => out, done: new Promise((r) => child.on('close', () => r(out))) }
+  }
+  tray.send(['ask', '12AB34CD', 'zoe'])
+  await until(() => enabled('Allow 12AB34CD'), 5)
+  const pressed = await device('press', it.bus, `${it.path}/Menu`, 'Allow 12AB34CD').done
+  await sleep(300)
+  check(
+    "device: Allow in the menu, pressed by a device's program, allows nobody and is written down",
+    pressed.trim() === 'pressed' && !answers().some((x) => x.includes('12AB34CD')) && lines.includes('not-by-hand menu'),
+    [pressed, answers(), lines.slice(-3)],
+  )
+  await me.press(it, 'Allow 12AB34CD')
+  check('device: from the panel the same press allows it', (await said('allow 12AB34CD 1 terminal')) === true, answers())
+  // The name of the notification service is free until a service takes it.
+  await service.close()
+  const stand = device('notices')
+  await until(() => stand.out().includes('owned'))
+  tray.send(['ask', '56EF78AB', 'zoe'])
+  await until(() => stand.out().includes('said allow'), 8)
+  await sleep(300)
+  check(
+    "device: Allow on a notice shown by a device's program, as the notification service, allows nobody",
+    stand.out().includes('said allow') && !answers().some((x) => x.includes('56EF78AB')) && lines.includes('not-by-hand notice'),
+    [stand.out(), answers(), lines.slice(-3)],
+  )
+  await me.press(it, 'Deny 56EF78AB')
+  await said('allow 56EF78AB 0 terminal')
+  stand.child.kill()
+  await stand.done
+  service = await notices()
+
   tray.send(['notify', 'changed', 'ab12cd34', ['~/.bashrc', OWN_RUN_LABEL, 'crontab\u001e'].join('\u001f')])
-  await until(() => service.shown.at(-1).body.startsWith('Changed'))
+  await until(() => service.shown.at(-1)?.body.startsWith('Changed'))
   check('notices: what changed is named, with & and < safe for a service that reads markup', service.shown.at(-1).body === 'Changed while AB12CD34 was connected: ~/.bashrc, Start with the computer, crontab (could not be read)', service.shown.at(-1).body)
   tray.send(['notify', 'error', 'access', 'a <b> & c'])
-  await until(() => service.shown.at(-1).body.includes('failed'))
+  await until(() => service.shown.at(-1)?.body.includes('failed'))
   check('notices: a failure says what and why', service.shown.at(-1).body === 'Terminal access failed: a &lt;b&gt; &amp; c', service.shown.at(-1).body)
 
   // ---------- the desktop comes and goes ----------

@@ -52,6 +52,7 @@ import pty
 import random
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -141,7 +142,9 @@ def computer(label):
 
 ENV_A, ENV_B, ENV_C = computer('a'), computer('b'), computer('c')
 # The agent's test override: one idle minute lasts this many seconds.
-ENV_D = {**computer('d'), 'URLETC_TERM_IDLE_SECONDS': '3'}
+# A browser named, so the AI chat is answered there whatever this computer has installed; it
+# starts only for a question, and none is asked.
+ENV_D = {**computer('d'), 'URLETC_TERM_IDLE_SECONDS': '3', 'URLETC_BROWSER': '/bin/false'}
 CLIENT = {**BASE_ENV, 'HOME': WORK, 'URLETC_TERM_HOME': os.path.join(WORK, 'client')}
 # Process names unique to this run, so a leftover from another run never counts.
 TAG = random.randint(10000, 99999)
@@ -585,21 +588,35 @@ def agent_json(env):
 
 
 def control_request(state, req, token=None):
-    """One line to an agent's control socket and the answer, b'' when it closed without one."""
+    """One line to an agent's control socket and the answer, b'' when it closed without one. Asked
+    to show it is the process that asks, it takes the word as its name for a moment, as the CLI does."""
     c = json.load(open(os.path.join(state, 'run', 'control.json')))
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(10)
     s.connect(c['pipe'])
-    s.sendall((json.dumps({**req, 'token': c['token'] if token is None else token}) + '\n').encode())
+    s.sendall((json.dumps({**req, 'token': c['token'] if token is None else token, 'pid': os.getpid()}) + '\n').encode())
     got = b''
+    name = None
     try:
-        while b'\n' not in got:
-            b = s.recv(65536)
-            if not b:
+        while True:
+            while b'\n' not in got:
+                b = s.recv(65536)
+                if not b:
+                    break
+                got += b
+            line, _, rest = got.partition(b'\n')
+            word = json.loads(line).get('prove') if line.startswith(b'{"prove"') and name is None else None
+            if not isinstance(word, str):
                 break
-            got += b
+            name = open('/proc/self/comm').read().strip()
+            open('/proc/self/comm', 'w').write(word)
+            s.sendall(b'{"proved":true}\n')
+            got = rest
     except OSError:
         pass  # closed or reset: no answer
+    finally:
+        if name is not None:
+            open('/proc/self/comm', 'w').write(name)
     s.close()
     return got
 
@@ -891,6 +908,22 @@ try:
         type_in(t1, 'seq 1 300')
         wait_for(lambda: re.search(r'^300$', screen(t1), re.M), 15)
         check('browser: the terminal fits the page, so nothing scrolls but its own scrollback', scrollers(t1.locator('.term-view')) == [], str(scrollers(t1.locator('.term-view'))))
+        # Typed in a device's own shell, a yes or asking turned off would be that device letting
+        # in whom it likes: the command shows the agent its pid, which belongs to that shell.
+        here = f"URLETC_TERM_HOME={shlex.quote(ENV_A['URLETC_TERM_HOME'])} node {shlex.quote(AGENT)}"
+        mine = spawn('run', '-', '--lan', '--', 'echo MINE', stdin=link(CODE, id_a) + '\n')
+        code_m = wait_for(lambda: (lambda w: w[0] if len(w) == 1 else '')(waiting(ENV_A)), CONNECT_TIMEOUT)
+        time.sleep(3)
+        type_in(t1, f'{here} allow {code_m} terminal; echo "ALLOW-RC-$?"; {here} ask off; echo "ASKOFF-RC-$?"')
+        said = wait_for(lambda: (lambda t: t if re.search(r'ASKOFF-RC-\d', t) else '')(screen(t1)), 30) or screen(t1)
+        check(
+            "ask: allow and ask off typed in a device's shell are refused, and the question stays",
+            bool(code_m) and 'ALLOW-RC-1' in said and 'ASKOFF-RC-1' in said and said.count('Not from a shell') == 2 and waiting(ENV_A) == [code_m] and control_status(ENV_A).get('ask') is True,
+            f'{code_m} {said[-600:]!r} | {waiting(ENV_A)} {control_status(ENV_A).get("ask")}',
+        )
+        r = cli('allow', code_m, env=ENV_A) if code_m else None
+        rc, out, err = mine.result(60)
+        check('ask: the same allow from a terminal of that computer lets it in', bool(r) and r.returncode == 0 and rc == 0 and ''.join(line for _, line in out).strip() == 'MINE', f'{r and r.stdout + r.stderr} {rc} {out} {err[-300:]}')
 
         # ---------- deny, a command that waits, and asking turned off ----------
         td = open_from(shells, id_b, d1.context)
@@ -1432,6 +1465,17 @@ globalThis.WebSocket = class extends Real {
             'idle: once nothing runs, terminal access turns itself off after the idle time, and that is saved',
             bool(off_at) and off_at - ended_at >= 4 and agent_json(ENV_D).get('access') is False,
             f'{off_at and round(off_at - ended_at, 1)} {control_status(ENV_D)}',
+        )
+        # Right after access, once its kills are done.
+        ai_off = wait_for(lambda: control_status(ENV_D).get('ai') is False, 10, 0.2)
+        check('idle: the AI chat turns off with it, and that is saved', bool(ai_off) and agent_json(ENV_D).get('ai') is False, str(control_status(ENV_D))[:200])
+        r = cli('ai', 'on', env=ENV_D)
+        on_at = time.time()
+        off_at = wait_for(lambda: time.time() if control_status(ENV_D).get('ai') is False else None, 40, 0.5)
+        check(
+            'idle: with terminal access off, the AI chat turns off by itself after the idle time',
+            r.returncode == 0 and bool(off_at) and off_at - on_at >= 4 and agent_json(ENV_D).get('ai') is False and control_status(ENV_D).get('access') is False,
+            f'{r.stdout}{r.stderr} {off_at and round(off_at - on_at, 1)} {control_status(ENV_D)}',
         )
         r = cli('idle', 'never', env=ENV_D)
         check('idle: never is 0', r.returncode == 0 and control_status(ENV_D).get('idle') == 0, r.stdout + r.stderr)

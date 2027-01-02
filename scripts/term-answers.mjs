@@ -34,8 +34,9 @@ const ID = /^[\w-]{1,40}$/
  * @param {ReturnType<typeof import('./term-asks.mjs').doorkeeper>} o.door who was let in, and how to ask
  * @param {any} o.browser term-ai.mjs's chatBrowser, or null where there is none to use
  * @param {(event: string, data?: object) => void} o.audit
+ * @param {() => void} [o.closed] a question ended, answered or not: the agent's idle clock may start
  */
-export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, door, browser, audit }) {
+export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, door, browser, audit, closed = () => {} }) {
   let current = null
   let ended = false
   let queue = Promise.resolve()
@@ -52,6 +53,7 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
     p.asks.delete(id)
     clearTimeout(q.timer)
     q.unask?.(why)
+    closed()
   }
 
   /** `ours`: this end closes the connection, not something its device did. */
@@ -276,7 +278,10 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
           write(String(ev.text ?? ''))
           if (ev.ev === 'text') return
         }
-        if (ev.ev === 'done' || ev.ev === 'error') p.asks.delete(m.id)
+        if (ev.ev === 'done' || ev.ev === 'error') {
+          p.asks.delete(m.id)
+          closed()
+        }
         tell(ev.ev === 'error' ? { ev: 'error', code: String(ev.code) } : { ev: ev.ev })
       },
     )
@@ -339,6 +344,8 @@ export function answersRoom({ cfg, keys, os, derive, join, channelRoom, asking, 
     },
     /** Whether a device is connected here now. */
     live: () => [...peers.values()].some((p) => p.channel && current?.room.getPeers()[p.id]?.connectionState === 'connected'),
+    /** Whether a question is being put or waits for a yes. */
+    busy: () => asks() > 0,
     async end() {
       ended = true
       await Promise.all([leave(''), browser?.close()])

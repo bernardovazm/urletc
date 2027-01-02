@@ -11,9 +11,11 @@
 //   - Windows are zenity's or kdialog's, whichever the desktop came with. Every account can read a
 //     command line, so a room code, a link or the password reaches them on standard input or in a
 //     private file, never as an argument.
-// Any program of this account can press the menu over the same bus, a command a device runs
-// included: asking first and terminal access hold against devices not let in yet, not against one
-// that already has a shell here.
+// Any program of this account can press the menu and send signals over the same bus. A press
+// counts only from a program that no device's shell or command started (`fromDevice`, from the pid
+// the bus daemon gives for the caller's connection), and an answer on a notice only from who owns
+// the notification service, when no device's program does. A program that left its session and
+// dropped its marker, or one clicking on an X11 display, is not told apart from the person.
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -417,8 +419,18 @@ const IDLE = [15, 60, 240, 0]
  * resolves when the bus closes, as it does with the session: the agent goes on without an icon.
  * One line more than on Windows: `again`, the program was opened a second time.
  */
-export async function startTray({ dir, icon, onLine, open, command, env = process.env }) {
+/**
+ * @param {object} o
+ * @param {(pid: number) => boolean} [o.fromDevice] whether a device's shell or command started that process
+ */
+export async function startTray({ dir, icon, onLine, open, command, env = process.env, fromDevice = () => false }) {
   const bus = await sessionBus(env)
+  /** Whether the connection `sender` belongs to a device's program, or cannot be told. */
+  const byDevice = (sender) =>
+    bus.call({ destination: 'org.freedesktop.DBus', path: '/org/freedesktop/DBus', interface: 'org.freedesktop.DBus', member: 'GetConnectionUnixProcessID', signature: 's', body: [sender] }).then(
+      ([pid]) => fromDevice(pid),
+      () => true,
+    )
   const t = TEXTS[linuxLang(env)]
   const childEnv = inSession(env)
   const failed = (e) => void process.stderr.write(`icon: ${e?.message ?? e}\n`)
@@ -559,6 +571,8 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
   }
   const flat = (items) => items.flatMap((x) => [x, ...flat(x.items ?? [])])
   const find = (id) => flat(menu()).find((x) => x.id === id)
+  /** A click on entry `id` from the connection `sender`, which the panel makes for the person. */
+  const pressFrom = (sender, id) => void byDevice(sender).then((device) => (device ? onLine(['not-by-hand', 'menu']) : press(id)))
   const press = (id) => {
     const x = find(id)
     if (!x?.press || x.off || x.hidden) return
@@ -595,8 +609,8 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
       GetLayout: ['iias', 'u(ia{sv}av)', (id, depth, names) => [revision, layout(id ? (find(id) ?? nowhere()) : root(), depth, names)]],
       GetGroupProperties: ['aias', 'a(ia{sv})', (ids, names) => [root(), ...flat(menu())].filter((x) => !ids.length || ids.includes(x.id)).map((x) => [x.id, propsOf(x, names)])],
       GetProperty: ['is', 'v', (id, name) => propsOf(id ? (find(id) ?? nowhere()) : root(), [name])[name] ?? nowhere()],
-      Event: ['isvu', '', (id, type) => void (type === 'clicked' && press(id))],
-      EventGroup: ['a(isvu)', 'ai', (events) => (events.forEach(([id, type]) => type === 'clicked' && press(id)), [])],
+      Event: ['isvu', '', (id, type, data, time, m) => void (type === 'clicked' && pressFrom(m.sender, id))],
+      EventGroup: ['a(isvu)', 'ai', (events, m) => (events.forEach(([id, type]) => type === 'clicked' && pressFrom(m.sender, id)), [])],
       AboutToShow: ['i', 'b', () => false],
       AboutToShowGroup: ['ai', 'aiai', () => [[], []]],
     },
@@ -716,11 +730,14 @@ export async function startTray({ dir, icon, onLine, open, command, env = proces
     if (!(await inPanel())) return menuWindow()
     void notice(!s.code ? t.NoRoomState : fill(s.access ? t.RoomStateOn : t.RoomStateOff, s.code.toUpperCase(), s.name))
   }
-  // Any program on the bus can send a signal, so an answer counts only from who shows the notices.
+  // Any program on the bus can send a signal, so an answer counts only from who shows the notices;
+  // a yes not when a device's program took that name, which is free until a service owns it.
   const fromNotifier = async (m) => m.sender === (await bus.owner(NOTICES))
   await bus.on({ interface: NOTICES, member: 'ActionInvoked' }, async ([id, action], m) => {
     const hit = [...asks].find(([, a]) => a.notice === id)
-    if (hit && (action === 'allow' || action === 'deny') && (await fromNotifier(m))) answer(hit[0], action === 'allow')
+    if (!hit || (action !== 'allow' && action !== 'deny') || !(await fromNotifier(m))) return
+    if (action === 'allow' && (await byDevice(m.sender))) return onLine(['not-by-hand', 'notice'])
+    answer(hit[0], action === 'allow')
   })
 
   // ----- a device waiting to be allowed -----

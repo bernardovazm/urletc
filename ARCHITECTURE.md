@@ -1602,12 +1602,35 @@ the shell room derivation, the password key, the handshake transcripts and the f
   signal for a clean end), the hex being SHA-256 of a prefix and the agent's private key: only this
   account can name it, so another account cannot create it first, and a second agent of the
   account fails to create it and exits ("already running"). A request is one JSON line `{token,
-  op}`, op being `status`, `show`, `access`, `room`, `ask`, `password`, `idle`, `name`, `allow`,
-  `deny` or `stop`, answered with one JSON line; a wrong token, compared in constant time, closes
-  the connection unanswered. `status` answers with the version, code, name, access, ask, password
+  op, pid}`, op being `status`, `show`, `access`, `control`, `room`, `ask`, `password`, `idle`,
+  `ai`, `name`, `allow`, `deny` or `stop`, answered with one JSON line; a wrong token, compared in
+  constant time, closes the connection unanswered. `status` answers with the version, code, name, access, ask, password
   (shown form or null), idle, waiting device codes, link, agent id, devices and autostart; an
   earlier version's answer has no `v: 3`. The token is what authorizes a request: it exists only in
-  that file, while any account can list pipe names. The socket is `control.sock` (0600) in
+  that file, while any account can list pipe names.
+  The file is readable by every process of the account, a device's shells and commands included,
+  so a request that lets more in (`widens`: `allow`, `ask off` while asking, `access`, `control`
+  or `ai on` from off, `password off`, a later or no idle time, a room where asking would stop: a
+  short code asks by itself unless asking was turned off in it) also has to show where it comes
+  from (`refusal`). On Linux the agent answers such a request with `{prove: <12 hex>, of: <hash of
+  the request line>}`; the client takes that word as its process name (`process.title`,
+  PR_SET_NAME, which only the process itself can set) only when the hash is that of the line it
+  sent, so a program that put itself between the two cannot have the word prove another request,
+  then sends `{proved: true}`, and the agent compares `/proc/<pid>/comm` of the pid the request
+  named. The agent then walks that process's parents (`startedBy`) and refuses when one is in the
+  session of a live shell or command or carries its `URLETC_TERM` marker, the two things the kills
+  look for; a pid that does not match, or whose process is gone, is refused too. A parent that is
+  still the parent and cannot be read belongs to another account (hidepid hides a display manager,
+  login or sshd) and ends the walk as local. A
+  `show` that would move the icon to another session bus is held to the same rule, since the
+  questions go where the icon is. Windows tells a pipe's client its pid only through native code,
+  so there `allow` is refused while the icon runs (its Allow button is the answer) and the other
+  such requests while a shell, a command or screen control is in use, with a message that leaves
+  out the icon when it does not run. A refusal is audited as
+  `refused` with the op. A process that leaves the session and drops the marker (setsid with the
+  variable removed, `systemd-run --user`, at, cron, an autostart entry) is not told apart, as the
+  kills miss it too: the rule stops a command typed in a device's shell, not a program written to
+  go around it, which can also edit agent.json. The socket is `control.sock` (0600) in
   `$XDG_RUNTIME_DIR/urletc-term-<uid>`, or under the temporary directory when there is no runtime
   directory; another account could make that path first, so the agent refuses to start unless
   lstat shows a directory of this uid with no group or other bits. On EADDRINUSE it connects to the
@@ -1697,6 +1720,28 @@ the shell room derivation, the password key, the handshake transcripts and the f
   or left before the answer, every new device does, since each question is a window over whatever
   is on screen and anyone with the code could keep raising them. A yes, or a change of room,
   password or ask, starts that count again.
+  A yes, and any change that lets more in, has to come from a person as far as the system can
+  tell, so that neither a device's program nor urletc's own screen control gives it. On Windows
+  the dialog's Allow takes a press only when `GetCurrentInputMessageSource` names an input device
+  and origin for the message and `InSendMessageEx` says no other thread sent it: BM_CLICK posted
+  or sent, a posted WM_LBUTTONDOWN, UI Automation Invoke and MSAA accDoDefaultAction carry no
+  input, leave the question open and send `not-by-hand`, audited once per question. Input that
+  SendInput made counts, since remote desktop programs make theirs that way, unless it carries
+  screen control's mark (`0x75726C65` in dwExtraInfo, set by term-win.cs), which also keeps its
+  presses off the tray's windows. A program of the account that sends input of its own is not
+  told apart from a remote desktop; it could as well edit agent.json. The menu follows the same
+  rule: Terminal access, Screen control, the administrator terminal, Start with Windows and
+  answering the AI chat turn on only by such a press and off by any, and unchecking asking,
+  turning the password off and a longer or no idle time need one before their confirmation. On
+  Linux the menu's `Event` and `EventGroup` and the notice's `ActionInvoked` arrive over the
+  session bus; the agent asks the bus for the pid behind
+  the sender's connection (`GetConnectionUnixProcessID`) and drops a press, or a notice's Allow,
+  from a process `startedBy` places in a device's shell or command, or one the bus gives no pid
+  for, auditing `not-by-hand`. A device's program that takes `org.freedesktop.Notifications`
+  while it is free is such a sender. The panel and notification service the desktop started
+  pass, and so does anything that clicks for the person on an X11 display, which a program of the
+  account can open with its Xauthority. `allow` and the other commands follow the rule under
+  Control channel.
 - **The password.** Password is off by default. `password on` generates 12 characters of the
   31-letter alphabet (about 2^59.5), always generated and never chosen; `show` prints them as
   `xxxx-xxxx-xxxx` and case, spaces and dashes do not matter on input. `passwordPsk(derived,
@@ -1715,8 +1760,12 @@ the shell room derivation, the password key, the handshake transcripts and the f
   terminal is off as that, with nothing to open.
 - **Idle and rename.** Both are on by default (`ACCESS_DEFAULT`) and turn off
   after `idle` minutes with no shell, command or question open; the default is never
-  (`IDLE_DEFAULT` 0), and the tray offers 15, 60, 240 and never. The clock restarts when access turns on and when the
-  last session or question ends. Turning off sends BYE `Terminal access was turned off on that
+  (`IDLE_DEFAULT` 0), and the tray offers 15, 60, 240 and never. Answering the AI chat, which
+  goes on with terminal access off, turns off with them, and on its own when it is all that is
+  on. A question of the chat being answered keeps the chat on and not the rest, and its end
+  restarts the clock only while the chat is all that is on. The clock restarts when access or the
+  AI chat turns on, when a browser to answer with is found, when a room comes, and when the last
+  session or question ends. Turning off sends BYE `Terminal access was turned off on that
   computer.`, ends every shell and command, leaves the room and keeps the agent running with its
   icon; a balloon or terminal line names the number of unused minutes. `name` takes 1 to 32
   letters, digits and dashes; renaming re-sends a fresh hello on every open connection so lists
@@ -1857,9 +1906,12 @@ the shell room derivation, the password key, the handshake transcripts and the f
     pixels. The person's own mouse goes first: a cursor that is not where the helper put it holds
     input back until it has been still for 1 s. After 1.5 s without a frame, at quit and when its
     agent dies it lets go of every key and button. Windows of urletc's own icon take no press or key
-    from it, so a device cannot press Allow on its own question; typing `urletc allow` in a console it
-    opens would still answer one, which is why that question says it could do anything the account can. Windows gives no process input to the lock
-    screen, a UAC question or a window of a higher integrity level; the viewer reads which.
+    from it, and the dialog's Allow and the menu's changes that let more in take no input that
+    carries its mark (Ask before each use), so a device cannot press Allow on its own question;
+    `urletc allow`, or `urletc ask off`, typed in a console it opens is refused while it has the
+    mouse and keyboard. The question still says it could do anything the account can, which holds
+    once it is let in. Windows gives no process input to the lock screen, a UAC question or a
+    window of a higher integrity level; the viewer reads which.
   - *One at a time.* A second device gets BYE. A balloon, a line in the icon's menu, `status` and a
     bar on the sharing page name the device that has it, and both the menu and the page end it, the
     page with `{t: 'stop-control'}` outside the sealed channel, which the agent hears from this
@@ -1954,8 +2006,9 @@ the shell room derivation, the password key, the handshake transcripts and the f
   present in that interval.
 - **Audit.** `audit.jsonl` (0600), and journald when present, records start, connect, leave, end,
   evict, busy, run, exit, control, control-end, changed, access-on, access-off, room, ask-on, ask-off, password-on,
-  password-off, password-new, idle, name, allow, deny, wrong-password, rejoin and stop, and control-on,
-  control-off, admin-on and admin-off, with device
+  password-off, password-new, idle, name, allow, deny, wrong-password, rejoin and stop, control-on,
+  control-off, admin-on, admin-off, ai-on and ai-off (with `why: idle` when the clock did it), and
+  refused and not-by-hand, with device
   codes; never input, a command, the code, the password or a link. A connection's failed handshake
   or request, or a frame that is not bytes, ends that connection, and agent.log gets the error's
   name or code, not its message, which can quote a command.
@@ -2119,7 +2172,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
   first field opens the window), `ask <device> <account> <kind>` (terminal, control, sound or ai)
   and `unask <device>`; the tray sends
   `ready`, `access 0|1`, `room <code>`, `autostart 0|1`, `ai`, `quit`, `ask 0|1`, `password
-  on|off|new`, `idle <minutes>`, `name <name>`, `allow <code> 0|1 <kind>` and `details`, every 2 s while
+  on|off|new`, `idle <minutes>`, `name <name>`, `allow <code> 0|1 <kind>`, `not-by-hand <what>` and
+  `details`, every 2 s while
   the Details window is open. Details lists the state and those counts with a hint when no relay
   answers, access is off, or devices found the computer and none connected; a start with nothing
   to change on a running agent (a second launch of the exe) opens it, and one that changes
@@ -2189,9 +2243,9 @@ the shell room derivation, the password key, the handshake transcripts and the f
   `~/.config/autostart/urletc.desktop`. The agent outlives the desktop session while it has a
   room: the icon goes with the bus, and the next start from a desktop brings it back, with a
   browser for the AI chat where there was none to use before, which is also how an agent started
-  over ssh gets both. Any program of the account can press the menu over the bus, a command a
-  device runs included: Ask and terminal access hold against devices not let in yet, not against
-  one that has a shell here.
+  over ssh gets both. Any program of the account can press the menu over the bus; a press from a
+  device's shell or command, as the bus names the caller's pid, does nothing (Ask before each
+  use).
 - **Limits.** Write access is everything the account can do, including after the session ends;
   the persistence report catches common footholds, not someone who hides them, and a password
   change does not undo them. A device's first contact with a code trusts whichever agent
@@ -2205,8 +2259,8 @@ the shell room derivation, the password key, the handshake transcripts and the f
 - **Measured.** `run -- hostname` against an agent on the same Linux host over the real relays
   took 3.1 to 3.7 s from starting the client to its exit (Node 24; Node start-up, PBKDF2,
   rendezvous, WebRTC and the persistence baseline included); PBKDF2 alone is about 0.1 s. A device
-  that died was noticed after about 11 s. `scripts/term-check.mjs` (203 checks, no network),
-  `scripts/linux-check.mjs` (112 checks: the program on a session bus of its own, with stand-ins
+  that died was noticed after about 11 s. `scripts/term-check.mjs` (211 checks, no network),
+  `scripts/linux-check.mjs` (115 checks: the program on a session bus of its own, with stand-ins
   for the panel, the notices and the windows), `scripts/e2e-term.py`, `scripts/e2e-control.py` and
   `scripts/e2e-sound.py` run in `e2e.sh`; the CI's
   windows job runs `scripts/e2e-windows.py` on windows-latest against the served file and the

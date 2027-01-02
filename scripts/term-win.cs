@@ -737,10 +737,16 @@ public static class UrletcHelper
                 if ((mask & (1 << i)) != 0) list.Add(Mouse(down ? flags[i] : flags[i] << 1, 0, 0, i == 3 ? 1 : i == 4 ? 2 : 0));
         }
 
+        // In dwExtraInfo of every input sent from here ("urle"): the tray's Allow and the menu items that
+        // let more in take no press that carries it (ByHand in scripts/term-tray.cs), should a window of
+        // the tray not be among `own`.
+        static readonly IntPtr Mark = (IntPtr)0x75726C65;
+
         static INPUT Mouse(uint flags, int dx, int dy, int data)
         {
             INPUT i = new INPUT();
             i.u.mi.dwFlags = flags; i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.mouseData = unchecked((uint)data);
+            i.u.mi.dwExtraInfo = Mark;
             return i;
         }
 
@@ -768,7 +774,7 @@ public static class UrletcHelper
         {
             INPUT i = new INPUT();
             i.type = 1;
-            i.u.ki.wScan = scan; i.u.ki.dwFlags = flags;
+            i.u.ki.wScan = scan; i.u.ki.dwFlags = flags; i.u.ki.dwExtraInfo = Mark;
             SendInput(1, new INPUT[] { i }, Marshal.SizeOf(typeof(INPUT)));
         }
 

@@ -23,15 +23,18 @@
 //   - Before a device uses anything here, someone at this computer allows that device for that use
 //     (ask, on by default): the terminal, the mouse and keyboard, the computer's sound or the AI
 //     chat, each a question of its own (scripts/term-asks.mjs). The tray asks and counts down on
-//     Allow, `allow` and `deny` answer anywhere. A yes lasts while the device stays, and until
-//     access turns off, the room or password changes, or the agent stops. The options below are
-//     off by default:
+//     Allow, which on Windows takes input and no other program's message and, on Linux, a press
+//     from the panel or the notification service but from no program a device started. `deny` answers anywhere;
+//     `allow`, and every request that lets more in (`widens`), is refused from a device's shell or
+//     command, and on Windows `allow` waits for the tray's button. A yes lasts while the device
+//     stays, and until access turns off, the room or password changes, or the agent stops. The
+//     options below are off by default:
 //   - An optional generated password salts the channel key, so a holder of the code without it
 //     cannot open the agent's first sealed frame; joins that never open a frame count as wrong
 //     passwords, and 5 in 10 minutes refuse every join for a minute.
 //   - `access off` (or the tray's Terminal access) ends every shell and command at once and
-//     leaves the room; a room or password change does the same first. Access turns itself off
-//     after `idle` minutes with nothing running and nobody waiting (never by default).
+//     leaves the room; a room or password change does the same first. Access and the AI chat turn
+//     themselves off after `idle` minutes with nothing running and nobody waiting (never by default).
 //   - Shells and commands get an allow-listed environment: no ssh-agent, display, D-Bus or
 //     tokens.
 //   - Ending a shell or command kills everything it started, setsid and nohup jobs included (on
@@ -253,10 +256,12 @@ takes it out again.`
 }
 Ask is on by default: someone here allows each device before it uses anything, the terminal${WIN ? ', the mouse and keyboard, the sound' : ''}
 or the AI chat, each asked about on its own. The icon asks, and allow or deny answers the device
-code status lists; allow <device> <kind> says which use the yes is meant for. A yes lasts while the
-device stays, and ${LINGER_MS / 60_000} minutes after it leaves. password on makes devices give this
-computer's password too; show prints it, new replaces it. idle turns terminal access${WIN ? ' and screen control' : ''} off after
-that many minutes with nothing running. Both are off by default, and all three are saved.
+code status lists; allow <device> <kind> says which use the yes is meant for.${WIN ? ' Where the icon asks,\nthe yes is its Allow button.' : ''}
+allow, ask off and the other changes that let more in are refused from a shell or command a device
+started here, and from what they start unless it leaves their session on purpose. A yes lasts while
+the device stays, and ${LINGER_MS / 60_000} minutes after it leaves. password on makes devices give this computer's
+password too; show prints it, new replaces it. idle turns terminal access${WIN ? ', screen control' : ''} and the AI chat
+off after that many minutes with nothing running. Both are off by default, and all three are saved.
 On an account that can become root or administrator without a password, start and access on
 ask before going on (No exits ${DECLINED}); a yes, or start's --allow-root, is saved.
 --no-lan keeps this computer's local and IPv6 addresses from the other side; a device behind
@@ -676,6 +681,31 @@ export const asksFirst = (c) => askForcedIn(c) || (c.ask && !(c.askOffIn && c.as
 /** What turning that on or off saves. Off where the room asks by itself counts for that room alone:
  *  the setting stays as it is for the others, and the next short code asks again. */
 export const askPatch = (on, c) => (on ? { ask: true, askOffIn: '' } : askForcedIn(c) ? { askOffIn: c.code } : { ask: false, askOffIn: '' })
+/** Whether control request `op` would let a device in or widen what this computer offers: such a
+ *  request needs a person here, which a command cannot show (the agent's `refusal`). Turning
+ *  something off, asking on, a new password or a shorter idle time never does. */
+export function widens(op, req, c) {
+  if (op === 'allow') return true
+  if (op === 'ask') return req?.on === false && asksFirst(c)
+  if (op === 'access' || op === 'control') return req?.on === true && !c[op]
+  if (op === 'ai') return req?.on === true && !c.ai
+  if (op === 'password') return req?.to === 'off' && !!c.password
+  if (op === 'idle') return Number.isInteger(req?.minutes) && c.idle > 0 && (req.minutes === 0 || req.minutes > c.idle)
+  // Asking can hang on the room: a short code asks by itself, and one where it was turned off does not.
+  if (op === 'room') {
+    const code = core.parseRoomInput(req?.code)
+    return !!code && code !== c.code && asksFirst(c) && !asksFirst({ ...c, code })
+  }
+  return false
+}
+/** Why `refusal` turns a request away. */
+export const NOT_HERE = {
+  window: "Allow it in its question on this computer's screen: a yes from a command could come from any program here.",
+  busy: "Not while a device uses this computer's terminal or mouse and keyboard: a program it started could be the one asking. Use the icon's menu, or turn access and control off first.",
+  busyBare: "Not while a device uses this computer's terminal or mouse and keyboard: a program it started could be the one asking. Turn access and control off first, or start urletc with its icon and use its menu.",
+  device: 'Not from a shell or command of a device connected here: someone at this computer does that, from a terminal of their own or the icon\'s menu.',
+  unknown: 'urletc could not tell which program asked, so it changes nothing that lets someone in. Run it again from a terminal of this computer.',
+}
 
 /** agent.json as it is on disk now when it is still the file `cfg` came from (this version,
  *  this machine, this key), with lan as saveConfig takes it, else null. */
@@ -725,6 +755,41 @@ export function sessionProcesses(sid, marker, self = process.pid) {
     if (tagged) out.push(pid)
   }
   return out
+}
+
+/**
+ * Whether process `pid` was started by a device's shell or command: it, or a process it comes
+ * from, is in the session of one of `tags` ({sid, marker}) or carries its marker, as killSession
+ * finds them. 'device', 'local', or 'gone' when a process on the way cannot be read. A process
+ * that left its session, dropped the marker and was handed to init reads as local: killSession
+ * misses it too, and it can as well edit agent.json and start the agent again.
+ */
+export function startedBy(pid, tags, self = process.pid) {
+  const sids = new Set(tags.map((t) => t.sid).filter(Boolean))
+  const marks = new Set(tags.map((t) => `URLETC_TERM=${t.marker}`))
+  let child = 0
+  for (let p = pid, n = 0; p > 1 && p !== self && n < 4096; n++) {
+    const st = procStat(p)
+    if (!st) {
+      // A parent that exited is gone from /proc only once its children have another. One that is
+      // still the parent and cannot be read belongs to another account, hidden by hidepid (a display
+      // manager, login, sshd): this account's processes end there.
+      const again = child && procStat(child)
+      if (!again) return 'gone'
+      if (again.ppid === p) return 'local'
+      p = again.ppid
+      continue
+    }
+    if (sids.has(st.sid)) return 'device'
+    try {
+      if (readFileSync(`/proc/${p}/environ`, 'latin1').split('\0').some((e) => marks.has(e))) return 'device'
+    } catch {
+      /* another account's process: none of these runs as another */
+    }
+    child = p
+    p = st.ppid
+  }
+  return 'local'
 }
 
 function signalAll(pids, sig) {
@@ -790,6 +855,7 @@ async function linuxPty({ cols, rows, marker }) {
   // Input that arrives after script(1) is gone fails with EPIPE; 'exit' ends the shell.
   child.stdin.on('error', () => {})
   return {
+    sid: shellSid,
     write: (b) => child.stdin.write(b),
     onData: (fn) => child.stdout.on('data', fn),
     pause: () => child.stdout.pause(),
@@ -833,6 +899,7 @@ function linuxRun({ command, marker }) {
     child.once('error', reject)
     child.once('spawn', () =>
       resolve({
+        sid: child.pid,
         onData(fn) {
           child.stdout.on('data', (b) => fn('out', b))
           child.stderr.on('data', (b) => fn('err', b))
@@ -1183,15 +1250,20 @@ async function portHere(pc) {
 const controlFile = () => statePath('run', 'control.json')
 
 /** The running agent's answer to one request (`args` go along with op), or null when none
- *  answers; `silent` is called when one is there and lets the time run out. */
-function control(op, timeoutMs = 5000, args = {}, silent = null) {
+ *  answers; `silent` is called when one is there and lets the time run out. An agent that asks
+ *  this process to show it is the one asking (`prove`) gets the word as its name for a moment. */
+export function control(op, timeoutMs = 5000, args = {}, silent = null) {
   const info = readJson(controlFile())
   if (typeof info?.pipe !== 'string' || typeof info?.token !== 'string') return Promise.resolve(null)
   return new Promise((resolve) => {
     let got = ''
-    const c = net.connect(info.pipe, () => c.write(`${JSON.stringify({ ...args, token: info.token, op })}\n`))
+    let title = null
+    const line = JSON.stringify({ ...args, token: info.token, op, pid: process.pid })
+    const c = net.connect(info.pipe, () => c.write(`${line}\n`))
     const done = (v) => {
       c.destroy()
+      if (title !== null) process.title = title
+      title = null
       resolve(v)
     }
     c.setTimeout(timeoutMs, () => {
@@ -1202,16 +1274,29 @@ function control(op, timeoutMs = 5000, args = {}, silent = null) {
     c.on('end', () => done(null))
     c.on('data', (d) => {
       got += d.toString('utf8')
-      const i = got.indexOf('\n')
-      if (i < 0) return
-      try {
-        done(JSON.parse(got.slice(0, i)))
-      } catch {
-        done(null)
+      for (let i = got.indexOf('\n'); i >= 0; i = got.indexOf('\n')) {
+        let m = null
+        try {
+          m = JSON.parse(got.slice(0, i))
+        } catch {
+          return done(null)
+        }
+        got = got.slice(i + 1)
+        // The word counts for this request alone: whoever stands between this process and the agent
+        // could otherwise have it prove another one.
+        if (typeof m?.prove !== 'string' || !PROOF.test(m.prove) || m.of !== proofOf(line) || title !== null) return done(m)
+        title = process.title
+        process.title = m.prove
+        c.write('{"proved":true}\n')
       }
     })
   })
 }
+/** The word an agent asks a requesting process to take as its name: 15 characters at most, as
+ *  /proc/<pid>/comm holds. */
+const PROOF = /^[0-9a-f]{12}$/
+/** What the agent names the request by when it asks for the word. */
+const proofOf = (line) => createHash('sha256').update(line).digest('hex').slice(0, 32)
 
 /** What the running agent says of itself, or null when none runs. One that is there and says nothing
  *  is an error: taken for not running, it would keep terminal access on after `access off` or `stop`
@@ -1233,24 +1318,54 @@ const listen = (server, where) =>
     })
   })
 
-/** Serves `handle(op, request)` to whoever presents the token in control.json; returns the close. The
- *  Windows pipe is named from the agent key, which only this account can read: a second agent of
- *  the account fails to create it, and another account cannot create it first. */
-async function serveControl(handle, secret) {
+/** Serves `handle(op, request, prove)` to whoever presents the token in control.json; returns the
+ *  close. The Windows pipe is named from the agent key, which only this account can read: a second
+ *  agent of the account fails to create it, and another account cannot create it first.
+ *
+ *  `prove()` resolves to the pid of the process that asked, or 0 where that cannot be shown. On
+ *  Linux a process says its pid and is asked to take a random word as its name, which only that
+ *  process can do (/proc/<pid>/comm, PR_SET_NAME); the token only says it runs as this account.
+ *  Windows tells a pipe's client only to native code, so there it is 0. */
+export async function serveControl(handle, secret) {
   const token = randomBytes(16).toString('hex')
   const server = net.createServer((c) => {
     let got = ''
+    let req = null
+    let asked = '' // the request as it came
+    let next = null // what waits for the line after the request
     c.setTimeout(5000, () => c.destroy())
     c.on('error', () => {})
+    c.on('close', () => next?.(''))
+    const prove = () =>
+      new Promise((resolve) => {
+        const pid = req.pid
+        if (WIN || !Number.isSafeInteger(pid) || pid < 2 || next) return resolve(0)
+        const word = randomBytes(6).toString('hex')
+        const timer = setTimeout(() => next?.(''), 5000)
+        next = (line) => {
+          clearTimeout(timer)
+          next = null
+          let said = ''
+          try {
+            said = line && readFileSync(`/proc/${pid}/comm`, 'utf8').trim()
+          } catch {
+            /* gone */
+          }
+          resolve(said === word ? pid : 0)
+        }
+        c.write(`${JSON.stringify({ prove: word, of: proofOf(asked) })}\n`)
+      })
     const onData = (d) => {
       got += d.toString('utf8')
       if (got.length > 4096) return c.destroy()
       const i = got.indexOf('\n')
       if (i < 0) return
-      c.off('data', onData)
-      let req = null
+      const line = got.slice(0, i)
+      got = got.slice(i + 1)
+      if (req) return next?.(line)
+      asked = line
       try {
-        req = JSON.parse(got.slice(0, i))
+        req = JSON.parse(line)
       } catch {
         /* dropped below */
       }
@@ -1258,7 +1373,7 @@ async function serveControl(handle, secret) {
       if (t.length !== token.length || !timingSafeEqual(t, Buffer.from(token))) return c.destroy()
       c.setTimeout(0)
       Promise.resolve()
-        .then(() => handle(String(req.op), req))
+        .then(() => handle(String(req.op), req, prove))
         .then(
           (ans) => c.end(`${JSON.stringify(ans)}\n`),
           (e) => c.end(`${JSON.stringify({ error: String(e?.message ?? e) })}\n`),
@@ -1473,6 +1588,9 @@ async function agent(o) {
   let pwFails = [] // when joins under the password ended without opening a frame
   let lockUntil = 0
   let pwChanging = false // no hello goes out while the password changes
+  /** What marks the processes of each shell and command, from its start until all it started is
+   *  dead: {sid, marker}, as killSession finds them (Linux). */
+  const tags = new Set()
 
   const track = (pr) => {
     const t = Promise.resolve(pr)
@@ -1513,6 +1631,7 @@ async function agent(o) {
       .filter((q) => q.ai)
       .map((q) => q.code),
     waitingFor: Object.fromEntries(door.open().map((q) => [q.code, q.kind])),
+    allowHere: !(WIN && tray),
     link: link(),
     agent: keys.id,
     os: OS,
@@ -1661,13 +1780,16 @@ async function agent(o) {
   }
 
   // ----- idle: everything turns off after cfg.idle minutes with no shell, command or question -----
+  /** Whether this computer answers its room's AI chat: a way in too, which idle turns off. */
+  const answersAi = () => cfg.ai && !!browser && !!cfg.code
+  let askedAi = () => false // whether a question of the AI chat is open; answersRoom's, once it is made
   const busy = () => shells.size + runs.size + door.open().length > 0 || !!hands || !!sound
   /** Restarts the idle clock; called when something turns on and when the last session or question
    *  ends. A clock that runs out while something is busy does nothing: the end restarts it. */
   function armIdle() {
     clearTimeout(idleTimer)
     idleTimer = null
-    if (ending || !offers(cfg) || !cfg.idle) return
+    if (ending || !(offers(cfg) || answersAi()) || !cfg.idle) return
     idleTimer = setTimeout(idleOut, cfg.idle * IDLE_UNIT_MS)
   }
   const idleCheckpoint = () => {
@@ -1675,19 +1797,26 @@ async function agent(o) {
   }
   function idleOut() {
     idleTimer = null
-    if (ending || !offers(cfg) || !cfg.idle || busy()) return
+    if (ending || !(offers(cfg) || answersAi()) || !cfg.idle || busy()) return
     const minutes = cfg.idle
-    const was = Object.keys(OFFERS).filter((k) => cfg[k] && (k !== 'control' || CAN_CONTROL))
+    // A question of the AI chat keeps the chat on, not the terminal or the mouse and keyboard; its end
+    // starts the clock again.
+    const was = [...Object.keys(OFFERS).filter((k) => cfg[k] && (k !== 'control' || CAN_CONTROL)), ...(answersAi() && !askedAi() ? ['ai'] : [])]
+    if (!was.length) return
     void inTurn(async () => {
       if (busy()) return null
       let r = null
-      for (const k of was) r = await offerOff(k, 'idle')
+      for (const k of was) r = k !== 'ai' ? await offerOff(k, 'idle') : askedAi() ? r : changeAi(false, 'idle')
       return r
     }).then(
       (r) => {
-        if (!r || offers(cfg)) return
-        const what = was.map((k) => OFFERS[k].name).join(' and ')
-        announce(['notify', 'idle', String(minutes)], `${what} turned off after ${minutes} minute${minutes === 1 ? '' : 's'} unused. ${was.map((k) => `\`${RUN} ${k} on\``).join(' and ')} ${was.length > 1 ? 'turn them' : 'turns it'} on.`)
+        const off = was.filter((k) => (k === 'ai' ? !answersAi() : !cfg[k]))
+        if (!r || !off.length) return
+        const what = off.map((k) => (k === 'ai' ? 'the AI chat' : OFFERS[k].name)).join(' and ')
+        announce(
+          ['notify', 'idle', String(minutes)],
+          `${what[0].toUpperCase()}${what.slice(1)} turned off after ${minutes} minute${minutes === 1 ? '' : 's'} unused. ${off.map((k) => `\`${RUN} ${k} on\``).join(' and ')} ${off.length > 1 ? 'turn them' : 'turns it'} on.`,
+        )
       },
       (e) => process.stderr.write(`${e?.stack ?? e}\n`),
     )
@@ -1789,7 +1918,7 @@ async function agent(o) {
       }[q.kind]
       announce(
         askLine(q),
-        `Device ${q.code} wants ${what}: \`${RUN} allow ${q.code} ${q.kind}\` lets it in, \`${RUN} deny ${q.code}\` refuses. It waits ${ASK_MS / 60_000} minutes.`,
+        `Device ${q.code} wants ${what}: ${WIN && tray ? 'Allow in its question on this screen' : `\`${RUN} allow ${q.code} ${q.kind}\``} lets it in, \`${RUN} deny ${q.code}\` refuses. It waits ${ASK_MS / 60_000} minutes.`,
         `urletc: device ${q.code} wants ${what}. Run: ${RUN} allow ${q.code} ${q.kind}`,
       )
     },
@@ -1934,11 +2063,14 @@ async function agent(o) {
     await s.watch.base
     if (s.ended) return
     s.admin = !!admin
+    s.tag = { sid: 0, marker: s.marker }
+    tags.add(s.tag)
     s.spawning = (WIN ? windowsPty : linuxPty)({ cols: size.cols, rows: size.rows, marker: s.marker, admin }).catch((e) => {
       endShell(s, 'could not start', `The shell could not start: ${e?.message ?? e}`)
       return null
     })
     const pty = await s.spawning
+    if (pty) s.tag.sid = pty.sid ?? 0
     if (!pty || s.ended) return
     s.pty = pty
     if (s.size !== size) pty.resize(s.size.cols, s.size.rows)
@@ -1966,7 +2098,10 @@ async function agent(o) {
     s.killed = track(
       Promise.resolve(s.spawning)
         .then((pty) => pty?.kill())
-        .finally(() => watchEnd(s.watch)),
+        .finally(() => {
+          tags.delete(s.tag)
+          watchEnd(s.watch)
+        }),
     )
     idleCheckpoint()
     return s.killed
@@ -1992,13 +2127,16 @@ async function agent(o) {
     await run.watch.base
     if (run.done) return
     run.admin = !!admin
-    run.spawning = (WIN ? windowsRun : linuxRun)({ command, marker: randomBytes(12).toString('hex'), admin }).catch((e) => {
+    run.tag = { sid: 0, marker: randomBytes(12).toString('hex') }
+    tags.add(run.tag)
+    run.spawning = (WIN ? windowsRun : linuxRun)({ command, marker: run.tag.marker, admin }).catch((e) => {
       sendBytes(p, core.F.ERR, Buffer.from(`The command could not start: ${e?.message ?? e}\n`))
       send(p, core.F.EXIT, core.encodeJson({ code: 127 }))
       endRun(run, 'could not start')
       return null
     })
     const child = await run.spawning
+    if (child) run.tag.sid = child.sid ?? 0
     if (!child || run.done) return
     run.child = child
     // Gathered as a shell's output is: a program that writes a line at a time would send a frame
@@ -2050,7 +2188,10 @@ async function agent(o) {
     run.killed = track(
       Promise.resolve(run.spawning)
         .then((child) => child?.kill())
-        .finally(() => watchEnd(run.watch)),
+        .finally(() => {
+          tags.delete(run.tag)
+          watchEnd(run.watch)
+        }),
     )
     idleCheckpoint()
     return run.killed
@@ -2512,7 +2653,10 @@ async function agent(o) {
     door,
     browser: answering(),
     audit,
+    // With the terminal or the mouse and keyboard on, the AI chat does not keep them so.
+    closed: () => void (offers(cfg) || idleCheckpoint()),
   })
+  askedAi = () => answers.busy()
 
   /** Whether the agent belongs in a room now: something on and a room known. */
   const wanted = () => !ending && offers(cfg) && !!cfg.code
@@ -2719,6 +2863,7 @@ async function agent(o) {
       // In a room either way: the new one, or the old one when the code could not be saved.
       void answers.sync()
       await rejoin(old)
+      armIdle() // the AI chat answers a room only once there is one
       showState()
     }
     return info()
@@ -2780,19 +2925,20 @@ async function agent(o) {
     })
 
   /** Whether this computer answers the AI chat of its room. */
-  const setAi = (on) =>
-    inTurn(() => {
-      if (on !== cfg.ai) {
-        persist({ ai: on })
-        cfg.ai = on
-        audit(on ? 'ai-on' : 'ai-off')
-        if (!on) door.forgetAi()
-        rehello()
-        void answers.sync()
-      }
-      showState()
-      return info()
-    })
+  const setAi = (on) => inTurn(() => changeAi(on))
+  function changeAi(on, why = '') {
+    if (on !== cfg.ai) {
+      persist({ ai: on })
+      cfg.ai = on
+      audit(on ? 'ai-on' : 'ai-off', why ? { why } : {})
+      if (!on) door.forgetAi()
+      rehello()
+      void answers.sync()
+      armIdle()
+    }
+    showState()
+    return info()
+  }
 
   /** Renames this computer; pins are per name, so devices that pinned the old one keep it. */
   const setName = (raw) =>
@@ -2809,6 +2955,22 @@ async function agent(o) {
       }
       return info()
     })
+
+  /**
+   * Why a control request that lets a device in or widens what is offered is refused, or ''. The
+   * token in control.json reaches every program of this account, a device's shell and what it
+   * starts included. On Linux the process that asked shows its pid (serveControl's `prove`) and
+   * is refused when a device's shell or command started it. Windows does not say who opened the
+   * pipe, so while a device has a shell, a command or the mouse and keyboard nothing is widened
+   * from a command, and a yes comes from the question on the screen, which takes input and not
+   * another program's message or urletc's screen control (term-tray.cs).
+   */
+  async function refusal(prove, yes) {
+    if (WIN) return yes && tray ? NOT_HERE.window : tags.size || hands ? (tray ? NOT_HERE.busy : NOT_HERE.busyBare) : ''
+    const pid = await prove()
+    const by = pid ? startedBy(pid, [...tags]) : 'gone'
+    return by === 'local' ? '' : by === 'device' ? NOT_HERE.device : NOT_HERE.unknown
+  }
 
   /** allow or deny the device waiting as `code`. */
   const answerDevice = (code, yes, kind) => {
@@ -2851,11 +3013,18 @@ async function agent(o) {
   let trayFailed = ''
   const trayUp = new Promise((resolve) => (trayReady = resolve))
   try {
-    stopControl = await serveControl(async (op, req) => {
+    stopControl = await serveControl(async (op, req, prove) => {
       if (op === 'status') return info()
+      if (widens(op, req, cfg)) {
+        const refused = await refusal(prove, op === 'allow')
+        if (refused) {
+          audit('refused', { op })
+          return { error: refused }
+        }
+      }
       if (op === 'show') {
         await trayUp
-        if (!WIN && o.tray) await (trayQ = trayQ.then(() => follow(req)))
+        if (!WIN && o.tray) await (trayQ = trayQ.then(() => follow(req, prove)))
         if (tray) {
           autostart = host.autostartOn()
           showState()
@@ -2917,6 +3086,8 @@ async function agent(o) {
     if (f[0] === 'quit') void shutdown('quit from the tray')
     else if (f[0] === 'details') sendDetails(f[1] === '1')
     else if (f[0] === 'stop-control') stopHands()
+    // A press that no hand here made: another program's, or input sent to this computer.
+    else if (f[0] === 'not-by-hand') audit('not-by-hand', { what: String(f[1] ?? '').slice(0, 32) })
     else if (f[0] === 'access' || f[0] === 'control') fromTray(f[0], setOffer(f[0], f[1] === '1'))
     else if (f[0] === 'admin') void (f[1] === '1' ? adminOn() : endAdmin())
     else if (f[0] === 'elevated') launched(f[1], f[2])
@@ -2975,6 +3146,7 @@ async function agent(o) {
       open: (url) => openPage(url, linux.inSession(env)),
       command: linux.installed() ? `node ${linux.installed()}` : RUN,
       env,
+      fromDevice: (pid) => startedBy(pid, [...tags]) !== 'local',
     })
     tray = next
     session = env
@@ -2989,12 +3161,18 @@ async function agent(o) {
   let trayQ = Promise.resolve()
   /** Takes the tray to the desktop session a start came from: when there is none yet, or when the
    *  session itself made that start (its menu or login) and it is another one than before. */
-  async function follow(req) {
+  async function follow(req, prove) {
     const env = linux.sessionEnv(req.env)
     if (!linux.desktop(env) || (tray && (req.own !== true || JSON.stringify(env) === JSON.stringify(linux.sessionEnv(session))))) return
+    // The questions go where the icon goes: a device's shell could start a session bus of its own,
+    // with a notification service that answers them.
+    if (await refusal(prove, false)) return void audit('refused', { op: 'show' })
     try {
       await putTray(env)
-      if (!browser && (browser = await findBrowser(linux.inSession(env)))) void answers.use(answering())
+      if (!browser && (browser = await findBrowser(linux.inSession(env)))) {
+        void answers.use(answering())
+        armIdle()
+      }
       showState()
       for (const q of door.open()) tray.send(askLine(q))
     } catch (e) {
@@ -3127,7 +3305,8 @@ function printInfo(i, extra = []) {
       // about the terminal.
       ...asking.map((d, n) => {
         const kind = i.waitingFor?.[d] ?? (i.waitingAi?.includes(d) ? 'ai' : 'terminal')
-        return `${n ? '                 ' : 'Asking about     '}${d} for ${USES[kind]}: \`${RUN} allow ${d} ${kind}\` lets it in, \`${RUN} deny ${d}\` refuses it`
+        const yes = i.allowHere === false ? "Allow in its question on this computer's screen lets it in" : `\`${RUN} allow ${d} ${kind}\` lets it in`
+        return `${n ? '                 ' : 'Asking about     '}${d} for ${USES[kind]}: ${yes}, \`${RUN} deny ${d}\` refuses it`
       }),
       '',
       ...(on.length ? [`${while_}, anyone in this room can ${i.ask ? 'ask to ' : ''}use this computer's ${what} as ${user}. ${cutOff}`] : []),

@@ -103,6 +103,46 @@ public static class UrletcTray
     [DllImport("user32.dll")]
     static extern bool ShowWindow(IntPtr hwnd, int cmd);
 
+    // INPUT_MESSAGE_SOURCE (winuser.h): the device and origin of the input message being handled.
+    [StructLayout(LayoutKind.Sequential)]
+    struct InputSource { public int Device; public int Origin; }
+    [DllImport("user32.dll")]
+    static extern bool GetCurrentInputMessageSource(out InputSource source);
+    [DllImport("user32.dll")]
+    static extern uint InSendMessageEx(IntPtr reserved);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetMessageExtraInfo();
+    const int IMO_INJECTED = 2;
+    // What the screen control of scripts/term-win.cs puts in dwExtraInfo of the input it sends.
+    static readonly IntPtr ControlMark = (IntPtr)0x75726C65;
+
+    // Whether the click or key being handled came as input: from a mouse, keyboard, pen or touch of
+    // this computer, or from a program that sends the input of a person elsewhere, as a remote desktop
+    // program does with SendInput. BM_CLICK, WM_COMMAND, a posted mouse message and the default action
+    // of UI Automation or MSAA carry no input, and a message another thread sent is handled inside
+    // GetMessage rather than as the input being read: those count for nothing. Nor does urletc's own
+    // screen control, which marks what it sends and keeps off the tray's windows besides
+    // (Control.OwnWindow). A program of this account that sends input of its own is not told apart
+    // from a remote desktop; it could as well edit agent.json.
+    static bool ByHand()
+    {
+        if (InSendMessageEx(IntPtr.Zero) != 0) return false;
+        InputSource source;
+        try
+        {
+            if (!GetCurrentInputMessageSource(out source)) return false;
+        }
+        catch (EntryPointNotFoundException) { return false; }
+        if (source.Device == 0 || source.Origin == 0) return false;
+        return source.Origin != IMO_INJECTED || GetMessageExtraInfo() != ControlMark;
+    }
+
+    // What was pressed with no input behind it, for the agent's audit log.
+    static void NotByHand(string what)
+    {
+        Say("not-by-hand\t" + what);
+    }
+
     // The class Text and a function per language, from scripts/term-texts.mjs: startTray in
     // scripts/term-win.mjs puts them in place of the next line before this file is compiled.
     //TEXTS
@@ -305,8 +345,19 @@ public static class UrletcTray
             };
         }
 
+        bool refused;
+
+        // Allow takes a press that came as input (ByHand): from another program's message, or from
+        // urletc's screen control, it does nothing and the question stays. The first such press is
+        // written down.
         void AnswerYes()
         {
+            if (!ByHand())
+            {
+                if (!refused) NotByHand(Code);
+                refused = true;
+                return;
+            }
             Answer(true);
         }
 
@@ -635,13 +686,16 @@ public static class UrletcTray
         ToolStripMenuItem details = new ToolStripMenuItem(L.Details, null, delegate { OpenDetails(); });
         // Checked follows the agent's state lines only: turning access or the password on can end
         // in the administrator question or a refusal, and a No leaves the setting unchanged.
-        accessItem = new ToolStripMenuItem(L.TerminalAccess, null, delegate { Say("access\t" + (accessItem.Checked ? "0" : "1")); });
-        adminItem = new ToolStripMenuItem(L.TerminalAdmin, null, delegate { Say("admin\t" + (adminItem.Checked ? "0" : "1")); });
+        // What lets more in takes a press that came as input (ByHand), as Allow does: checked before
+        // a confirmation, whose message loop handles other input. Turning something off takes any press.
+        accessItem = new ToolStripMenuItem(L.TerminalAccess, null, delegate { Widen(accessItem, "access"); });
+        adminItem = new ToolStripMenuItem(L.TerminalAdmin, null, delegate { Widen(adminItem, "admin"); });
         adminItem.Visible = false;
-        controlItem = new ToolStripMenuItem(L.ScreenControl, null, delegate { Say("control\t" + (controlItem.Checked ? "0" : "1")); });
+        controlItem = new ToolStripMenuItem(L.ScreenControl, null, delegate { Widen(controlItem, "control"); });
         askItem = new ToolStripMenuItem(L.AskBefore, null, delegate
         {
             if (!askItem.Checked) Say("ask\t1");
+            else if (!ByHand()) NotByHand("ask");
             else if (Confirm(L.AskOffConfirm)) Say("ask\t0");
         });
 
@@ -649,7 +703,8 @@ public static class UrletcTray
         {
             if (password.Length > 0)
             {
-                if (Confirm(L.PasswordOffConfirm)) Say("password\toff");
+                if (!ByHand()) NotByHand("password");
+                else if (Confirm(L.PasswordOffConfirm)) Say("password\toff");
             }
             else Say("password\ton");
         });
@@ -678,10 +733,10 @@ public static class UrletcTray
         copyItem = new ToolStripMenuItem(L.CopyLink, null, delegate { CopySecret(link, L.CopyLinkFailed); });
         copyItem.Enabled = false;
         ToolStripMenuItem changeRoom = new ToolStripMenuItem(L.ChangeRoom, null, delegate { OpenJoin(""); });
-        autostart = new ToolStripMenuItem(L.StartWithWindows, null, delegate { Say("autostart\t" + (autostart.Checked ? "0" : "1")); });
+        autostart = new ToolStripMenuItem(L.StartWithWindows, null, delegate { Widen(autostart, "autostart"); });
         openRoom = new ToolStripMenuItem(L.OpenRoom, null, delegate { OpenInBrowser(); });
         openRoom.Enabled = false;
-        answerAi = new ToolStripMenuItem(L.AnswerAi, null, delegate { Say("ai\t" + (answerAi.Checked ? "0" : "1")); });
+        answerAi = new ToolStripMenuItem(L.AnswerAi, null, delegate { Widen(answerAi, "ai"); });
         ToolStripMenuItem quit = new ToolStripMenuItem(L.Quit, null, delegate { Say("quit"); ExitTray(); });
         menu.Items.AddRange(new ToolStripItem[] {
             header, stopControl, openRoom, details, new ToolStripSeparator(), accessItem, adminItem, controlItem, askItem, passwords, idleMenu, answerAi,
@@ -691,6 +746,14 @@ public static class UrletcTray
     }
 
     static bool AsAdmin() { return admin == "1" || admin == "always"; }
+
+    // A switch of the menu: off at any press, on only at one that came as input.
+    static void Widen(ToolStripMenuItem item, string name)
+    {
+        if (item.Checked) Say(name + "\t0");
+        else if (ByHand()) Say(name + "\t1");
+        else NotByHand(name);
+    }
 
     // Has Windows start `exe` as administrator, which it asks the person about. From here, since the
     // press on this menu is what lets the question come to the front. Process.Start returns once it is
@@ -737,7 +800,12 @@ public static class UrletcTray
     static ToolStripMenuItem IdleItem(int minutes)
     {
         string text = minutes == 0 ? L.Never : string.Format(L.After, IdlePhrase(minutes));
-        return new ToolStripMenuItem(text, null, delegate { Say("idle\t" + minutes.ToString(CultureInfo.InvariantCulture)); });
+        return new ToolStripMenuItem(text, null, delegate
+        {
+            // Later or never keeps this computer open longer.
+            if (idle > 0 && (minutes == 0 || minutes > idle) && !ByHand()) NotByHand("idle");
+            else Say("idle\t" + minutes.ToString(CultureInfo.InvariantCulture));
+        });
     }
 
     static void CheckIdle()

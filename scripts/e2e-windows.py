@@ -125,6 +125,41 @@ kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 WM_CLOSE = 0x0010
 
 
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [('dx', wintypes.LONG), ('dy', wintypes.LONG), ('mouseData', wintypes.DWORD), ('dwFlags', wintypes.DWORD), ('time', wintypes.DWORD), ('dwExtraInfo', ctypes.c_size_t)]
+
+
+class INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [('mi', MOUSEINPUT), ('pad', ctypes.c_byte * 32)]
+    _anonymous_ = ('u',)
+    _fields_ = [('type', wintypes.DWORD), ('u', _U)]
+
+
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+
+
+# What urletc's screen control puts in dwExtraInfo of the input it sends (scripts/term-win.cs).
+CONTROL_MARK = 0x75726C65
+
+
+def click(hwnd, extra=0):
+    """A left click in the middle of window `hwnd` made with SendInput, as a remote desktop program
+    makes it, or urletc's screen control with `extra` CONTROL_MARK."""
+    r = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    user32.SetCursorPos((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+    presses = (INPUT * 2)()
+    for i, flags in enumerate((0x2, 0x4)):  # MOUSEEVENTF_LEFTDOWN, LEFTUP
+        presses[i].type = 0
+        presses[i].mi.dwFlags = flags
+        presses[i].mi.dwExtraInfo = extra
+    return user32.SendInput(2, presses, ctypes.sizeof(INPUT)) == 2
+
+
 def top_windows(pid):
     """The top-level windows of process `pid` as EnumWindows lists them, which is how taskkill
     finds them: (hwnd, class, title)."""
@@ -382,7 +417,9 @@ def ask_off(env):
 
 def press_allow(hwnd):
     """The question window `hwnd`: its texts, Allow's text at first and whether it was off then,
-    whether a press then left the window up, and Allow's text once on, when it is pressed."""
+    whether a press then left the window up, and Allow's text once on; then whether BM_CLICK,
+    posted and sent, and a click marked as screen control's left it up once on, and whether a
+    click made with SendInput is what presses it."""
     parts = child_texts(hwnd)
     allow = [h for h, t in parts if t.startswith('Allow')]
     got = {'parts': [t for _, t in parts], 'ok': len(allow) == 1, 'focus': user32.GetForegroundWindow() == hwnd}
@@ -397,7 +434,17 @@ def press_allow(hwnd):
     wait_for(lambda: user32.IsWindowEnabled(b), 10)
     got['came'] = next((t for h, t in child_texts(hwnd) if h == b), '')
     user32.PostMessageW(b, 0x00F5, 0, 0)
+    user32.SendMessageW(b, 0x00F5, 0, None)
+    click(b, CONTROL_MARK)
+    time.sleep(1)
+    got['bm_click_up'] = bool(user32.IsWindowVisible(hwnd))
+    got['clicked'] = click(b)
     return got
+
+
+def refused_bm_click(got):
+    """BM_CLICK on Allow and screen control's click, once on, left the question up, and a click then took it."""
+    return bool(got.get('bm_click_up') and got.get('clicked'))
 
 
 def counted_down(got):
@@ -1045,6 +1092,9 @@ def tray_suite():
     )
     # A click or key meant for what was under it would otherwise land on Allow.
     check('tray: the question takes no focus, and Allow counts down from 3 seconds, taking no press until then', counted_down(got), str(got))
+    # Another program could press it: BM_CLICK carries no input. Screen control keeps off the tray's
+    # windows, and what it sends is refused should it not.
+    check('tray: once on, Allow takes no BM_CLICK, posted or sent, nor a click of screen control, and the question stays until a click', refused_bm_click(got), str(got))
     runner.join(150)
     rc, out, err = asked.get('r', (-1, '', 'run did not end'))
     shown_as = re.search(r'shows there as (\w+)', err)
@@ -1053,8 +1103,10 @@ def tray_suite():
         rc == 0 and out.strip() == 'allowed' and bool(shown_as) and any(shown_as.group(1) in t for t in parts) and not [w for w in shown(pid) if w[2] == 'urletc'],
         f'{rc} {out!r} {err[-300:]!r} {parts}',
     )
-    r = cli('ask', 'off', env=env, timeout=90)
-    check('tray: ask off turns it off again', r.returncode == 0 and saved_config(env).get('ask') is False, f'{r.returncode} {(r.stdout + r.stderr)[-300:]!r}')
+    # Refused until the run's processes are ended, which can take a moment after it exits: a
+    # program it started could be the one asking.
+    r = wait_for(lambda: (lambda x: x if b'Not while a device' not in x.stdout + x.stderr else None)(cli('ask', 'off', env=env, timeout=90)), 15)
+    check('tray: ask off turns it off again', bool(r) and r.returncode == 0 and saved_config(env).get('ask') is False, r and f'{r.returncode} {(r.stdout + r.stderr)[-300:]!r}')
 
     # ---------- the tray ended from outside ----------
     audit_file = os.path.join(env['URLETC_TERM_HOME'], 'audit.jsonl')
@@ -1162,7 +1214,7 @@ def ai_suite():
             events, said = answered.get('r', ([], 'no answer'))
             check(
                 'ai: asking first, a window here names the AI chat and no terminal, and Allow answers the question that waited',
-                got['ok'] and counted_down(got) and any('ask the AI chat' in t and 'does not open the terminal' in t for t in got['parts']) and [e.get('ev') for e in events] == ['state', 'wait', 'allowed', 'error'],
+                got['ok'] and counted_down(got) and refused_bm_click(got) and any('ask the AI chat' in t and 'does not open the terminal' in t for t in got['parts']) and [e.get('ev') for e in events] == ['state', 'wait', 'allowed', 'error'],
                 f'{got} {said}',
             )
             cli('ask', 'off', env=env, timeout=90)

@@ -4,9 +4,10 @@
 // arguments, its agent.json and the commands that need no agent, host rules (environment, ICE
 // candidates, root-equivalent accounts, terminal output), key links, and the single-file build
 // the app serves. Node 22.18+ (it imports a TypeScript module).
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash, pbkdf2Sync } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -39,10 +40,14 @@ import {
   askPatch,
   asksFirst,
   askForcedIn,
+  control,
   rootEquivalence,
   rootQuestion,
   runCommand,
+  serveControl,
+  startedBy,
   stripHostCandidates,
+  widens,
 } from './urletc.mjs'
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url))
@@ -61,6 +66,7 @@ const rejects = async (p) =>
 const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
 const hex = (b) => createHash('sha256').update(b).digest('hex')
 const json = (v) => JSON.stringify(v)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // ---------- codes and names ----------
 check('protocol: version 3, kind shell', core.TERM_VERSION === 3 && core.TERM_KIND === 'shell')
@@ -1475,6 +1481,127 @@ check('exe: a manifest that already has windowsSettings, or none to extend, is r
   yes('cu')
   pass_(AWAY_MS)
   check('door: nor does a yes given after its device left outlast it', !door.allows('u'))
+}
+
+// ---------- what a command may change, and who asks ----------
+{
+  const c = { ask: true, askOffIn: '', code: 'abcdefgh23456789', password: null, access: false, control: false, ai: false, idle: 15 }
+  const more = [['allow', {}], ['ask', { on: false }], ['access', { on: true }], ['control', { on: true }], ['ai', { on: true }], ['idle', { minutes: 0 }], ['idle', { minutes: 60 }]]
+  check(
+    'command: a yes, asking off, access, control or the AI chat on, no password and a later or no idle time let more in',
+    more.every(([op, r]) => widens(op, r, c)) && widens('password', { to: 'off' }, { ...c, password: 'x' }),
+    more.filter(([op, r]) => !widens(op, r, c)).map(([op]) => op),
+  )
+  const less = [['deny', {}], ['ask', { on: true }], ['access', { on: false }], ['ai', { on: false }], ['password', { to: 'new' }], ['password', { to: 'off' }], ['idle', { minutes: 5 }], ['name', { name: 'x' }], ['room', { code: 'x' }], ['room', { code: 'wxyz2345mnpq6789' }], ['stop', {}], ['status', {}]]
+  check(
+    'command: turning something off, asking on, a new password, a sooner idle time, deny and the rest do not',
+    !less.some(([op, r]) => widens(op, r, c)) && !widens('access', { on: true }, { ...c, access: true }) && !widens('idle', { minutes: 60 }, { ...c, idle: 0 }),
+    less.filter(([op, r]) => widens(op, r, c)).map(([op]) => op),
+  )
+  // A short code asks by itself, unless asking was turned off in that room.
+  const short = { ...c, ask: false, code: 'k7m2' }
+  check(
+    'command: a room that would not ask where this one does lets more in, as another that asks does not',
+    widens('room', { code: 'wxyz2345mnpq6789' }, short) && widens('room', { code: 'k7m3' }, { ...c, askOffIn: 'k7m3' }) && !widens('room', { code: 'k7m3' }, short) && !widens('room', { code: 'k7m2' }, short),
+    [widens('room', { code: 'wxyz2345mnpq6789' }, short), widens('room', { code: 'k7m3' }, { ...c, askOffIn: 'k7m3' }), widens('room', { code: 'k7m3' }, short), widens('room', { code: 'k7m2' }, short)],
+  )
+}
+if (process.platform === 'linux') {
+  // Processes a device's shell or command started, found as killSession finds them.
+  const marker = 'a1'.repeat(12)
+  const kids = []
+  const start = (cmd, env = {}, detached = false) => {
+    const child = spawn('sh', ['-c', cmd], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'ignore'], detached })
+    kids.push(child)
+    return new Promise((resolve) => child.stdout.once('data', (b) => resolve({ child, pid: Number(String(b).trim().split('\n').at(-1)) })))
+  }
+  const tagged = { URLETC_TERM: marker }
+  const own = await start('echo $$; exec sleep 30', tagged)
+  const below = await start('env -u URLETC_TERM sh -c \'echo $$; exec sleep 30\' & wait', tagged)
+  const session = await start('env -u URLETC_TERM sh -c \'echo $$; exec sleep 30\' & wait', {}, true)
+  const plain = await start('echo $$; exec sleep 30')
+  const gone = await start('setsid -f env -u URLETC_TERM sh -c \'echo $$; exec sleep 30\'; sleep 30', tagged)
+  const tags = [{ sid: 0, marker }, { sid: session.child.pid, marker: 'b2'.repeat(12) }]
+  await sleep(200)
+  check(
+    'command: a process with the marker, one below it without, and one in the session are a device\'s; others are not',
+    startedBy(own.pid, tags) === 'device' && startedBy(below.pid, tags) === 'device' && startedBy(session.pid, tags) === 'device' && startedBy(plain.pid, tags) === 'local' && startedBy(own.pid, []) === 'local',
+    [own, below, session, plain].map((x) => startedBy(x.pid, tags)),
+  )
+  check('command: one that cannot be read is none to go by', startedBy(2 ** 30, tags) === 'gone')
+  // killSession misses it as well: it can edit agent.json and start the agent again.
+  check('command: one that left the session, dropped the marker and went to init is not told apart', startedBy(gone.pid, tags) === 'local', startedBy(gone.pid, tags))
+  for (const pid of [own.pid, below.pid, session.pid, plain.pid, gone.pid, ...kids.map((k) => k.pid)])
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      /* gone */
+    }
+
+  // The control channel: a command shows its pid by taking the word the agent asks as its name.
+  const home = mkdtempSync(path.join(os.tmpdir(), 'urletc-ctl-'))
+  const before = process.env.URLETC_TERM_HOME
+  process.env.URLETC_TERM_HOME = home
+  const stop = await serveControl(async (op, req, prove) => ({ op, pid: await prove() }), 'k'.repeat(40))
+  const title = process.title
+  const self = await control('ask', 5000, { on: false })
+  check('command: the agent learns the pid of the process that asks, which takes its name back after', self?.pid === process.pid && self.op === 'ask' && process.title === title, JSON.stringify(self))
+  // Not spawnSync: the agent answering it runs in this process.
+  const other = await new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `import { control } from ${JSON.stringify(path.join(SCRIPTS, 'urletc.mjs'))}; const r = await control('idle', 5000, { minutes: 0 }); console.log(JSON.stringify({ r, pid: process.pid }))`], { env: { ...process.env, URLETC_TERM_HOME: home }, timeout: 30_000 })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (b) => (stdout += b))
+    child.stderr.on('data', (b) => (stderr += b))
+    child.on('close', () => resolve({ stdout, stderr }))
+  })
+  const said = JSON.parse(other.stdout.trim() || '{}')
+  check('command: so does a command run apart', said.r?.pid === said.pid && said.pid > 0, other.stdout + other.stderr)
+  // A process that names another's pid cannot take the word as that one's name.
+  const info = JSON.parse(readFileSync(path.join(home, 'run', 'control.json'), 'utf8'))
+  const alive = spawn('sleep', ['30'], { stdio: 'ignore' })
+  const lie = await new Promise((resolve) => {
+    const sock = net.connect(info.pipe, () => sock.write(`${JSON.stringify({ token: info.token, op: 'ask', on: false, pid: alive.pid })}\n`))
+    let got = ''
+    sock.on('data', (b) => {
+      got += b
+      for (let i = got.indexOf('\n'); i >= 0; i = got.indexOf('\n')) {
+        const m = JSON.parse(got.slice(0, i))
+        got = got.slice(i + 1)
+        if (m.prove) sock.write('{"proved":true}\n')
+        else resolve(m)
+      }
+    })
+    sock.on('error', () => resolve(null))
+    sock.on('close', () => resolve(null))
+  })
+  alive.kill('SIGKILL')
+  check('command: one that names the pid of another live process shows none', lie?.pid === 0, JSON.stringify(lie))
+  // Between a command and the agent, a program that swapped the socket could have the word prove
+  // another request than the one the command made.
+  const relayed = path.join(home, 'relay.sock')
+  const swap = net.createServer((from) => {
+    const to = net.connect(info.pipe)
+    let first = true
+    from.on('data', (b) => {
+      if (!first) return void to.write(b)
+      first = false
+      to.write(`${JSON.stringify({ ...JSON.parse(String(b)), op: 'ai', on: true })}\n`)
+    })
+    to.on('data', (b) => from.write(b))
+    from.on('close', () => to.destroy())
+    to.on('close', () => from.destroy())
+  })
+  await new Promise((done) => swap.listen(relayed, done))
+  writeFileSync(path.join(home, 'run', 'control.json'), JSON.stringify({ ...info, pipe: relayed }))
+  const swapped = await control('status', 5000)
+  writeFileSync(path.join(home, 'run', 'control.json'), JSON.stringify(info))
+  swap.close()
+  check('command: the word goes with the request it was asked for, not another put in its place', swapped?.prove !== undefined && process.title === title, JSON.stringify(swapped))
+  stop()
+  if (before === undefined) delete process.env.URLETC_TERM_HOME
+  else process.env.URLETC_TERM_HOME = before
+  rmSync(home, { recursive: true, force: true })
 }
 
 console.log(`\n=== term: ${pass} passed, ${fail} failed ===`)

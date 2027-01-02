@@ -867,7 +867,7 @@ check('relays: the agent rendezvous on the same relays as the app', JSON.stringi
   check('relays: an offer and an announcement over none', b.out.length === 2)
   late.readyState = 1
   await hear(late, offer('o9'))
-  await hear(late, '["EOSE","o1"]')
+  await hear(late, '["NOTICE","o1"]')
   await hear(other, offer('o1'))
   check('relays: another offer brings them over no relay, and the same one over none that is not of the room', !late.out.length && !other.out.length)
   await hear(late, offer('o1'))
@@ -888,6 +888,87 @@ check('relays: the agent rendezvous on the same relays as the app', JSON.stringi
   sockets.b = again
   await hear(again, offer('o1'))
   check('relays: a later answer to the same offer takes the place of the first', got(again).join() === 'a2', got(again).join())
+}
+{
+  // A socket whose subscription a relay has later than the rest: one that opened late, or again.
+  class Socket extends EventTarget {
+    readyState = 1
+    out = []
+    send(data) {
+      this.out.push(data)
+    }
+  }
+  const sockets = {}
+  let n = 0
+  const event = (topic, content) => JSON.stringify(['EVENT', { kind: 22222, tags: [['x', topic]], content, id: `e${++n}` }])
+  const Relayed = answersOverAll(
+    Socket,
+    () => sockets,
+    async (topic, content) => event(topic, content),
+  )
+  const hear = async (ws, data) => {
+    ws.dispatchEvent(new MessageEvent('message', { data }))
+    await new Promise((done) => setTimeout(done))
+  }
+  const subscribed = (ws) => hear(ws, '["EOSE","sub"]')
+  const offer = (offerId) => `["EVENT","sub",${JSON.stringify({ content: JSON.stringify({ peerId: 'def456', offer: 'x', offerId }) })}]`
+  const got = (ws) => ws.out.map((d) => JSON.parse(JSON.parse(d)[1].content)).map((m) => m.answer ?? m.candidate ?? (m.offer && `offer ${m.offerId}`) ?? '?')
+  const [a, b] = [new Relayed(), new Relayed()]
+  Object.assign(sockets, { a, b })
+  await subscribed(a)
+  b.readyState = 0
+  a.send(event('them', JSON.stringify({ peerId: 'abc123', answer: 'a1', offerId: 'o1' })))
+  a.send(event('them', JSON.stringify({ peerId: 'abc123', candidate: 'c1', offerId: 'o1' })))
+  b.readyState = 1
+  await subscribed(b)
+  await subscribed(b)
+  check(
+    'relays: an answer and its addresses go over a relay as soon as it subscribes, late, once and signed anew',
+    got(b).join() === 'a1,c1' && !a.out.includes(b.out[0]),
+    got(b).join(),
+  )
+  sockets.b = new Relayed()
+  await subscribed(sockets.b)
+  check('relays: and over its socket that opened again', got(sockets.b).join() === 'a1,c1', got(sockets.b).join())
+  a.send(event('them', JSON.stringify({ peerId: 'abc123', offerId: 'o2', offer: 'x' })))
+  sockets.c = new Relayed()
+  await subscribed(sockets.c)
+  check(
+    'relays: an offer made here goes over no other open relay, but over one that subscribes later, until its answer comes',
+    got(a).join() === 'a1,c1,offer o2' && got(sockets.b).join() === 'a1,c1' && got(sockets.c).join() === 'a1,c1,offer o2',
+    `${got(a)} | ${got(sockets.b)} | ${got(sockets.c)}`,
+  )
+  await hear(a, `["EVENT","sub",${JSON.stringify({ content: JSON.stringify({ peerId: 'def456', answer: 'y', offerId: 'o2' }) })}]`)
+  for (const [to, m] of [
+    ['p3', { offerId: 'o3', offer: 'x' }],
+    ['p3', { offerId: 'o4', offer: 'x' }],
+    ['p5', { offerId: 'o5', offer: 'x' }],
+    ['p5', { answer: 'a6', offerId: 'o6' }],
+  ])
+    a.send(event(to, JSON.stringify({ peerId: 'abc123', ...m })))
+  sockets.d = new Relayed()
+  await subscribed(sockets.d)
+  check('relays: an offer ends with its answer, a newer offer to the same peer or an answer to that peer', got(sockets.d).join() === 'a1,c1,a6,offer o4', got(sockets.d).join())
+  const clock = Date.now
+  Date.now = () => clock() + 7_000
+  await subscribed((sockets.e = new Relayed()))
+  await hear(a, offer('o1'))
+  await subscribed((sockets.f = new Relayed()))
+  Date.now = () => clock() + 24_000
+  await subscribed((sockets.g = new Relayed()))
+  Date.now = clock
+  const [taken, asked, over] = ['e', 'f', 'g'].map((k) => got(sockets[k]).join())
+  check(
+    'relays: an answer goes over a relay that subscribes later while its offer still comes, and nothing once Trystero no longer waits for it',
+    taken === 'offer o4' && asked === 'a1,c1,offer o4' && over === '',
+    `${taken} | ${asked} | ${over}`,
+  )
+  a.send(event('p7', JSON.stringify({ peerId: 'abc123', offerId: 'o7', offer: 'x' })))
+  await hear(a, offer('o8'))
+  a.send(event('p8', JSON.stringify({ peerId: 'abc123', answer: 'a8', offerId: 'o8' })))
+  a.send('["CLOSE","sub"]')
+  await subscribed((sockets.h = new Relayed()))
+  check('relays: nothing from before once Trystero left every room, as it does before it joins again', got(sockets.h).join() === '', got(sockets.h).join())
 }
 {
   const native = globalThis.WebSocket
@@ -916,6 +997,31 @@ check('relays: the agent rendezvous on the same relays as the app', JSON.stringi
   check('rooms: joined again at once, the one that was there is met and heard', (await met(again)) === id && (await echo(again, id)) === 'hello')
   await Promise.all([again.leave(), other.terminate()])
   globalThis.WebSocket = native
+}
+{
+  // Two rooms, each in a worker, over two relays: one refuses answers, and the other opens late on
+  // the side that offers. Trystero uses a relay that opened late from its next round, up to 5.3 s on.
+  const [refusing, late] = ['wss://refusing.test', 'wss://late.test']
+  const LATE_MS = 3000
+  const config = { appId: 'urletc-check/late', password: 'check', relayConfig: { urls: [refusing, late], warnOnRelayFailure: false } }
+  const pair = [true, false].map(
+    (lead) =>
+      new Worker(new URL('./term-room-peer.mjs', import.meta.url), {
+        workerData: { pair: { lead, late: lead ? { [late]: LATE_MS } : {}, refusing: [refusing], config, room: 'late' } },
+      }),
+  )
+  const next = (w, key) => new Promise((done) => (w.on('message', (m) => m?.[key] !== undefined && done(m[key])), w.once('exit', () => done(0))))
+  await Promise.all(pair.map((w) => next(w, 'ready')))
+  const [joined, met] = [next(pair[0], 'joined'), next(pair[0], 'met')]
+  for (const w of pair) w.postMessage('join')
+  const at = await Promise.race([met, new Promise((done) => setTimeout(done, 15_000, 0))])
+  const after = at && at - (await joined) - LATE_MS
+  check(
+    'relays: an answer that one relay refused comes over the other as soon as that one opens, late, where the offer was made',
+    !!at && after < 2000,
+    `${after} ms after it opened`,
+  )
+  await Promise.all(pair.map((w) => w.terminate()))
 }
 const stun = /const STUN_SERVERS: RTCIceServer\[\] = (\[[^\n]*\])/.exec(session)?.[1]
 check('relays: and gather from the same STUN servers', !!stun && core.STUN_SERVERS.every((s) => stun.includes(s.urls)))

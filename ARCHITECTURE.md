@@ -970,8 +970,18 @@ anew, when the same offer comes over it: the first offer often arrives with one 
 one that took them before the other side was listening there, since Trystero offers nothing more to
 a peer whose answer it has: with one relay refusing and the other side's two others opening 1.2 s
 late, the pair met within 5.3 s (15 rounds), where such a round had taken 18 to 50 s (5 rounds).
-Over relays that each refuse 30% of messages, three people entering a room met in 0.8 s (median of
-27) instead of 29 s (of 6), and `run -- true` took at most 2.4 s, where 7 of 14 had taken 25 to 61 s.
+Over a relay that opens late, or again after it closed, Trystero offers only once it hears the other
+side announce itself there, up to 5.3 s later. So as soon as such a socket has its subscription (its
+first EOSE), the offers not answered yet and the answers whose offer still comes go over it, and an
+offer there brings its answer back over that relay: with one relay refusing answers and the other
+opening 3 s late on the offering side, two rooms over local relays met 0.3 to 0.4 s after it opened
+instead of 5.0 to 5.3 s (`scripts/term-check.mjs`). All of it is forgotten when Trystero closes its
+subscription, which it does once it has left every room, as before joining again: an offer of the
+room it left, sent after the join, would be answered, and the other side would then take no offer
+for 23 s. It does nothing for a relay that drops what it is sent, or closes every socket before the
+other side's is subscribed. Over relays that each refuse 30% of messages, three people entering a
+room met in 0.8 s (median of 27) instead of 29 s (of 6), and `run -- true` took at most 2.4 s, where
+7 of 14 had taken 25 to 61 s.
 
 Trystero 0.25 keeps one pool of offering connections per page and ICE-restarts a pooled
 offer older than 57 s as it hands it out, rolling back the unanswered offer first. Chromium

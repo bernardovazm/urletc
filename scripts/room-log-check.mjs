@@ -614,6 +614,52 @@ for (const r of cnet.relays.values()) r.closed = false
   check('review: a relay dropping every socket is retried with growing backoff', r3.opened <= 3, `${r3.opened} sockets in 3.5 s`)
 }
 
+// A socket that closes late does not strand the connect under way: publish still answers.
+{
+  const made = []
+  class SlowWS {
+    constructor(url) {
+      this.url = url
+      this.readyState = 0
+      made.push(this)
+    }
+    send() {
+      if (this.readyState !== 1) throw new Error('not open')
+    }
+    close() {
+      this.readyState = 2
+    }
+    end() {
+      this.readyState = 3
+      this.onclose?.()
+    }
+  }
+  const within = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r('stuck'), 1000))])
+  // The relay hangs up: the old socket is closing, its close event comes after the next dial.
+  const dropped = new Relay(LOG_RELAYS[0], { WebSocket: SlowWS, timeoutMs: 400 })
+  const first = dropped.open()
+  made[0].readyState = 1
+  made[0].onopen()
+  await first
+  made[0].readyState = 2
+  const afterDrop = dropped.publish({ id: 'e1' })
+  made[0].end()
+  made[1].onerror()
+  made[1].end()
+  const a = await within(afterDrop)
+  // A connect that timed out: its socket's close event comes after the next dial.
+  made.length = 0
+  const late = new Relay(LOG_RELAYS[0], { WebSocket: SlowWS, timeoutMs: 50 })
+  await late.open().catch(() => null)
+  const afterTimeout = late.publish({ id: 'e2' })
+  made[0].end()
+  made[1].onerror()
+  made[1].end()
+  const b = await within(afterTimeout)
+  for (const r of [dropped, late]) r.close()
+  check('review: a socket closing late leaves the next connect able to fail', a?.ok === null && b?.ok === null, `${JSON.stringify(a)} ${JSON.stringify(b)}`)
+}
+
 // Misbehaving relays: duplicates and reordering change nothing.
 {
   const dnet = fakeNet()

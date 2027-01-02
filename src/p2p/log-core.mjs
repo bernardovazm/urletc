@@ -368,13 +368,16 @@ export class Relay {
         }
         fail(new Error('connect timeout'))
       }, this.timeoutMs)
+      // Each socket settles only its own attempt. An older socket that closes late (it dropped,
+      // or timed out) would otherwise clear the attempt under way, which then never settles.
+      let settled = false
       const fail = (e) => {
         clearTimeout(timer)
         if (this.pending === ws) this.pending = null
-        if (this.opening) {
-          this.opening = null
-          reject(e)
-        }
+        if (settled) return
+        settled = true
+        this.opening = null
+        reject(e)
       }
       let openedAt = 0
       this.pending = ws
@@ -390,6 +393,7 @@ export class Relay {
           return fail(new Error('closed'))
         }
         clearTimeout(timer)
+        settled = true
         this.pending = null
         this.ws = ws
         this.opening = null

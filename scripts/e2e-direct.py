@@ -1028,7 +1028,7 @@ def letters(browser):
     relays.down = set(relays.urls)
     me = enter(mine)
     said = lambda: me.locator('.feed').first.inner_text()
-    check('what was read and deleted does not come back when the two meet', poll(lambda: private(ana, 'moss').count() and private(me, 'ana').count(), CONNECT, me)
+    check('what was read and deleted does not come back when the two meet', poll(lambda: here(ana, 'moss') and here(me, 'ana'), CONNECT, me)
           and (ana.wait_for_timeout(4000) or cards(ana, 'read and gone').count() == 0), notes(ana))
     relays.down = set()
 
